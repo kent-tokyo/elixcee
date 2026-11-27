@@ -148,6 +148,10 @@ function shapeSheet(ws, opts, numFmts, date1904) {
 function shapeWorkBook(wb, opts) {
   const numFmts = wb['!numFmts'];
   const date1904 = !!wb['!date1904'];
+  if (date1904) {
+    wb.Workbook = wb.Workbook || {};
+    wb.Workbook.WBProps = { ...wb.Workbook.WBProps, date1904: true };
+  }
   delete wb['!numFmts'];
   delete wb['!date1904'];
   for (const name of wb.SheetNames) shapeSheet(wb.Sheets[name], opts, numFmts, date1904);

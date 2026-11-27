@@ -462,7 +462,7 @@ function worksheetCell(ws, r, c) {
 // (matching read()'s own convention) rather than selecting a different XML shape — the
 // cached value still needs a `t="str"`/`t="b"`/bare-numeric `<v>`, just inside the same
 // `<f>`-bearing `<c>`.
-function cellXml(ref, cell, styleTable) {
+function cellXml(ref, cell, styleTable, date1904) {
   if (cell == null) return '';
   const t = cell.t;
   const v = cell.v;
@@ -496,7 +496,7 @@ function cellXml(ref, cell, styleTable) {
   }
 
   if (v instanceof Date || t === 'd') {
-    const serial = v instanceof Date ? datenum(v) : v;
+    const serial = v instanceof Date ? datenum(v, date1904) : v;
     if (typeof serial !== 'number' || !isFinite(serial)) {
       throw unsupported(ELIXCEE_UNSUPPORTED_CELL_TYPE, `date cell ${ref} has neither a Date nor a finite serial value`);
     }
@@ -865,7 +865,7 @@ function buildSheetRels(relationships) {
   );
 }
 
-function buildSheetDataXml(ws, cells, styleTable) {
+function buildSheetDataXml(ws, cells, styleTable, date1904) {
   const rows = new Map();
   let minR = Infinity;
   let maxR = -Infinity;
@@ -896,7 +896,7 @@ function buildSheetDataXml(ws, cells, styleTable) {
       : '';
     const hiddenAttr = hiddenRows.has(row) ? ' hidden="1"' : '';
     const cellsXml = rowCells
-      .map(({ r, c, cell }) => cellXml(encodeCell({ r, c }), cell, styleTable))
+      .map(({ r, c, cell }) => cellXml(encodeCell({ r, c }), cell, styleTable, date1904))
       .join('');
     xml += `<row r="${row + 1}"${heightAttr}${hiddenAttr}>${cellsXml}</row>`;
   }
@@ -907,7 +907,7 @@ function buildSheetDataXml(ws, cells, styleTable) {
   return { xml, dimensionRef };
 }
 
-function buildSheetXml(ws, styleTable, sheetIndex, sheetName) {
+function buildSheetXml(ws, styleTable, sheetIndex, sheetName, date1904) {
   const cells = collectCells(ws);
   const hyperlinkInfo = buildHyperlinkInfo(cells);
   const commentsInfo = buildCommentsXml(cells);
@@ -939,7 +939,7 @@ function buildSheetXml(ws, styleTable, sheetIndex, sheetName) {
 
   const wsRowsMeta = ws?.['!rows'];
   const wsColsMeta = ws?.['!cols'];
-  const sheetData = buildSheetDataXml(ws, cells, styleTable);
+  const sheetData = buildSheetDataXml(ws, cells, styleTable, date1904);
   const dimensionRef = declaredRef || sheetData.dimensionRef;
 
   const hyperlinkXml = hyperlinkInfo.links.length
@@ -989,12 +989,13 @@ function buildXlsxZipEntries(wb) {
   const vbaBytes = hasVba ? (vba instanceof Uint8Array ? vba : new Uint8Array(vba)) : undefined;
 
   const styleTable = createStyleTable();
+  const date1904 = !!wb.Workbook?.WBProps?.date1904;
   const sheetOutputs = wb.SheetNames.map((name, i) => {
     const ws = wb.Sheets[name];
     if (ws == null) {
       throw unsupported(ELIXCEE_UNSUPPORTED_SHEET_SHAPE, `sheet '${name}' is listed in SheetNames but missing from Sheets`);
     }
-    return buildSheetXml(ws, styleTable, i + 1, name);
+    return buildSheetXml(ws, styleTable, i + 1, name, date1904);
   });
   const commentSheets = sheetOutputs
     .map((output, i) => (output.comments ? i + 1 : null))
