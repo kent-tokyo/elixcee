@@ -184,6 +184,30 @@ class ReadValuesMatchesLoadWorkbook(unittest.TestCase):
             elixcee.read_values(str(path), "Missing")
         self.assertTrue(gc.isenabled())
 
+    def test_large_get_range_matches_small_ranges(self):
+        # A range of 4096+ positions takes get_range's bulk path; it must
+        # match the per-cell path used for smaller ranges.
+        path = self.dir / "grid.xlsx"
+        body = "".join(
+            f'<row r="{r}">'
+            + "".join(
+                f'<c r="{column_letter(c)}{r}"><v>{r * c}</v></c>' if (r + c) % 3 else
+                f'<c r="{column_letter(c)}{r}" t="inlineStr"><is><t>t{r}-{c}</t></is></c>'
+                for c in range(1, 21) if (r * c) % 7
+            )
+            + "</row>"
+            for r in range(1, 301)
+        )
+        write_xlsx(path, {"Grid": body})
+        vm = elixcee.load_workbook(str(path))
+        big = vm.get_range("A1:V310")
+        small = []
+        for start in range(1, 311, 100):
+            small.extend(vm.get_range(f"A{start}:V{min(start + 99, 310)}"))
+        self.assertEqual(big, small)
+        vm.set_cell(5, 5, "changed")
+        self.assertEqual(vm.get_range("A1:V310")[4][4], "changed")
+
     def test_openpyxl_written_workbook(self):
         try:
             import openpyxl

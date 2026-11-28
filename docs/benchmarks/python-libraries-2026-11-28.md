@@ -35,7 +35,7 @@ python-calamine 0.10.0. No file sync after save.
 |---|---:|---:|
 | **elixcee** `read_values` (values only) | **0.03** | **0.24** |
 | python-calamine `to_python()` (values only) | 0.07 | 0.80 |
-| elixcee `load_workbook` + `get_range` | 0.11 | 1.70 |
+| elixcee `load_workbook` + `get_range` (before the load speed-up, see below) | 0.11 | 1.70 |
 | elixcee `open_stream` (row by row) | 0.31 | 3.12 |
 | openpyxl `read_only` | 0.42 | 5.35 |
 | openpyxl | 0.87 | 10.40 |
@@ -50,9 +50,13 @@ python-calamine 0.10.0. No file sync after save.
   `to_python()`; it gives exactly what `load_workbook(...).get_range(...)`
   gives for the used range.
 - `load_workbook` builds an editable workbook (styles, formulas, merges,
-  everything needed to save it again), so it is slower: about 2× slower than
-  python-calamine, 3× faster than openpyxl `read_only` and 6× faster than
-  openpyxl's normal mode. Use it when you need to edit, recalculate or save.
+  everything needed to save it again). In the table above it was about 2×
+  slower than python-calamine. A later change sped up the load path (the byte
+  scanner, no intermediate cell map, a bulk `get_range`); in three separate
+  back-to-back runs on 100k rows, `load_workbook` + `get_range` took 0.81–0.86 s
+  against 0.74–0.83 s for python-calamine, so the two are now about level, and
+  about 6× faster than openpyxl `read_only`. Use it when you need to edit,
+  recalculate or save.
 - elixcee's row-by-row APIs (`create_stream`, `open_stream`) are slower than its
   bulk APIs here, because each row crosses the Python/Rust boundary. Use them for
   memory bounds, not speed.
