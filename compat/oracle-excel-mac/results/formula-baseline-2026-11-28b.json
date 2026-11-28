@@ -1,0 +1,841 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "oracle": "microsoft_excel",
+    "ui_scripting": true,
+    "excel_version": "16.108",
+    "excel_build": "412",
+    "macos_version": "27.0.1",
+    "locale": "ja_JP",
+    "elixcee_commit": "9e068d6eaf963f6d9d1bd2f1962e2cf5ead0386b",
+    "elixcee_worktree_dirty": false,
+    "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
+    "python": "3.13.6",
+    "run_at": "2026-11-28T10:22:38+00:00"
+  },
+  "kind": "formula",
+  "probe_file": "compat/oracle-excel-mac/probes/formula-baseline.json",
+  "cases": [
+    {
+      "id": "maxifs",
+      "group": "a1_a3_1_2_3",
+      "formula": "=MAXIFS(A1:A3,A1:A3,\">1\")",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 3.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "minifs",
+      "group": "a1_a3_1_2_3",
+      "formula": "=MINIFS(A1:A3,A1:A3,\">1\")",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "days",
+      "group": "a1_a3_1_2_3",
+      "formula": "=DAYS(DATE(2024,3,1),DATE(2024,2,28))",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "ifna",
+      "group": "a1_a3_1_2_3",
+      "formula": "=IFNA(VLOOKUP(9,A1:A3,1,FALSE),\"missing\")",
+      "status": "DONE",
+      "excel": {
+        "type": "string",
+        "value": "missing"
+      },
+      "elixcee": {
+        "type": "string",
+        "value": "missing"
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "xmatch",
+      "group": "a1_a3_1_2_3",
+      "formula": "=XMATCH(2,A1:A3)",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "textjoin",
+      "group": "a1_a3_1_2_3",
+      "formula": "=TEXTJOIN(\",\",TRUE,\"a\",\"b\")",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "string",
+        "value": "a,b"
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "round_positive",
+      "group": "a1_a3_1_2_3",
+      "formula": "=ROUND(2.675,2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.68
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.68
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "round_negative",
+      "group": "a1_a3_1_2_3",
+      "formula": "=ROUND(-2.675,2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": -2.68
+      },
+      "elixcee": {
+        "type": "number",
+        "value": -2.68
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "date_start",
+      "group": "a1_a3_1_2_3",
+      "formula": "=DATE(1900,1,1)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "date_leap_boundary",
+      "group": "a1_a3_1_2_3",
+      "formula": "=DATE(1900,2,29)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 60.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 60.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "iferror",
+      "group": "a1_a3_1_2_3",
+      "formula": "=IFERROR(1/0,\"fallback\")",
+      "status": "DONE",
+      "excel": {
+        "type": "string",
+        "value": "fallback"
+      },
+      "elixcee": {
+        "type": "string",
+        "value": "fallback"
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "isblank",
+      "group": "a1_a3_1_2_3",
+      "formula": "=ISBLANK(C1)",
+      "status": "DONE",
+      "excel": {
+        "type": "boolean",
+        "value": true
+      },
+      "elixcee": {
+        "type": "boolean",
+        "value": true
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "rows",
+      "group": "a1_a3_1_2_3",
+      "formula": "=ROWS(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "columns",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COLUMNS(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "average_text_arg",
+      "group": "a1_a3_1_2_3",
+      "formula": "=AVERAGE(\"1\",2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.5
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.5
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "min_text_logical",
+      "group": "a1_a3_1_2_3",
+      "formula": "=MIN(\"1\",TRUE)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "max_text_logical",
+      "group": "a1_a3_1_2_3",
+      "formula": "=MAX(\"1\",TRUE)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "product_text_logical",
+      "group": "a1_a3_1_2_3",
+      "formula": "=PRODUCT(\"2\",TRUE)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "count_numeric_text",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNT(\"1\")",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "count_logical",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNT(TRUE)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "count_text",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNT(\"x\")",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 0.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_empty_string_arg",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNTA(\"\")",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_error_arg",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNTA(1/0)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_text",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNTA(\"x\")",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_logical",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNTA(TRUE)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "sum_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(SEQUENCE(2,3))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 21.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "count_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNT(SEQUENCE(2,3))",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 6.0
+      },
+      "verdict": "MISMATCH",
+      "error": null,
+      "entry": "xlsx_file",
+      "applescript_error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
+    },
+    {
+      "id": "rows_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=ROWS(SEQUENCE(2,3))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "columns_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COLUMNS(SEQUENCE(2,3))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 3.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "index_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=INDEX(SEQUENCE(2,2),2,2)",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 4.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "sum_sequence_plus",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(SEQUENCE(2,3)+1)",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 27.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "sum_broadcast",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(SEQUENCE(2,1)+SEQUENCE(1,2))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 12.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "sum_incompatible_axes",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(SEQUENCE(2)+SEQUENCE(3))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "error",
+        "value": "#VALUE!"
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "sum_negated_sequence",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(-SEQUENCE(2,3))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": -21.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "count_choose_error",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNT(CHOOSE(SEQUENCE(2),1,1/0))",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MISMATCH",
+      "error": null,
+      "entry": "xlsx_file",
+      "applescript_error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
+    },
+    {
+      "id": "counta_choose_error",
+      "group": "a1_a3_1_2_3",
+      "formula": "=COUNTA(CHOOSE(SEQUENCE(2),1,1/0))",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MISMATCH",
+      "error": null,
+      "entry": "xlsx_file",
+      "applescript_error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
+    },
+    {
+      "id": "sum_lazy_if",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(IF(SEQUENCE(2),1,1/0))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "sum_choose_error",
+      "group": "a1_a3_1_2_3",
+      "formula": "=SUM(CHOOSE(SEQUENCE(2),1,1/0))",
+      "status": "DONE",
+      "excel": {
+        "type": "error",
+        "value": "#NAME?"
+      },
+      "elixcee": {
+        "type": "error",
+        "value": "#DIV/0!"
+      },
+      "verdict": "ORACLE_FAILURE",
+      "error": "Excel returned #NAME? for the probe in an XLSX file too",
+      "entry": "xlsx_file",
+      "applescript_error": "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    },
+    {
+      "id": "averagea_range",
+      "group": "mixed_a1_b2",
+      "formula": "=AVERAGEA(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.75
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 0.75
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "mina_range",
+      "group": "mixed_a1_b2",
+      "formula": "=MINA(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 0.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "maxa_range",
+      "group": "mixed_a1_b2",
+      "formula": "=MAXA(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "count_range",
+      "group": "mixed_a1_b2",
+      "formula": "=COUNT(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_range",
+      "group": "mixed_a1_b2",
+      "formula": "=COUNTA(A1:B2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 4.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 4.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_blank",
+      "group": "blank_empty_error_c1_c3",
+      "formula": "=COUNTA(C1)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 0.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 0.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_empty_string_formula",
+      "group": "blank_empty_error_c1_c3",
+      "formula": "=COUNTA(C2)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "counta_error_cell",
+      "group": "blank_empty_error_c1_c3",
+      "formula": "=COUNTA(C3)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 1.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 1.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    },
+    {
+      "id": "countblank_range",
+      "group": "blank_empty_error_c1_c3",
+      "formula": "=COUNTBLANK(C1:C3)",
+      "status": "DONE",
+      "excel": {
+        "type": "number",
+        "value": 2.0
+      },
+      "elixcee": {
+        "type": "number",
+        "value": 2.0
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "entry": "applescript"
+    }
+  ],
+  "summary": {
+    "MATCH": 30,
+    "MISMATCH": 3,
+    "ORACLE_FAILURE": 14
+  }
+}
