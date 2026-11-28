@@ -16,7 +16,8 @@ Change one import to move an openpyxl script onto elixcee::
 
 Only the commonly used part of openpyxl's surface is provided: workbooks,
 worksheets, cells, values, formulas, number formats, merges, freeze panes,
-row/column dimensions, hyperlinks and row/column insertion. Anything else is
+row/column dimensions, hyperlinks, notes (``cell.comment``) and row/column
+insertion. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -40,6 +41,7 @@ __all__ = [
     "Workbook",
     "Worksheet",
     "Cell",
+    "Comment",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -127,6 +129,36 @@ def _from_serial(value: Any, code: str | None, date1904: bool) -> Any:
     return moment
 
 
+class Comment:
+    """A cell note, like ``openpyxl.comments.Comment``. *width* and *height*
+    are accepted for compatibility; Excel's default box size is used."""
+
+    def __init__(self, text: str, author: str = "", height: int = 79, width: int = 144) -> None:
+        self.text = text
+        self.author = author
+        self.height = height
+        self.width = width
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, Comment)
+            and self.text == other.text
+            and self.author == other.author
+        )
+
+    def __repr__(self) -> str:
+        return f"Comment(text={self.text!r}, author={self.author!r})"
+
+
+class _CommentsModule:
+    """Stands in for ``openpyxl.comments`` so ``openpyxl.comments.Comment`` works."""
+
+    Comment = Comment
+
+
+comments = _CommentsModule()
+
+
 def _as_formula(text: str) -> str:
     return text if text.startswith("=") else "=" + text
 
@@ -179,6 +211,21 @@ class Cell:
             vm.set_hyperlink(self.coordinate, location=target[1:], sheet=self.parent.title)
         else:
             vm.set_hyperlink(self.coordinate, url=target, sheet=self.parent.title)
+
+    @property
+    def comment(self) -> Comment | None:
+        note = self.parent._vm.get_comment(self.coordinate, sheet=self.parent.title)
+        return None if note is None else Comment(note["text"], note["author"])
+
+    @comment.setter
+    def comment(self, note: Comment | None) -> None:
+        vm = self.parent._vm
+        if note is None:
+            vm.remove_comment(self.coordinate, sheet=self.parent.title)
+        else:
+            vm.set_comment(
+                self.coordinate, note.text, author=note.author or "", sheet=self.parent.title
+            )
 
     @property
     def is_date(self) -> bool:

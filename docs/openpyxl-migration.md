@@ -39,6 +39,7 @@ What you gain over openpyxl:
 | `cell.value`, `.row`, `.column`, `.column_letter`, `.coordinate`, `.offset()` | Yes |
 | `cell.number_format`, `cell.is_date`, dates/times as values | Yes |
 | `cell.hyperlink = "https://..."` or `"#Sheet2!A1"` | Write only |
+| `cell.comment = Comment("text", "author")`, `cell.comment` | Yes (`elixcee.openpyxl.Comment`); other notes in a loaded file are kept byte for byte |
 | `ws.append`, `ws.iter_rows/iter_cols(values_only=)`, `ws.values`, `ws.rows` | Yes |
 | `ws.max_row`, `ws.max_column`, `ws.min_row`, `ws.dimensions` | Yes. Empty merged cells are not counted |
 | `ws.insert_rows/delete_rows/insert_cols/delete_cols` | Yes, with formula references updated |
@@ -46,7 +47,7 @@ What you gain over openpyxl:
 | `ws.freeze_panes`, `column_dimensions[..].width/hidden`, `row_dimensions[..].height/hidden` | Yes |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
 | `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
-| Charts, images, comments, conditional formatting, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
+| Charts, images, conditional formatting, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
 | File-like objects for `load_workbook`/`save` | Not yet; pass a path |
 
 The underlying `Vm` is always available as `wb.vm` for everything else in

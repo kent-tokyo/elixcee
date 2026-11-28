@@ -1451,6 +1451,14 @@ pub struct HyperlinkSpec {
     pub display: Option<String>,
 }
 
+/// A legacy cell note ("comment" in openpyxl and the OOXML part name): the
+/// text Excel shows in the yellow box and the author shown in its status line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentSpec {
+    pub text: String,
+    pub author: String,
+}
+
 #[derive(Clone)]
 pub struct Vm {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
@@ -1921,6 +1929,13 @@ pub struct Vm {
     /// keyed by 1-based `(row, col)`. `None` removes the cell's link. On save a
     /// touched cell drops every source `<hyperlink>` whose range contains it.
     pub(crate) hyperlink_edits: HashMap<String, HashMap<(u32, u32), Option<HyperlinkSpec>>>,
+    /// Per-sheet notes loaded from the source, keyed by 1-based `(row, col)`.
+    /// Read-only view for `comment_on_sheet`; the source XML is what's saved.
+    pub(crate) source_comments: HashMap<String, HashMap<(u32, u32), CommentSpec>>,
+    /// Per-sheet notes created (`Some`) or removed (`None`) by
+    /// `set_comment_on_sheet`. On save an edited sheet's comments part is
+    /// rewritten with untouched source notes kept verbatim.
+    pub(crate) comment_edits: HashMap<String, HashMap<(u32, u32), Option<CommentSpec>>>,
     /// Per-sheet, per-row default style index (0.15.0-C2), keyed the same way as
     /// `row_heights`. Populated by `populate_from_sheets` from the reader's
     /// `WorkbookSheet::row_styles`. Write API: `set_row_style` (deferred via
@@ -2251,6 +2266,8 @@ impl Vm {
             column_widths: HashMap::new(),
             freeze_panes: HashMap::new(),
             hyperlink_edits: HashMap::new(),
+            source_comments: HashMap::new(),
+            comment_edits: HashMap::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
             tables: HashMap::new(),
@@ -3318,6 +3335,14 @@ impl Vm {
         if let Some(links) = self.hyperlink_edits.get(key) {
             let shifted = shift_keyed_cell_map(links, axis, edit);
             self.hyperlink_edits.insert(key.to_string(), shifted);
+        }
+        if let Some(notes) = self.source_comments.get(key) {
+            let shifted = shift_keyed_cell_map(notes, axis, edit);
+            self.source_comments.insert(key.to_string(), shifted);
+        }
+        if let Some(notes) = self.comment_edits.get(key) {
+            let shifted = shift_keyed_cell_map(notes, axis, edit);
+            self.comment_edits.insert(key.to_string(), shifted);
         }
         if let Some(pending) = self.pending_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(pending, axis, edit);
@@ -5429,6 +5454,62 @@ impl Vm {
             .entry(key.to_string())
             .or_default()
             .insert((row, col), link);
+    }
+
+    /// Sets (`Some`) or removes (`None`) the note on 1-based `(row, col)` of
+    /// `key`. Written on save; see `comment_edits`.
+    pub fn set_comment_on_sheet(
+        &mut self,
+        key: &str,
+        row: u32,
+        col: u32,
+        note: Option<CommentSpec>,
+    ) {
+        let cells = self.comment_cells.entry(key.to_string()).or_default();
+        if note.is_some() {
+            cells.insert((row, col));
+        } else {
+            cells.remove(&(row, col));
+        }
+        self.comment_edits
+            .entry(key.to_string())
+            .or_default()
+            .insert((row, col), note);
+    }
+
+    /// The note currently on 1-based `(row, col)` of `key`, including unsaved
+    /// edits.
+    pub fn comment_on_sheet(&self, key: &str, row: u32, col: u32) -> Option<CommentSpec> {
+        match self.comment_edits.get(key).and_then(|m| m.get(&(row, col))) {
+            Some(edit) => edit.clone(),
+            None => self
+                .source_comments
+                .get(key)
+                .and_then(|m| m.get(&(row, col)))
+                .cloned(),
+        }
+    }
+
+    /// Every note currently on `key`, sorted by `(row, col)`.
+    pub fn comments_on_sheet(&self, key: &str) -> Vec<((u32, u32), CommentSpec)> {
+        let mut out: std::collections::BTreeMap<(u32, u32), CommentSpec> = self
+            .source_comments
+            .get(key)
+            .map(|m| m.iter().map(|(k, v)| (*k, v.clone())).collect())
+            .unwrap_or_default();
+        if let Some(edits) = self.comment_edits.get(key) {
+            for (pos, edit) in edits {
+                match edit {
+                    Some(note) => {
+                        out.insert(*pos, note.clone());
+                    }
+                    None => {
+                        out.remove(pos);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// Freezes the rows above `row` and the columns left of `col` on `key`
@@ -8415,7 +8496,7 @@ impl Vm {
         }
     }
 
-    fn sheet_display_name(&self, key: &str) -> String {
+    pub(crate) fn sheet_display_name(&self, key: &str) -> String {
         self.worksheet_origins
             .get(key)
             .and_then(|origin| origin.original_display_name.clone())
@@ -8716,6 +8797,8 @@ impl Vm {
             self.column_widths.remove(key);
             self.freeze_panes.remove(key);
             self.hyperlink_edits.remove(key);
+            self.source_comments.remove(key);
+            self.comment_edits.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -8934,6 +9017,12 @@ impl Vm {
         }
         if let Some(v) = self.hyperlink_edits.remove(&old_key) {
             self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.source_comments.remove(&old_key) {
+            self.source_comments.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.comment_edits.remove(&old_key) {
+            self.comment_edits.insert(new_key.clone(), v);
         }
         if let Some(v) = self.row_styles.remove(&old_key) {
             self.row_styles.insert(new_key.clone(), v);
@@ -10763,6 +10852,18 @@ impl Vm {
         if let Some(v) = self.hyperlink_edits.get(&source_key).cloned() {
             self.hyperlink_edits.insert(new_key.clone(), v);
         }
+        // The copy has no comments part of its own, so every visible note of
+        // the source sheet becomes a pending creation on the copy.
+        let copied_notes = self.comments_on_sheet(&source_key);
+        if !copied_notes.is_empty() {
+            self.comment_edits.insert(
+                new_key.clone(),
+                copied_notes
+                    .into_iter()
+                    .map(|(pos, note)| (pos, Some(note)))
+                    .collect(),
+            );
+        }
         if let Some(v) = self.row_styles.get(&source_key).cloned() {
             self.row_styles.insert(new_key.clone(), v);
         }
@@ -12285,6 +12386,24 @@ impl Vm {
             if !sheet_data.comment_cells.is_empty() {
                 self.comment_cells
                     .insert(key.clone(), sheet_data.comment_cells.into_iter().collect());
+            }
+            if !sheet_data.comment_notes.is_empty() {
+                self.source_comments.insert(
+                    key.clone(),
+                    sheet_data
+                        .comment_notes
+                        .into_iter()
+                        .map(|note| {
+                            (
+                                note.cell,
+                                CommentSpec {
+                                    text: note.text,
+                                    author: note.author,
+                                },
+                            )
+                        })
+                        .collect(),
+                );
             }
             if let Some(af) = sheet_data.autofilter {
                 self.autofilters.insert(key.clone(), af);
@@ -18531,6 +18650,16 @@ impl Vm {
             }
             if let Some(comments) = self.comment_cells.get_mut(sheet) {
                 comments.retain(|&(row, col)| !rect_has_cell(area, row, col));
+            }
+            // `Range.Clear` also deletes the notes, so the saved file must too.
+            let cleared: Vec<(u32, u32)> = self
+                .comments_on_sheet(sheet)
+                .into_iter()
+                .map(|(pos, _)| pos)
+                .filter(|&(row, col)| rect_has_cell(area, row, col))
+                .collect();
+            for (row, col) in cleared {
+                self.set_comment_on_sheet(sheet, row, col, None);
             }
         }
         self.dispatch_worksheet_change_after_range_write(sheet, area)
@@ -25964,6 +26093,7 @@ mod tests {
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
             WorkbookSheet {
@@ -25987,6 +26117,7 @@ mod tests {
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
         ];
@@ -26057,6 +26188,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -26088,6 +26220,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -26119,6 +26252,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -30183,6 +30317,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
 
@@ -30229,6 +30364,7 @@ End Sub
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
             WorkbookSheet {
@@ -30252,6 +30388,7 @@ End Sub
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
         ];
@@ -30297,6 +30434,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
 
@@ -31454,6 +31592,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31564,6 +31703,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31611,6 +31751,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31647,6 +31788,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -34542,6 +34684,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -34574,6 +34717,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -35436,6 +35580,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: Some(bare_autofilter(((1, 1), (5, 1)))),
         };
         sheet.autofilter.as_mut().unwrap().ref_range = ((1, 1), (5, 1));
@@ -35473,6 +35618,7 @@ End Sub
             data_validations: vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         };
         sheet.data_validations[0].dirty = false;
