@@ -35,6 +35,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 python = ["dep:pyo3", "pyo3/extension-module"]
+# Read legacy `.xls` (BIFF) and binary `.xlsb` workbooks through calamine.
+# Values, formulas, dates, sheet visibility and (for .xls) merges are imported;
+# saving always writes .xlsx/.xlsm/.ods.
+legacy-formats = ["dep:calamine"]
 
 [dependencies]
 elixcee-types = { path = "crates/elixcee-types", version = "0.4.1" }
@@ -52,6 +56,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Used only by measurement binaries for Unix process resource counters.
 libc = "0.2"
 regex = "1.12"
+calamine = { version = "0.38", optional = true }
 
 [dev-dependencies]
 calamine   = "0.38"

@@ -4981,6 +4981,9 @@ fn load_workbook(
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,
         );
         vm.populate_from_sheets(sheets);
+        if reader::is_legacy_path(path) {
+            vm.queue_loaded_number_formats_for_save();
+        }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
@@ -13240,6 +13243,16 @@ mod elixcee {
         py.import("sys")?
             .getattr("modules")?
             .set_item("elixcee.pandas", &frames)?;
+        // `elixcee.csv`: CSV import/export without a separate dependency.
+        let code = std::ffi::CString::new(include_str!("python/csv.py"))
+            .expect("csv.py contains no NUL bytes");
+        let csv = PyModule::from_code(py, code.as_c_str(), c"elixcee/csv.py", c"elixcee.csv")?;
+        csv.setattr("_native", module)?;
+        csv.setattr("_compat", &compat)?;
+        module.add_submodule(&csv)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.csv", &csv)?;
         Ok(())
     }
 }

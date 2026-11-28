@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+- Added `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`)
+  for CSV import and export with no extra dependency. Plain decimal numbers
+  become numbers; codes with leading zeros, long digit strings, exponents and
+  `+` prefixes stay text, and a cell starting with `=` stays literal text, so
+  importing a CSV never runs a formula. Writing outputs dates in ISO form and
+  errors as their Excel text.
+- Added reading of legacy `.xls` (BIFF8) and binary `.xlsb` workbooks behind
+  the optional `legacy-formats` cargo feature (backed by `calamine`; enabled in
+  the Python wheel). `elixcee.load_workbook("old.xls")`, `Vm.load_xlsx` and the
+  CLI read cell values, formulas, dates (with a date number format), error
+  values, merged ranges (`.xls`) and hidden sheets, and saving writes a normal
+  `.xlsx`. Styles, charts, images and VBA from legacy files are not imported.
+  Default Rust builds without the feature reject these files with a clear error.
 - Added `elixcee validate <file> [--json]` and `elixcee.validate(path)`:
   structural checks for the problems that make Excel offer to repair a file
   (content types, relationships, malformed XML, sheet names and ids, defined

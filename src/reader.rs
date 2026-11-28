@@ -1240,9 +1240,152 @@ pub fn read_workbook_with_options(
         value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
     }) {
         read_xlsx(path, options)
+    } else if extension.is_some_and(is_legacy_extension) {
+        read_legacy(path, options)
     } else {
-        Err("unsupported input extension; use .xlsx, .xlsm, or .ods".to_string())
+        Err(unsupported_input_extension())
     }
+}
+
+/// Whether `path` names a `.xls`/`.xlsb` file (not a ZIP package elixcee reads parts of).
+pub(crate) fn is_legacy_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(is_legacy_extension)
+}
+
+/// `.xls` and `.xlsb`, read through calamine when the `legacy-formats` feature is on.
+pub(crate) fn is_legacy_extension(extension: &str) -> bool {
+    extension.eq_ignore_ascii_case("xls") || extension.eq_ignore_ascii_case("xlsb")
+}
+
+pub(crate) fn unsupported_input_extension() -> String {
+    if cfg!(feature = "legacy-formats") {
+        "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
+    } else {
+        "unsupported input extension; use .xlsx, .xlsm, or .ods".to_string()
+    }
+}
+
+#[cfg(not(feature = "legacy-formats"))]
+fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    Err("reading .xls/.xlsb needs elixcee built with the `legacy-formats` feature".to_string())
+}
+
+/// Reads `.xls`/`.xlsb` with calamine: cell values, formula text, date cells (as
+/// serials with a date number format), sheet visibility and `.xls` merges.
+/// Styles, comments, tables and other objects are not imported.
+#[cfg(feature = "legacy-formats")]
+fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    use calamine::{Data, Reader, SheetType, SheetVisible};
+
+    let budget = ReadBudget::new(options)?;
+    budget.check()?;
+    let mut workbook = calamine::open_workbook_auto(path).map_err(|e| e.to_string())?;
+    let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
+    let mut sheets = Vec::new();
+    for meta in &metadata {
+        if meta.typ != SheetType::WorkSheet {
+            continue;
+        }
+        let range = workbook
+            .worksheet_range(&meta.name)
+            .map_err(|e| format!("sheet '{}': {e}", meta.name))?;
+        budget.check()?;
+        let mut cells = HashMap::new();
+        let mut cell_number_formats = HashMap::new();
+        let (top, left) = range.start().unwrap_or((0, 0));
+        for (r, c, value) in range.used_cells() {
+            let key = (top + r as u32 + 1, left + c as u32 + 1);
+            let cell = match value {
+                Data::Empty => continue,
+                Data::Int(v) => SheetCell::Integer(*v),
+                Data::Float(v) => num_to_cell(*v),
+                Data::String(v) => SheetCell::Str(v.clone()),
+                Data::Bool(v) => SheetCell::Bool(*v),
+                Data::DateTime(v) => {
+                    let serial = v.as_f64();
+                    let code = if v.is_duration() {
+                        "[h]:mm:ss"
+                    } else if serial.fract() == 0.0 {
+                        "yyyy-mm-dd"
+                    } else if serial < 1.0 {
+                        "hh:mm:ss"
+                    } else {
+                        "yyyy-mm-dd hh:mm:ss"
+                    };
+                    cell_number_formats.insert(key, code.to_string());
+                    num_to_cell(serial)
+                }
+                Data::DateTimeIso(v) | Data::DurationIso(v) => SheetCell::Str(v.clone()),
+                Data::Error(e) => SheetCell::Error(match e {
+                    calamine::CellErrorType::Div0 => ExcelError::DivZero,
+                    calamine::CellErrorType::NA | calamine::CellErrorType::GettingData => {
+                        ExcelError::NA
+                    }
+                    calamine::CellErrorType::Name => ExcelError::Name,
+                    calamine::CellErrorType::Null => ExcelError::Null,
+                    calamine::CellErrorType::Num => ExcelError::Num,
+                    calamine::CellErrorType::Ref => ExcelError::Ref,
+                    calamine::CellErrorType::Value => ExcelError::Value,
+                }),
+            };
+            cells.insert(key, cell);
+        }
+        let mut formulas = HashMap::new();
+        if let Ok(formula_range) = workbook.worksheet_formula(&meta.name) {
+            let (ftop, fleft) = formula_range.start().unwrap_or((0, 0));
+            for (r, c, text) in formula_range.used_cells() {
+                let text = text.trim_start_matches('=');
+                if !text.is_empty() {
+                    formulas.insert(
+                        (ftop + r as u32 + 1, fleft + c as u32 + 1),
+                        text.to_string(),
+                    );
+                }
+            }
+        }
+        let merged_ranges = match &mut workbook {
+            calamine::Sheets::Xls(xls) => xls
+                .merge_cells_by_sheet_name(&meta.name)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| ((d.start.0 + 1, d.start.1 + 1), (d.end.0 + 1, d.end.1 + 1)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let sheet_state = match meta.visible {
+            SheetVisible::Visible => None,
+            SheetVisible::Hidden => Some("hidden".to_string()),
+            SheetVisible::VeryHidden => Some("veryHidden".to_string()),
+        };
+        sheets.push(WorkbookSheet {
+            name: meta.name.clone(),
+            cells,
+            sheet_id: None,
+            workbook_rel_id: None,
+            source_part_name: None,
+            merged_ranges,
+            hidden_rows: Vec::new(),
+            hidden_columns: Vec::new(),
+            raw_style_indices: HashMap::new(),
+            formulas,
+            cell_number_formats,
+            sheet_state,
+            row_heights: HashMap::new(),
+            column_widths: Vec::new(),
+            row_styles: HashMap::new(),
+            column_styles: Vec::new(),
+            tables: Vec::new(),
+            data_validations: Vec::new(),
+            conditional_format_ranges: Vec::new(),
+            comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
+            autofilter: None,
+        });
+    }
+    Ok(sheets)
 }
 
 /// Path-based buffer reader used by the VM load path. Keeping the workbook-level
@@ -1263,7 +1406,7 @@ pub(crate) fn read_workbook_buffer_with_options(
         let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
         read_workbook_from_archive(archive, options)
     } else {
-        Err("unsupported input extension; use .xlsx, .xlsm, or .ods".to_string())
+        Err(unsupported_input_extension())
     }
 }
 
@@ -2286,6 +2429,10 @@ pub(crate) fn read_raw_zip_entry_if_present(
     path: &str,
     name: &str,
 ) -> Result<Option<Vec<u8>>, String> {
+    // `.xls`/`.xlsb` sources have no OOXML parts to look up.
+    if is_legacy_path(path) {
+        return Ok(None);
+    }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
     validate_zip_archive(&mut archive)?;
@@ -3894,6 +4041,9 @@ fn xlsx_workbook_date1904(xml: &str) -> bool {
 /// parser to the VM. ODS and missing workbook parts use the 1900 default.
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
+    if is_legacy_path(path) {
+        return Ok(false);
+    }
     let Some(bytes) = read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {
         return Ok(false);
     };
@@ -6322,14 +6472,11 @@ mod input_extension_tests {
 
     #[test]
     fn read_workbook_rejects_unsupported_extension_before_opening() {
-        let error = match read_workbook("/definitely/not/there.xlsb") {
+        let error = match read_workbook("/definitely/not/there.numbers") {
             Ok(_) => panic!("unsupported extension should be rejected"),
             Err(error) => error,
         };
-        assert_eq!(
-            error,
-            "unsupported input extension; use .xlsx, .xlsm, or .ods"
-        );
+        assert_eq!(error, super::unsupported_input_extension());
     }
 
     #[test]
@@ -6338,10 +6485,7 @@ mod input_extension_tests {
             Ok(_) => panic!("missing extension should be rejected"),
             Err(error) => error,
         };
-        assert_eq!(
-            error,
-            "unsupported input extension; use .xlsx, .xlsm, or .ods"
-        );
+        assert_eq!(error, super::unsupported_input_extension());
     }
 }
 
@@ -8397,5 +8541,53 @@ mod from_bytes_tests {
             drawing_chart_anchors(xml),
             vec![("rId3".to_string(), 7, 16)]
         );
+    }
+}
+
+#[cfg(all(test, feature = "legacy-formats"))]
+mod legacy_format_tests {
+    use super::*;
+
+    fn show(cell: Option<&SheetCell>) -> String {
+        match cell {
+            None => "-".into(),
+            Some(SheetCell::Integer(v)) => format!("i{v}"),
+            Some(SheetCell::Float(v)) => format!("f{v}"),
+            Some(SheetCell::Str(v)) => format!("s{v}"),
+            Some(SheetCell::Bool(v)) => format!("b{v}"),
+            Some(SheetCell::Error(e)) => format!("e{}", e.as_str()),
+        }
+    }
+
+    /// `tests/fixtures/legacy/sample.xls`: LibreOffice's BIFF8 export of an
+    /// openpyxl workbook (see tests/python/test_legacy_formats.py).
+    #[test]
+    fn reads_values_formulas_dates_merges_and_states_from_xls() {
+        let sheets = read_workbook("tests/fixtures/legacy/sample.xls").unwrap();
+        let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Data", "Hidden", "Empty"]);
+        let data = &sheets[0];
+        assert_eq!(show(data.cells.get(&(1, 1))), "sname");
+        assert_eq!(show(data.cells.get(&(2, 2))), "i3");
+        assert_eq!(show(data.cells.get(&(2, 3))), "f1.25");
+        assert_eq!(show(data.cells.get(&(2, 5))), "btrue");
+        assert_eq!(show(data.cells.get(&(4, 1))), "s総計");
+        assert_eq!(show(data.cells.get(&(4, 5))), "e#DIV/0!");
+        assert_eq!(show(data.cells.get(&(2, 4))), "i45306");
+        assert_eq!(
+            data.cell_number_formats.get(&(2, 4)).map(String::as_str),
+            Some("yyyy-mm-dd")
+        );
+        assert_eq!(
+            data.cell_number_formats.get(&(3, 4)).map(String::as_str),
+            Some("yyyy-mm-dd hh:mm:ss")
+        );
+        assert_eq!(
+            data.formulas.get(&(4, 2)).map(String::as_str),
+            Some("SUM(B2:B3)")
+        );
+        assert_eq!(data.merged_ranges, vec![((1, 7), (2, 8))]);
+        assert_eq!(sheets[1].sheet_state.as_deref(), Some("hidden"));
+        assert!(sheets[2].cells.is_empty());
     }
 }

@@ -5139,6 +5139,18 @@ impl Vm {
         }
     }
 
+    /// After loading a `.xls`/`.xlsb` file, queues its cells' number formats (dates)
+    /// for the next save: such a source has no `xl/styles.xml` whose cell formats the
+    /// writer could carry over.
+    pub(crate) fn queue_loaded_number_formats_for_save(&mut self) {
+        for (key, formats) in &self.cell_number_formats {
+            let pending = self.pending_number_formats.entry(key.clone()).or_default();
+            for (pos, code) in formats {
+                pending.entry(*pos).or_insert_with(|| code.clone());
+            }
+        }
+    }
+
     /// Records a `set_style` request over `(r1,c1)..(r2,c2)` on `key` (0.15.0-B). Purely
     /// a pending-edit log, same deferred-to-save-time reasoning as
     /// `set_number_format_on_sheet` (the starting `xl/styles.xml` document `edit` would
@@ -12254,7 +12266,10 @@ impl Vm {
         self.external_links_policy = options.external_links;
         let is_ods = std::path::Path::new(path)
             .extension()
-            .is_some_and(|value| value.eq_ignore_ascii_case("ods"));
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                value.eq_ignore_ascii_case("ods") || reader::is_legacy_extension(value)
+            });
         let (sheets, date1904, defined_names) = if is_ods {
             (
                 reader::read_workbook_with_options(path, options)
@@ -12265,7 +12280,7 @@ impl Vm {
         } else {
             let workbook =
                 reader::read_workbook_buffer_with_options(path, options).map_err(|error| {
-                    if error == "unsupported input extension; use .xlsx, .xlsm, or .ods" {
+                    if error.starts_with("unsupported input extension") {
                         error
                     } else {
                         format!("cannot read '{}': {}", path, error)
@@ -12286,6 +12301,9 @@ impl Vm {
         }
         self.workbook_date1904 = date1904;
         let names = self.populate_from_sheets(sheets);
+        if reader::is_legacy_path(path) {
+            self.queue_loaded_number_formats_for_save();
+        }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
     }
@@ -12309,6 +12327,9 @@ impl Vm {
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
+        if reader::is_legacy_path(path) {
+            return Ok(());
+        }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
             .map_err(|e| format!("cannot read '{}': {}", path, e))?
         else {
@@ -30703,12 +30724,9 @@ End Sub
     fn load_workbook_file_preserves_the_safe_unsupported_extension_error() {
         let mut vm = Vm::new();
         let err = vm
-            .load_workbook_file("/sensitive/input/location/workbook.xlsb")
+            .load_workbook_file("/sensitive/input/location/workbook.numbers")
             .unwrap_err();
-        assert_eq!(
-            err,
-            "unsupported input extension; use .xlsx, .xlsm, or .ods"
-        );
+        assert_eq!(err, crate::reader::unsupported_input_extension());
         assert!(!err.contains("sensitive/input/location"));
     }
 
