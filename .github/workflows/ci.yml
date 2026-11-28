@@ -403,10 +403,11 @@ jobs:
       # Version-pinned and installed via cargo itself. cargo-fuzz 0.13.1's published
       # dependency graph selected rustix 0.36.5, which no longer compiles on current
       # nightly. 0.13.2 is the current upstream release and carries an updated lockfile.
+      # Built from source (~20s), not install-action's prebuilt binary: that one
+      # is a musl build, and cargo-fuzz then defaults to the musl target, where
+      # the sanitizer can't link ("incompatible with statically linked libc").
       - name: install cargo-fuzz
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz@0.13.2
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       # 30s per target — the same budget that found the fuzz_vba_parser crash above on
       # this job's very first real run, kept here as a fast regression smoke check
