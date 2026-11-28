@@ -13934,17 +13934,17 @@ fn func_unique(
     }
     let values = flatten_array_vals(collect_values(&args[0], cells)?);
     let (rows, cols) = array_shape_for_expr(&args[0], cells, values.len());
+    // UNIQUE(array, [by_col], [exactly_once]) -- by_col is the second
+    // argument, exactly_once the third (an omitted argument is FALSE).
+    let flag = |index: usize| -> Result<bool, String> {
+        match args.get(index) {
+            None | Some(FormulaExpr::Omitted) => Ok(false),
+            Some(arg) => Ok(is_truthy(&evaluate(arg, cells)?)),
+        }
+    };
+    let by_col = flag(1)?;
+    let exactly_once = flag(2)?;
     if rows > 1 && cols > 1 {
-        let exactly_once = args
-            .get(1)
-            .map(|arg| evaluate(arg, cells))
-            .transpose()?
-            .is_some_and(|value| is_truthy(&value));
-        let by_col = args
-            .get(2)
-            .map(|arg| evaluate(arg, cells))
-            .transpose()?
-            .is_some_and(|value| is_truthy(&value));
         let outer = if by_col { cols } else { rows };
         let inner = if by_col { rows } else { cols };
         let mut groups: Vec<Vec<Variant>> = Vec::new();
@@ -14003,6 +14003,23 @@ fn func_unique(
             .unwrap_or(Ordering::Equal)
             .then(ai.cmp(bi))
     });
+    if exactly_once {
+        // Keep only values whose group (equal neighbours after the sort)
+        // has a single member.
+        let mut once = Vec::with_capacity(indexed.len());
+        let mut start = 0;
+        while start < indexed.len() {
+            let mut end = start + 1;
+            while end < indexed.len() && variant_eq(&indexed[start].0, &indexed[end].0) {
+                end += 1;
+            }
+            if end - start == 1 {
+                once.push(indexed[start].clone());
+            }
+            start = end;
+        }
+        indexed = once;
+    }
     // Dedup by value — keeps first occurrence (lowest original index) of each group
     indexed.dedup_by(|(a, _), (b, _)| variant_eq(a, b));
     // Restore original insertion order
@@ -24514,9 +24531,31 @@ mod tests {
                 Variant::Integer(10),
             ])
         );
+        // by_col (2nd argument): the two columns differ, so both are kept.
         assert_eq!(
-            calc("=UNIQUE(A1:B3,1)", &cells),
+            calc("=UNIQUE(A1:B3,TRUE)", &cells),
+            Variant::Array(vec![
+                Variant::Integer(2),
+                Variant::Integer(20),
+                Variant::Integer(1),
+                Variant::Integer(10),
+                Variant::Integer(2),
+                Variant::Integer(20),
+            ])
+        );
+        // exactly_once (3rd argument): only the row seen once survives.
+        assert_eq!(
+            calc("=UNIQUE(A1:B3,FALSE,TRUE)", &cells),
             Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+        );
+        assert_eq!(
+            calc("=UNIQUE(A1:B3,,TRUE)", &cells),
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+        );
+        // One-dimensional exactly_once.
+        assert_eq!(
+            calc("=UNIQUE(A1:A3,FALSE,TRUE)", &cells),
+            Variant::Integer(1)
         );
         assert_eq!(
             calc("=SORT(A1:B3,1,-1)", &cells),

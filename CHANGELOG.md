@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+- Fixed dynamic-array spills over a plain range (`UNIQUE(A1:B3)`,
+  `SORT`, `SORTBY`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `VSTACK`,
+  `HSTACK`) being written across a single row: spill planning evaluated the
+  range as a scalar, failed, and fell back to a 1×N shape. They now spill in
+  the same rectangle as Excel.
+- Fixed `UNIQUE` reading its optional arguments in the wrong order. Excel's
+  signature is `UNIQUE(array, [by_col], [exactly_once])`; the second argument
+  was treated as `exactly_once` and the third as `by_col`. One-dimensional
+  `UNIQUE` now also honours `exactly_once`.
 - Fixed chart data-label edits (`set_chart_data_labels_show_*`, `_position`,
   `_number_format`, `_separator`) writing schema-invalid XML: the `show*`
   flags were written as attributes on `<c:dLbls>` (which defines none) while
