@@ -7,11 +7,11 @@
     "excel_build": "412",
     "macos_version": "27.0.1",
     "locale": "ja_JP",
-    "elixcee_commit": "ee7d4210747c6be78b91efa58672d9f930f5e36c",
+    "elixcee_commit": "6ccaeacf9800a8c38d2888803c250286905cf630",
     "elixcee_worktree_dirty": false,
     "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
     "python": "3.13.6",
-    "run_at": "2026-11-28T07:24:20+00:00"
+    "run_at": "2026-11-28T07:33:46+00:00"
   },
   "kind": "formula",
   "probe_file": "compat/oracle-excel-mac/probes/formula-baseline.json",
@@ -171,9 +171,9 @@
       },
       "elixcee": {
         "type": "number",
-        "value": 61.0
+        "value": 60.0
       },
-      "verdict": "MISMATCH",
+      "verdict": "MATCH",
       "error": null
     },
     {
@@ -445,8 +445,8 @@
         "type": "number",
         "value": 6.0
       },
-      "verdict": "MISMATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
     },
     {
       "id": "rows_sequence",
@@ -573,8 +573,8 @@
         "type": "number",
         "value": 1.0
       },
-      "verdict": "MISMATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
     },
     {
       "id": "counta_choose_error",
@@ -589,8 +589,8 @@
         "type": "number",
         "value": 2.0
       },
-      "verdict": "MISMATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "uses SEQUENCE, which Excel's AppleScript formula entry leaves as #NAME?"
     },
     {
       "id": "sum_lazy_if",
@@ -770,8 +770,7 @@
     }
   ],
   "summary": {
-    "MATCH": 29,
-    "MISMATCH": 4,
-    "ORACLE_FAILURE": 14
+    "MATCH": 30,
+    "ORACLE_FAILURE": 17
   }
 }

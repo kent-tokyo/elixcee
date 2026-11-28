@@ -7,11 +7,11 @@
     "excel_build": "412",
     "macos_version": "27.0.1",
     "locale": "ja_JP",
-    "elixcee_commit": "ee7d4210747c6be78b91efa58672d9f930f5e36c",
+    "elixcee_commit": "6ccaeacf9800a8c38d2888803c250286905cf630",
     "elixcee_worktree_dirty": false,
     "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
     "python": "3.13.6",
-    "run_at": "2026-11-28T07:24:33+00:00"
+    "run_at": "2026-11-28T07:33:59+00:00"
   },
   "kind": "reopen",
   "manifest": "compat/oracle-excel-mac/reopen-cases.json",
@@ -32,9 +32,26 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture1_value_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "elixcee": {
+            "type": "number",
+            "value": 123.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 123.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture2_vba_value_edit",
@@ -52,9 +69,26 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture2_vba_value_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B1",
+          "elixcee": {
+            "type": "number",
+            "value": 5.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 5.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture3_table_validation_edit",
@@ -72,9 +106,26 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture3_table_validation_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "elixcee": {
+            "type": "string",
+            "value": "edited"
+          },
+          "excel": {
+            "type": "string",
+            "value": "edited"
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture4_hyperlink_comment_name_edit",
@@ -92,9 +143,26 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture4_hyperlink_comment_name_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "elixcee": {
+            "type": "number",
+            "value": 7.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 7.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture5_chart_image_edit",
@@ -115,9 +183,26 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture5_chart_image_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "elixcee": {
+            "type": "number",
+            "value": 9.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 9.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture5_add_line_chart",
@@ -139,7 +224,7 @@
       },
       "status": "DONE",
       "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
+      "dialog_text": "",
       "error": "unexpected dialog, not a repair prompt"
     },
     {
@@ -162,7 +247,7 @@
       },
       "status": "DONE",
       "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
+      "dialog_text": "",
       "error": "unexpected dialog, not a repair prompt"
     },
     {
@@ -185,7 +270,7 @@
       },
       "status": "DONE",
       "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
+      "dialog_text": "",
       "error": "unexpected dialog, not a repair prompt"
     },
     {
@@ -204,9 +289,28 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture6_internal_hyperlink_edit",
+      "excel_sheet_names": [
+        "Sheet1",
+        "Sheet2",
+        "Sheet3"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet2",
+          "cell": "B2",
+          "elixcee": {
+            "type": "string",
+            "value": "x"
+          },
+          "excel": {
+            "type": "string",
+            "value": "x"
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture7_freeze_pane_edit",
@@ -224,12 +328,32 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "開く",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture7_freeze_pane_edit",
+      "excel_sheet_names": [
+        "Sheet1",
+        "Sheet2",
+        "Sheet3"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet3",
+          "cell": "A1",
+          "elixcee": {
+            "type": "number",
+            "value": 1.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 1.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
     }
   ],
   "summary": {
-    "ORACLE_FAILURE": 10
+    "CLEAN_REOPEN": 7,
+    "ORACLE_FAILURE": 3
   }
 }
