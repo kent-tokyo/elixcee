@@ -1275,6 +1275,8 @@ fn classify_vba_error_number(msg: &str) -> (i64, String) {
         Some(424)
     } else if msg == COLLECTION_DUPLICATE_KEY {
         Some(457)
+    } else if msg == "Overflow" {
+        Some(6)
     } else if msg == "Integer division overflow" {
         // elixcee's own wording (i64-based overflow, not real VBA's native
         // 32-bit Long overflow) — the *number* still matches VBA's own
@@ -17469,6 +17471,31 @@ impl Vm {
                     "vbtab" => Variant::Str("\t".into()),
                     "vbnullstring" => Variant::Str(String::new()),
                     "vbnullchar" => Variant::Str("\0".into()),
+                    // Compare modes
+                    "vbbinarycompare" => Variant::Integer(0),
+                    "vbtextcompare" => Variant::Integer(1),
+                    "vbdatabasecompare" => Variant::Integer(2),
+                    // StrConv
+                    "vbuppercase" => Variant::Integer(1),
+                    "vblowercase" => Variant::Integer(2),
+                    "vbpropercase" => Variant::Integer(3),
+                    // Days of the week
+                    "vbusesystemdayofweek" => Variant::Integer(0),
+                    "vbsunday" => Variant::Integer(1),
+                    "vbmonday" => Variant::Integer(2),
+                    "vbtuesday" => Variant::Integer(3),
+                    "vbwednesday" => Variant::Integer(4),
+                    "vbthursday" => Variant::Integer(5),
+                    "vbfriday" => Variant::Integer(6),
+                    "vbsaturday" => Variant::Integer(7),
+                    // CVErr codes
+                    "xlerrnull" => Variant::Integer(2000),
+                    "xlerrdiv0" => Variant::Integer(2007),
+                    "xlerrvalue" => Variant::Integer(2015),
+                    "xlerrref" => Variant::Integer(2023),
+                    "xlerrname" => Variant::Integer(2029),
+                    "xlerrnum" => Variant::Integer(2036),
+                    "xlerrna" => Variant::Integer(2042),
                     // VB boolean constants (in addition to True/False literals)
                     "vbtrue" => Variant::Boolean(true),
                     "vbfalse" => Variant::Boolean(false),
@@ -18357,12 +18384,12 @@ impl Vm {
             }
             "left" => {
                 let s = vba_to_str(vals.first().ok_or("Left requires 2 arguments")?);
-                let n = to_f64(vals.get(1).ok_or("Left requires 2 arguments")?)? as usize;
+                let n = vba_length_arg(vals.get(1).ok_or("Left requires 2 arguments")?)?;
                 Ok(Variant::Str(s.chars().take(n).collect()))
             }
             "right" => {
                 let s = vba_to_str(vals.first().ok_or("Right requires 2 arguments")?);
-                let n = to_f64(vals.get(1).ok_or("Right requires 2 arguments")?)? as usize;
+                let n = vba_length_arg(vals.get(1).ok_or("Right requires 2 arguments")?)?;
                 let chars: Vec<char> = s.chars().collect();
                 Ok(Variant::Str(
                     chars[chars.len().saturating_sub(n)..].iter().collect(),
@@ -18373,9 +18400,10 @@ impl Vm {
                     return Err("Mid requires at least 2 arguments".into());
                 }
                 let s = vba_to_str(&vals[0]);
-                let start = (to_f64(&vals[1])? as usize).saturating_sub(1);
+                // Excel: a start below 1 or a negative length is error 5
+                let start = vba_start_arg(&vals[1])? - 1;
                 let len = if vals.len() >= 3 {
-                    to_f64(&vals[2])? as usize
+                    vba_length_arg(&vals[2])?
                 } else {
                     usize::MAX
                 };
@@ -18400,6 +18428,10 @@ impl Vm {
                 Ok(Variant::Str(s.trim_end().to_string()))
             }
             "abs" => {
+                // Abs(Null) is Null in VBA (checked in Excel for Mac 16.108)
+                if matches!(vals.first(), Some(Variant::Null)) {
+                    return Ok(Variant::Null);
+                }
                 let f = to_f64(vals.first().ok_or("Abs requires 1 argument")?)?;
                 Ok(as_int_if_whole(f.abs()))
             }
@@ -18468,9 +18500,13 @@ impl Vm {
             }
             "instr" => {
                 // InStr([start,] string1, string2 [, compare])
+                let compare = match vals.get(3) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
                 let (start, s1, s2) = if vals.len() >= 3 {
                     (
-                        to_f64(&vals[0])? as usize,
+                        vba_start_arg(&vals[0])?,
                         vba_to_str(&vals[1]),
                         vba_to_str(&vals[2]),
                     )
@@ -18493,27 +18529,91 @@ impl Vm {
                 }
                 let pos = h[begin..]
                     .windows(n.len())
-                    .position(|w| {
-                        w.iter()
-                            .map(|c| c.to_uppercase().next().unwrap_or(*c))
-                            .eq(n.iter().map(|c| c.to_uppercase().next().unwrap_or(*c)))
-                    })
+                    .position(|w| chars_equal(w, &n, compare))
                     .map(|p| p + start)
                     .unwrap_or(0);
                 Ok(Variant::Integer(pos as i64))
+            }
+            "instrrev" => {
+                // InStrRev(string1, string2 [, start [, compare]])
+                if vals.len() < 2 {
+                    return Err("InStrRev requires at least 2 arguments".into());
+                }
+                let h: Vec<char> = vba_to_str(&vals[0]).chars().collect();
+                let n: Vec<char> = vba_to_str(&vals[1]).chars().collect();
+                let start = match vals.get(2) {
+                    Some(v) => {
+                        let f = to_f64(v)?.round();
+                        if f == -1.0 {
+                            h.len()
+                        } else if f < 1.0 {
+                            return Err("Invalid procedure call or argument".into());
+                        } else {
+                            f as usize
+                        }
+                    }
+                    None => h.len(),
+                };
+                let compare = match vals.get(3) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                if n.is_empty() {
+                    return Ok(Variant::Integer(if start > h.len() {
+                        0
+                    } else {
+                        start as i64
+                    }));
+                }
+                if start > h.len() || n.len() > start {
+                    return Ok(Variant::Integer(0));
+                }
+                let pos = (0..=start - n.len())
+                    .rev()
+                    .find(|&i| chars_equal(&h[i..i + n.len()], &n, compare))
+                    .map(|i| i as i64 + 1)
+                    .unwrap_or(0);
+                Ok(Variant::Integer(pos))
             }
             "replace" => {
                 if vals.len() < 3 {
                     return Err("Replace requires at least 3 arguments".into());
                 }
+                // Replace(expression, find, replace [, start [, count [, compare]]]).
+                // VBA returns the string from `start` on, with at most `count`
+                // replacements (-1 = all).
                 let s = vba_to_str(&vals[0]);
                 let old = vba_to_str(&vals[1]);
                 let new = vba_to_str(&vals[2]);
-                Ok(Variant::Str(if old.is_empty() {
-                    s
-                } else {
-                    s.replace(&old as &str, &new as &str)
-                }))
+                let start = match vals.get(3) {
+                    Some(v) => vba_start_arg(v)?,
+                    None => 1,
+                };
+                let count = match vals.get(4) {
+                    Some(v) => {
+                        let f = to_f64(v)?.round();
+                        if f < -1.0 {
+                            return Err("Invalid procedure call or argument".into());
+                        }
+                        f as i64
+                    }
+                    None => -1,
+                };
+                let compare = match vals.get(5) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                let chars: Vec<char> = s.chars().collect();
+                if start > chars.len() {
+                    return Ok(Variant::Str(String::new()));
+                }
+                Ok(Variant::Str(vba_replace(
+                    &chars[start - 1..],
+                    &old,
+                    &new,
+                    count,
+                    compare,
+                )))
             }
             // Real VBA's `Now`/`Date`/`Time` all return a Date-typed value —
             // Excel's own epoch-serial number, split into a whole-day part
@@ -18599,6 +18699,254 @@ impl Vm {
                     Variant::Record(_) => 0,                          // vbEmpty as fallback
                 };
                 Ok(Variant::Integer(n))
+            }
+            // ── Date built-ins ───────────────────────────────────────────────
+            // VBA dates count days from 1899-12-30, so they agree with Excel's
+            // serials from 1900-03-01 on. A whole-day result is a Date; a
+            // value with a time part stays a Double (`Variant::Date` holds
+            // whole days only). Answers checked in Excel for Mac 16.108.
+            "dateserial" => {
+                if vals.len() < 3 {
+                    return Err("DateSerial requires 3 arguments".into());
+                }
+                let y = vba_round_arg(&vals[0])?;
+                let m = vba_round_arg(&vals[1])?;
+                let d = vba_round_arg(&vals[2])?;
+                // VBA maps two-digit years 0-29 to 2000-2029 and 30-99 to 1930-1999
+                let y = match y {
+                    0..=29 => y + 2000,
+                    30..=99 => y + 1900,
+                    _ => y,
+                };
+                vba_date_variant(vba_days_from_ymd(y, m, d) as f64)
+            }
+            "timeserial" => {
+                if vals.len() < 3 {
+                    return Err("TimeSerial requires 3 arguments".into());
+                }
+                let secs = vba_round_arg(&vals[0])? * 3600
+                    + vba_round_arg(&vals[1])? * 60
+                    + vba_round_arg(&vals[2])?;
+                Ok(Variant::Float(secs as f64 / 86400.0))
+            }
+            "year" | "month" | "day" | "weekday" | "hour" | "minute" | "second" => {
+                let v = vals
+                    .first()
+                    .ok_or_else(|| format!("{name} requires 1 argument"))?;
+                if matches!(v, Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let serial = vba_date_value(v)?;
+                let days = serial.floor() as i64;
+                let (y, m, d) = vba_ymd_from_days(days);
+                let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+                Ok(Variant::Integer(match name {
+                    "year" => y,
+                    "month" => m,
+                    "day" => d,
+                    "hour" => secs / 3600 % 24,
+                    "minute" => secs / 60 % 60,
+                    "second" => secs % 60,
+                    _ => {
+                        // Weekday(date [, firstdayofweek]); vbSunday = 1 is the default
+                        let first = match vals.get(1) {
+                            Some(v) => vba_round_arg(v)?,
+                            None => 1,
+                        };
+                        if !(0..=7).contains(&first) {
+                            return Err("Invalid procedure call or argument".into());
+                        }
+                        let first = if first == 0 { 1 } else { first };
+                        // 1899-12-30 (day 0) was a Saturday: day 0 -> vbSaturday (7)
+                        let sunday_based = (days + 6).rem_euclid(7) + 1;
+                        (sunday_based - first).rem_euclid(7) + 1
+                    }
+                }))
+            }
+            "dateadd" => {
+                if vals.len() < 3 {
+                    return Err("DateAdd requires 3 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                let n = to_f64(&vals[1])?.trunc() as i64;
+                let serial = vba_date_value(&vals[2])?;
+                let days = serial.floor() as i64;
+                let frac = serial - serial.floor();
+                let result = match interval.as_str() {
+                    "yyyy" | "q" | "m" => {
+                        let months = match interval.as_str() {
+                            "yyyy" => n * 12,
+                            "q" => n * 3,
+                            _ => n,
+                        };
+                        let (y, m, d) = vba_ymd_from_days(days);
+                        let total = y * 12 + (m - 1) + months;
+                        let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+                        // the day is clamped to the end of the target month
+                        let nd = d.min(days_in_vba_month(ny, nm));
+                        vba_days_from_ymd(ny, nm, nd) as f64 + frac
+                    }
+                    "y" | "d" | "w" => serial + n as f64,
+                    "ww" => serial + (n * 7) as f64,
+                    "h" => serial + n as f64 / 24.0,
+                    "n" => serial + n as f64 / 1440.0,
+                    "s" => serial + n as f64 / 86400.0,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                vba_date_variant(result)
+            }
+            "datediff" => {
+                if vals.len() < 3 {
+                    return Err("DateDiff requires 3 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                let a = vba_date_value(&vals[1])?;
+                let b = vba_date_value(&vals[2])?;
+                let (ad, bd) = (a.floor() as i64, b.floor() as i64);
+                let (ay, am, _) = vba_ymd_from_days(ad);
+                let (by, bm, _) = vba_ymd_from_days(bd);
+                let secs = |x: f64| (x * 86400.0).round() as i64;
+                let diff = match interval.as_str() {
+                    "yyyy" => by - ay,
+                    "q" => (by * 4 + (bm - 1) / 3) - (ay * 4 + (am - 1) / 3),
+                    "m" => (by * 12 + bm) - (ay * 12 + am),
+                    "y" | "d" => bd - ad,
+                    "w" => (bd - ad) / 7,
+                    "ww" => {
+                        // calendar weeks: Sundays crossed (vbSunday default)
+                        let week = |d: i64| (d + 6).div_euclid(7);
+                        week(bd) - week(ad)
+                    }
+                    "h" => secs(b).div_euclid(3600) - secs(a).div_euclid(3600),
+                    "n" => secs(b).div_euclid(60) - secs(a).div_euclid(60),
+                    "s" => secs(b) - secs(a),
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                Ok(Variant::Integer(diff))
+            }
+            "cdate" => {
+                let v = vals.first().ok_or("CDate requires 1 argument")?;
+                vba_date_variant(vba_date_value(v)?)
+            }
+            "isdate" => {
+                let v = vals.first().ok_or("IsDate requires 1 argument")?;
+                Ok(Variant::Boolean(match v {
+                    Variant::Date(_) => true,
+                    Variant::Str(s) => parse_vba_date_string(s).is_some(),
+                    _ => false,
+                }))
+            }
+            // ── More string and number built-ins ─────────────────────────────
+            "strcomp" => {
+                if vals.len() < 2 {
+                    return Err("StrComp requires at least 2 arguments".into());
+                }
+                if matches!(vals[0], Variant::Null) || matches!(vals[1], Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let compare = match vals.get(2) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                let (a, b) = (vba_to_str(&vals[0]), vba_to_str(&vals[1]));
+                let ord = match compare {
+                    OptionCompare::Binary => a.cmp(&b),
+                    OptionCompare::Text | OptionCompare::Legacy => {
+                        a.to_uppercase().cmp(&b.to_uppercase())
+                    }
+                };
+                Ok(Variant::Integer(match ord {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }))
+            }
+            "space" => {
+                let n = vba_length_arg(vals.first().ok_or("Space requires 1 argument")?)?;
+                Ok(Variant::Str(" ".repeat(n)))
+            }
+            "string" => {
+                if vals.len() < 2 {
+                    return Err("String requires 2 arguments".into());
+                }
+                let n = vba_length_arg(&vals[0])?;
+                let c = match &vals[1] {
+                    Variant::Str(s) => s
+                        .chars()
+                        .next()
+                        .ok_or("Invalid procedure call or argument")?,
+                    v => {
+                        let code = vba_round_arg(v)?.rem_euclid(256) as u32;
+                        char::from_u32(code).ok_or("Invalid procedure call or argument")?
+                    }
+                };
+                Ok(Variant::Str(std::iter::repeat_n(c, n).collect()))
+            }
+            "hex" | "oct" => {
+                let v = vals
+                    .first()
+                    .ok_or_else(|| format!("{name} requires 1 argument"))?;
+                if matches!(v, Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let n = vba_round_arg(v)?;
+                // a negative value prints in two's complement: 16 bits when it
+                // fits an Integer (Hex(-1) = "FFFF"), 32 bits otherwise
+                let bits = if n < 0 {
+                    if n >= i16::MIN as i64 {
+                        (n as i16 as u16) as u64
+                    } else {
+                        (n as i32 as u32) as u64
+                    }
+                } else {
+                    n as u64
+                };
+                Ok(Variant::Str(if name == "hex" {
+                    format!("{bits:X}")
+                } else {
+                    format!("{bits:o}")
+                }))
+            }
+            "exp" => {
+                let f = to_f64(vals.first().ok_or("Exp requires 1 argument")?)?;
+                let r = f.exp();
+                if r.is_infinite() {
+                    return Err("Overflow".into());
+                }
+                Ok(Variant::Float(r))
+            }
+            "log" => {
+                let f = to_f64(vals.first().ok_or("Log requires 1 argument")?)?;
+                if f <= 0.0 {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                Ok(Variant::Float(f.ln()))
+            }
+            "strconv" => {
+                if vals.len() < 2 {
+                    return Err("StrConv requires 2 arguments".into());
+                }
+                let s = vba_to_str(&vals[0]);
+                Ok(Variant::Str(match vba_round_arg(&vals[1])? {
+                    1 => s.to_uppercase(),
+                    2 => s.to_lowercase(),
+                    3 => proper_case(&s),
+                    _ => return Err("Invalid procedure call or argument".into()),
+                }))
+            }
+            "cverr" => {
+                let code = vba_round_arg(vals.first().ok_or("CVErr requires 1 argument")?)?;
+                let err = match code {
+                    2000 => ExcelError::Null,
+                    2007 => ExcelError::DivZero,
+                    2015 => ExcelError::Value,
+                    2023 => ExcelError::Ref,
+                    2029 => ExcelError::Name,
+                    2036 => ExcelError::Num,
+                    2042 => ExcelError::NA,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                Ok(Variant::Error(err))
             }
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
@@ -18711,6 +19059,12 @@ impl Vm {
         validate_cell_coordinates(row, col)?;
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            Variant::Empty
+        } else {
+            value
+        };
         self.record_edit_history();
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
@@ -18763,6 +19117,12 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            &Variant::Empty
+        } else {
+            value
+        };
         let incoming = match value {
             Variant::Array(values) => {
                 let expected = area.rows() as usize * area.cols() as usize;
@@ -21698,88 +22058,59 @@ fn format_vba(v: &Variant, fmt: &str) -> String {
     if fmt_l == "general number" || fmt_l == "general" || fmt.is_empty() {
         return vba_to_str(v);
     }
-    // Numeric formatting: count decimal places from pattern like "0.00" or "#,##0.00"
-    let thousands = fmt.contains(',');
-    let dec_places = fmt
+    // Numeric formatting for patterns like "0.00", "#,##0.00" and "0.0%".
+    let num = match v {
+        Variant::Integer(n) => *n as f64,
+        Variant::Float(f) => *f,
+        _ => return vba_to_str(v),
+    };
+    let percent = fmt.contains('%');
+    let num_part: &str = fmt.split('%').next().unwrap_or("");
+    let thousands = num_part.contains(',');
+    let dec_places = num_part
         .find('.')
         .map(|i| {
-            fmt[i + 1..]
+            num_part[i + 1..]
                 .chars()
                 .filter(|c| *c == '0' || *c == '#')
                 .count()
         })
         .unwrap_or(0);
-    match v {
-        Variant::Integer(n) => {
-            let f = *n as f64;
-            if thousands {
-                // Simple thousands separator
-                let int_part = format!("{}", n.abs());
-                let grouped: String = int_part
-                    .chars()
-                    .rev()
-                    .enumerate()
-                    .flat_map(|(i, c)| {
-                        if i > 0 && i % 3 == 0 {
-                            vec![',', c]
-                        } else {
-                            vec![c]
-                        }
-                    })
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                let signed = if *n < 0 {
-                    format!("-{}", grouped)
-                } else {
-                    grouped
-                };
-                if dec_places > 0 {
-                    format!("{}.{}", signed, "0".repeat(dec_places))
-                } else {
-                    signed
-                }
-            } else if dec_places > 0 {
-                format!("{:.prec$}", f, prec = dec_places)
-            } else {
-                format!("{}", n)
+    let scaled = if percent { num * 100.0 } else { num };
+    // Round first, so the carry from the decimals reaches the integer part
+    // before the thousands separators are inserted.
+    let rounded = format!("{:.prec$}", scaled.abs(), prec = dec_places);
+    let (int_part, frac_part) = match rounded.split_once('.') {
+        Some((i, f)) => (i.to_string(), Some(f.to_string())),
+        None => (rounded.clone(), None),
+    };
+    let int_text = if thousands {
+        let digits: Vec<char> = int_part.chars().collect();
+        let mut out = String::new();
+        for (i, c) in digits.iter().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
             }
+            out.push(*c);
         }
-        Variant::Float(f) => {
-            if thousands {
-                let int_part = format!("{}", (*f as i64).abs());
-                let grouped: String = int_part
-                    .chars()
-                    .rev()
-                    .enumerate()
-                    .flat_map(|(i, c)| {
-                        if i > 0 && i % 3 == 0 {
-                            vec![',', c]
-                        } else {
-                            vec![c]
-                        }
-                    })
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                let signed = if *f < 0.0 {
-                    format!("-{}", grouped)
-                } else {
-                    grouped
-                };
-                if dec_places > 0 {
-                    format!("{}.{:.prec$}", signed, f.fract().abs(), prec = dec_places)
-                } else {
-                    signed
-                }
-            } else {
-                format!("{:.prec$}", f, prec = dec_places)
-            }
-        }
-        _ => vba_to_str(v),
+        out
+    } else {
+        int_part
+    };
+    let is_zero = rounded.chars().all(|c| c == '0' || c == '.');
+    let mut out = String::new();
+    if scaled < 0.0 && !is_zero {
+        out.push('-');
     }
+    out.push_str(&int_text);
+    if let Some(f) = frac_part {
+        out.push('.');
+        out.push_str(&f);
+    }
+    if percent {
+        out.push('%');
+    }
+    out
 }
 
 fn to_f64(v: &Variant) -> Result<f64, String> {
@@ -21910,6 +22241,236 @@ fn vba_cmp_with_compare(
             })
         }
     }
+}
+
+/// A length argument (`Left`, `Right`, `Mid`, `Space`, `String`): VBA rounds
+/// it and rejects a negative value with error 5.
+fn vba_length_arg(v: &Variant) -> Result<usize, String> {
+    let f = to_f64(v)?.round_ties_even();
+    if f < 0.0 {
+        return Err("Invalid procedure call or argument".into());
+    }
+    Ok(f as usize)
+}
+
+/// A 1-based start position (`Mid`, `InStr`, `Replace`): below 1 is error 5.
+fn vba_start_arg(v: &Variant) -> Result<usize, String> {
+    let f = to_f64(v)?.round_ties_even();
+    if f < 1.0 {
+        return Err("Invalid procedure call or argument".into());
+    }
+    Ok(f as usize)
+}
+
+fn vba_round_arg(v: &Variant) -> Result<i64, String> {
+    Ok(to_f64(v)?.round_ties_even() as i64)
+}
+
+/// The `compare` argument of InStr/InStrRev/Replace/StrComp.
+fn compare_mode_arg(v: &Variant) -> Result<OptionCompare, String> {
+    match vba_round_arg(v)? {
+        0 => Ok(OptionCompare::Binary),
+        1 | 2 => Ok(OptionCompare::Text),
+        -1 => Ok(OptionCompare::Legacy),
+        _ => Err("Invalid procedure call or argument".into()),
+    }
+}
+
+fn chars_equal(a: &[char], b: &[char], compare: OptionCompare) -> bool {
+    a.len() == b.len()
+        && match compare {
+            OptionCompare::Binary => a == b,
+            OptionCompare::Text | OptionCompare::Legacy => a
+                .iter()
+                .zip(b)
+                .all(|(x, y)| x == y || x.to_uppercase().eq(y.to_uppercase())),
+        }
+}
+
+fn vba_replace(hay: &[char], find: &str, with: &str, count: i64, compare: OptionCompare) -> String {
+    let needle: Vec<char> = find.chars().collect();
+    if needle.is_empty() || count == 0 {
+        return hay.iter().collect();
+    }
+    let mut out = String::new();
+    let (mut i, mut done) = (0usize, 0i64);
+    while i < hay.len() {
+        if (count < 0 || done < count)
+            && i + needle.len() <= hay.len()
+            && chars_equal(&hay[i..i + needle.len()], &needle, compare)
+        {
+            out.push_str(with);
+            i += needle.len();
+            done += 1;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn proper_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut at_word_start = true;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if at_word_start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            at_word_start = false;
+        } else {
+            out.push(c);
+            at_word_start = true;
+        }
+    }
+    out
+}
+
+/// Days since VBA's day 0 (1899-12-30) for a proleptic Gregorian date. Month
+/// and day overflow roll over the way DateSerial does (month 13 is January of
+/// the next year, day 0 is the last day of the previous month).
+fn vba_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
+    let total = y * 12 + (m - 1);
+    let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+    // Howard Hinnant's days_from_civil, shifted to 1899-12-30
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let unix = era * 146097 + doe - 719468;
+    unix + 25569 + (d - 1)
+}
+
+fn vba_ymd_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days - 25569 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
+fn days_in_vba_month(y: i64, m: i64) -> i64 {
+    vba_days_from_ymd(y, m + 1, 1) - vba_days_from_ymd(y, m, 1)
+}
+
+/// VBA's date range is 100-01-01 to 9999-12-31.
+fn vba_date_variant(serial: f64) -> Result<Variant, String> {
+    if !(-657434.0..2958466.0).contains(&serial) {
+        return Err("Overflow".into());
+    }
+    Ok(if serial.fract() == 0.0 {
+        Variant::Date(serial as i64)
+    } else {
+        Variant::Float(serial)
+    })
+}
+
+/// The date serial a date function reads from its argument: a number is used
+/// as is, a string must parse as a date or time.
+fn vba_date_value(v: &Variant) -> Result<f64, String> {
+    match v {
+        Variant::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) => Ok(f),
+            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string()),
+        },
+        Variant::Null => Err("Invalid use of Null".into()),
+        other => to_f64(other),
+    }
+}
+
+/// Parses the date and time strings that `CDate`/`IsDate` accept, in
+/// locale-independent forms: ISO `yyyy-mm-dd`, `yyyy/mm/dd`, US `m/d/yyyy`,
+/// each optionally followed by a time `h:mm[:ss] [AM|PM]`, or a time alone.
+fn parse_vba_date_string(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (date_part, time_part) = match s.find(' ') {
+        Some(i) if s[..i].contains(['-', '/']) => (Some(&s[..i]), Some(s[i + 1..].trim())),
+        _ if s.contains(['-', '/']) => (Some(s), None),
+        _ => (None, Some(s)),
+    };
+    let mut serial = 0.0;
+    if let Some(d) = date_part {
+        let parts: Vec<&str> = d.split(['-', '/']).collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let nums: Vec<i64> = parts
+            .iter()
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
+        let (y, m, day) = if parts[0].len() == 4 {
+            (nums[0], nums[1], nums[2])
+        } else if parts[2].len() == 4 || parts[2].len() <= 2 {
+            let y = if parts[2].len() <= 2 {
+                if nums[2] < 30 {
+                    nums[2] + 2000
+                } else {
+                    nums[2] + 1900
+                }
+            } else {
+                nums[2]
+            };
+            (y, nums[0], nums[1])
+        } else {
+            return None;
+        };
+        if !(1..=12).contains(&m)
+            || day < 1
+            || day > days_in_vba_month(y, m)
+            || !(100..=9999).contains(&y)
+        {
+            return None;
+        }
+        serial = vba_days_from_ymd(y, m, day) as f64;
+    }
+    if let Some(t) = time_part {
+        serial += parse_vba_time_string(t)?;
+    }
+    Some(serial)
+}
+
+fn parse_vba_time_string(t: &str) -> Option<f64> {
+    let upper = t.trim().to_uppercase();
+    let (clock, pm) = if let Some(c) = upper.strip_suffix("PM") {
+        (c.trim(), Some(true))
+    } else if let Some(c) = upper.strip_suffix("AM") {
+        (c.trim(), Some(false))
+    } else {
+        (upper.as_str(), None)
+    };
+    let parts: Vec<&str> = clock.split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let nums: Vec<i64> = parts
+        .iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let mut h = nums[0];
+    let (mi, se) = (nums[1], nums.get(2).copied().unwrap_or(0));
+    match pm {
+        Some(true) if (1..=12).contains(&h) => h = h % 12 + 12,
+        Some(false) if (1..=12).contains(&h) => h %= 12,
+        Some(_) => return None,
+        None => {}
+    }
+    if !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
+        return None;
+    }
+    Some((h * 3600 + mi * 60 + se) as f64 / 86400.0)
 }
 
 fn as_int_if_whole(f: f64) -> Variant {
@@ -22053,7 +22614,8 @@ fn null_rule(op: &VbaBinOp, l: &Variant, r: &Variant) -> Option<Variant> {
         | VbaBinOp::Lt
         | VbaBinOp::Le
         | VbaBinOp::Gt
-        | VbaBinOp::Ge => Some(Variant::Null),
+        | VbaBinOp::Ge
+        | VbaBinOp::Like => Some(Variant::Null),
         // Only both-Null concatenates to Null; a single Null is "".
         VbaBinOp::Concat => {
             if l_null && r_null {
@@ -22114,6 +22676,10 @@ fn eval_binop_with_compare(
     }
     match op {
         VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul | VbaBinOp::Div | VbaBinOp::Pow => {
+            // `+` on two strings concatenates in VBA ("34" + "6" is "346")
+            if let (VbaBinOp::Add, Variant::Str(a), Variant::Str(b)) = (op, &l, &r) {
+                return Ok(Variant::Str(format!("{a}{b}")));
+            }
             let lf = arith_to_f64(&l)?;
             let rf = arith_to_f64(&r)?;
             let result = match op {
@@ -22122,7 +22688,13 @@ fn eval_binop_with_compare(
                 VbaBinOp::Mul => lf * rf,
                 VbaBinOp::Div => {
                     if rf == 0.0 {
-                        return Err("Division by zero".into());
+                        // VBA reports 0 / 0 as Overflow (error 6), not error 11
+                        return Err(if lf == 0.0 {
+                            "Overflow"
+                        } else {
+                            "Division by zero"
+                        }
+                        .into());
                     }
                     lf / rf
                 }
@@ -22199,7 +22771,98 @@ fn eval_binop_with_compare(
         VbaBinOp::Ge => Ok(Variant::Boolean(
             vba_cmp_with_compare(&l, &r, compare)? != std::cmp::Ordering::Less,
         )),
+        VbaBinOp::Like => {
+            let text: Vec<char> = vba_to_str(&l).chars().collect();
+            let pattern: Vec<char> = vba_to_str(&r).chars().collect();
+            Ok(Variant::Boolean(vba_like(&text, &pattern, compare)?))
+        }
     }
+}
+
+/// VBA's `Like`: `?` one character, `*` any run, `#` one digit, `[abc]`,
+/// `[a-z]` and `[!abc]` character lists. Text compare ignores case.
+fn vba_like(text: &[char], pattern: &[char], compare: OptionCompare) -> Result<bool, String> {
+    let fold = |c: char| -> char {
+        match compare {
+            OptionCompare::Binary => c,
+            _ => c.to_uppercase().next().unwrap_or(c),
+        }
+    };
+    // parse the pattern into items once
+    enum Item {
+        Any,
+        Run,
+        Digit,
+        Lit(char),
+        Set(bool, Vec<(char, char)>),
+    }
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < pattern.len() {
+        match pattern[i] {
+            '?' => items.push(Item::Any),
+            '*' => items.push(Item::Run),
+            '#' => items.push(Item::Digit),
+            '[' => {
+                let close = pattern[i + 1..]
+                    .iter()
+                    .position(|&c| c == ']')
+                    .map(|p| p + i + 1)
+                    .ok_or("Invalid pattern string")?;
+                let mut body = &pattern[i + 1..close];
+                let negate = body.first() == Some(&'!');
+                if negate {
+                    body = &body[1..];
+                }
+                let mut ranges = Vec::new();
+                let mut j = 0;
+                while j < body.len() {
+                    if j + 2 < body.len() && body[j + 1] == '-' {
+                        ranges.push((fold(body[j]), fold(body[j + 2])));
+                        j += 3;
+                    } else {
+                        ranges.push((fold(body[j]), fold(body[j])));
+                        j += 1;
+                    }
+                }
+                items.push(Item::Set(negate, ranges));
+                i = close;
+            }
+            c => items.push(Item::Lit(fold(c))),
+        }
+        i += 1;
+    }
+    let text: Vec<char> = text.iter().map(|&c| fold(c)).collect();
+    // dp[j] = pattern prefix of length j matches the text prefix seen so far
+    let mut dp = vec![false; items.len() + 1];
+    dp[0] = true;
+    for j in 0..items.len() {
+        if matches!(items[j], Item::Run) && dp[j] {
+            dp[j + 1] = true;
+        }
+    }
+    for &c in &text {
+        let mut next = vec![false; items.len() + 1];
+        for j in 0..items.len() {
+            let hit = match &items[j] {
+                Item::Run => dp[j] || dp[j + 1] || next[j],
+                _ if !dp[j] => false,
+                Item::Any => true,
+                Item::Digit => c.is_ascii_digit(),
+                Item::Lit(l) => *l == c,
+                Item::Set(negate, ranges) => {
+                    ranges.iter().any(|&(a, b)| a <= c && c <= b) != *negate
+                }
+            };
+            if matches!(items[j], Item::Run) {
+                next[j + 1] = dp[j + 1] || next[j];
+            } else {
+                next[j + 1] = hit;
+            }
+        }
+        dp = next;
+    }
+    Ok(dp[items.len()])
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -24081,6 +24744,126 @@ mod tests {
     fn test_format_integer_no_dec() {
         let vm = run("Sub MySub()\n    s = Format(42, \"0\")\nEnd Sub\n");
         assert_eq!(vm.variables["s"], Variant::Str("42".into()));
+    }
+
+    #[test]
+    fn test_format_thousands_with_decimals_and_percent() {
+        let vm = run(
+            "Sub MySub()\n    a = Format(1234.5, \"#,##0.00\")\n    b = Format(0.125, \"0.0%\")\n    c = Format(-999.995, \"#,##0.00\")\n    d = Format(1234567, \"#,##0\")\nEnd Sub\n",
+        );
+        assert_eq!(vm.variables["a"], Variant::Str("1,234.50".into()));
+        assert_eq!(vm.variables["b"], Variant::Str("12.5%".into()));
+        assert_eq!(vm.variables["c"], Variant::Str("-1,000.00".into()));
+        assert_eq!(vm.variables["d"], Variant::Str("1,234,567".into()));
+    }
+
+    // ── Builtins checked against Excel for Mac (compat/oracle-excel-mac) ────
+
+    #[test]
+    fn invalid_string_arguments_raise_error_5() {
+        for call in [
+            "Left(\"hello\", -1)",
+            "Right(\"hello\", -1)",
+            "Mid(\"hello\", 0)",
+            "Mid(\"hello\", -1)",
+            "InStr(0, \"hello\", \"l\")",
+        ] {
+            let err = run_err(&format!("Sub MySub()\n    x = {}\nEnd Sub\n", call));
+            assert!(err.contains("Invalid procedure call"), "{call}: {err}");
+        }
+    }
+
+    #[test]
+    fn zero_divided_by_zero_is_overflow() {
+        let err = run_err("Sub MySub()\n    x = 0 / 0\nEnd Sub\n");
+        assert!(err.contains("Overflow"), "{err}");
+        let err = run_err("Sub MySub()\n    x = 5 / 0\nEnd Sub\n");
+        assert!(err.contains("Division by zero"), "{err}");
+    }
+
+    #[test]
+    fn abs_of_null_is_null_and_string_plus_string_concatenates() {
+        let vm =
+            run("Sub MySub()\n    n = Null\n    a = Abs(n)\n    b = \"34\" + \"6\"\nEnd Sub\n");
+        assert_eq!(vm.variables["a"], Variant::Null);
+        assert_eq!(vm.variables["b"], Variant::Str("346".into()));
+    }
+
+    #[test]
+    fn string_builtins_match_excel() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = InStrRev(\"hello\", \"l\")\n",
+            "    b = Replace(\"aaaa\", \"a\", \"b\", 1, 2)\n",
+            "    c = Replace(\"abcabc\", \"b\", \"X\", 3)\n",
+            "    d = StrComp(\"a\", \"B\", vbTextCompare)\n",
+            "    e = StrComp(\"a\", \"B\", vbBinaryCompare)\n",
+            "    f = Space(3) & String(2, \"z\")\n",
+            "    g = Hex(255) & \"/\" & Oct(8) & \"/\" & Hex(-1)\n",
+            "    h = StrConv(\"hello world\", vbProperCase)\n",
+            "    i = InStr(1, \"ABC\", \"b\", vbTextCompare)\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Integer(4));
+        assert_eq!(vm.variables["b"], Variant::Str("bbaa".into()));
+        assert_eq!(vm.variables["c"], Variant::Str("caXc".into()));
+        assert_eq!(vm.variables["d"], Variant::Integer(-1));
+        assert_eq!(vm.variables["e"], Variant::Integer(1));
+        assert_eq!(vm.variables["f"], Variant::Str("   zz".into()));
+        assert_eq!(vm.variables["g"], Variant::Str("FF/10/FFFF".into()));
+        assert_eq!(vm.variables["h"], Variant::Str("Hello World".into()));
+        assert_eq!(vm.variables["i"], Variant::Integer(2));
+    }
+
+    #[test]
+    fn like_operator_patterns() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = \"abc\" Like \"a*\"\n",
+            "    b = \"a1c\" Like \"a#c\"\n",
+            "    c = \"abc\" Like \"a[!b]c\"\n",
+            "    d = \"F\" Like \"[A-Z]\"\n",
+            "    e = \"ab\" Like \"a?\"\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Boolean(true));
+        assert_eq!(vm.variables["b"], Variant::Boolean(true));
+        assert_eq!(vm.variables["c"], Variant::Boolean(false));
+        assert_eq!(vm.variables["d"], Variant::Boolean(true));
+        assert_eq!(vm.variables["e"], Variant::Boolean(true));
+    }
+
+    #[test]
+    fn date_builtins_and_literals() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = DateSerial(2020, 1, 2)\n",
+            "    b = #2020-01-02#\n",
+            "    c = Year(#3/15/2021#) * 10000 + Month(#3/15/2021#) * 100 + Day(#3/15/2021#)\n",
+            "    d = Weekday(DateSerial(2020, 1, 2))\n",
+            "    e = DateDiff(\"d\", #1/1/2020#, #3/1/2020#)\n",
+            "    f = DateAdd(\"m\", 1, #1/31/2020#)\n",
+            "    g = Hour(TimeSerial(10, 30, 0)) * 100 + Minute(TimeSerial(10, 30, 0))\n",
+            "    h = IsDate(\"2020-02-30\")\n",
+            "    i = IsDate(\"2020-02-29\")\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Date(43832));
+        assert_eq!(vm.variables["b"], Variant::Date(43832));
+        assert_eq!(vm.variables["c"], Variant::Integer(20210315));
+        assert_eq!(vm.variables["d"], Variant::Integer(5));
+        assert_eq!(vm.variables["e"], Variant::Integer(60));
+        assert_eq!(vm.variables["f"], Variant::Date(43890));
+        assert_eq!(vm.variables["g"], Variant::Integer(1030));
+        assert_eq!(vm.variables["h"], Variant::Boolean(false));
+        assert_eq!(vm.variables["i"], Variant::Boolean(true));
+    }
+
+    #[test]
+    fn cverr_maps_excel_error_numbers() {
+        let vm = run("Sub MySub()\n    a = CVErr(2007)\n    b = CVErr(xlErrNA)\nEnd Sub\n");
+        assert_eq!(vm.variables["a"], Variant::Error(ExcelError::DivZero));
+        assert_eq!(vm.variables["b"], Variant::Error(ExcelError::NA));
     }
 
     // ── TypeName / VarType ───────────────────────────────────────────────────
@@ -33838,7 +34621,7 @@ End Sub
     #[test]
     fn a_null_reaching_a_genuinely_numeric_context_raises_error_94() {
         assert_eq!(
-            run_err("Sub MySub()\n    n = Null\n    x = Abs(n)\nEnd Sub\n"),
+            run_err("Sub MySub()\n    n = Null\n    x = CLng(n)\nEnd Sub\n"),
             "Invalid use of Null"
         );
     }

@@ -1,10 +1,10 @@
 {
-  "total": 386,
+  "total": 387,
   "counts": {
-    "MATCH_DOCUMENTED_SEMANTICS": 347,
-    "EXPECTED_ERROR": 23,
+    "MATCH_DOCUMENTED_SEMANTICS": 349,
+    "EXPECTED_ERROR": 28,
     "NONDETERMINISTIC": 2,
-    "KNOWN_LIMITATION": 14,
+    "KNOWN_LIMITATION": 8,
     "BUG": 0,
     "UNCLASSIFIED": 0
   },
@@ -1273,7 +1273,7 @@
       "id": "divzero_0_0",
       "category": "division_by_zero",
       "verdict": "EXPECTED_ERROR",
-      "reason": "A literal division by zero raises this exact runtime error, regardless of operand sign/magnitude."
+      "reason": "0 / 0 is the one exception: Excel for Mac 16.108 raises run-time error 6 (Overflow), not 11 (compat/oracle-excel-mac results, 2026-11-28)."
     },
     {
       "id": "divzero_3dot5_0",
@@ -1320,34 +1320,26 @@
     {
       "id": "left_negative_length",
       "category": "invalid_procedure_argument",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee returns \"\" instead of erroring (Left's own `.take(n)` with n computed via `as usize` from a negative float saturates to a huge value, then truncates to available chars -- i.e. it silently clamps rather than validating). Found while building this suite.",
-      "documented": "real VBA: error \"Invalid procedure call or argument\"",
-      "actual": "ran without error"
+      "verdict": "EXPECTED_ERROR",
+      "reason": "Real VBA errors on a negative Length argument to Left()."
     },
     {
       "id": "right_negative_length",
       "category": "invalid_procedure_argument",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee returns \"\" instead of erroring, same root cause as Left(-1) above.",
-      "documented": "real VBA: error \"Invalid procedure call or argument\"",
-      "actual": "ran without error"
+      "verdict": "EXPECTED_ERROR",
+      "reason": "Real VBA errors on a negative Length argument to Right()."
     },
     {
       "id": "mid_zero_start",
       "category": "invalid_procedure_argument",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee returns the whole string instead of erroring (`start.saturating_sub(1)` maps 0 to the same value as 1). Found while building this suite.",
-      "documented": "real VBA: error \"Invalid procedure call or argument\"",
-      "actual": "ran without error"
+      "verdict": "EXPECTED_ERROR",
+      "reason": "Real VBA errors on a Start argument less than 1 (Mid is 1-indexed)."
     },
     {
       "id": "mid_negative_start",
       "category": "invalid_procedure_argument",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee returns the whole string instead of erroring, same root cause as Mid(0) above.",
-      "documented": "real VBA: error \"Invalid procedure call or argument\"",
-      "actual": "ran without error"
+      "verdict": "EXPECTED_ERROR",
+      "reason": "Real VBA errors on a negative Start argument to Mid()."
     },
     {
       "id": "chr_negative_code",
@@ -1368,10 +1360,8 @@
     {
       "id": "instr_zero_start",
       "category": "invalid_procedure_argument",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee's `start.saturating_sub(1)` maps a Start of 0 to the same starting position as 1, silently returning 2 (the same answer InStr(1, \"hello\", \"l\") would give) instead of erroring. Found while building this suite.",
-      "documented": "real VBA: error \"Invalid procedure call or argument\"",
-      "actual": "ran without error"
+      "verdict": "EXPECTED_ERROR",
+      "reason": "Real VBA's 4-argument InStr requires Start >= 1; 0 is invalid."
     },
     {
       "id": "cint_at_boundary_ok",
@@ -1385,7 +1375,7 @@
       "verdict": "KNOWN_LIMITATION",
       "reason": "elixcee's Variant::Integer is an unconditional i64 with no declared-type-width tracking, so it returns 32768 instead of erroring. Found while building this suite.",
       "documented": "real VBA: error \"Overflow\"",
-      "actual": "ran without error"
+      "actual": "error \"Overflow: Integer value 32768 is outside Integer range -32768..32767\""
     },
     {
       "id": "cint_large",
@@ -1393,7 +1383,7 @@
       "verdict": "KNOWN_LIMITATION",
       "reason": "elixcee returns 40000 instead of erroring.",
       "documented": "real VBA: error \"Overflow\"",
-      "actual": "ran without error"
+      "actual": "error \"Overflow: Integer value 40000 is outside Integer range -32768..32767\""
     },
     {
       "id": "cint_large_negative",
@@ -1401,7 +1391,7 @@
       "verdict": "KNOWN_LIMITATION",
       "reason": "elixcee returns -40000 instead of erroring.",
       "documented": "real VBA: error \"Overflow\"",
-      "actual": "ran without error"
+      "actual": "error \"Overflow: Integer value -40000 is outside Integer range -32768..32767\""
     },
     {
       "id": "clng_large",
@@ -1409,7 +1399,7 @@
       "verdict": "KNOWN_LIMITATION",
       "reason": "elixcee returns 3000000000 instead of erroring, same root cause as the CInt cases above (no declared-type-width tracking).",
       "documented": "real VBA: error \"Overflow\"",
-      "actual": "ran without error"
+      "actual": "error \"Overflow: Long value 3000000000 is outside Long range -2147483648..2147483647\""
     },
     {
       "id": "clng_large_negative",
@@ -1417,7 +1407,7 @@
       "verdict": "KNOWN_LIMITATION",
       "reason": "elixcee returns -3000000000 instead of erroring.",
       "documented": "real VBA: error \"Overflow\"",
-      "actual": "ran without error"
+      "actual": "error \"Overflow: Long value -3000000000 is outside Long range -2147483648..2147483647\""
     },
     {
       "id": "single_line_exit_sub_true_exits",
@@ -1578,10 +1568,8 @@
     {
       "id": "plus_both_variant_strings_concatenates",
       "category": "operator_coercion",
-      "verdict": "KNOWN_LIMITATION",
-      "reason": "elixcee has no per-Variant stored-type tag distinguishing \"declared Variant, currently holding a numeric-looking string\" from \"declared Variant, currently holding a genuine number\" -- its + operator always numeric-parses both operands when they look numeric, giving the number 40 instead of real VBA's string \"346\". Same class of gap as the CInt/CLng overflow limitations: no declared/runtime type-tag tracking beyond the Variant enum's own value shape. Found while building this suite via Microsoft's own documented example, not previously disclosed.",
-      "documented": "real VBA: \"346\"",
-      "actual": "40"
+      "verdict": "MATCH_DOCUMENTED_SEMANTICS",
+      "reason": "Per the + operator's documented Variant rules: \"Both Variant expressions are strings -> Concatenate\" -- real VBA returns the *string* \"346\" here, not the number 40, precisely because + checks the operands' stored type before their content. Matches Microsoft's own worked example exactly."
     },
     {
       "id": "ampersand_mixed_types_always_concatenates",
@@ -2234,10 +2222,16 @@
       "reason": "A Null condition being treated as False must apply to loop conditions too, not just If — the body must never execute, so no cell is written at all."
     },
     {
-      "id": "null_passed_to_a_numeric_function_raises_invalid_use_of_null",
+      "id": "abs_null_returns_null",
+      "category": "null_propagation",
+      "verdict": "MATCH_DOCUMENTED_SEMANTICS",
+      "reason": "The Abs function reference says \"If number contains Null, Null is returned\", and Excel for Mac 16.108 agrees (compat/oracle-excel-mac results, 2026-11-28): no error, and the cell stays empty. An earlier version of this case expected error 94."
+    },
+    {
+      "id": "null_in_a_numeric_conversion_raises_invalid_use_of_null",
       "category": "null_propagation",
       "verdict": "EXPECTED_ERROR",
-      "reason": "Where Null cannot propagate — a function argument that must genuinely be a number — real VBA raises run-time error 94, \"Invalid use of Null\". Unlike Empty, which is documented to behave as 0 in a numeric context, Null has no numeric value at all."
+      "reason": "Where Null cannot propagate, such as a conversion to a numeric type, VBA raises run-time error 94, \"Invalid use of Null\". Unlike Empty, which behaves as 0 in a numeric context, Null has no numeric value at all."
     },
     {
       "id": "colon_two_statements_one_line",

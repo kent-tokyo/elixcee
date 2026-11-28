@@ -1079,7 +1079,7 @@
       "id": "arithmetic_div_by_zero_0003",
       "category": "arithmetic_div_by_zero",
       "verdict": "EXPECTED_RUNTIME_ERROR",
-      "reason": "0 / 0 — a literal division by zero (indeterminate form still errors in real VBA, it does not produce NaN)."
+      "reason": "0 / 0 — the indeterminate form errors in real VBA rather than producing NaN, and the error is Overflow (6), not Division by zero (11): confirmed on Excel for Mac 16.108 (compat/oracle-excel-mac, 2026-11-28)."
     },
     {
       "id": "arithmetic_div_by_zero_0004",

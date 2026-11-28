@@ -210,6 +210,8 @@ pub enum VbaBinOp {
     Le,
     Gt,
     Ge,
+    /// `Like` — pattern match (`?`, `*`, `#`, `[list]`, `[!list]`).
+    Like,
     Concat,
     And,
     Or,
