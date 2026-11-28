@@ -16,6 +16,8 @@ run bash scripts/check-versions.sh
 run bash scripts/check-measurement-boundary.sh
 run env PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-formula-dispatch.py --check-contracts --check-docs
 run env PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-ooxml-feature-matrix.py
+run env PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-excel-oracle-results.py
+run env PYTHONDONTWRITEBYTECODE=1 python3 -I compat/oracle-excel-mac/test_runner.py
 run env TMPDIR=/private/tmp PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-stream-writer-measurements.py --self-test
 run git diff --check
 run cargo fmt --check

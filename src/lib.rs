@@ -8375,11 +8375,16 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             if surviving_source_parts.contains("xl/charts/style1.xml")
                 && surviving_source_parts.contains("xl/charts/colors1.xml")
             {
-                passthrough.push((
-                    format!("xl/charts/_rels/chart-new-{}.xml.rels", index + 1),
-                    render_created_chart_relationships().into_bytes(),
-                ));
+                let chart_rels_name = format!("xl/charts/_rels/chart-new-{}.xml.rels", index + 1);
+                let chart_rels = render_created_chart_relationships();
+                source_relationship_parts.insert(chart_rels_name.clone(), chart_rels.clone());
+                passthrough.push((chart_rels_name, chart_rels.into_bytes()));
             }
+            // The created chart is part of this output, so the worksheet's `<drawing>`
+            // owner check below must see it as a surviving target. Without this the
+            // Drawing's new chart relationship looks dangling and the sheet loses its
+            // `<drawing r:id>` element, hiding every chart and image in that Drawing.
+            surviving_source_parts.insert(chart_part.clone());
             carried_overrides.push((
                 format!("/{chart_part}"),
                 "application/vnd.openxmlformats-officedocument.drawingml.chart+xml".to_string(),

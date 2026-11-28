@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""A stand-in for ``osascript`` used only by ``test_runner.py``.
+
+It reads the AppleScript from stdin, recognizes which of ``runner.py``'s
+scripts it is, and answers from the JSON file named by ``FAKE_EXCEL_ANSWERS``.
+It never evaluates a formula: answers are canned, so the self-test checks the
+runner's plumbing (deadlines, recovery, decoding, verdicts), not Excel.
+"""
+
+import json
+import os
+import sys
+import time
+
+FS, RS = "\x1f", "\x1e"
+
+
+def main() -> int:
+    script = sys.stdin.read()
+    args = sys.argv[2:]  # argv[1] is "-"
+    answers = json.load(open(os.environ["FAKE_EXCEL_ANSWERS"], encoding="utf-8"))
+    log = os.environ.get("FAKE_EXCEL_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(args) + "\n")
+
+    if "build as text" in script:
+        sys.stdout.write(f"16.999{FS}fake-build")
+        return 0
+    if "ERROR.TYPE" in script:
+        setup_count = int(args[1])
+        formulas = args[2 + setup_count * 2 :]
+        rows = []
+        for formula in formulas:
+            answer = answers["formulas"].get(formula)
+            if answer == "HANG":
+                time.sleep(60)
+            if answer == "FAIL":
+                sys.stderr.write("execution error: fake Excel failure (-50)")
+                return 1
+            rows.append(FS.join(answer or ["s:unexpected", "n:2", "n:0"]) + FS)
+        sys.stdout.write(RS.join(rows) + RS)
+        return 0
+    if "AXDialog" in script:
+        name = args[1]
+        behavior = answers["open"].get(name, "OPENED")
+        if behavior == "HANG":
+            time.sleep(60)
+        if behavior == "DIALOG":
+            sys.stdout.write(f"DIALOG{FS}We found a problem with some content in '{name}'.")
+        elif behavior == "REPAIRED_TITLE":
+            sys.stdout.write(f"OPENED{FS}{name} [Repaired]")
+        elif behavior == "NEVER":
+            sys.stdout.write(f"WAITING{FS}")
+        else:
+            sys.stdout.write(f"OPENED{FS}{name}")
+        return 0
+    if "close wb saving no" in script and "nameCount" in script:
+        name = args[0]
+        cells = answers["readback"].get(name, [])
+        sys.stdout.write(f"sheet1{FS}{RS}0{RS}" + "".join(c + FS for c in cells))
+        return 0
+    sys.stderr.write("fake osascript: unrecognized script")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

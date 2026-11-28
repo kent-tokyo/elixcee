@@ -1412,6 +1412,17 @@ fn create_chart_connects_new_part_to_existing_drawing() {
         assert!(drawing.contains(&format!("r:id=\"{relation_id}\"")));
     }
     assert_eq!(drawing.matches("<xdr:graphicFrame").count(), 3);
+    assert_sheet_keeps_drawing(&output_entries);
+}
+
+/// Chart creation must keep the worksheet's `<drawing r:id>` owner: without it Excel
+/// shows none of the Drawing's charts or images.
+fn assert_sheet_keeps_drawing(entries: &std::collections::HashMap<String, Vec<u8>>) {
+    let sheet = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(
+        sheet.contains("<drawing r:id=\"rId1\"/>"),
+        "sheet1.xml lost its <drawing> owner after chart creation"
+    );
 }
 
 /// G2 measurement helper: isolate a newly-created bar chart from the
@@ -1441,6 +1452,7 @@ fn create_bar_chart_connects_new_part_to_existing_drawing() {
         std::fs::copy(&output_path, kept_path).expect("bar chart output should be copied");
     }
     let output_entries = read_all_zip_entries(&std::fs::read(&output_path).unwrap());
+    assert_sheet_keeps_drawing(&output_entries);
     let chart = String::from_utf8(output_entries["xl/charts/chart-new-1.xml"].clone()).unwrap();
     assert!(chart.contains("<c:barChart>"));
     assert!(chart.contains("<c:tx><c:v>Series 1</c:v></c:tx>"));
@@ -1478,6 +1490,7 @@ fn create_bar_chart_with_data_rows_only() {
         std::fs::copy(&output_path, kept_path).expect("chart output should be copied");
     }
     let output_entries = read_all_zip_entries(&std::fs::read(&output_path).unwrap());
+    assert_sheet_keeps_drawing(&output_entries);
     let chart = String::from_utf8(output_entries["xl/charts/chart-new-1.xml"].clone()).unwrap();
     assert!(chart.contains("<c:f>Sheet1!$A$2:$A$6</c:f>"));
     assert!(chart.contains("<c:f>Sheet1!$B$2:$B$6</c:f>"));
