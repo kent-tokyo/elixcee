@@ -1,6 +1,6 @@
 [package]
 name = "elixcee-wasm"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -25,5 +25,5 @@ wasm-opt = ["-Oz"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-elixcee = { path = "../..", version = "1.0.15" }
+elixcee = { path = "../..", version = "1.0.16" }
 wasm-bindgen = "0.2"

@@ -1,9 +1,14 @@
 # Changelog
 
-重要な変更を [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 形式で記録します。
+All notable changes to this project are documented in this file, following the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-11-29
+
+- `elixcee-types` 0.4.2 carries the serial-60 (fictitious 1900-02-29) date
+  fix, and `elixcee-wasm` 0.1.3 tracks `elixcee` 1.0.16. `@elixcee/xlsx` stays
+  at 0.1.2 (no package changes in this release).
 - Added `elixcee.read_values(path, sheet=None)`, a values-only reader that
   returns one worksheet as a list of row lists without building an editable
   workbook. It returns exactly what `load_workbook(...).get_range(...)` does
@@ -349,7 +354,7 @@
   covers user-defined Functions and class Property Get index arguments; named
   parameter matching is case-insensitive. Property Get now also accepts
   omitted trailing or named Optional index arguments and preserves `IsMissing`.
-  Property Let／Set index binding now applies the same optional-argument
+  Property Let/Set index binding now applies the same optional-argument
   normalization while keeping the final assigned value/object separate.
   Object-returning Property Get uses the same normalization and object type
   checks, and scalar ByRef index arguments now write back from the getter to
@@ -382,7 +387,7 @@
   boundary reports `runtime_error` and preserves its existing output.
 - `test-workbook` now supports bounded range assertions for scalar values and
   stored formula presence/absence, with the existing error assertion preserved.
-- V7aのXLSM provenance境界に標準ライブラリのみの回帰セルフチェックを追加し、埋め込み`vbaProject.bin`、パッケージ内ソース、別渡し`.bas`、OOXML側の`codeName`／VBA relationship、module identity未取得、実行未実施、展開サイズ上限拒否を自動検証するようにした。
+- Added a standard-library-only regression self-check for the V7a XLSM provenance boundary. It automatically verifies the embedded `vbaProject.bin`, in-package source, separately supplied `.bas`, the OOXML-side `codeName`/VBA relationship, unresolved module identity, no-execution status, and rejection above the expanded-size limit.
 - V4a workflow runner now verifies declared `formulas_absent` cells from saved worksheet XML, so Value2 matrix transfer tests assert both values and formula removal after publication.
 - V4a workflow coverage now also verifies declared `formulas_present` cells, distinguishing calculated-value transfer from source-formula retention.
 - CLI V5b failure-injection coverage now runs 100 failed jobs, verifies each existing output remains byte-identical, and confirms a subsequent independent job succeeds without state contamination.
@@ -435,7 +440,7 @@
   remains explicitly `not_measured`.
 - Compatibility corpus: add a dependency-free local runner for all declared
   workflows, keeping local self-checks separate from Excel/xlflow measurement.
-- Compatibility corpus: add a Sort／AutoFilter／Find workflow fixture that
+- Compatibility corpus: add a Sort/AutoFilter/Find workflow fixture that
   verifies a representative headless table-processing path through the CLI.
 - VBA: assign a rectangular `Range.Value`/`Value2` array in row-major order,
   while rejecting shape mismatches before mutating the destination. Scalar
@@ -677,13 +682,13 @@ The entries below are released in 1.0.9.
 
 - Formula compatibility: expand `INDIRECT` to bounded A1 ranges and absolute R1C1 references (`a1=FALSE`), and expand `OFFSET` using the source range dimensions plus bounded `height`/`width`. Both now feed aggregate and spill consumers as row-major arrays. Relative R1C1, sheet-qualified/external references, and Excel-oracle validation remain outside the current contract.
 - Documentation: synchronize the English, Japanese, and Simplified Chinese README/quick-start/tutorial/playground guidance with the headless workbook-editing, formula-recalculation, VBA, and language-switching browser workflows. The JavaScript/WASM package remains private and unpublished.
-- `UNICHAR`／`UNICODE`を`CHAR`／`CODE`のaliasから分離し、Unicode scalar code pointを正しく扱う経路とsurrogate／空文字列の`#VALUE!`境界を追加しました。
-- `INDEX`のbounded reference formで4番目の`area_num=1`を受け付け、union参照や別areaは`#REF!`として安全に拒否する回帰を追加しました。
-- `CHOOSE`で選択肢がworksheet rangeの場合にscalar評価せず、bounded arrayとして返すspill経路を追加しました。
-- `CHOOSE`の`index_num`に`SEQUENCE`等のbounded arrayを受け付け、各indexの選択結果を配列として返す経路を追加しました。不正indexは`#VALUE!`で停止します。
-- `IF`の条件をbounded arrayとして要素単位に評価し、scalar／同長arrayの分岐をbroadcastするspill経路を追加しました。scalar条件のlazy評価は維持します。
-- `IFS`にもbounded array条件とscalar／同長array branchのbroadcastを追加し、各要素で最初に真になる条件を選択できるようにしました。
-- `CHOOSE`のarray indexで要素内のErrorを配列全体へ早期昇格させず保持するようにし、`IFERROR`／`IFNA`の要素単位置換と接続しました。
+- Split `UNICHAR`/`UNICODE` from their `CHAR`/`CODE` aliases so Unicode scalar code points are handled correctly, and added `#VALUE!` boundaries for surrogates and empty strings.
+- `INDEX` in bounded reference form now accepts a fourth argument `area_num=1`; union references and other areas are safely rejected with `#REF!`, with regression tests.
+- `CHOOSE` now returns a worksheet-range choice as a bounded array (spill) instead of evaluating it as a scalar.
+- `CHOOSE` now accepts a bounded array such as `SEQUENCE` as `index_num` and returns the selection for each index as an array. An invalid index stops with `#VALUE!`.
+- `IF` now evaluates a bounded-array condition element by element and broadcasts scalar or same-length array branches (spill). Lazy evaluation of scalar conditions is kept.
+- `IFS` also supports bounded-array conditions with broadcasting of scalar or same-length array branches, selecting the first true condition per element.
+- With an array index, `CHOOSE` now keeps per-element errors instead of promoting them to the whole array early, so `IFERROR`/`IFNA` can replace them element by element.
 
 - Documentation/playground: make the GitHub Pages quick-start guidance switch between English, Japanese, and Simplified Chinese in one page instead of showing translations side by side.
 - Formula coverage: extend `TEXTSPLIT` to accept dynamic-array row and column delimiters, with deterministic earliest-match splitting and longest-delimiter tie-breaking.
@@ -829,298 +834,296 @@ The entries below are released in 1.0.9.
 - Formula coverage: add text cleanup/formatting and base conversion functions.
 - Formula coverage: add linear-regression, forecast, and residual-error functions.
 
-次の変更はここに記録します。
-
 ## [1.0.6] - 2026-09-10
 
-- G2dの限定Chart系列編集を拡張し、既存要素のsmooth、負値反転表示、可視性（`delete`）をRust/Python APIと型stubから更新できるようにしました。系列・cache・Drawing relationshipを保持し、Chart作成、cache再計算、Excel再openは未完です。実Excel由来fixtureの一時copyによるload/save/ZIP再読込回帰を追加しました。
+- Extended G2d limited chart-series editing: smoothing, invert-if-negative and visibility (`delete`) of existing elements can be updated from the Rust/Python API and type stubs. Series, cache and Drawing relationships are preserved; chart creation, cache recalculation and Excel reopen are not done yet. Added load/save/ZIP-reread regressions using temporary copies of real Excel fixtures.
 
-- G4の独立formula oracleを94ケースへ拡張しました。LibreOfficeとelixceeの比較可能85ケースは85/85一致し、build固有の未評価9ケースは明示的にskipとして保存しています。配列引数のflattenと`ROWS`／`COLUMNS`の既知shapeも回帰検証しました。これはExcel oracleではありません。
-- G4の配列形状境界として、`ROWS`／`COLUMNS`が参照・`SEQUENCE`・`TRANSPOSE`の既知形状を返す経路を追加しました。形状不明のflat arrayは推測せず1×1扱いを維持し、Rust回帰126件を確認しました。
-- G2dのChart系列編集にsolid RGB line colorの限定更新APIを追加しました。theme／gradient／欠損style chainは推測生成せず拒否し、XML rewriter回帰とExcel由来fixture保存回帰を確認しました。
-- G2dのChart系列編集にsolid RGB fill colorの限定更新APIを追加しました。theme／gradient／欠損style chainは推測生成せず拒否し、XML rewriter回帰を追加しました。
-- G2dのDrawing編集にpreset geometryの限定更新APIを追加しました。bounded DrawingML vocabularyを検証し、custom geometryと欠損要素は推測生成せず拒否します。
+- Expanded the G4 independent formula oracle to 94 cases. All 85 cases comparable between LibreOffice and elixcee match (85/85); 9 cases this build cannot evaluate are stored as explicit skips. Array-argument flattening and the known shapes of `ROWS`/`COLUMNS` are also regression-tested. This is not an Excel oracle.
+- G4 array-shape boundary: `ROWS`/`COLUMNS` now return the known shape of references, `SEQUENCE` and `TRANSPOSE`. A flat array of unknown shape is not guessed and stays 1×1; 126 Rust regressions pass.
+- G2d chart-series editing: added a limited API to update a solid RGB line color. Theme, gradient and missing style chains are rejected rather than generated by guesswork; XML rewriter and Excel-fixture save regressions pass.
+- G2d chart-series editing: added a limited API to update a solid RGB fill color. Theme, gradient and missing style chains are rejected rather than generated by guesswork; added XML rewriter regressions.
+- G2d Drawing editing: added a limited API to update preset geometry. It validates against a bounded DrawingML vocabulary and rejects custom geometry and missing elements rather than generating them by guesswork.
 
-- G5bの保存前relationship carry-over判定で、保持対象partの存在確認を線形リスト探索からHashSet参照へ変更しました。出力形式・接続判定は維持し、`cargo check --lib --offline`（debuginfo無効の一時target）で型検証しました。速度／RSS効果は未測定です。
+- G5b pre-save relationship carry-over check: the existence check for retained parts now uses a HashSet lookup instead of a linear list scan. Output format and connection decisions are unchanged; types checked with `cargo check --lib --offline` (temporary target with debuginfo disabled). Speed/RSS impact not measured.
 
-- G2dの限定Drawing編集として、既存shapeの`<a:prstDash>`を`Vm.set_drawing_shape_line_dash`（Python binding／型stub含む）からDrawingML標準値で更新できるようにしました。line作成、custom dash、Excel再openは未完です。
+- G2d limited Drawing editing: `Vm.set_drawing_shape_line_dash` (including Python binding and type stub) updates an existing shape's `<a:prstDash>` with standard DrawingML values. Line creation, custom dashes and Excel reopen are not done yet.
 
-- 複数moduleの`Worksheet_Change`自動dispatchで、表示名に加えて既存worksheet XMLの`sheetPr@codeName`をmodule名解決に利用するようにしました。codeNameはOOXMLから読み取る範囲に限定し、VBAプロジェクトの完全なExcelイベント意味論とExcel実機oracleは未完です。
+- Automatic `Worksheet_Change` dispatch across multiple modules now resolves module names using the existing worksheet XML `sheetPr@codeName` in addition to the display name. codeName is limited to what is read from OOXML; full Excel event semantics of the VBA project and a real-Excel oracle are not done yet.
 
-- G2dの限定Chart編集として、凡例の`c:overlay@val`を`Vm.set_chart_legend_overlay`（Python binding／型stub含む）から追加／更新できるようにしました。凡例の他の子要素・系列・title・relationshipは保持し、凡例欠損、Chart作成、Excel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showVal`を`Vm.set_chart_data_labels_show_value`（Python binding／型stub含む）から追加／更新できるようにしました。既存のラベル子要素・系列・軸・relationshipは保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showCat`を`Vm.set_chart_data_labels_show_category`（Python binding／型stub含む）から追加／更新できるようにしました。showValとの併用、既存ラベル子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showSerName`を`Vm.set_chart_data_labels_show_series_name`（Python binding／型stub含む）から追加／更新できるようにしました。showVal／showCatとの併用と既存ラベル子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showPercent`を`Vm.set_chart_data_labels_show_percent`（Python binding／型stub含む）から追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showLeaderLines`を`Vm.set_chart_data_labels_show_leader_lines`（Python binding／型stub含む）から追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showBubbleSize`を`Vm.set_chart_data_labels_show_bubble_size`（Python binding／型stub含む）から追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls@showLegendKey`を`Vm.set_chart_data_labels_show_legend_key`（Python binding／型stub含む）から追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、data-label要素の新規作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls/c:dLblPos@val`を`Vm.set_chart_data_labels_position`（Python binding／型stub含む）からOOXML定義値に限定して追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、Chart作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls/c:numFmt@formatCode`を`Vm.set_chart_data_labels_number_format`（Python binding／型stub含む）から検証付きで追加／更新できるようにしました。`sourceLinked`と他のdata-label内容を保持し、Chart作成とExcel再openは未完です。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls/c:separator@val`を`Vm.set_chart_data_labels_separator`（Python binding／型stub含む）から検証付きで追加／更新できるようにしました。既存data-label属性・子要素・系列・軸・relationshipを保持し、Chart作成とExcel再openは未完です。
-- VBAの`Cells(...).Value`書き込みを統一書き込み経路へ接続し、formula dirty invalidation・spill解放・undo履歴との整合を改善しました。
-- VBAの`Range(...).Value`およびqualified range書き込みも共通経路へ接続し、矩形編集を1 undo単位で扱いながら依存無効化とspill解放を適用しました。
-- VBAの`Range(...).Offset(...).Value`も共通書き込み経路へ接続し、1-based座標外へのwraparoundを拒否するようにしました。
-- VBAの`Range(...).Clear`を範囲共通経路へ接続し、formula依存無効化・spill解放・矩形単位undoを適用しました。
-- `Set` で取得した Range オブジェクトの `.Clear` / `.ClearContents` も、保護・undo・spill解放・数式dirty無効化を共有するクリア経路へ接続しました。束縛先とアクティブシートが異なる場合も、束縛先のシートを更新します。
-- Worksheetオブジェクトの `.Range(...)` / `.Cells(row, col)` をRangeオブジェクトとして取得できるようにし、取得後の値書き込み・クリアを束縛シートへ接続しました。
-- `run_sub_with_events` のVBA実行中に、同一Programの `Worksheet_Change(Target As Range)` をセル値書き込み後に自動dispatchできるようにしました。既存のEnableEvents・再入抑止・通常の `run_sub` のイベントなし契約は維持します。
-- 矩形Rangeの値書き込み・クリアでは、セルごとの発火ではなく変更された全矩形を `Target` として一度だけ通知するようにしました。
-- 単一セルのVBA数式書き込みでも `Worksheet_Change` を通知するようにしました。
-- 矩形のVBA数式書き込みも、全矩形を一つの `Target` として書き込み後に一度だけ通知するようにしました。
-- 複数module実行の `run_sub_multi_with_events` でも、一意な `Worksheet_Change` handlerを値／数式書き込み後に自動通知できるようにしました。重複handlerは拒否します。
-- `Worksheet_Change` handler内の追加変更をbounded queueで順次処理し、累積64件を超える無限イベント連鎖はエラーにするようにしました。
-- `Worksheet_Change(Target As Range)`から `Target.Address`、`Target.Row`、`Target.Column`を参照できるようにしました。
-- `Worksheet_Change(Target As Range)`から単一矩形の `Target.Cells.Count` を参照できるようにしました。
-- `Worksheet_Change(Target As Range)`から `Target.Parent.Name` で束縛先worksheet名を参照できるようにしました。
-- G2dの限定Drawing編集として、既存shapeの回転を `Vm.set_drawing_shape_rotation`（Python binding／型stub含む）から整数度で更新できるようにしました。既存transformがないshapeは安全のため拒否します。
-- G2dの限定Drawing編集として、既存shapeの水平／垂直反転を `Vm.set_drawing_shape_flip`（Python binding／型stub含む）から更新できるようにしました。既存transformがないshapeは安全のため拒否します。
-- G2dの限定Drawing編集として、既存shapeのsolid fill色を `Vm.set_drawing_shape_fill`（Python binding／型stub含む）からRGB／ARGB hexで更新できるようにしました。theme／gradient fillは対象外です。
-- G2dの限定Drawing編集として、既存shapeのline色を `Vm.set_drawing_shape_line_color`（Python binding／型stub含む）からRGB／ARGB hexで更新できるようにしました。line構造が欠ける場合は安全のため拒否します。
-- G2dの限定Drawing編集として、既存shapeのline幅を `Vm.set_drawing_shape_line_width`（Python binding／型stub含む）からポイント指定で更新できるようにしました。
-- VBAイベントの複数module対応として、active worksheet名に一致する`Worksheet_Change` moduleを決定的に選択し、それ以外の曖昧な重複handlerは従来どおり拒否するようにしました。
-- 2026-09-10のmacOS arm64で自己完結ローカルゲートを再実行し、Rust全target 1,663件、Clippy、Rustdoc、offline audit、4 fuzz smoke、WASM、npm tarball、実Chrome smokeを成功させました。外部Excel oracle・他OS・外部レビュー・公開操作は未完です。
-- `ClearContents` と `Clear` を区別し、追跡済みのセル数値書式・コメントを前者では保持、後者では対象セルから除去するようにしました。
-- Rangeオブジェクトの単一矩形について `Rows.Count` と `Columns.Count` を評価できるようにしました。
-- G2dの限定Chart編集として、既存Chartの最初の`c:dLbls/c:numFmt@formatCode`を`Vm.set_chart_data_labels_number_format`（Python binding／型stub含む）から検証付きで追加／更新できるようにしました。`sourceLinked`と他のdata-label内容を保持し、Chart作成とExcel再openは未完です。
-- VBAイベントの部分BUILDとして、Python `Vm.set_cell(..., trigger_events=True)`から直前にparse済みVBAの`Worksheet_Change(Target)`を変更対象A1へ自動dispatchできるようにしました。既定動作は従来どおりイベントなしで、EnableEvents・再入抑止・timeoutを適用します。イベント連鎖・複数handler順序・Excel oracleは未完です。
-- VBAセル書込みの整合性を補強し、Python `Vm.set_cell`をVM共通の値書込み経路へ接続しました。1-based座標、variant budget、undo、spill解放、formula AST／dirty依存無効化を適用します。Excel oracleは未完です。
-- G2dの限定Chart編集として、軸タイトルを`Vm.set_chart_axis_title`（Python binding／型stub含む）からdocument orderの0-based indexで更新／追加できるようにしました。軸内の最初のtitle text runだけを変更し、系列・Chart title・relationshipは保持します。Chart作成、Excel再openは未完です。
-- G2dの限定Drawing編集として、既存anchorの`cNvPr@hidden`を`Vm.set_drawing_shape_hidden`（Python binding／型stub含む）から追加／更新できるようにしました。geometry・shape content・relationshipは保持し、Drawing作成とExcel再openは未完です。
-- G4/VBA互換性の部分BUILDとして、`WorksheetFunction.TextJoin`、`WorksheetFunction.XLookup`、`WorksheetFunction.XMatch`をVMへ接続しました。TEXTJOINは範囲flattenと空文字除外、XLOOKUP／XMATCHはexact／wildcard matchおよびsearch mode 1/-1/2/-2を実装し、旧compat corpusの「未実装」期待値を削除しました。完全な型変換とExcel oracle照合は未完です。
-- G2dの限定Chart編集として、`Vm.set_chart_style`（Python binding／型stub含む）で既存Chartの`c:style@val`を1..48の範囲で更新し、欠損時はchart-spaceへ追加できるようにしました。系列・タイトル・凡例・Drawing relationshipは保持し、Chart作成とExcel再openは未完です。
-- イベントhandlerの決定性を強化し、同一Program内の重複`Workbook_Open`／`Worksheet_Change`を先頭選択せず拒否するようにしました。
-- `Worksheet_Change(Target As Range)`の部分BUILDとして、`run_worksheet_change`（Rust／Python）に明示A1 targetを渡せるようにしました。Target bindingは一時的なRange objectとして行い、不正範囲・型不一致・再入を拒否または抑止します。セル編集からの自動発火とイベント連鎖は未完です。
-- 複数module実行でも`Workbook_Open`をopt-in先行dispatchできる`Vm.run_sub_multi_with_events`を追加しました。標準module間の重複handlerはsource traversal順に依存せず拒否します。
-- G2dの限定Chart編集として、既存系列のname formulaを`Vm.set_chart_series_name_formula`（Python binding含む）から更新できるようにしました。系列index・`<c:tx>`・`<c:f>`の欠損、制御文字、16KiB超を拒否し、他の系列・cache・Drawing relationshipは保持します。Excel再openは未完です。
-- G2dの限定Chart編集として、`Vm.set_chart_title`（Python binding含む）で既存Chartの最初のtitle text runを更新し、title欠損時は最小rich-text titleを追加できるようにしました。XML escape、既存titleのtext欠損、制御文字、16KiB上限を検証し、周辺のChart XML・Drawing relationshipは保持します。Chart作成、複数runの完全編集、Excel再openは未完です。
-- G2dの限定Chart編集として、`Vm.set_chart_legend_position`（Python binding含む）から既存Chartの凡例位置を`b`／`tr`／`r`／`l`／`t`の範囲で更新し、凡例欠損時は最小凡例を追加できるようにしました。凡例以外のChart XML・Drawing／relationship chainは保持し、Chart作成・Excel再openは未完です。
-- G2dの限定Drawing編集として、既存two-cell anchorのfrom/toセルを`Vm.set_drawing_anchor`（Python binding含む）から1-based座標で更新できるようにしました。shape content、offset、relationshipを保持し、one-cell anchorや不正座標は拒否します。Drawing作成・一般shape編集・Excel再openは未完です。
-- G2dの限定Chart編集として、既存系列のcategory/value cacheを`Vm.set_chart_series_cache`（Python binding含む）から更新できるようにしました。既存`strCache`／`numCache`の点数・値だけを置換し、formula・formatCode・cache種別・周辺XMLを保持します。cache作成／再計算、Chart作成、Excel再openは未完です。
-- Chart系列にcacheが存在しない場合も、既存の`strRef`／`numRef`を変えずに`strCache`／`numCache`を生成してから点数・値を保存できるようにしました。
-- G2dの限定Drawing編集として、既存drawing anchor内の`cNvPr name`を`Vm.set_drawing_shape_name`（Python binding含む）から更新できるようにしました。two-cell／one-cell／absolute anchorに対応し、geometry・shape content・relationshipを保持します。Drawing作成・shape属性全般編集・Excel再openは未完です。
-- G2dの限定Drawing編集として、既存drawing anchor内のoptionalな`cNvPr descr`を`Vm.set_drawing_shape_description`（Python binding含む）から追加／更新できるようにしました。XML escapeと既存shape構造を保持し、Drawing作成・shape属性全般編集・Excel再openは未完です。
-- G2dの限定Drawing編集として、既存drawing anchor内のoptionalな`cNvPr title`を`Vm.set_drawing_shape_title`（Python binding含む）から追加／更新できるようにしました。geometry・shape content・relationshipは保持し、Drawing作成・shape属性全般編集・Excel再openは未完です。
-- 複数moduleで同名のUDTを定義した場合でも、Sub／Function／Propertyの所属moduleを実行時scopeとしてbare型名を解決し、`Module.Type`形式のqualified参照とnested UDTのmodule-local解決を維持するようにしました。同一module内の重複Type、Sub／Functionのflat namespace衝突は引き続き拒否します。
-- G2dの限定Pivot編集として、既存cache definitionの`refreshOnLoad`を`Vm.set_pivot_cache_refresh_on_load`（Python binding含む）から追加／更新できるようにしました。外部取得・cache records変更・Pivot再集計は行わず、Excel側のrefreshと再openは未検証です。
-- G2dの限定Pivot編集として、既存cache fieldの`name`を`Vm.set_pivot_cache_field_caption`（Python binding含む）から更新できるようにしました。sharedItems・cache records・PivotTable layoutは保持し、cache values変更・再集計・Excel再openは未完です。
-- イベント処理を拡張し、`run_with_events`（Rust／Python）で`Workbook_Open`を明示的に先行dispatchできるようにしました。通常の`run`／`run_sub`は従来どおりイベントを自動実行せず、open handlerの失敗時は本体Macroを実行しません。
-- VBAイベントの部分BUILDとして、明示指定したzero-argumentの`Workbook_Open`／`Workbook_BeforeClose`／`Worksheet_Change`／`Worksheet_Calculate`／`Worksheet_SelectionChange`を`Vm.run_event`（Python binding含む）から実行できるようにしました。`Application.EnableEvents`の無効化と再入抑止、既存execution budgetを適用しています。自動発火、`Worksheet_Change(Target)` binding、複数handler順序、イベント連鎖は未完です。
-- VBAの安全境界を補強し、`ThisWorkbook.Save`／`ThisWorkbook.Close`を既定のheadless実行で暗黙の成功扱いにせず、外部効果として拒否するようにしました。`E1011`の構造化runtime failure分類と回帰テストで検証しています。実際の保存・Close後state・イベント連携・Excel oracleは未完です。
-- G2dのローカル実装として、既存Chartの系列ごとのcategory／value formulaを`Vm.set_chart_series_formulas`から更新できるようにしました。0-based系列指定、欠損Chart／系列／参照の拒否、Drawing／relationship chain保持を実fixtureで検証しています。Chart作成、cache再計算、Drawingの一般shape編集、Excel再openは未完です。
-- G2dのローカル実装として、既存のworksheet-backed Pivot cacheの`worksheetSource`を`Vm.set_pivot_worksheet_source`から限定更新できるようにしました。sheetまたはA1 `ref`を変更できますが、cache records／PivotTable layout／再集計は変更しません。合成fixtureでChart/Pivotの参照 chain保持と回帰を検証し、table sourceとExcel再openは未完です。
-- G2dのChart/Pivot限定編集の再現手順と検証結果を`docs/measurements/g2d-object-editing-2026-09-09.md`へ記録しました。ローカルBUILD証拠と、Excel再open・再集計・他OS・外部比較の未検証境界を分離しています。
-- VBA runtime error診断の部分BUILDとして、VMが実行中の失敗カテゴリを構造化side channelで保持し、CLI JSONがそれを優先利用するようにしました。blocked external effectには`E1011`を割り当て、既存の`E1006`（duplicate module name）を維持しています。事前／compile errorと全エラー生成箇所の完全移行は未完です。
-- runtime failure分類を発生箇所へ寄せ、blocked external effectと`error_on_msgbox`によるMsgBox拒否をVMが直接`RuntimeFailureKind`へ記録するようにしました。既存利用者向けの文字列エラーは維持し、未移行経路だけをfallback分類します。全エラー生成箇所の型付き移行とExcel oracleは未完です。
-- 同一／複数moduleの同名UDTを大文字小文字非依存で検出し、実行前と`check --json`で`E1012`として明示拒否するようにしました。重複宣言・後勝ちの型定義上書きを防ぎますが、module-qualified UDT解決と診断位置は未完です。
-- module-qualifiedなUDT型名（例: `Types.Point`）をパーサーで保持し、module名付きの型定義へ解決できるようにしました。同名UDTの複数module混在は従来どおり曖昧性として拒否します。
-- 次期高速化目標を、同一条件の17セル・1,000×10・10,000×10で現行比1.1倍（処理時間90.9%以下）に設定しました。openpyxl比の提示値は再現計測前の暫定基準として扱い、耐久性・出力検証を含む再測定後に達成判定します。
-- WriterのDeflate level 1候補を同一条件で測定し、1,000×10と10,000×10では現行比1.1倍を達成しました。17セルは1.02倍に留まり、同期固定費を含む全ケース目標は未完了です。出力サイズ増加も確認したため、公開採用前の評価項目として残します。
-- 未変更のpassthrough entryとstyles.xmlを圧縮済みのまま移送するWriter最適化を追加しました。大規模ケースでは変更前との同一実行内比較で約1.30倍を確認しましたが、17セルは未達です。workbook.xml/relsのraw copyは関係ID不整合のため採用していません。
-- source ZIPの解析・raw copyで同じ検証済みarchiveを再利用する経路へ整理しました。追加の同一条件測定で1,000×10は1.28倍、10,000×10は1.27倍でした。17セルは1.02倍で、同期固定費を含む目標は継続中です。
-- `[Content_Types].xml` と root `_rels/.rels` のraw copy候補は、source固有のDefaultやrelationship ID順がpaired ZIP-part契約と一致しないため撤回しました。writer生成を維持し、sharedStrings／stylesと一般passthroughの安全なraw copyだけを残しています。
-- 120サンプルの安定測定でも17セルは1.06倍に留まり、単発runの揺れを除外して未達と判定しました。大規模ケースは1.26〜1.37倍を維持しています。
-- 未変更で順序も一致する`sharedStrings.xml`を検証済みsource ZIPからraw copyする候補を追加しました。40サンプルの同一条件測定では17セル1.03倍、1,000×10 1.30倍、10,000×10 1.35倍でした。文字列テーブルが変わる場合は従来どおり生成し、全ケースでround-trip・同期・atomic renameを検証しています。17セルを含む1.1倍目標は未完了です。
-- `sharedStrings.xml` の一致判定をindexへの直接照合へ変更し、判定用の一時文字列テーブルを生成しないようにしました。順序・件数・内容の不一致を回帰テストで検証しています。
-- 自己完結ローカルゲートを再実行し、Rust 1,583 tests、strict clippy／Rustdoc／offline audit、4種のfuzz smoke、JS typecheck、実tarball consumer、WASM、実Chrome browser smokeを成功させました。これはmacOSローカル証跡であり、Linux／Windows、Excel oracle、外部レビュー、公開を完了扱いにしません。
-- 大規模20ペア測定を追加し、100k／400k cellsではp50 1.289／1.252倍、1m・4 sheetsでは1.196倍でした。全ケースでZIP member比較と独立openpyxl全セル検証に成功し、1mは1.2倍未達として記録しています。
-- ROADMAPに残課題の依存分類を追加し、ローカル実装・ローカル測定・Excel/他OS環境・外部サービス／将来公開を分離しました。未実施の外部成果をローカル証跡で代替しない方針を明記しています。
-- crates.ioの公開検証で検出したworkspace依存crateのsource driftを解消するため、`elixcee-types`の公開patch版をroot crateの検証前に明示pinするようにしました。
+- G2d limited chart editing: `Vm.set_chart_legend_overlay` (including Python binding and type stub) adds or updates the legend's `c:overlay@val`. Other legend children, series, title and relationships are preserved; missing legends, chart creation and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_value` (including Python binding and type stub) adds or updates the first `c:dLbls@showVal` of an existing chart. Existing label children, series, axes and relationships are preserved; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_category` (including Python binding and type stub) adds or updates the first `c:dLbls@showCat` of an existing chart. Works together with showVal and preserves existing label children, series, axes and relationships; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_series_name` (including Python binding and type stub) adds or updates the first `c:dLbls@showSerName` of an existing chart. Works together with showVal/showCat and preserves existing label children, series, axes and relationships; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_percent` (including Python binding and type stub) adds or updates the first `c:dLbls@showPercent` of an existing chart. Existing data-label attributes, children, series, axes and relationships are preserved; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_leader_lines` (including Python binding and type stub) adds or updates the first `c:dLbls@showLeaderLines` of an existing chart. Existing data-label attributes, children, series, axes and relationships are preserved; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_bubble_size` (including Python binding and type stub) adds or updates the first `c:dLbls@showBubbleSize` of an existing chart. Existing data-label attributes, children, series, axes and relationships are preserved; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_show_legend_key` (including Python binding and type stub) adds or updates the first `c:dLbls@showLegendKey` of an existing chart. Existing data-label attributes, children, series, axes and relationships are preserved; creating new data-label elements and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_position` (including Python binding and type stub) adds or updates the first `c:dLbls/c:dLblPos@val` of an existing chart, limited to OOXML-defined values. Existing data-label attributes, children, series, axes and relationships are preserved; chart creation and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_number_format` (including Python binding and type stub) adds or updates, with validation, the first `c:dLbls/c:numFmt@formatCode` of an existing chart. `sourceLinked` and other data-label content are preserved; chart creation and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_data_labels_separator` (including Python binding and type stub) adds or updates, with validation, the first `c:dLbls/c:separator@val` of an existing chart. Existing data-label attributes, children, series, axes and relationships are preserved; chart creation and Excel reopen are not done yet.
+- VBA `Cells(...).Value` writes now go through the unified write path, improving consistency with formula dirty invalidation, spill release and undo history.
+- VBA `Range(...).Value` and qualified range writes also go through the shared path, treating a rectangular edit as one undo step while applying dependency invalidation and spill release.
+- VBA `Range(...).Offset(...).Value` also goes through the shared write path and rejects wraparound outside 1-based coordinates.
+- VBA `Range(...).Clear` now goes through the shared range path, applying formula dependency invalidation, spill release and per-rectangle undo.
+- `.Clear` / `.ClearContents` on a Range object obtained with `Set` also go through the shared clear path (protection, undo, spill release, formula dirty invalidation). When the bound sheet differs from the active sheet, the bound sheet is updated.
+- A Worksheet object's `.Range(...)` / `.Cells(row, col)` can now be obtained as Range objects, and later value writes and clears go to the bound sheet.
+- During VBA execution with `run_sub_with_events`, `Worksheet_Change(Target As Range)` in the same Program can now be dispatched automatically after cell value writes. The existing EnableEvents, re-entrancy suppression and the no-events contract of plain `run_sub` are kept.
+- Value writes and clears on a rectangular Range now notify once with the whole changed rectangle as `Target`, instead of firing per cell.
+- Single-cell VBA formula writes also notify `Worksheet_Change`.
+- Rectangular VBA formula writes also notify once after the write, with the whole rectangle as one `Target`.
+- Multi-module execution with `run_sub_multi_with_events` can also notify a unique `Worksheet_Change` handler automatically after value/formula writes. Duplicate handlers are rejected.
+- Further changes inside a `Worksheet_Change` handler are processed in order through a bounded queue; an endless event chain exceeding 64 cumulative events is an error.
+- `Worksheet_Change(Target As Range)` can read `Target.Address`, `Target.Row` and `Target.Column`.
+- `Worksheet_Change(Target As Range)` can read `Target.Cells.Count` for a single rectangle.
+- `Worksheet_Change(Target As Range)` can read the bound worksheet name via `Target.Parent.Name`.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_rotation` (including Python binding and type stub) updates an existing shape's rotation in whole degrees. Shapes without an existing transform are rejected for safety.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_flip` (including Python binding and type stub) updates an existing shape's horizontal/vertical flip. Shapes without an existing transform are rejected for safety.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_fill` (including Python binding and type stub) updates an existing shape's solid fill color with RGB/ARGB hex. Theme and gradient fills are out of scope.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_line_color` (including Python binding and type stub) updates an existing shape's line color with RGB/ARGB hex. Shapes missing the line structure are rejected for safety.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_line_width` (including Python binding and type stub) updates an existing shape's line width in points.
+- Multi-module VBA events: the `Worksheet_Change` module matching the active worksheet name is now selected deterministically; other ambiguous duplicate handlers are still rejected.
+- Re-ran the self-contained local gate on macOS arm64 on 2026-09-10: 1,663 Rust tests across all targets, Clippy, Rustdoc, offline audit, 4 fuzz smokes, WASM, the npm tarball and a real Chrome smoke all passed. External Excel oracle, other OSes, external review and publishing are not done yet.
+- `ClearContents` and `Clear` are now distinct: tracked cell number formats and comments are kept by the former and removed from the target cells by the latter.
+- `Rows.Count` and `Columns.Count` can be evaluated for a single rectangle of a Range object.
+- G2d limited chart editing: `Vm.set_chart_data_labels_number_format` (including Python binding and type stub) adds or updates, with validation, the first `c:dLbls/c:numFmt@formatCode` of an existing chart. `sourceLinked` and other data-label content are preserved; chart creation and Excel reopen are not done yet.
+- Partial VBA events build: Python `Vm.set_cell(..., trigger_events=True)` can automatically dispatch the previously parsed VBA `Worksheet_Change(Target)` to the changed A1 cell. The default is still no events; EnableEvents, re-entrancy suppression and timeouts apply. Event chains, multi-handler ordering and an Excel oracle are not done yet.
+- Strengthened consistency of VBA cell writes: Python `Vm.set_cell` now uses the VM's shared value-write path, applying 1-based coordinates, the variant budget, undo, spill release and formula AST/dirty dependency invalidation. An Excel oracle is not done yet.
+- G2d limited chart editing: `Vm.set_chart_axis_title` (including Python binding and type stub) updates or adds an axis title by 0-based index in document order. Only the first title text run in the axis changes; series, chart title and relationships are preserved. Chart creation and Excel reopen are not done yet.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_hidden` (including Python binding and type stub) adds or updates `cNvPr@hidden` of an existing anchor. Geometry, shape content and relationships are preserved; Drawing creation and Excel reopen are not done yet.
+- Partial G4/VBA compatibility build: connected `WorksheetFunction.TextJoin`, `WorksheetFunction.XLookup` and `WorksheetFunction.XMatch` to the VM. TEXTJOIN flattens ranges and can skip empty strings; XLOOKUP/XMATCH implement exact/wildcard match and search modes 1/-1/2/-2. Removed the old compat corpus's "not implemented" expectations. Full type coercion and Excel oracle comparison are not done yet.
+- G2d limited chart editing: `Vm.set_chart_style` (including Python binding and type stub) updates an existing chart's `c:style@val` within 1..48 and adds it to the chart space when missing. Series, titles, legend and Drawing relationships are preserved; chart creation and Excel reopen are not done yet.
+- Made event handlers more deterministic: duplicate `Workbook_Open`/`Worksheet_Change` in one Program are now rejected instead of picking the first.
+- Partial `Worksheet_Change(Target As Range)` build: `run_worksheet_change` (Rust/Python) accepts an explicit A1 target. Target is bound as a temporary Range object; invalid ranges, type mismatches and re-entrancy are rejected or suppressed. Automatic firing from cell edits and event chains are not done yet.
+- Added `Vm.run_sub_multi_with_events`, which can opt in to dispatching `Workbook_Open` first in multi-module runs too. Duplicate handlers across standard modules are rejected regardless of source traversal order.
+- G2d limited chart editing: `Vm.set_chart_series_name_formula` (including Python binding) updates an existing series' name formula. Rejects a missing series index, `<c:tx>` or `<c:f>`, control characters and values over 16 KiB; other series, caches and Drawing relationships are preserved. Excel reopen is not done yet.
+- G2d limited chart editing: `Vm.set_chart_title` (including Python binding) updates the first title text run of an existing chart, and adds a minimal rich-text title when none exists. Validates XML escaping, missing text in an existing title, control characters and a 16 KiB limit; surrounding chart XML and Drawing relationships are preserved. Chart creation, full multi-run editing and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_legend_position` (including Python binding) updates an existing chart's legend position within `b`/`tr`/`r`/`l`/`t`, and adds a minimal legend when missing. Chart XML outside the legend and the Drawing/relationship chain are preserved; chart creation and Excel reopen are not done yet.
+- G2d limited Drawing editing: `Vm.set_drawing_anchor` (including Python binding) updates the from/to cells of an existing two-cell anchor in 1-based coordinates. Shape content, offsets and relationships are preserved; one-cell anchors and invalid coordinates are rejected. Drawing creation, general shape editing and Excel reopen are not done yet.
+- G2d limited chart editing: `Vm.set_chart_series_cache` (including Python binding) updates an existing series' category/value cache. Only the point count and values of the existing `strCache`/`numCache` are replaced; formula, formatCode, cache type and surrounding XML are preserved. Cache creation/recalculation, chart creation and Excel reopen are not done yet.
+- When a chart series has no cache, `strCache`/`numCache` is now created without changing the existing `strRef`/`numRef`, and the point count and values are then saved.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_name` (including Python binding) updates `cNvPr name` inside an existing drawing anchor. Supports two-cell, one-cell and absolute anchors and preserves geometry, shape content and relationships. Drawing creation, general shape-attribute editing and Excel reopen are not done yet.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_description` (including Python binding) adds or updates the optional `cNvPr descr` inside an existing drawing anchor, with XML escaping and the existing shape structure preserved. Drawing creation, general shape-attribute editing and Excel reopen are not done yet.
+- G2d limited Drawing editing: `Vm.set_drawing_shape_title` (including Python binding) adds or updates the optional `cNvPr title` inside an existing drawing anchor. Geometry, shape content and relationships are preserved; Drawing creation, general shape-attribute editing and Excel reopen are not done yet.
+- When several modules define a UDT with the same name, bare type names are now resolved using the module that owns the running Sub/Function/Property as the scope, while qualified `Module.Type` references and module-local resolution of nested UDTs are kept. Duplicate Types within one module and flat-namespace collisions of Subs/Functions are still rejected.
+- G2d limited Pivot editing: `Vm.set_pivot_cache_refresh_on_load` (including Python binding) adds or updates `refreshOnLoad` of an existing cache definition. It does no external fetch, cache-record change or pivot re-aggregation; refresh and reopen on the Excel side are unverified.
+- G2d limited Pivot editing: `Vm.set_pivot_cache_field_caption` (including Python binding) updates the `name` of an existing cache field. sharedItems, cache records and the PivotTable layout are preserved; changing cache values, re-aggregation and Excel reopen are not done yet.
+- Extended event handling: `run_with_events` (Rust/Python) can explicitly dispatch `Workbook_Open` first. Plain `run`/`run_sub` still never run events automatically, and the main macro does not run if the open handler fails.
+- Partial VBA events build: explicitly named zero-argument `Workbook_Open`/`Workbook_BeforeClose`/`Worksheet_Change`/`Worksheet_Calculate`/`Worksheet_SelectionChange` handlers can be run from `Vm.run_event` (including Python binding). Disabling via `Application.EnableEvents`, re-entrancy suppression and the existing execution budget apply. Automatic firing, `Worksheet_Change(Target)` binding, multi-handler ordering and event chains are not done yet.
+- Strengthened the VBA safety boundary: in default headless execution, `ThisWorkbook.Save`/`ThisWorkbook.Close` are no longer treated as implicit successes and are rejected as external effects. Verified with the structured runtime-failure category `E1011` and regression tests. Actual saving, post-Close state, event integration and an Excel oracle are not done yet.
+- G2d local implementation: `Vm.set_chart_series_formulas` updates the category/value formulas of each series in an existing chart. 0-based series selection, rejection of missing charts/series/references and preservation of the Drawing/relationship chain are verified on real fixtures. Chart creation, cache recalculation, general Drawing shape editing and Excel reopen are not done yet.
+- G2d local implementation: `Vm.set_pivot_worksheet_source` makes limited updates to `worksheetSource` of an existing worksheet-backed Pivot cache. The sheet or A1 `ref` can change, but cache records, PivotTable layout and aggregation are not changed. Preservation of the Chart/Pivot reference chain and regressions are verified on synthetic fixtures; table sources and Excel reopen are not done yet.
+- Recorded the reproduction steps and results for G2d limited Chart/Pivot editing in `docs/measurements/g2d-object-editing-2026-09-09.md`, separating local BUILD evidence from the unverified boundaries (Excel reopen, re-aggregation, other OSes, external comparison).
+- Partial VBA runtime-error diagnostics build: the VM keeps the failure category during execution in a structured side channel, and CLI JSON uses it first. Blocked external effects get `E1011`, and the existing `E1006` (duplicate module name) is kept. Pre-run/compile errors and full migration of every error site are not done yet.
+- Moved runtime-failure classification to where failures happen: the VM records blocked external effects and MsgBox rejection by `error_on_msgbox` directly as `RuntimeFailureKind`. String errors for existing users are kept, and only unmigrated paths use fallback classification. Typed migration of every error site and an Excel oracle are not done yet.
+- Same-name UDTs in one or several modules are detected case-insensitively and explicitly rejected as `E1012` both before execution and in `check --json`. This prevents duplicate declarations and last-wins type overrides; module-qualified UDT resolution and diagnostic locations are not done yet.
+- The parser now keeps module-qualified UDT type names (e.g. `Types.Point`) and resolves them to the type definition in that module. Same-name UDTs mixed across modules are still rejected as ambiguous.
+- Set the next speed target: 1.1× the current speed (90.9% of the time or less) for 17 cells, 1,000×10 and 10,000×10 under the same conditions. Quoted ratios against openpyxl are a provisional baseline until reproduced, and the target is judged after re-measurement that includes durability and output checks.
+- Measured a Deflate level 1 writer candidate under the same conditions: 1,000×10 and 10,000×10 reached 1.1× the current speed, but 17 cells only 1.02×, so the all-case target including fixed sync cost is not met. Output size also grew, so this stays an evaluation item before adoption.
+- Added a writer optimization that copies unchanged passthrough entries and styles.xml still compressed. Large cases showed about 1.30× in same-run before/after comparisons, but 17 cells did not reach the target. Raw copy of workbook.xml/rels was not adopted because of relationship-ID mismatches.
+- Source ZIP parsing and raw copy now reuse the same validated archive. Further same-condition measurements: 1,000×10 at 1.28× and 10,000×10 at 1.27×. 17 cells is at 1.02×, so the target including fixed sync cost is still open.
+- Withdrew the raw-copy candidate for `[Content_Types].xml` and the root `_rels/.rels`, because source-specific Defaults and relationship-ID order do not match the paired ZIP-part contract. Writer generation is kept; only the safe raw copies of sharedStrings/styles and general passthrough remain.
+- A stable 120-sample measurement still put 17 cells at only 1.06×; excluding single-run noise, it is judged not met. Large cases stay at 1.26–1.37×.
+- Added a candidate that raw-copies an unchanged `sharedStrings.xml` with matching order from the validated source ZIP. A 40-sample same-condition measurement gave 1.03× for 17 cells, 1.30× for 1,000×10 and 1.35× for 10,000×10. When the string table changes it is generated as before; round-trip, sync and atomic rename are verified in all cases. The 1.1× target including 17 cells is not met yet.
+- The `sharedStrings.xml` match check now compares directly against indexes and no longer builds a temporary string table for the check. Order, count and content mismatches are covered by regression tests.
+- Re-ran the self-contained local gate: 1,583 Rust tests, strict clippy/Rustdoc/offline audit, 4 fuzz smokes, JS typecheck, a real tarball consumer, WASM and a real Chrome browser smoke all passed. This is local macOS evidence; Linux/Windows, Excel oracle, external review and publishing are not treated as done.
+- Added a large 20-pair measurement: p50 1.289× / 1.252× for 100k / 400k cells and 1.196× for 1m cells across 4 sheets. ZIP member comparison and independent full-cell openpyxl checks passed in every case; 1m is recorded as below the 1.2× target.
+- Added a dependency classification of remaining work to the ROADMAP, separating local implementation, local measurement, Excel/other-OS environments and external services/future publishing. States the policy of not substituting local evidence for external results that have not been done.
+- To fix source drift of workspace-dependency crates found during crates.io publish verification, the published patch version of `elixcee-types` is now explicitly pinned before the root crate is verified.
 
 ## [1.0.5] - 2026-09-09
 
-- G3として、loaded XLSX/XLSMのraw `sheetId`をlowercase lookup key・タブ位置から分離し、rename／reorder後もPython `Vm.sheet_id()`／`Vm.sheet_name_for_id()`で解決できるようにしました。新規／ODS sheetへの推測ID付与、削除後履歴、raw IDをformula node keyにする設計は未完です。
-- L5の宣言型plugin schemaをallowlist化し、`module`／`code`など未定義の実行主体フィールドも登録時に拒否するようにしました。
-- LogiSheets対抗L5として、private JavaScript runtimeに宣言型plugin registryを追加しました。pluginはimmutableなdata-only operation planに限定し、登録callback／module、任意コード、外部I/Oを拒否します。pluginごとのcapability grantとmaxPlugins／operation／JSON budget、dry-run既定、Workbook／WASM editorへのatomic applyを回帰検証しています。
-- G6の移行・境界ガイドを追加し、native Python／CLI／private JavaScriptの使い分け、外部リンクpolicy、OOXML／VBA／constant-memoryの既知の境界、ローカル検証とExcel／他OS／競合比較の証拠分離を短く整理しました。
-- LogiSheets対抗L5の安全境界として、private runtimeにdata-onlyの操作計画APIを追加しました。有限数値・文字列・真偽値のcell writeを対応するcapability・件数・JSON bytes budget付きで検証し、dry-runを既定、`apply: true`を明示した場合だけ適用します。任意コード実行、外部I/O、table／validationのtyped projectionは未完です。
-- L4 shared runtimeのWASM `WorkbookEditor`に`setString`／`setBoolean`を追加し、`setNumber`を含むtyped cell writesの座標境界・有限数値検証をNode/browser配布アーティファクトへ反映しました。
-- WASM buildで`wasm-opt -Oz`を明示し、typed editor追加後のpayloadを961,710 bytes（baseline比+9.72%）へ抑え、既存の10%成長ゲートを基準値変更なしで通過させました。
-- Pythonの既存`tables()`／`data_validations()` metadata APIを`elixcee.pyi`のTypedDictへ追加し、table/validationの構造projectionを静的利用側にも公開しました。数式評価やcell値検証は行いません。
-- G2dとして、単純なsheet renameに限りChart XMLの`<c:f>`参照を既存formula parserで検証しながら書き換え、Drawing owner／relationshipを保持して保存する経路を実fixtureで検証しました。chart creation、一般のChart/Drawing編集、Pivot更新、Excel再open検証は未完です。
-- G2dとして、単純なsheet renameに限りPivot cache definitionの`worksheetSource@sheet`を更新する経路を追加しました。cache本体・cacheId・table source・Pivot再集計は変更せず、一般のPivot source/cache編集とExcel再open検証は未完です。
-- G2のExternal Links安全policyを追加しました。既定の`preserve`は外部URLを取得・実行せず、`reject`では読込前に拒否し、`drop`では保存時にowner／relationship／partsを除去します。外部参照数式のExcel oracle校正は未完です。
-- G4のdispatcher契約監査を追加し、mode-rich関数の引数形、対応／未対応mode、回帰テスト参照、Excel oracle未検証状態を`compat/formula-contracts.json`で宣言してlocal gateで検査できるようにしました。これはExcel一致率を示すものではありません。
-- G2c safety BUILDとして、Chart/DrawingまたはPivotを含むworkbookに対するsheet rename／行列構造変更を、参照更新できない場合は保存前に明示拒否するようにしました。古いchart anchorやpivot sourceを成功扱いで保存しません。実際の参照更新APIは未完です。
-- G0のOOXML互換性matrixを追加し、Charts／Pivot／Drawings／External Linksについてread・preserve・edit・recalculate・Excel再openを独立した状態で記録・検査できるようにしました。`preserved`と`unverified`を互換性成功として混同しない境界を固定しています。
-- README、v1 support contract、docs索引、内部方針の製品説明を、VBA専用ツールではなく、ワークブック編集・対応数式の再計算・データ処理VBAの実行／診断を同じモデルで扱うヘッドレスExcelワークブック自動化ランタイムとして統一しました。対応範囲とExcel完全互換でない境界は維持しています。
-- G4の2D `SORT`引数境界を補完し、`sort_index`の非整数値と`sort_order`の`1/-1`以外を`#VALUE!`として拒否するようにしました。`by_col`は既存のtruthy変換に揃え、暗黙の整数丸めやBoolean限定による誤動作を防ぎます。Excel oracle照合は未完です。
-- G4の2D `SORTBY`でも各sort orderを`1/-1`に限定し、複数キーの途中にある不正な順序指定を`#VALUE!`として明示的に拒否するようにしました。Excel oracle照合は未完です。
-- G4の`TAKE`／`DROP`で行・列件数の非整数値、非有限値、zeroを黙って処理せず明示エラーにしました。正負方向と利用可能範囲を超えた件数の既存挙動は維持しています。Excel oracle照合は未完です。
-- G4の`CHOOSECOLS`／`CHOOSEROWS`で行・列indexの非整数値と非有限値を`#VALUE!`として拒否し、浮動小数の暗黙切り捨てを防ぎました。Excel oracle照合は未完です。
-- G4の2D `FILTER`で`SEQUENCE`など生成配列の比較条件を要素単位に評価し、比較元の行列shapeをincludeへ伝播するようにしました。行／列条件の両方を既定spill経路へ接続しています。複合includeとExcel oracle照合は未完です。
-- G4の`FILTER`で`(条件1)*(条件2)`をAND、`(条件1)+(条件2)`をORとして配列要素単位に合成できるようにしました。条件長のbroadcastと不一致拒否を含む回帰テストを追加しています。Excel oracle照合は未完です。
-- G4の`SEQUENCE`／`RANDARRAY`で行・列サイズを正の整数として検証し、浮動小数の暗黙切り捨てとサイズ計算のoverflowを防止しました。Excel oracle照合は未完です。
-- G4の1D `SORT`／`SORTBY`でもsort orderを`1/-1`に限定し、2D経路と異なる暗黙丸めを廃止しました。Excel oracle照合は未完です。
-- G4の`INDEX`で行・列番号の非整数値と非有限値を`#VALUE!`として拒否し、配列形式の0指定・範囲外エラーとの境界を統一しました。Excel oracle照合は未完です。
-- G4の`MATCH`で`match_type`を`-1/0/1`の整数に限定し、`0.5`などの暗黙切り捨てを`#VALUE!`として拒否するようにしました。Excel oracle照合は未完です。
-- G4の`VLOOKUP`／`HLOOKUP`で戻り列・行番号の非整数値と負数を`#VALUE!`として拒否し、範囲外は従来どおり`#REF!`とする境界を維持しました。Excel oracle照合は未完です。
-- G4の動的配列基盤として、既存のflat `Variant::Array`を変更せずに`ArrayShape`と`Variant::array_shape()`を追加しました。非空配列は1行、空配列は占有領域なしとして扱います。二次元shape生成、worksheetへのspill配置、衝突処理は未実装です。
-- G4のspill準備として、1-based worksheet座標の`SpillRect`を追加しました。座標境界、セル位置、空配列、矩形衝突を共通判定できますが、実際のworksheet書込みと`#SPILL!`生成は未実装です。
-- G4のspill計画APIとして、VMの`plan_spill_for_value()`で配列結果の占有範囲と既存の非Emptyセル衝突を事前検査できるようにしました。worksheetへの実際のspill配置と依存更新は未実装です。
-- G4のspill適用APIとして、`apply_spill_for_value()`を追加しました。衝突検査後にanchorとspillセルを一括反映し、anchorのformulaを保持します。自動再計算への接続と旧spill領域の追跡は未実装です。
-- G4のspill所有権管理として、anchorごとの矩形をVMとedit historyで追跡するようにしました。同じanchorの再適用では範囲外の旧spillセルを解放し、undo/redoで所有情報も復元します。自動再計算接続と複数行shapeは未実装です。
-- G4のspill stale対策として、旧spillセルへの手動編集やanchor formulaの差し替え時に、該当anchorの旧spill所有権と派生セルを解放するようにしました。
-- G4のspill依存順序として、spill先セルを参照するformulaをanchor formulaへの依存としてtopological sortへ反映しました。自動spill再計算と別sheet依存は未実装です。
-- G4のspill再計算APIとして、`recalculate_all_with_spills()`を拡張しました。各sheetの配列anchorを処理し、呼出し元のactive sheetを復元してから依存formulaを再計算します。既存`recalculate_all()`の既定動作は維持しています。
-- G4の2D spill準備として、`apply_spill_matrix()`を追加しました。矩形matrixの行幅を検証し、`ArrayShape(rows, cols)`を保持したままanchor formulaを維持して適用できます。
-- G4の2D spill接続として、`SEQUENCE` / `RANDARRAY` / `TRANSPOSE` / `WRAPCOLS` / `WRAPROWS`のformula shapeを既定の`recalculate_all_with_spills()`で復元し、2D矩形のspillと依存再計算へ接続しました。全配列関数のshape伝播とExcel oracle照合は未完です。
-- G4のshape伝播を拡張し、`VSTACK` / `HSTACK`の2D結果を既定spill再計算で正しい矩形へ配置できるようにしました。異幅・異高入力は不足領域を`#N/A`でpaddingします。Excel oracle照合は未完です。
-- G4のshape伝播を拡張し、2D rangeを元にした`FILTER`の出力幅を保持して既定spill再計算へ接続しました。include形状の全組合せ、異幅入力とExcel oracle照合は未完です。
-- G4のshape伝播を拡張し、元配列shapeに基づく行・列単位の`TAKE` / `DROP`と任意列数引数を既定spill再計算へ接続しました。異常引数とExcel oracle照合は未完です。
-- G4のshape伝播を拡張し、1列sourceの`UNIQUE` / `SORT`と`TOCOL` / `TOROW`の出力軸を既定spill再計算へ接続しました。2D source全体の意味論とExcel oracle照合は未完です。
-- G4のshape伝播を拡張し、`INDEX(range,0,0)`の全範囲・行配列・列配列を元rangeのshapeで既定spill再計算へ接続しました。2D切出し全体とExcel oracle照合は未完です。
-- G4の2D配列対応を拡張し、`CHOOSECOLS` / `CHOOSEROWS`を行列単位で選択して、選択後のshapeを既定spill再計算へ接続しました。異常引数とExcel oracle照合は未完です。
-- G5aの内部経路として、defined namesの読込・報告で`xl/workbook.xml`だけを検証付き取得し、worksheet/table等の兄弟payloadを再読込・保持しないようにしました。保存時の全part遅延化やconstant-memory達成を意味しません。
-- G5aの内部経路として、未編集table XMLを保存時のraw mapへ保持せず、編集対象だけを元ZIPから再取得してpatchするようにしました。全passthrough遅延化やconstant-memory達成を意味しません。
-- G5bの内部経路として、worksheet relationship XMLの解析用索引を統合し、同一`.rels` payloadの解析用二重保持を削減しました。passthrough bytesの遅延化やconstant-memory達成を意味しません。
-- G5bの内部経路として、relationship XMLのraw bytesを保存時mapへ保持せず、元ZIPから遅延copyするようにしました。新規tableのworksheet `.rels`だけはpatchして出力します。全payload遅延化やconstant-memory達成を意味しません。
-- G5bの内部経路として、relationship接続・pruning解析後に`raw_entries`側の`.rels` bytesを解放し、解析用索引とentry名だけを残すようにしました。全payload遅延化やconstant-memory達成を意味しません。
-- G5の測定記録を更新し、現行1.0.4 release wheelのappend 100,000／250,000行を別processで再測定しました。normal-VMの長時間化ケースは未測定として明示しています。
-- G5の通常VM測定ハーネスを4,096行単位の`set_range`バッチへ変更し、100,000／250,000行のnormal-fresh保存・RSS結果を記録しました。250,000行RSSは2回間で大きく変動したため、constant-memoryや3 OS対応の根拠にはしていません。
-- 大規模な範囲編集でtransaction内の各操作が全VM undo snapshotを追加しないようにし、commit時にtransaction全体を1つのundo単位として記録するようにしました。通常VMの測定ハーネスもこのatomic bulk-edit経路を使用します。
-- 同じ条件のnormal-fresh再測定で、100,000行のRSS p95を623.22 MiBから118.30 MiB、250,000行を1,920.73 MiBから203.61 MiBへ削減しました。これはundo履歴の削減効果であり、constant-memoryの証拠ではありません。
-- transaction経路を1,000,000行まで測定し、appendはRSS p95 19.44 MiB、normal-freshは753.20 MiBでした。ZIP・worksheet形状・最終行・出力検証は成功しましたが、Linux/Windowsやnormal VMのconstant-memoryを示すものではありません。
-- Python type stubとREADMEに、transaction・undo/redo APIと「transaction全体を1つのundo単位として扱う」動作を追記しました。
-- transaction開始時に既存redo履歴を複製しないようにし、abort時は既存redo履歴を保持する回帰を追加しました。
-- 現行1.0.4のappend-cache Criterionベースラインを更新し、5,000行でreference 106.88 ms、cached 94.98 msを記録しました。これは局所microbenchmarkの観測であり、1.2倍やend-to-end速度の主張ではありません。
-- formula dirty propagationのcontrolled matrixを再測定し、single-input chain 1.2825 ms、warm noop 1.2363 ms、structure rebuild 1.3090 ms、独立1,000入力 1.1570 msを記録しました。dirty経路の一般的な速度優位は主張せず、negative resultとして扱います。
-- dirty closure queueがformula plan indexを直接運ぶ局所最適化を追加し、single-input chainを1.2538 ms（直前比約2.2%改善）で測定しました。rebuildは1.3223 msで変化なしのため、一般的な速度優位は主張していません。
-- queue index化後のwarm noop 1.2012 ms、独立1,000入力1.1502 msを再測定しましたが、いずれも有意差はありませんでした。効果はsingle-input chainに限定して扱います。
-- 現行1.0.4 candidateのworkspace全target回帰を実行し、Rust unit 1,549件、blackbox、CLI、property、XLSX round-trip 52件、bench smoke、WASM crateの成功を確認しました。これはlocal regression evidenceであり、3 OSやExcel oracleの証拠ではありません。
-- 現行1.0.4 candidateでworkspace全target strict clippy（`-D warnings`）を実行し、警告なしで成功しました。これは静的検査の証拠であり、3 OSやExcel oracleの証拠ではありません。
-- CI・publish・release・crates-publish workflowを`actionlint`で検査し、エラーなしを確認しました。GitHub Actionsの実行結果や3 OS測定完了とは分けて扱います。
-- 測定境界検査とreader／stream writer measurement validatorのself-testを実行し、すべて成功しました。未検証測定の公開artifact混入を防ぐlocal gateであり、3 OS実測やExcel oracleの証拠ではありません。
-- 追跡済みformula planでは毎回の全formula整合性scanを省略し、`cells_mut()`等でtrackingが無効化された場合だけfallback検査するようにしました。dirty formula、cycle、manual→automaticの関連回帰を確認しています。
-- 同じCriterion条件で再測定し、single-input chain 1.0217 ms、warm noop 0.96091 ms、独立1,000入力0.89674 msを記録しました。改善はtracked-edit fast pathに限定し、structure rebuild 1.3737 msの増加を含めて記録しています。
-- G4の数式互換性補完として`IFNA`を追加しました。`#N/A`だけをfallbackし、`#DIV/0!`など他のErrorは伝播する遅延評価を回帰テストで固定しています。Excel oracle照合や関数全体の未対応mode棚卸しは未完です。
-- G4の検索互換性補完として`XLOOKUP`のwildcard `match_mode=2`と、ソート済み数値範囲向けbinary `search_mode=2/-2`を追加しました。wildcardとbinaryの組み合わせや未知modeは明示的にエラーとし、Excel oracle照合と網羅的なbinary mode校正は未完です。
-- G4の検索関数整合性として`XMATCH`にもwildcard `match_mode=2`と、ソート済み数値範囲向けbinary `search_mode=2/-2`を追加しました。未知modeは通常検索へ置換せず明示的にエラーとします。Excel oracle照合は未完です。
-- G4のlookup境界を補完し、`HLOOKUP`の行番号0を`#VALUE!`、範囲外を`#REF!`として返すようにしました。`VLOOKUP`と同じ明示的な境界を回帰テストで固定しています。
-- G4のlookup境界を補完し、`INDEX`の行列番号0を`#VALUE!`、範囲外を`#REF!`として返すようにしました。整数アンダーフローによる誤セル参照を防止しています。
-- G4の`MATCH` exact検索で文字列wildcard `*` / `?`を大文字小文字非依存で扱うようにし、未定義match typeを`#VALUE!`として返すようにしました。
-- `MATCH`のwildcard検索でExcel式のエスケープ`~*`、`~?`、`~~`をリテラルとして扱うようにしました。エスケープを含む場合もbounded DPで評価します。
-- G4のdispatcher棚卸し基盤として、実際のformula dispatch tableからcanonical名・alias・重複名を抽出する`check-formula-dispatch.py`を追加しました。関数数の未測定な水増しを防ぐためのlocal gateであり、Excel oracle一致率は未測定です。
-- dispatcher棚卸しに`--check-docs`を追加し、`FUNCTIONS.md`のworksheet関数表と実dispatchの218名（canonical 207 / alias 11）を照合できるようにしました。引数形・未対応mode・Excel oracle一致率は未測定です。
-- `XLOOKUP` / `XMATCH`のmatch/search modeで非整数・非有限・範囲外の値を切り捨てず、`#VALUE!`として返すようにしました。
-- `INDEX`で行番号0・列番号0を指定した配列形式を追加し、列・行・全範囲を`Variant::Array`として返すようにしました。worksheetへのspill配置は未実装です。
+- G3: the raw `sheetId` of loaded XLSX/XLSM is now separate from the lowercase lookup key and tab position, so Python `Vm.sheet_id()`/`Vm.sheet_name_for_id()` still resolve after rename/reorder. Assigning guessed IDs to new/ODS sheets, history after deletion, and using raw IDs as formula node keys are not done yet.
+- L5 declarative plugin schema is now an allowlist: undefined executable fields such as `module`/`code` are also rejected at registration.
+- L5 (vs LogiSheets): added a declarative plugin registry to the private JavaScript runtime. Plugins are limited to immutable, data-only operation plans; registered callbacks/modules, arbitrary code and external I/O are rejected. Per-plugin capability grants, maxPlugins/operation/JSON budgets, dry-run by default and atomic apply to the Workbook/WASM editor are regression-tested.
+- Added the G6 migration and boundary guide: a short summary of when to use native Python, the CLI or private JavaScript, the external-link policy, known OOXML/VBA/constant-memory boundaries, and the separation between local verification and Excel/other-OS/competitor-comparison evidence.
+- L5 safety boundary (vs LogiSheets): added a data-only operation-plan API to the private runtime. Cell writes of finite numbers, strings and booleans are validated against the matching capability, count and JSON byte budget; dry-run is the default and changes apply only with an explicit `apply: true`. Arbitrary code execution, external I/O and typed table/validation projections are not done yet.
+- Added `setString`/`setBoolean` to the L4 shared-runtime WASM `WorkbookEditor`, and brought coordinate-boundary and finite-number validation of typed cell writes (including `setNumber`) to the Node/browser distribution artifacts.
+- The WASM build now passes `wasm-opt -Oz` explicitly, keeping the payload after the typed-editor additions at 961,710 bytes (+9.72% over baseline) so the existing 10% growth gate passes without changing the baseline.
+- Added the existing Python `tables()`/`data_validations()` metadata APIs to `elixcee.pyi` as TypedDicts, exposing the table/validation structure projection to static type users. No formula evaluation or cell-value validation is done.
+- G2d: for simple sheet renames only, `<c:f>` references in chart XML are rewritten (validated with the existing formula parser) and saved with the Drawing owner/relationships preserved, verified on real fixtures. Chart creation, general Chart/Drawing editing, Pivot updates and Excel reopen checks are not done yet.
+- G2d: for simple sheet renames only, `worksheetSource@sheet` of the Pivot cache definition is updated. The cache body, cacheId, table sources and pivot aggregation are unchanged; general Pivot source/cache editing and Excel reopen checks are not done yet.
+- Added the G2 External Links safety policy. The default `preserve` never fetches or runs external URLs, `reject` refuses before loading, and `drop` removes the owners/relationships/parts on save. Excel oracle calibration of external-reference formulas is not done yet.
+- Added a G4 dispatcher contract audit: argument forms, supported/unsupported modes, regression-test references and Excel-oracle-unverified status of mode-rich functions are declared in `compat/formula-contracts.json` and checked by the local gate. This does not indicate an Excel match rate.
+- G2c safety build: sheet renames and row/column structure changes on workbooks with Chart/Drawing or Pivot are now explicitly rejected before saving when the references cannot be updated, so stale chart anchors or pivot sources are never saved as success. The actual reference-update API is not done yet.
+- Added the G0 OOXML compatibility matrix, which records and checks read, preserve, edit, recalculate and Excel reopen as independent states for Charts, Pivot, Drawings and External Links. Fixes the boundary so `preserved` and `unverified` are never confused with compatibility success.
+- Unified the product description in the README, v1 support contract, docs index and internal policy: elixcee is a headless Excel workbook automation runtime that handles workbook editing, recalculation of supported formulas and running/diagnosing data-processing VBA in one model, not a VBA-only tool. The supported scope and the boundary of not being fully Excel-compatible are unchanged.
+- Completed G4 2D `SORT` argument boundaries: non-integer `sort_index` and `sort_order` other than `1/-1` are rejected with `#VALUE!`. `by_col` follows the existing truthy conversion, preventing misbehavior from implicit integer rounding or Boolean-only handling. Excel oracle comparison is not done yet.
+- G4 2D `SORTBY` also limits each sort order to `1/-1`, and invalid order arguments in the middle of several keys are explicitly rejected with `#VALUE!`. Excel oracle comparison is not done yet.
+- G4 `TAKE`/`DROP` now return explicit errors for non-integer, non-finite and zero row/column counts instead of handling them silently. Existing behavior for positive/negative direction and counts beyond the available range is kept. Excel oracle comparison is not done yet.
+- G4 `CHOOSECOLS`/`CHOOSEROWS` reject non-integer and non-finite row/column indexes with `#VALUE!`, preventing implicit truncation of floats. Excel oracle comparison is not done yet.
+- G4 2D `FILTER` evaluates comparison conditions on generated arrays such as `SEQUENCE` element by element and propagates the compared matrix shape to include. Both row and column conditions are connected to the default spill path. Compound includes and Excel oracle comparison are not done yet.
+- G4 `FILTER` can combine `(cond1)*(cond2)` as AND and `(cond1)+(cond2)` as OR element by element. Added regression tests including broadcasting of condition lengths and rejection of mismatches. Excel oracle comparison is not done yet.
+- G4 `SEQUENCE`/`RANDARRAY` validate row/column sizes as positive integers, preventing implicit float truncation and overflow in size calculations. Excel oracle comparison is not done yet.
+- G4 1D `SORT`/`SORTBY` also limit sort order to `1/-1`, removing implicit rounding that differed from the 2D path. Excel oracle comparison is not done yet.
+- G4 `INDEX` rejects non-integer and non-finite row/column numbers with `#VALUE!`, unifying the boundary with array-form zero and out-of-range errors. Excel oracle comparison is not done yet.
+- G4 `MATCH` limits `match_type` to the integers `-1/0/1` and rejects implicit truncation such as `0.5` with `#VALUE!`. Excel oracle comparison is not done yet.
+- G4 `VLOOKUP`/`HLOOKUP` reject non-integer and negative return column/row numbers with `#VALUE!`, keeping `#REF!` for out-of-range as before. Excel oracle comparison is not done yet.
+- G4 dynamic-array foundation: added `ArrayShape` and `Variant::array_shape()` without changing the existing flat `Variant::Array`. A non-empty array is treated as one row and an empty array as occupying no area. 2D shape generation, spill placement on worksheets and collision handling are not implemented yet.
+- G4 spill preparation: added `SpillRect` in 1-based worksheet coordinates. Coordinate bounds, cell positions, empty arrays and rectangle collisions can be checked in one place, but actual worksheet writes and `#SPILL!` generation are not implemented yet.
+- G4 spill planning API: the VM's `plan_spill_for_value()` checks in advance the area an array result occupies and collisions with existing non-Empty cells. Actual spill placement on worksheets and dependency updates are not implemented yet.
+- G4 spill apply API: added `apply_spill_for_value()`, which writes the anchor and spill cells in one go after the collision check, keeping the anchor's formula. Connection to automatic recalculation and tracking of old spill areas are not implemented yet.
+- G4 spill ownership: the rectangle of each anchor is now tracked in the VM and edit history. Re-applying the same anchor releases old spill cells outside the new range, and undo/redo restores ownership too. Automatic recalculation and multi-row shapes are not implemented yet.
+- G4 stale-spill handling: a manual edit of an old spill cell or replacing the anchor formula releases that anchor's old spill ownership and derived cells.
+- G4 spill dependency order: formulas that reference spill cells are added to the topological sort as dependencies on the anchor formula. Automatic spill recalculation and cross-sheet dependencies are not implemented yet.
+- G4 spill recalculation API: extended `recalculate_all_with_spills()`. It processes array anchors on every sheet, restores the caller's active sheet and then recalculates dependent formulas. The default behavior of the existing `recalculate_all()` is unchanged.
+- G4 2D spill preparation: added `apply_spill_matrix()`, which validates the row widths of a rectangular matrix and applies it keeping `ArrayShape(rows, cols)` and the anchor formula.
+- G4 2D spill wiring: the formula shapes of `SEQUENCE` / `RANDARRAY` / `TRANSPOSE` / `WRAPCOLS` / `WRAPROWS` are restored by the default `recalculate_all_with_spills()` and connected to 2D rectangular spills and dependency recalculation. Shape propagation for all array functions and Excel oracle comparison are not done yet.
+- Extended G4 shape propagation: 2D results of `VSTACK` / `HSTACK` are placed in the correct rectangle by the default spill recalculation. Inputs of different widths/heights pad the missing area with `#N/A`. Excel oracle comparison is not done yet.
+- Extended G4 shape propagation: `FILTER` on a 2D range keeps its output width and is connected to the default spill recalculation. All combinations of include shapes, inputs of different widths and Excel oracle comparison are not done yet.
+- Extended G4 shape propagation: row- and column-wise `TAKE` / `DROP` based on the source array shape, and the optional column-count argument, are connected to the default spill recalculation. Invalid arguments and Excel oracle comparison are not done yet.
+- Extended G4 shape propagation: the output axis of `UNIQUE` / `SORT` on a single-column source and of `TOCOL` / `TOROW` is connected to the default spill recalculation. Full semantics for 2D sources and Excel oracle comparison are not done yet.
+- Extended G4 shape propagation: the full range, row array and column array of `INDEX(range,0,0)` are connected to the default spill recalculation with the source range's shape. General 2D slicing and Excel oracle comparison are not done yet.
+- Extended G4 2D array support: `CHOOSECOLS` / `CHOOSEROWS` select by row/column and connect the resulting shape to the default spill recalculation. Invalid arguments and Excel oracle comparison are not done yet.
+- G5a internal path: reading and reporting defined names now fetches only `xl/workbook.xml` with validation, without rereading or keeping sibling payloads such as worksheets and tables. This does not mean all parts are lazy on save or that constant memory is achieved.
+- G5a internal path: unedited table XML is no longer kept in the raw map for saving; only edited tables are refetched from the source ZIP and patched. This does not mean all passthrough is lazy or that constant memory is achieved.
+- G5b internal path: merged the parsing indexes for worksheet relationship XML, removing duplicate parsing copies of the same `.rels` payload. This does not mean passthrough bytes are lazy or that constant memory is achieved.
+- G5b internal path: raw relationship XML bytes are no longer kept in the save map and are copied lazily from the source ZIP. Only the worksheet `.rels` of new tables is patched and written. This does not mean all payloads are lazy or that constant memory is achieved.
+- G5b internal path: after relationship connection/pruning analysis, the `.rels` bytes in `raw_entries` are released, keeping only the parsing index and entry names. This does not mean all payloads are lazy or that constant memory is achieved.
+- Updated the G5 measurement record: re-measured appending 100,000/250,000 rows with the current 1.0.4 release wheel in separate processes. Long-running normal-VM cases are explicitly marked as not measured.
+- Changed the G5 normal-VM measurement harness to `set_range` batches of 4,096 rows and recorded normal-fresh save and RSS results for 100,000/250,000 rows. RSS at 250,000 rows varied widely between two runs, so it is not used as evidence for constant memory or 3-OS support.
+- Large range edits no longer add a full VM undo snapshot for each operation inside a transaction; on commit the whole transaction is recorded as one undo step. The normal-VM measurement harness also uses this atomic bulk-edit path.
+- Under the same conditions, normal-fresh re-measurement cut RSS p95 from 623.22 MiB to 118.30 MiB at 100,000 rows and from 1,920.73 MiB to 203.61 MiB at 250,000 rows. This is the effect of trimming undo history, not evidence of constant memory.
+- Measured the transaction path up to 1,000,000 rows: append at RSS p95 19.44 MiB and normal-fresh at 753.20 MiB. ZIP, worksheet shape, last row and output checks passed, but this does not show constant memory on Linux/Windows or for the normal VM.
+- Documented the transaction and undo/redo APIs, and that a whole transaction is one undo step, in the Python type stubs and README.
+- Starting a transaction no longer copies the existing redo history; added a regression that abort keeps the existing redo history.
+- Updated the append-cache Criterion baseline for the current 1.0.4: reference 106.88 ms and cached 94.98 ms at 5,000 rows. This is a local microbenchmark observation, not a 1.2× or end-to-end speed claim.
+- Re-measured the controlled matrix for formula dirty propagation: single-input chain 1.2825 ms, warm noop 1.2363 ms, structure rebuild 1.3090 ms and 1,000 independent inputs 1.1570 ms. No general speed advantage of the dirty path is claimed; treated as a negative result.
+- Added a local optimization where the dirty-closure queue carries formula plan indexes directly; single-input chain measured 1.2538 ms (about 2.2% faster than before). Rebuild is unchanged at 1.3223 ms, so no general speed advantage is claimed.
+- After the queue-index change, re-measured warm noop at 1.2012 ms and 1,000 independent inputs at 1.1502 ms; neither is a significant difference. The effect is treated as limited to the single-input chain.
+- Ran the full workspace regression for the current 1.0.4 candidate: 1,549 Rust unit tests, blackbox, CLI, property, 52 XLSX round-trip tests, bench smoke and the WASM crate all passed. This is local regression evidence, not evidence for 3 OSes or an Excel oracle.
+- Ran workspace-wide strict clippy (`-D warnings`) on all targets for the current 1.0.4 candidate; it passed with no warnings. This is static-check evidence, not evidence for 3 OSes or an Excel oracle.
+- Checked the CI, publish, release and crates-publish workflows with `actionlint`: no errors. Kept separate from GitHub Actions run results and completion of 3-OS measurements.
+- Ran the measurement-boundary check and the reader/stream-writer measurement validator self-tests; all passed. This is a local gate that keeps unverified measurements out of published artifacts, not evidence of 3-OS measurements or an Excel oracle.
+- With a tracked formula plan, the full formula consistency scan is skipped on every run and used as a fallback only when tracking is invalidated (e.g. by `cells_mut()`). Related regressions for dirty formulas, cycles and manual→automatic pass.
+- Re-measured under the same Criterion conditions: single-input chain 1.0217 ms, warm noop 0.96091 ms and 1,000 independent inputs 0.89674 ms. The improvement is limited to the tracked-edit fast path, and the increase of structure rebuild to 1.3737 ms is recorded too.
+- G4 formula compatibility: added `IFNA`. Lazy evaluation that falls back only on `#N/A` and propagates other errors such as `#DIV/0!` is fixed by regression tests. Excel oracle comparison and an inventory of unsupported modes across all functions are not done yet.
+- G4 lookup compatibility: added wildcard `match_mode=2` to `XLOOKUP` and binary `search_mode=2/-2` for sorted numeric ranges. Combining wildcard with binary and unknown modes are explicit errors; Excel oracle comparison and exhaustive calibration of binary modes are not done yet.
+- G4 lookup consistency: `XMATCH` also gets wildcard `match_mode=2` and binary `search_mode=2/-2` for sorted numeric ranges. Unknown modes are explicit errors instead of falling back to a normal search. Excel oracle comparison is not done yet.
+- Completed G4 lookup boundaries: `HLOOKUP` returns `#VALUE!` for row number 0 and `#REF!` for out-of-range, the same explicit boundary as `VLOOKUP`, fixed by regression tests.
+- Completed G4 lookup boundaries: `INDEX` returns `#VALUE!` for row/column number 0 and `#REF!` for out-of-range, preventing wrong cell references from integer underflow.
+- G4 `MATCH` exact search now handles string wildcards `*` / `?` case-insensitively and returns `#VALUE!` for undefined match types.
+- `MATCH` wildcard search now treats the Excel escapes `~*`, `~?` and `~~` as literals; patterns with escapes are also evaluated with a bounded DP.
+- G4 dispatcher inventory foundation: added `check-formula-dispatch.py`, which extracts canonical names, aliases and duplicates from the actual formula dispatch table. It is a local gate against unmeasured inflation of the function count; the Excel oracle match rate is not measured.
+- Added `--check-docs` to the dispatcher inventory, which checks the worksheet function table in `FUNCTIONS.md` against the 218 names actually dispatched (207 canonical / 11 aliases). Argument forms, unsupported modes and the Excel oracle match rate are not measured.
+- `XLOOKUP` / `XMATCH` match/search modes now return `#VALUE!` for non-integer, non-finite and out-of-range values instead of truncating them.
+- Added the array form of `INDEX` with row number 0 or column number 0, returning a column, row or the whole range as a `Variant::Array`. Spill placement on worksheets is not implemented yet.
 
 ## [1.0.4] - 2026-09-07
 
-- READMEとv1 support contractの製品説明を、VBA実行専用ではなく、数式計算・workbook編集・保存・VBA実行を含むヘッドレスworkbook自動化ランタイムとして整理しました。
-- G3の初段として、sheet-local named rangeの登録APIをRust VM／Pythonへ追加し、formula評価でhost sheetのlocal nameをglobal nameより優先するようにしました。ロード時は単純A1／範囲definedNameをscope付きで取り込み、単純なqualified targetも評価します。dynamic／structured nameは未対応です。
-- ロード済みの単純definedNameについて、行／列の挿入・削除およびsheet rename時に参照先を追従させるようにしました。sheet移動・追加に伴うlocalSheetIdの完全更新は未対応です。
-- `OFFSET`で表現できるdynamic definedNameを数式ASTへ展開し、`SUM(DynamicRange)`などの集計入力として評価できるようにしました。structured／external referenceは未対応です。
-- 単純な`TableName[ColumnName]`をtableのデータ行範囲へ評価時に正規化し、`SUM(TableName[ColumnName])`をworkbook依存グラフで評価できるようにしました。複雑なspecifierは未対応です。
-- `[#Headers]`、`[#Data]`、`[#Totals]`、`[#All]`と列指定の静的specifierをtable範囲へ正規化できるようにしました。`[@Column]`などhost行依存のspecifierは未対応です。
-- 同一tableのデータ行で`Table[@Column]`および`Table[[#This Row],[Column]]`をhost行のセル参照へ正規化できるようにしました。table外・別sheetの暗黙的な行コンテキストは未対応です。
-- `Table[[Column1]:[Column2]]`と各静的specifierの連続複数列指定をtable範囲へ正規化できるようにしました。
-- table名・列名に数字が含まれる場合も内部正規化識別子がセル参照と衝突しないようにし、列削除後のstructured formula追従を回帰テストで固定しました。
-- structured referenceの正規化で、文字列リテラル内と長い識別子の一部を変換対象から除外し、循環するformula dependency graphをWASM診断の`hasFormulaCycle`で報告できるようにしました。循環式の再計算は従来どおりcached valueを使うbest-effortです。
-- `IF`の条件式がExcel Error値を返した場合に、真偽分岐でErrorをfalse扱いせず、そのError値を伝播するようにしました。真の分岐・偽の分岐は従来どおり必要な側だけを遅延評価します。
-- `NOT`の引数がExcel Error値の場合も、Errorをfalse扱いせず伝播するようにしました。
-- `AND`/`OR`は全引数を評価し、真偽値で途中決定できる場合でもExcel Error値を結果へ伝播するようにしました。`IFERROR`での回復も回帰テストで固定しています。
-- `XOR`も全引数を評価し、引数中のExcel Error値を結果へ伝播するようにしました。
-- workbook formula dependency graphのready nodeと循環残りを安定ソートし、同じ入力での再計算・診断順を決定的にしました。
-- 循環参照診断がqualifiedなcross-sheet cell referenceも依存辺として扱う回帰を追加しました。
+- Reworded the product description in the README and v1 support contract: a headless workbook automation runtime covering formula calculation, workbook editing, saving and VBA execution, not only VBA execution.
+- First step of G3: added an API to register sheet-local named ranges to the Rust VM and Python, and formula evaluation now prefers the host sheet's local name over a global name. On load, simple A1/range definedNames are imported with their scope, and simple qualified targets are evaluated too. Dynamic/structured names are not supported yet.
+- References of loaded simple definedNames now follow row/column inserts and deletes and sheet renames. Full updating of localSheetId on sheet moves/additions is not supported yet.
+- Dynamic definedNames expressible with `OFFSET` are expanded into the formula AST and can be evaluated as aggregate inputs such as `SUM(DynamicRange)`. Structured/external references are not supported yet.
+- A simple `TableName[ColumnName]` is normalized to the table's data-row range at evaluation, so `SUM(TableName[ColumnName])` can be evaluated in the workbook dependency graph. Complex specifiers are not supported yet.
+- Static specifiers `[#Headers]`, `[#Data]`, `[#Totals]`, `[#All]` and column specifiers can be normalized to table ranges. Host-row-dependent specifiers such as `[@Column]` are not supported yet.
+- In data rows of the same table, `Table[@Column]` and `Table[[#This Row],[Column]]` are normalized to cell references in the host row. Implicit row context outside the table or on another sheet is not supported yet.
+- `Table[[Column1]:[Column2]]` and contiguous multi-column forms of each static specifier can be normalized to table ranges.
+- Internal normalized identifiers no longer collide with cell references when table or column names contain digits, and structured formulas following column deletion are fixed by regression tests.
+- Structured-reference normalization now skips string literals and parts of longer identifiers, and a cyclic formula dependency graph is reported via `hasFormulaCycle` in WASM diagnostics. Recalculation of cyclic formulas is still best-effort using cached values.
+- When the condition of `IF` returns an Excel error value, the error is now propagated instead of being treated as false. As before, only the needed true/false branch is evaluated lazily.
+- When the argument of `NOT` is an Excel error value, the error is now propagated instead of being treated as false.
+- `AND`/`OR` now evaluate all arguments and propagate Excel error values to the result even when the outcome could be decided early from booleans. Recovery with `IFERROR` is fixed by regression tests too.
+- `XOR` also evaluates all arguments and propagates Excel error values among them to the result.
+- Ready nodes and the remaining cycle of the workbook formula dependency graph are now stably sorted, making recalculation and diagnostic order deterministic for the same input.
+- Added a regression that cycle diagnostics treat qualified cross-sheet cell references as dependency edges too.
 
-- Pivot cache ownerの再出力と、cache definition／recordsへ至る内部relationship到達性の保存時検査を追加しました。Pivotの再集計・編集は未対応です。
-- sheet rename／row・column構造編集／sheet move・delete後は、参照更新未実装のDrawing／Pivot ownerを保存時に復元しない安全境界を追加しました。値セル編集では従来どおり保持します。
+- Added re-emission of the Pivot cache owner and a save-time check that internal relationships reach the cache definition/records. Pivot re-aggregation and editing are not supported yet.
+- Added a safety boundary: after a sheet rename, row/column structure edit or sheet move/delete, Drawing/Pivot owners whose references cannot be updated yet are not restored on save. They are kept as before for value-cell edits.
 
-- LogiSheets対抗トラックを追加し、workbook数式依存関係・共有Rust/WASM runtime・undo/redo・安全なplugin/AI境界をL0–L6へ分解しました。
-- シート修飾参照を含むformulaについて、workbook全体の依存順再計算を追加しました。WASM/Node/browser API、増分dependency graph、undo/redoは引き続き未完了です。
-- 大きなrangeを全セル展開せずにformula node間の依存辺を構築するinterval-style経路と、単純なruntime named rangeのformula展開を追加しました。
-- workbook dirty trackingを追加し、値セルの変更から直接参照・range参照・formula chainの依存先だけを差分再計算します。完全なinterval tree、動的/structured named range、WASM/Node/browser parityは未完了です。
-- 共有Rust formula runtimeのfull workbook計算をWASM `calculateWorkbook(bytes)`として追加し、Node/browser同梱bridgeを更新しました。JS側の増分API、diagnostics、worker/async loadingは未完了です。
-- WASMに`diagnoseWorkbook(bytes)`を追加し、シート数・数式数・qualified formula数・parse error数を構造化JSONで取得できるようにしました。
-- Rust VM・Python APIに、セル/範囲値とセル数式の最大128操作undo/redoを追加しました。シート操作とJS/WASM history APIは未完了です。
-- Rust VM・Python APIにedit transactionのbegin/commit/abortを追加し、abort時に編集内容とprior undo/redo履歴を復元します。ネストしたtransactionは拒否します。
-- WASMにstateful `WorkbookEditor`を追加し、`setNumber`・`recalculate`・`undo`/`redo`・transactionをNode/browserの共有Rust runtimeから利用できるようにしました。OOXML書き込みは従来どおりJavaScript側です。
-- 互換root exportを変更せず、`@elixcee/xlsx/runtime`サブパスから`WorkbookEditor`・`calculateWorkbook`・`diagnoseWorkbook`を利用できるようにしました。
-- WASM smokeにruntimeサブパスのNode／browser条件検証と、意図的に更新したpayload baselineに対する10%サイズ成長ゲートを追加しました。現行のbaselineはWorkbookEditor追加後の実測値です。
-- externalReferences ownerを再生成workbookへ戻し、sourceのType/Targetに対応する新しいrelationship IDへ書き換えるようにしました。未解決の外部参照はdangling ownerを出力せず省略します。Pivot cacheや外部取得は未対応です。
-- worksheetのdrawing／legacyDrawing ownerについて、r:idからrels、相対target、出力partまでの接続を保存時に検査し、欠落・重複時はdangling ownerを復元しないようにしました。Chart／imageの推移的検証は未完です。
-- Drawing等の内部partに付随する`.rels`も推移的に検査し、Chart／imageへの欠落targetを検出するようにしました。Pivot cacheの接続検証は未完です。
+- Added the LogiSheets competitive track, breaking workbook formula dependencies, a shared Rust/WASM runtime, undo/redo and a safe plugin/AI boundary into L0–L6.
+- Added workbook-wide dependency-ordered recalculation for formulas with sheet-qualified references. WASM/Node/browser APIs, an incremental dependency graph and undo/redo are still not done.
+- Added an interval-style path that builds dependency edges between formula nodes without expanding every cell of large ranges, and formula expansion of simple runtime named ranges.
+- Added workbook dirty tracking: a value-cell change recalculates only its dependents through direct references, range references and formula chains. A full interval tree, dynamic/structured named ranges and WASM/Node/browser parity are not done yet.
+- Added full-workbook calculation of the shared Rust formula runtime as WASM `calculateWorkbook(bytes)` and updated the bundled Node/browser bridge. A JS-side incremental API, diagnostics and worker/async loading are not done yet.
+- Added `diagnoseWorkbook(bytes)` to WASM, returning sheet count, formula count, qualified formula count and parse error count as structured JSON.
+- Added undo/redo of up to 128 operations for cell/range values and cell formulas to the Rust VM and Python API. Sheet operations and a JS/WASM history API are not done yet.
+- Added edit transaction begin/commit/abort to the Rust VM and Python API; abort restores the edits and the prior undo/redo history. Nested transactions are rejected.
+- Added a stateful `WorkbookEditor` to WASM, so `setNumber`, `recalculate`, `undo`/`redo` and transactions are available from the shared Rust runtime in Node/browser. OOXML writing stays on the JavaScript side as before.
+- `WorkbookEditor`, `calculateWorkbook` and `diagnoseWorkbook` are available from the `@elixcee/xlsx/runtime` subpath without changing the compatible root export.
+- Added Node/browser condition checks for the runtime subpath and a 10% size-growth gate against a deliberately updated payload baseline to the WASM smoke. The current baseline is the measured value after adding WorkbookEditor.
+- The externalReferences owner is now restored in the regenerated workbook and rewritten to new relationship IDs matching the source Type/Target. Unresolved external references are omitted instead of emitting a dangling owner. Pivot caches and external fetching are not supported.
+- For worksheet drawing/legacyDrawing owners, the chain from r:id to rels, relative target and output part is checked on save; dangling owners are not restored when it is missing or duplicated. Transitive checks of charts/images are not done yet.
+- `.rels` attached to internal parts such as Drawings are also checked transitively, detecting missing chart/image targets. Pivot cache connection checks are not done yet.
 
 ## [1.0.3] - 2026-09-06
 
-- G5の保存メモリ削減を段階実装しました。画像・VBAなどの大きなpassthrough payload、未編集table、条件付きworksheet rels、未編集stylesをsource ZIPから遅延copyし、worksheet/workbook XMLとpassthrough XMLを出力単位で解放します。編集対象partは従来どおり保持・patchします。
-- Python追記Writerに行単位・総work量・列数の上限を実装し、abort時のtemp cleanup、close-before-rename、sync経路を共通化しました。`create_stream_bounded`、RSS/temp disk測定、XML escape／巨大文字列校正、3 OS手動CI matrix、測定JSON validatorを追加しました。
-- G5のローカル検証としてRust全workspace／全target 1,709件、XLSX round-trip 52件、strict clippy、rustfmt、actionlintを確認しました。Linux/Windows実測、Excel再open、constant-memory保証、workbook rels等の完全遅延化は未完了です。
+- Implemented G5 save-memory reductions in stages: large passthrough payloads such as images and VBA, unedited tables, conditional worksheet rels and unedited styles are copied lazily from the source ZIP, and worksheet/workbook XML and passthrough XML are released per output unit. Edited parts are kept and patched as before.
+- Implemented per-row, total-work and column-count limits in the Python append writer, and unified temp cleanup on abort, close-before-rename and the sync path. Added `create_stream_bounded`, RSS/temp-disk measurement, XML escape/huge-string calibration, a manual 3-OS CI matrix and a measurement JSON validator.
+- Local verification for G5: 1,709 Rust tests across the whole workspace and all targets, 52 XLSX round-trip tests, strict clippy, rustfmt and actionlint. Linux/Windows measurements, Excel reopen, a constant-memory guarantee and full laziness of workbook rels etc. are not done yet.
 
 ## [1.0.2] - 2026-09-06
 
-性能値は各リンク先の測定時点（1.0.1表記の開発ツリー）の記録です。公開済み1.0.1との比較や、1.0.2タグそのものの再測定と混同しないでください。
+Performance figures are as recorded at measurement time in each linked document (a development tree labeled 1.0.1). Do not confuse them with comparisons against the published 1.0.1 or with re-measurements of the 1.0.2 tag itself.
 
-- JSの`sheet_to_html`が既定で`cell.h`を捨てずにエスケープ表示するよう修正しました。生HTMLの出力は引き続き明示的な`rawHtml: true`に限定します。JSパッケージはprivateのままです。
-- CLI契約・ロードマップ・各言語README・互換性／資源／配布境界の文書を整理し、0.x変更履歴を別文書へ移動しました。過去の測定条件と未達結果は保持しています。
-- 数式校正バイナリもCargo配布対象から除外し、通常のvタグでCLI配布物を作成するよう公開workflowを統一しました。
-- Linuxでの測定補助ツールとWASMでの警告チェックに対応しました。atomic出力は引き続きファイルを閉じてからrenameします。
-- 大規模XLSX向けに、保存時の行別tree／配列を単一の座標sortへ変更し、セル番地をスタック上で生成するようにしました。Readerでは属性配列とセル型の作業領域を再利用し、タグ境界・重複属性・禁止宣言の検査コストを削減しました。直前の実装に対する20組の交互測定で、10万／40万／100万セル（25万×4シート）の全体中央値は1.180／1.318／1.196倍でした。厳密な1.2倍目標の達成は40万セルのみです。全ZIP部品の展開後バイト一致、全ターゲットtest／全feature clippyを確認し、保存耐久性・入力制限・versionを維持しました。生データと小規模／文字列混在の回帰測定は `docs/benchmarks/workbook-large-speedup-2026-09-06.md` を参照してください。
-- opaque XML要素検索で、不在の要素名を先に判定し、タグ名の一時`String`生成をborrowへ置換しました。共有文字列収集では文字列セルだけを座標順に並べ替え、数値セルの不要なsort／lookupを削減しました。直前の実装を基準とした40組の交互測定で、数値1万／10万セル・混在1万セルは約2倍に高速化し、全ZIP部品の展開後バイト一致を確認しました。小規模は約1.09倍で1.2倍目標未達です。保存耐久性とversionは維持し、詳細は `docs/benchmarks/workbook-speedup120-2026-09-06.md` に記録しました。
-- ClosedXML 0.105.1／.NET SDK 10.0.400を固定した比較用workerを追加しました。macOSの同一入力・編集・`F_FULLFSYNC`・atomic rename・再読込条件で、elixcee／ClosedXML／openpyxlを3ケース各30反復×2回測定しました。両runの全ケースでelixceeの中央値がClosedXMLを下回りましたが、高負荷環境の大きなp95変動とラウンド単位の逆転も含め、暫定値として `docs/benchmarks/workbook-closedxml-2026-09-06.md` に記録しました。C#依存は製品の依存関係に追加していません。
-- 公開されている低レベルcell map経由で数式本文が変更された場合も、warmな依存計画を無効化して再評価するよう修正しました。
-- worksheet XMLを一時的な巨大`String`へ構築せず、保存先の`ZipWriter`へ直接ストリーミングするsink経路へ変更しました。passthrough entry全量保持の削減は引き続き未完了です。
-- passthrough entry はメタデータ解析後に所有権移動するようにし、保存用payloadの不要な二重cloneを除去しました。raw ZIP全体の遅延展開は引き続き未完了です。
-- 通常Writerのshared-string本文をindexと別の`Vec<String>`へ二重保持せず、所有indexから直接出力するようにしました。style／全補助索引とraw ZIP全体の遅延展開は引き続き未完了です。
-- 保存時の画像・VBAなど非XML passthrough payloadをraw mapへ常駐させず、元ZIPから一件ずつ再読込して転送するようにしました。XML／relsの遅延展開と全体のconstant-memory化は引き続き未完了です。
-- 遅延passthrough partは一時`Vec<u8>`を作らず、元ZIPのentryから出力ZIPへ直接copyするようにしました。必要なXML／relsとVM全セル保持は引き続きメモリ上に残ります。
-- 保存時のwriter-owned styles/workbook/[Content_Types] partはraw mapから所有権移動し、解析用値との不要なcloneを削減しました。cell/row/column style編集のeffective mapは対象sheetだけをoverlay cloneします。
-- worksheet source XMLも削除判定後に所有権移動し、raw mapとの重複cloneを削減しました。
-- font/fill/borderを変更しないstyle編集では、巨大な共有style tableを展開せずcellXfsだけを再構成するようにしました。
-- 遅延passthroughの直接copy前に元ZIPを再検証し、entryの実コピー量が期待サイズと一致することを確認するようにしました。
-- dirty/full-rescan の代表値一致を検査しながら p50/p95 を出力する、formula dirty propagation のローカル校正バイナリを追加しました。
-- formula dirty propagation の校正を100式／1,000式のcontrolled matrixへ拡張し、各ケースのp50/p95とfull-rescan一致を記録しました。
-- formula dirty propagation の測定バイナリに、Unixのpeak RSS・user/system CPUカウンタ出力を追加しました。
-- manual→automatic遷移と循環参照のp50/p95校正も追加し、dirty propagationの測定行列を拡張しました。
-- release-profile 10反復の dirty/full matrix と resource counter 結果を測定成果物へ保存しました。
-- Writerのworksheet sink／passthrough clone削減後に代表XLSXのrelease保存soakを3回実行し、round-tripとallocator結果を保存しました。
-- formula dirty propagation の release matrix を30反復へ拡張し、p95の再現性を測定成果物へ保存しました。
-- elixcee／openpyxl／LibreOfficeの初回XLSX速度比較と、比較不能条件を含む公開用ベンチマーク成果物を追加しました。
-- openpyxl比較に保存後fsyncを追加した初期5反復を記録しました。ただしmacOSのRust `sync_all`（`F_FULLFSYNC`）とは不一致だったため、この初期測定を公平な比較とする説明を撤回しました。
-- 標準の耐久性保証を変えず、最終fsyncを省略する明示的な `save_workbook_fast` APIを追加しました。高速経路はクラッシュ耐性が弱いため用途を限定します。
-- XLSX writerを圧縮前後の64 KiBバッファとシーク不要のZIP出力へ変更し、標準の `sync_all`／atomic renameを維持したまま細切れ書き込みを削減しました。数値1万／10万セルの保存中央値を変更前より約49%／55%短縮しました。
-- macOS `F_FULLFSYNC`まで一致させたopenpyxl 3.1.2比較を、3ケース・30反復＋独立40反復で実測しました。未公開Rust APIのload/edit/save/reload中央値は再測定で1.90〜2.98倍高速でした。条件・p95・全生データは `docs/benchmarks/workbook-equal-durable-2026-09-06.md` を参照してください。
-- 純粋な VM 内 `Scripting.Dictionary` adapter を追加しました。`New`、キーの追加・検索・削除、`CompareMode`、挿入順のキー列挙をサポートし、`CreateObject` の外部効果遮断は維持します。
-- VBA built-in `Collection`を追加しました。`New Collection`、1-based index、case-insensitive key、`Add`/`Remove`/`Item`/`Count`、値/object `For Each`、object-valued itemの`Set`取得、`With`、参照alias、到達可能性回収、要素budgetに対応します。
-- Collectionの`Call c.Add(...)`/`Call c.Remove(...)`構文と、export済みclass moduleの基本object連携（生成、instance field、初期化、Sub/Function、Collection/`For Each`/`With`）を追加しました。
-- class moduleの非indexed Property Get/Let/Set、object-valued field/引数、`Class_Terminate`、`Implements`署名検証、Private/Friend境界、class object arrayを追加しました。
-- indexed `Property Get/Let/Set`、型付き引数を受けるobject-returning class `Function`、interface宣言型を保持する厳密なSub/Function/Property dispatch（`With`を含む）を追加しました。
-- Range objectの相対`.Cells`/`.Range`、1-based default `Item`/`Value`、`With`内の相対参照を追加しました。
-- Worksheetの`Name`/`Index`/`Visible`/`UsedRange`/`Activate`/`Select`と、Workbookの`Name`/`ActiveSheet`/`Worksheets.Count`/`Sheets.Count`をdirect/object参照へ追加しました。シート名変更後も保持中のWorksheet/Range参照は同じシートを指し続けます。
-- `Range.SpecialCells(Type[, Value])`を全`XlCellType`定数へ拡張し、定数/数式の型mask、空白、最終セル、入力規則、条件付き書式、legacy comment、該当なし1004、走査budgetに対応しました。
-- Range、Collection、イベント、外部オブジェクトの残作業を安全境界ごとに分割してロードマップへ追加しました。
-- 小容量入力が監視threadの初回pollより先に完了しても、事前作成済みCLI cancel-fileを確実に反映するよう競合を修正しました。
+- Fixed JS `sheet_to_html` to escape and show `cell.h` by default instead of dropping it. Raw HTML output still requires an explicit `rawHtml: true`. The JS package stays private.
+- Reorganized the CLI contract, roadmap, per-language READMEs and the compatibility/resource/distribution boundary documents, and moved the 0.x change history to a separate document. Past measurement conditions and unmet results are kept.
+- Also excluded the formula calibration binary from the Cargo package, and unified the publish workflow so that a normal v tag builds the CLI distributions.
+- Supported the measurement helper tools on Linux and warning checks on WASM. Atomic output still closes the file before renaming.
+- For large XLSX files, the per-row tree/array on save was replaced by a single coordinate sort, and cell addresses are generated on the stack. The reader reuses attribute arrays and cell-type work areas and reduces the cost of checking tag boundaries, duplicate attributes and forbidden declarations. In 20 alternating pairs against the previous implementation, overall medians for 100k/400k/1M cells (250k × 4 sheets) were 1.180×/1.318×/1.196×; the strict 1.2× target is met only at 400k cells. Byte equality of every extracted ZIP part, all-target tests and all-feature clippy pass, and save durability, input limits and version are unchanged. See `docs/benchmarks/workbook-large-speedup-2026-09-06.md` for raw data and small/mixed-string regression measurements.
+- Opaque XML element search now checks for absent element names first and replaces temporary `String` allocation of tag names with borrows. Shared-string collection sorts only string cells by coordinate, removing needless sort/lookup of numeric cells. In 40 alternating pairs against the previous implementation, 10k/100k numeric cells and 10k mixed cells became about 2× faster, with byte equality of every extracted ZIP part. Small cases are about 1.09×, below the 1.2× target. Save durability and version are unchanged; details are in `docs/benchmarks/workbook-speedup120-2026-09-06.md`.
+- Added a comparison worker pinned to ClosedXML 0.105.1 / .NET SDK 10.0.400. On macOS with the same input, edits, `F_FULLFSYNC`, atomic rename and reread conditions, elixcee, ClosedXML and openpyxl were measured on 3 cases × 30 iterations × 2 runs. In every case of both runs the elixcee median was below ClosedXML, but given large p95 swings under heavy load and per-round reversals, the results are recorded as provisional in `docs/benchmarks/workbook-closedxml-2026-09-06.md`. No C# dependency was added to the product.
+- Fixed: when formula text is changed through the public low-level cell map, the warm dependency plan is now invalidated and re-evaluated.
+- Worksheet XML is now streamed directly to the destination `ZipWriter` through a sink instead of being built into a large temporary `String`. Reducing the full retention of passthrough entries is still not done.
+- Passthrough entries are now moved by ownership after metadata parsing, removing a needless double clone of the save payload. Lazy extraction of the whole raw ZIP is still not done.
+- The normal writer no longer keeps shared-string text twice (index plus a separate `Vec<String>`) and writes directly from the owning index. Lazy extraction of styles, all auxiliary indexes and the whole raw ZIP is still not done.
+- Non-XML passthrough payloads such as images and VBA no longer stay resident in the raw map on save; each is reread from the source ZIP and transferred one at a time. Lazy extraction of XML/rels and overall constant memory are still not done.
+- Lazy passthrough parts are copied directly from the source ZIP entry to the output ZIP without a temporary `Vec<u8>`. Needed XML/rels and the VM's full cell storage still stay in memory.
+- Writer-owned styles/workbook/[Content_Types] parts are moved out of the raw map on save, cutting needless clones with the parsed values. The effective map for cell/row/column style edits clones an overlay only for the target sheet.
+- Worksheet source XML is also moved by ownership after the delete check, cutting a duplicate clone with the raw map.
+- Style edits that don't change font/fill/border now rebuild only cellXfs without expanding the large shared style table.
+- Before a direct copy of lazy passthrough, the source ZIP is revalidated and the actual copied size of the entry is checked against the expected size.
+- Added a local calibration binary for formula dirty propagation that prints p50/p95 while checking that dirty and full-rescan representative values match.
+- Extended formula dirty propagation calibration to a controlled matrix of 100/1,000 formulas, recording p50/p95 and full-rescan agreement for each case.
+- Added Unix peak RSS and user/system CPU counters to the formula dirty propagation measurement binary.
+- Added p50/p95 calibration for the manual→automatic transition and circular references, extending the dirty propagation measurement matrix.
+- Saved release-profile 10-iteration dirty/full matrix and resource counter results to the measurement artifacts.
+- After the writer worksheet sink / passthrough clone reductions, ran a release save soak of representative XLSX files 3 times and saved the round-trip and allocator results.
+- Extended the formula dirty propagation release matrix to 30 iterations and saved p95 reproducibility to the measurement artifacts.
+- Added a first XLSX speed comparison of elixcee, openpyxl and LibreOffice, plus publishable benchmark artifacts that include non-comparable conditions.
+- Recorded an initial 5 iterations of the openpyxl comparison with an fsync after saving. Because this did not match Rust `sync_all` (`F_FULLFSYNC`) on macOS, the claim that this initial measurement was a fair comparison was withdrawn.
+- Added an explicit `save_workbook_fast` API that skips the final fsync without changing the standard durability guarantee. The fast path is less crash-safe, so its use is limited.
+- The XLSX writer now uses 64 KiB buffers before and after compression and seek-free ZIP output, cutting small writes while keeping the standard `sync_all`/atomic rename. Median save time for 10k/100k numeric cells dropped by about 49%/55%.
+- Measured a comparison with openpyxl 3.1.2 matched down to macOS `F_FULLFSYNC`: 3 cases, 30 iterations plus an independent 40 iterations. Load/edit/save/reload medians of the unreleased Rust API were 1.90–2.98× faster on re-measurement. See `docs/benchmarks/workbook-equal-durable-2026-09-06.md` for conditions, p95 and all raw data.
+- Added a pure in-VM `Scripting.Dictionary` adapter supporting `New`, adding/looking up/removing keys, `CompareMode` and key enumeration in insertion order; `CreateObject` stays blocked as an external effect.
+- Added the VBA built-in `Collection`: `New Collection`, 1-based indexes, case-insensitive keys, `Add`/`Remove`/`Item`/`Count`, value/object `For Each`, `Set` retrieval of object-valued items, `With`, reference aliases, reachability collection and an element budget.
+- Added `Call c.Add(...)`/`Call c.Remove(...)` syntax for Collection and basic object integration for exported class modules (creation, instance fields, initialization, Sub/Function, Collection/`For Each`/`With`).
+- Added non-indexed Property Get/Let/Set in class modules, object-valued fields/arguments, `Class_Terminate`, `Implements` signature checks, the Private/Friend boundary and class object arrays.
+- Added indexed `Property Get/Let/Set`, object-returning class `Function`s that take typed arguments, and strict Sub/Function/Property dispatch that keeps the declared interface type (including `With`).
+- Added relative `.Cells`/`.Range` on Range objects, 1-based default `Item`/`Value`, and relative references inside `With`.
+- Added Worksheet `Name`/`Index`/`Visible`/`UsedRange`/`Activate`/`Select` and Workbook `Name`/`ActiveSheet`/`Worksheets.Count`/`Sheets.Count` for direct and object references. Held Worksheet/Range references keep pointing at the same sheet after a sheet rename.
+- Extended `Range.SpecialCells(Type[, Value])` to all `XlCellType` constants, supporting constant/formula type masks, blanks, the last cell, data validation, conditional formatting, legacy comments, error 1004 when nothing matches, and a scan budget.
+- Split the remaining work on Range, Collection, events and external objects by safety boundary and added it to the roadmap.
+- Fixed a race so a pre-created CLI cancel file is always honored even when a small input finishes before the watcher thread's first poll.
 
 ## [1.0.1] - 2026-09-04
 
-- readerの総work budget、deadline、協調キャンセルをRust/Python/CLIへ通し、CLIではSIGINTとcancel-fileから安全に中断できるようにしました。
-- ZIP/XMLのchunk境界でキャンセルを確認し、キャンセル・大容量入力・反復資源回収・read/mutate/write経路をローカルfixtureで校正しました。
-- XMLイベントをborrow/`Cow`化し、worksheetの構文・資源・shared-string検証とセル構築を単一走査へ統合しました。
-- `WorkbookSheet`からVMへの変換を所有権移動に変更し、セル値・数式・シートメタデータの不要なcloneを除去しました。
-- macOS arm64のrelease build、dense 400,000セル、3回のローカル比較で、reader→VMロード中央値を約1,386.5 msから650.5 msへ短縮しました（約2.13倍、条件と制約は`docs/measurements/reader-optimization-2026-09-04.md`参照）。
-- reader測定成果物のsemantic validator、拒否系self-test、Cargo package境界チェックをCIへ追加しました。
+- Passed the reader's total work budget, deadline and cooperative cancellation through Rust/Python/CLI; the CLI can stop safely on SIGINT and a cancel file.
+- Cancellation is checked at ZIP/XML chunk boundaries, and cancellation, large inputs, repeated resource reclamation and the read/mutate/write paths were calibrated with local fixtures.
+- XML events now use borrows/`Cow`, and worksheet syntax, resource and shared-string checks are merged with cell construction into a single pass.
+- Conversion from `WorkbookSheet` to the VM now moves ownership, removing needless clones of cell values, formulas and sheet metadata.
+- With a macOS arm64 release build, 400,000 dense cells and 3 local comparisons, the median reader→VM load time dropped from about 1,386.5 ms to 650.5 ms (about 2.13×; see `docs/measurements/reader-optimization-2026-09-04.md` for conditions and limits).
+- Added the reader measurement-artifact semantic validator, rejection self-tests and a Cargo package boundary check to CI.
 
 ## [1.0.0] - 2026-09-01
 
-- 文書化されたデータ処理サブセットと、安全な失敗動作をv1サポート契約として固定しました。
-- 完全なExcel/VBA互換性を主張せず、`supported`、`preserved`、`warned`、`rejected`、`unverified`の境界を公開しました。
-- READMEとセキュリティモデルのリリース表記を1.0.0へ更新しました。
+- Fixed the documented data-processing subset and safe failure behavior as the v1 support contract.
+- Published the `supported`, `preserved`, `warned`, `rejected` and `unverified` boundaries without claiming full Excel/VBA compatibility.
+- Updated the release notation in the README and security model to 1.0.0.
 
 ## Older releases
 
-[0.xの変更履歴](docs/history/CHANGELOG-0.x.md)へ移動しました。過去の記録は保持しています。
-- G4の2D配列対応を拡張し、`UNIQUE`の行／列単位重複排除と`SORT`の行列ソートを追加して、結果shapeを既定spill再計算へ接続しました。exactly_once、型変換、Excel oracle照合は未完です。
-- G4の2D配列対応を拡張し、`SORTBY`で2Dデータを複数の1列sort-by配列と各昇降順に従って行単位に並べ替え、結果shapeを既定spill再計算へ接続しました。型変換とExcel oracle照合は未完です。
-- G4の2D配列対応を拡張し、生成された2D配列に対する`FILTER`の行／列includeと結果shape接続を追加しました。行／列ベクトル以外のincludeは明示エラーにし、既存Range経路を維持しています。複合includeとExcel oracle照合は未完です。
-- G4の2D `UNIQUE`で`exactly_once`／`by_col`を既存のtruthy型変換に揃え、Boolean以外の数値フラグも扱えるようにしました。型意味論全体とExcel oracle照合は未完です。
-- G4の`MATCH`近似検索（`match_type=1/-1`）で入力範囲の昇順／降順を検証し、未ソート範囲は`#N/A`、比較不能な混在型は`#VALUE!`として早期に返すようにしました。完全なExcel型変換とoracle校正は未完です。
-- G4の`LOOKUP`で近似検索ベクトルの昇順を検証し、未ソート範囲は`#N/A`、比較不能な値は`#VALUE!`として早期に返すようにしました。完全なExcel型変換とoracle校正は未完です。
-- G4の`VLOOKUP`／`HLOOKUP`の近似モードでキー列／キー行の昇順を検証し、未ソート範囲は`#N/A`、比較不能な値は`#VALUE!`として二分探索前に返すようにしました。完全なExcel型変換とoracle校正は未完です。
-- G4の`XLOOKUP`／`XMATCH`のbinary search mode（`2/-2`）でlookup arrayの昇順／降順を検証し、未ソート範囲は`#N/A`、比較不能な値は`#VALUE!`として返す回帰を追加しました。完全なExcel型変換とoracle校正は未完です。
-- G4の`LOOKUP`／`XLOOKUP`でlookup配列とresult／return配列の要素数を検証し、不一致を`#VALUE!`として拒否する引数形回帰を追加しました。
-- `LOOKUP`のvector formで1行／1列以外のlookup配列を拒否し、result vectorの行列方向までlookup vectorと一致することを検証するようにしました。
-- `MATCH`／`XMATCH`でもlookup arrayを1行／1列に限定し、2D矩形のflatten検索を`#VALUE!`として拒否する回帰を追加しました。
+Moved to the [0.x change history](docs/history/CHANGELOG-0.x.md). Past records are kept there.
+- Extended G4 2D array support: added row/column-wise de-duplication to `UNIQUE` and row/column sorting to `SORT`, connecting the result shape to the default spill recalculation. exactly_once, type coercion and Excel oracle comparison are not done yet.
+- Extended G4 2D array support: `SORTBY` sorts 2D data by rows according to several single-column sort-by arrays and their ascending/descending orders, connecting the result shape to the default spill recalculation. Type coercion and Excel oracle comparison are not done yet.
+- Extended G4 2D array support: added row/column include for `FILTER` on generated 2D arrays and connected the result shape. Includes other than row/column vectors are explicit errors, and the existing Range path is kept. Compound includes and Excel oracle comparison are not done yet.
+- G4 2D `UNIQUE` now follows the existing truthy conversion for `exactly_once`/`by_col`, so numeric flags other than Booleans work too. Full type semantics and Excel oracle comparison are not done yet.
+- G4 `MATCH` approximate search (`match_type=1/-1`) now checks that the input range is ascending/descending, returning `#N/A` early for unsorted ranges and `#VALUE!` for non-comparable mixed types. Full Excel type coercion and oracle calibration are not done yet.
+- G4 `LOOKUP` now checks that the approximate-search vector is ascending, returning `#N/A` early for unsorted ranges and `#VALUE!` for non-comparable values. Full Excel type coercion and oracle calibration are not done yet.
+- G4 `VLOOKUP`/`HLOOKUP` approximate mode now checks that the key column/row is ascending, returning `#N/A` for unsorted ranges and `#VALUE!` for non-comparable values before the binary search. Full Excel type coercion and oracle calibration are not done yet.
+- G4 `XLOOKUP`/`XMATCH` binary search modes (`2/-2`) now check that the lookup array is ascending/descending; added regressions returning `#N/A` for unsorted ranges and `#VALUE!` for non-comparable values. Full Excel type coercion and oracle calibration are not done yet.
+- G4 `LOOKUP`/`XLOOKUP` now check that the lookup array and result/return array have the same number of elements; added argument-form regressions rejecting mismatches with `#VALUE!`.
+- The vector form of `LOOKUP` rejects lookup arrays that are not a single row/column, and checks that the result vector has the same row/column orientation as the lookup vector.
+- `MATCH`/`XMATCH` also limit the lookup array to a single row/column; added regressions rejecting flattened search over a 2D rectangle with `#VALUE!`.
 - Expanded dynamic-array logical evaluation: `AND` and `OR` now aggregate array elements, while `NOT` broadcasts elementwise and preserves element errors for `IFERROR`.
 - Extended `XOR` to aggregate bounded dynamic-array elements with the same deterministic error propagation.
 - Extended `SWITCH` to broadcast bounded array expressions through first-match and default branches.
@@ -1132,4 +1135,4 @@ The entries below are released in 1.0.9.
 - Unified A-statistics coercion and error handling for `AVERAGEA`, `MINA`, `MAXA`, `VARA`, and `VARPA`, including bounded dynamic arrays.
 - Extended classic standard-deviation and variance functions to consume bounded dynamic-array elements.
 - Extended paired statistics to consume equal-length bounded dynamic arrays through the shared collector.
-- `INDIRECT`の範囲参照と絶対R1C1形式、`OFFSET`の元範囲寸法およびheight／widthをbounded配列として評価し、`SUM`とdynamic-array利用へ接続しました。相対R1C1・外部参照・Excel oracle校正は未完です。
+- `INDIRECT` range references and absolute R1C1 form, and `OFFSET` source-range dimensions and height/width, are evaluated as bounded arrays and connected to `SUM` and dynamic-array use. Relative R1C1, external references and Excel oracle calibration are not done yet.
