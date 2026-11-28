@@ -57,7 +57,7 @@ vm.save_workbook("output.xlsx")
 ```
 
 Python API还支持范围、样式、表格、验证、撤销/重做、事件和流式读写。
-从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。
+从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。
 接口详情见[elixcee.pyi](elixcee.pyi)。
 
 ## CLI

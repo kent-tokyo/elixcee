@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+- Raised the reader's per-part XML limits from 1,000,000 elements / 2,000,000
+  attributes to 16,000,000 / 32,000,000. The old element limit stopped loads at
+  roughly 450,000 cells per sheet, below the documented 5,000,000-cell sheet
+  limit, so elixcee could not read back a 100,000 × 11 sheet it had written.
+  The ZIP size, ratio and work-budget limits are unchanged.
+- Added `elixcee.pandas.read_excel` and `elixcee.pandas.to_excel`, drop-in
+  versions of `pd.read_excel` and `DataFrame.to_excel` that need neither
+  openpyxl nor xlsxwriter. They cover `sheet_name` (position, name, list or
+  all), `header`, `index_col`, `usecols`, `skiprows`, `nrows`, `index`,
+  `startrow`/`startcol`, `na_rep`, `freeze_panes`, several sheets in one file,
+  MultiIndex, dates, and `recalculate=True` to compute formulas on read. CI
+  compares the results with pandas' openpyxl engine. See
+  [docs/pandas.md](docs/pandas.md).
 - Added `Vm.add_conditional_format(sqref, kind, ...)` and
   `Vm.clear_conditional_formats()`: cell-value comparisons, formula
   (expression) rules, text rules, duplicate/unique, top/bottom N or percent,
