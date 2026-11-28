@@ -117,7 +117,7 @@ jobs:
         run: |
           python -m pip install .
           # The tests below also compare against openpyxl when it is installed.
-          python -m pip install openpyxl==3.1.5 pandas
+          python -m pip install openpyxl==3.1.5 pandas pillow
           python -I tests/python/test_stream_writer_limits.py
           python -I tests/python/test_stream_reader_termination.py
           python -I tests/python/test_multibyte_inline_strings.py
@@ -127,6 +127,7 @@ jobs:
           python -I tests/python/test_comments.py
           python -I tests/python/test_conditional_formats.py
           python -I tests/python/test_pandas_io.py
+          python -I tests/python/test_images.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 
       # compat/corpus/ (581 scenarios) and compat/vba-semantics/ (386 cases) need a

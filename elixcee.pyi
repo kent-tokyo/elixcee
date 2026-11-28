@@ -6,6 +6,7 @@ Row and column numbers are always 1-based (VBA / Excel convention).
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional, TypedDict
 
 class TableColumnInfo(TypedDict):
@@ -1231,6 +1232,20 @@ class Vm:
         ``"containsText"``, ``"notContainsText"``, ``"beginsWith"``, ``"endsWith"``,
         ``"duplicateValues"``, ``"uniqueValues"``, ``"top10"``, ``"aboveAverage"``,
         ``"colorScale"`` or ``"dataBar"``. Existing rules are kept unchanged."""
+        ...
+
+    def add_image(
+        self,
+        image: str | os.PathLike[str] | bytes | bytearray,
+        cell: str = "A1",
+        width: int | None = None,
+        height: int | None = None,
+        description: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Insert a PNG, JPEG or GIF (path or bytes) with its top-left corner on
+        *cell*. *width*/*height* are pixels; giving one keeps the aspect ratio.
+        The sheet's existing charts and pictures are kept."""
         ...
 
     def clear_conditional_formats(self, sheet: str | None = None) -> None:

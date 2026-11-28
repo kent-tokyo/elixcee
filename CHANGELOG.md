@@ -17,6 +17,15 @@
   MultiIndex, dates, and `recalculate=True` to compute formulas on read. CI
   compares the results with pandas' openpyxl engine. See
   [docs/pandas.md](docs/pandas.md).
+- Added `Vm.add_image(image, cell="A1", width=None, height=None,
+  description=None)` and `elixcee.openpyxl.Image` / `ws.add_image(img,
+  anchor)`: inserts a PNG, JPEG or GIF (path, bytes or file object) anchored
+  at a cell, at its own pixel size or resized (one dimension keeps the aspect
+  ratio). A sheet without a drawing gets a new drawing part; a sheet that has
+  one (charts, pictures) gets the pictures appended, keeping what is there.
+  Anchors move with row/column inserts and deletes made before the save. CI
+  reads the output back with openpyxl. Not yet checked with the Excel reopen
+  oracle.
 - Added `Vm.add_conditional_format(sqref, kind, ...)` and
   `Vm.clear_conditional_formats()`: cell-value comparisons, formula
   (expression) rules, text rules, duplicate/unique, top/bottom N or percent,

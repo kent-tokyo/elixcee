@@ -42,6 +42,7 @@ __all__ = [
     "Worksheet",
     "Cell",
     "Comment",
+    "Image",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -157,6 +158,37 @@ class _CommentsModule:
 
 
 comments = _CommentsModule()
+
+
+class Image:
+    """A picture for :meth:`Worksheet.add_image`, like
+    ``openpyxl.drawing.image.Image``. *img* is a file path, bytes or a binary
+    file object (PNG, JPEG or GIF). Set *width*/*height* (pixels) to resize;
+    ``None`` keeps the image's own size."""
+
+    def __init__(self, img: Any) -> None:
+        if hasattr(img, "read"):
+            img = img.read()
+        elif not isinstance(img, (bytes, bytearray)):
+            img = str(img)
+        self.ref = img
+        self.width: int | None = None
+        self.height: int | None = None
+        self.anchor = "A1"
+        self.description: str | None = None
+
+
+class _ImageModule:
+    """Stands in for ``openpyxl.drawing.image`` so ``drawing.image.Image`` works."""
+
+    Image = Image
+
+
+class _DrawingModule:
+    image = _ImageModule()
+
+
+drawing = _DrawingModule()
 
 
 def _as_formula(text: str) -> str:
@@ -521,6 +553,22 @@ class Worksheet:
         for col, value in enumerate(iterable, start=1):
             if value is not None:
                 self.cell(row, col).value = value
+
+    def add_image(self, img: Image, anchor: "str | Cell | None" = None) -> None:
+        """Insert *img* with its top-left corner on *anchor* (default
+        ``img.anchor``, ``"A1"``). Saved on the next ``wb.save``."""
+        if isinstance(anchor, Cell):
+            anchor = anchor.coordinate
+        cell = anchor or img.anchor or "A1"
+        img.anchor = cell
+        self._vm.add_image(
+            img.ref,
+            cell,
+            width=img.width,
+            height=img.height,
+            description=img.description,
+            sheet=self._title,
+        )
 
     # ── structure ──────────────────────────────────────────────────────────
     def insert_rows(self, idx: int, amount: int = 1) -> None:
