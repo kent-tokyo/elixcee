@@ -14,6 +14,11 @@
   47 published formula observations as data (`formula`) and reopens edited
   Excel-authored fixtures, including created charts, to detect repair prompts
   (`reopen`). CI tests it against a fake Excel and validates committed results.
+- Fixed the Excel for Mac runner after its first real run (Excel 16.108). The
+  formula command no longer reads cells that hold error values, decodes date
+  results, and retries a failed group one probe at a time. The reopen command
+  lists sheets by index, closes workbooks on failure, and refuses to run
+  without Accessibility access, which repair-prompt detection needs.
 - `scripts/check-ooxml-feature-matrix.py` now requires an `excel_reopen`
   status other than `unverified`/`rejected` to cite reopen results through
   `excel_reopen_evidence`, and CI now runs it.

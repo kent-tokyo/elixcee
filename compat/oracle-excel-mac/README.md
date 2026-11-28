@@ -26,13 +26,14 @@ relaunches it, records that case as `TIMEOUT` and goes on to the next case.
    ```sh
    python3 -m venv .venv-oracle
    .venv-oracle/bin/pip install maturin
-   .venv-oracle/bin/maturin develop --release --features python
+   VIRTUAL_ENV=$PWD/.venv-oracle .venv-oracle/bin/maturin develop --release --features python
    ```
 3. The first run asks for two permissions. Approve both.
    - The terminal may control "Microsoft Excel" and "System Events"
      (System Settings > Privacy & Security > Automation).
    - The terminal may use accessibility (System Settings > Privacy & Security >
-     Accessibility). This is required to detect Excel's repair prompt.
+     Accessibility). This is required to detect Excel's repair prompt, so
+     `reopen` refuses to run without it. `env` reports it as `ui_scripting`.
 
 ## Running
 
@@ -60,7 +61,15 @@ that is unsaved in it.
   group creates a fresh workbook, writes its `setup` cells, and puts the
   probes in column Z. Columns AA and AB hold `TYPE()` and `ERROR.TYPE()`, so
   dates, errors and blanks come back exactly instead of as localized text.
-  Results are compared with a relative tolerance of 1e-9.
+  Results are compared with a relative tolerance of 1e-9. Column Z is never
+  read directly: on Excel 16.108, reading a range that holds an error value
+  broke the Apple Event connection (-609). If a group's call still fails, each
+  probe is retried on its own so one bad probe cannot fail the whole group.
+- Excel 16.108's AppleScript `formula` setter does not register some newer
+  functions (`MAXIFS`, `MINIFS`, `XMATCH`, `TEXTJOIN`, `IFS`; `_xlfn.`,
+  `formula local` and `formula2` did not help). Excel then reports `#NAME?`.
+  The runner records these as `ORACLE_FAILURE`, never as a mismatch, because
+  that value is not Excel's answer to the formula.
 - `reopen-cases.json` lists the reopen cases. Each case copies a pristine
   Excel-authored fixture, edits it with elixcee (cell values, formulas, or
   `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks

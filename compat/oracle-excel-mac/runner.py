@@ -162,8 +162,12 @@ def environment(osa: Osascript) -> dict[str, Any]:
         elixcee_file = getattr(elixcee, "__file__", "") or ""
     except ImportError:
         elixcee_file = ""
+    ui = osa.run(UI_SCRIPTING_SCRIPT, timeout_s=15)
     return {
         "oracle": "microsoft_excel" if osa.executable == "osascript" else "simulated",
+        # System Events UI scripting (Accessibility permission). Without it the
+        # repair-prompt check in `reopen` cannot see dialogs at all.
+        "ui_scripting": ui.status == "DONE" and ui.stdout.strip().lower() == "true",
         "excel_version": excel_version,
         "excel_build": excel_build,
         "macos_version": _cmd(["sw_vers", "-productVersion"]) or platform.platform(),
@@ -226,6 +230,10 @@ def parse_excel_field(field: str) -> Any:
         return text
     if tag == "e":  # empty
         return None
+    if tag == "d":  # AppleScript date: year-month-day-seconds since midnight
+        year, month, day, seconds = (int(float(x)) for x in text.split("-"))
+        base = _dt.datetime(year, month, day) + _dt.timedelta(seconds=seconds)
+        return date_serial(base) if seconds else date_serial(base.date())
     return text
 
 
@@ -253,6 +261,30 @@ def normalize_excel(value: Any, type_code: Any, error_type: Any) -> dict[str, An
     return {"type": "unknown", "value": value}
 
 
+def decode_helper_row(fields: list[Any]) -> dict[str, Any]:
+    """Decode FORMULA_SCRIPT's helper cells: TYPE, ERROR.TYPE, number, text, logical."""
+    fields = (list(fields) + [None] * 5)[:5]
+    kind_raw, error_type, number, text, logical = fields
+    try:
+        kind = int(float(kind_raw))
+    except (TypeError, ValueError):
+        return {"type": "unknown", "value": kind_raw}
+    if kind == 16:
+        try:
+            return {"type": "error", "value": EXCEL_ERROR_TYPES.get(int(float(error_type)), f"#ERR{error_type}")}
+        except (TypeError, ValueError):
+            return {"type": "error", "value": "#UNKNOWN"}
+    if kind == 64:
+        return {"type": "array", "value": None}
+    if kind == 4:
+        return {"type": "boolean", "value": float(logical or 0) == 1}
+    if kind == 1:
+        return {"type": "number", "value": float(number or 0)}
+    if kind == 2:
+        return {"type": "string", "value": "" if text is None else str(text)}
+    return {"type": "unknown", "value": kind}
+
+
 def values_match(excel: dict[str, Any], ours: dict[str, Any], rel_tol: float = 1e-9) -> bool:
     if excel["type"] != ours["type"]:
         # Excel's TYPE() reports a blank reference result as number 0.
@@ -268,13 +300,18 @@ def values_match(excel: dict[str, Any], ours: dict[str, Any], rel_tol: float = 1
 # ── formula oracle ───────────────────────────────────────────────────────────
 
 # argv: <first data row> <setup count> (<address> <input>)* (<formula>)*
-# Formulas go to column Z from the first data row down; helper columns AA/AB
-# hold TYPE() and ERROR.TYPE() so dates, errors and blanks decode exactly.
+# Probes go to column Z from the first data row down. Column Z itself is never
+# read back: reading a range that holds an error value can break the Apple
+# Event connection (-609 on Excel 16.108). Helper columns hold only plain
+# numbers and text: AA TYPE(), AB ERROR.TYPE(), AC the number, AD the text and
+# AE the logical value (1/0, -1 when not logical). They are formatted General
+# so a date result comes back as its serial instead of a date object.
 FORMULA_SCRIPT = f"""
 on enc(v)
   set c to class of v
   if c is real or c is integer then return "n:" & (v as text)
   if c is boolean then return "b:" & (v as text)
+  if c is date then return "d:" & (year of v) & "-" & ((month of v) as integer) & "-" & (day of v) & "-" & (time of v)
   if c is text or c is string then
     if v is "" then return "e:"
     return "s:" & v
@@ -288,22 +325,32 @@ on run argv
   set setupCount to (item 2 of argv) as integer
   tell application "{EXCEL_APP}"
     set wb to make new workbook
-    set ws to worksheet 1 of wb
-    repeat with i from 0 to setupCount - 1
-      set formula of range (item (3 + i * 2) of argv) of ws to (item (4 + i * 2) of argv)
-    end repeat
-    set formulaStart to 3 + setupCount * 2
-    set n to (count of argv) - formulaStart + 1
-    set lastRow to firstRow + n - 1
-    set number format of range ("Z" & firstRow & ":Z" & lastRow) of ws to "General"
-    repeat with i from 0 to n - 1
-      set r to firstRow + i
-      set formula of range ("Z" & r) of ws to (item (formulaStart + i) of argv)
-      set formula of range ("AA" & r) of ws to "=TYPE(Z" & r & ")"
-      set formula of range ("AB" & r) of ws to "=IFERROR(ERROR.TYPE(Z" & r & "),0)"
-    end repeat
-    calculate
-    set rowsOut to value of range ("Z" & firstRow & ":AB" & lastRow) of ws
+    try
+      set ws to worksheet 1 of wb
+      repeat with i from 0 to setupCount - 1
+        set formula of range (item (3 + i * 2) of argv) of ws to (item (4 + i * 2) of argv)
+      end repeat
+      set formulaStart to 3 + setupCount * 2
+      set n to (count of argv) - formulaStart + 1
+      set lastRow to firstRow + n - 1
+      repeat with i from 0 to n - 1
+        set r to firstRow + i
+        set formula of range ("Z" & r) of ws to (item (formulaStart + i) of argv)
+        set formula of range ("AA" & r) of ws to "=TYPE(Z" & r & ")"
+        set formula of range ("AB" & r) of ws to "=IFERROR(ERROR.TYPE(Z" & r & "),0)"
+        set formula of range ("AC" & r) of ws to "=IF(ISNUMBER(Z" & r & "),Z" & r & ",0)"
+        set formula of range ("AD" & r) of ws to "=IF(ISTEXT(Z" & r & "),Z" & r & ",\"\")"
+        set formula of range ("AE" & r) of ws to "=IF(ISLOGICAL(Z" & r & "),IF(Z" & r & ",1,0),-1)"
+      end repeat
+      set number format of range ("AA" & firstRow & ":AE" & lastRow) of ws to "General"
+      calculate
+      set rowsOut to value of range ("AA" & firstRow & ":AE" & lastRow) of ws
+    on error errMsg number errNum
+      try
+        close wb saving no
+      end try
+      error errMsg number errNum
+    end try
     close wb saving no
   end tell
   set out to ""
@@ -411,8 +458,10 @@ def evaluate_elixcee(group: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def evaluate_excel(osa: Osascript, group: dict[str, Any], timeout_s: float) -> tuple[CallResult, list[dict[str, Any]]]:
-    args = ["1", str(len(group.get("setup", {})))]
+def evaluate_excel(
+    osa: Osascript, group: dict[str, Any], timeout_s: float, first_row: int = 1
+) -> tuple[CallResult, list[dict[str, Any]]]:
+    args = [str(first_row), str(len(group.get("setup", {})))]
     for address, value in group.get("setup", {}).items():
         args += [address, excel_input_text(value)]
     args += [p["formula"] for p in group["probes"]]
@@ -422,10 +471,13 @@ def evaluate_excel(osa: Osascript, group: dict[str, Any], timeout_s: float) -> t
     rows = [r for r in result.stdout.rstrip("\n").split(ROW_SEP) if r != ""]
     decoded = []
     for row in rows:
-        fields = [parse_excel_field(f) for f in row.split(FIELD_SEP) if f != ""]
-        while len(fields) < 3:
-            fields.append(None)
-        decoded.append(normalize_excel(fields[0], fields[1], fields[2]))
+        try:
+            fields = [parse_excel_field(f) for f in row.split(FIELD_SEP) if f != ""]
+        except ValueError as exc:
+            result.status = "ERROR"
+            result.stderr = f"undecodable Excel value {row!r}: {exc}"
+            return result, []
+        decoded.append(decode_helper_row(fields))
     if len(decoded) != len(group["probes"]):
         result.status = "NO_OUTPUT"
         result.stderr = f"expected {len(group['probes'])} rows, got {len(decoded)}"
@@ -433,23 +485,47 @@ def evaluate_excel(osa: Osascript, group: dict[str, Any], timeout_s: float) -> t
     return result, decoded
 
 
+def excel_per_probe(osa: Osascript, group: dict[str, Any], timeout_s: float) -> list[tuple[CallResult, dict[str, Any] | None]]:
+    """Evaluate a group in one workbook; if that call fails, retry each probe alone.
+
+    A probe keeps its row in the retry, so ROW() and relative references agree
+    with the elixcee side. One probe that breaks the Excel call then fails alone
+    instead of taking its whole group with it.
+    """
+    call, values = evaluate_excel(osa, group, timeout_s)
+    if call.status == "DONE":
+        return [(call, value) for value in values]
+    results = []
+    for index, probe in enumerate(group["probes"]):
+        single = {**group, "probes": [probe]}
+        one_call, one = evaluate_excel(osa, single, timeout_s, first_row=index + 1)
+        one_call.stderr = (one_call.stderr + f" (group call failed first: {call.status} {call.stderr})").strip()
+        results.append((one_call, one[0] if one else None))
+    return results
+
+
+def formula_verdict(call: CallResult, excel: dict[str, Any] | None, mine: dict[str, Any]) -> tuple[str, str | None]:
+    if call.status != "DONE" or excel is None:
+        return "ORACLE_FAILURE", call.stderr
+    if mine["type"] == "elixcee_error":
+        return "ELIXCEE_ERROR", None
+    if excel == {"type": "error", "value": "#NAME?"} and mine != excel:
+        # Excel 16.108's AppleScript `formula` setter leaves some newer functions
+        # (MAXIFS, XMATCH, TEXTJOIN, ...) unrecognized; that is not Excel's answer.
+        return "ORACLE_FAILURE", "Excel returned #NAME? for a function elixcee evaluates; AppleScript formula entry did not register it"
+    if "array" in (excel["type"], mine["type"]) or excel["type"] == "unknown":
+        return "UNSUPPORTED", None
+    return ("MATCH" if values_match(excel, mine) else "MISMATCH"), None
+
+
 def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str, Any]:
     doc = load_probe_file(probe_path)
     cases = []
     for group in doc["groups"]:
         ours = evaluate_elixcee(group)
-        call, theirs = evaluate_excel(osa, group, timeout_s)
-        for index, probe in enumerate(group["probes"]):
-            excel = theirs[index] if theirs else None
-            mine = ours[index]
-            if call.status != "DONE":
-                verdict = "ORACLE_FAILURE"
-            elif mine["type"] == "elixcee_error":
-                verdict = "ELIXCEE_ERROR"
-            elif "array" in (excel["type"], mine["type"]) or excel["type"] == "unknown":
-                verdict = "UNSUPPORTED"
-            else:
-                verdict = "MATCH" if values_match(excel, mine) else "MISMATCH"
+        theirs = excel_per_probe(osa, group, timeout_s)
+        for probe, mine, (call, excel) in zip(group["probes"], ours, theirs):
+            verdict, error = formula_verdict(call, excel, mine)
             cases.append({
                 "id": probe["id"],
                 "group": group.get("id", ""),
@@ -458,7 +534,7 @@ def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str,
                 "excel": excel,
                 "elixcee": mine,
                 "verdict": verdict,
-                "error": None if call.status == "DONE" else call.stderr,
+                "error": error,
             })
     return {"kind": "formula", "probe_file": _rel(probe_path), "cases": cases}
 
@@ -473,7 +549,13 @@ on run argv
   set p to item 1 of argv
   set wbName to item 2 of argv
   set waitSeconds to (item 3 of argv) as integer
-  tell application "{EXCEL_APP}" to activate
+  tell application "{EXCEL_APP}"
+    activate
+    -- a workbook left open by an earlier failed case would block this open
+    try
+      if exists workbook wbName then close workbook wbName saving no
+    end try
+  end tell
   ignoring application responses
     tell application "{EXCEL_APP}" to open (POSIX file p)
   end ignoring
@@ -516,6 +598,7 @@ on enc(v)
   set c to class of v
   if c is real or c is integer then return "n:" & (v as text)
   if c is boolean then return "b:" & (v as text)
+  if c is date then return "d:" & (year of v) & "-" & ((month of v) as integer) & "-" & (day of v) & "-" & (time of v)
   if c is text or c is string then
     if v is "" then return "e:"
     return "s:" & v
@@ -528,22 +611,49 @@ on run argv
   set wbName to item 1 of argv
   tell application "{EXCEL_APP}"
     set wb to workbook wbName
-    set sheetNames to ""
-    repeat with s in worksheets of wb
-      set sheetNames to sheetNames & (name of s) & "{FIELD_SEP}"
-    end repeat
-    set nameCount to 0
     try
-      set nameCount to count of names of wb
+      set sheetNames to ""
+      -- `repeat with s in worksheets of wb` fails with -50 on Excel 16.108
+      repeat with k from 1 to (count of worksheets of wb)
+        set sheetNames to sheetNames & (name of worksheet k of wb) & "{FIELD_SEP}"
+      end repeat
+      set nameCount to 0
+      try
+        set nameCount to count of names of wb
+      end try
+      set cellsOut to ""
+      repeat with i from 2 to (count of argv) by 2
+        set v to value of range (item (i + 1) of argv) of worksheet (item i of argv) of wb
+        set cellsOut to cellsOut & my enc(v) & "{FIELD_SEP}"
+      end repeat
+    on error errMsg number errNum
+      try
+        close wb saving no
+      end try
+      error errMsg number errNum
     end try
-    set cellsOut to ""
-    repeat with i from 2 to (count of argv) by 2
-      set v to value of range (item (i + 1) of argv) of worksheet (item i of argv) of wb
-      set cellsOut to cellsOut & my enc(v) & "{FIELD_SEP}"
-    end repeat
     close wb saving no
   end tell
   return sheetNames & "{ROW_SEP}" & nameCount & "{ROW_SEP}" & cellsOut
+end run
+"""
+
+
+# argv: <workbook name>
+CLOSE_SCRIPT = f"""
+on run argv
+  tell application "{EXCEL_APP}"
+    try
+      if exists workbook (item 1 of argv) then close workbook (item 1 of argv) saving no
+    end try
+  end tell
+  return "CLOSED"
+end run
+"""
+
+UI_SCRIPTING_SCRIPT = """
+on run argv
+  tell application "System Events" to return (UI elements enabled) as text
 end run
 """
 
@@ -717,6 +827,8 @@ def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wa
     back = osa.run(READBACK_SCRIPT, args)
     if back.status != "DONE":
         record.update(status=back.status, verdict="ORACLE_FAILURE", error=back.stderr)
+        if back.status != "TIMEOUT":  # a timeout already restarted Excel
+            osa.run(CLOSE_SCRIPT, [dst.name], timeout_s=30)
         return record
     sheets_part, names_part, cells_part = (back.stdout.strip().split(ROW_SEP) + ["", "", ""])[:3]
     record["excel_sheet_names"] = [s for s in sheets_part.split(FIELD_SEP) if s]
@@ -777,6 +889,8 @@ def validate_result_document(doc: Any) -> list[str]:
     if kind not in ("formula", "reopen"):
         return errors + ["kind must be formula or reopen"]
     verdicts = FORMULA_VERDICTS if kind == "formula" else REOPEN_VERDICTS
+    if kind == "reopen" and env.get("ui_scripting") is not True:
+        errors.append("environment.ui_scripting must be true for reopen results (repair prompts are invisible otherwise)")
     cases = doc.get("cases")
     if not isinstance(cases, list) or not cases:
         return errors + ["cases must be a non-empty list"]
@@ -839,6 +953,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "env":
         print(json.dumps(env, indent=2, ensure_ascii=False))
         return 0 if env["excel_version"] else 1
+    if args.command == "reopen" and not env["ui_scripting"]:
+        print(
+            "reopen needs Accessibility access for the terminal (System Settings > Privacy & Security >"
+            " Accessibility); without it a repair prompt cannot be detected. Check with `env`.",
+            file=sys.stderr,
+        )
+        return 2
     if args.command == "formula":
         body = run_formula(osa, args.probes, args.timeout)
     else:
