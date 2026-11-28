@@ -190,5 +190,23 @@
     "category": "numeric",
     "vbaSource": "Sub Scenario()\n  Dim c As Currency\n  c = 1.23456\n  Range(\"A1\").Value = c\n  Range(\"B1\").Value = TypeName(c)\nEnd Sub\n",
     "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_backslash_in_string",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = AscW(\"\\\")\n  Range(\"B1\").Value = \"a\\b\"\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_string_cell_coercion",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = \"007\"\n  Range(\"B1\").Value = \" 12 \"\n  Range(\"C1\").Value = \"1e3\"\n  Range(\"D1\").Value = \"TRUE\"\n  Range(\"E1\").Value = \"50%\"\n  Range(\"F1\").Value = \"1,234\"\n  Range(\"G1\").Value = \"2020/1/2\"\n  Range(\"H1\").Value = \"abc\"\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_string_cell_typename",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = \"34\"\n  Range(\"B1\").Value = TypeName(Range(\"A1\").Value)\nEnd Sub\n",
+    "entrypoint": "Scenario"
   }
 ]

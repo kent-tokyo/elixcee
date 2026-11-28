@@ -284,10 +284,18 @@ def compare_expected(excel: dict[str, Any], expected: dict[str, Any] | None) -> 
     return "NOT_COMPARED", f"expectation kind {kind!r} is not fixed"
 
 
+FIXED_ARRAY = re.compile(r"^\s*Dim\s+(\w+)\s*\(\s*[^)\s][^)]*\)", re.IGNORECASE | re.MULTILINE)
+
+
 def unattended_blocker(source: str) -> str | None:
     for pattern, reason in UNATTENDED_BLOCKERS:
         if pattern.search(source):
             return reason
+    for name in FIXED_ARRAY.findall(source):
+        # VBA rejects this at compile time ("Array already dimensioned"); Excel
+        # shows that as a modal dialog. Observed as a 60 s timeout on 2026-11-28.
+        if re.search(rf"^\s*ReDim\s+(Preserve\s+)?{re.escape(name)}\s*\(", source, re.IGNORECASE | re.MULTILINE):
+            return f"ReDim of the fixed-size array {name} is a compile error in VBA, which opens a modal dialog"
     return None
 
 

@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file, following the [
   the 386 in `compat/vba-semantics`. Each one is also checked against that
   suite's documented answer. `probes/vba-extra.json` adds 32 cases for date,
   `Format`, `StrComp` and other built-ins that the suite does not cover yet.
+  First run on Excel for Mac 16.108: 345 of 386 semantics cases match elixcee.
+  The mismatches and the missing built-ins are listed in
+  docs/measurements/excel-mac-vba-oracle-2026-11-28.md.
 
 ## [1.0.16] - 2026-11-29
 

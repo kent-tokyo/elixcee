@@ -34,6 +34,7 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 - [HyperFormula dynamic-array oracle, 2026-09-11](formula-hyperformula-dynamic-2026-09-11.json): fixed HyperFormula 3.4.0 probes for VSTACK/HSTACK/UNIQUE/SORT/XIRR; separate from Excel and LibreOffice evidence.
 - [G6 readiness, 2026-09-11](g6-readiness-2026-09-11.md): current evidence audit and explicit remaining gates; not a completion sign-off.
 - [Excel for Mac oracle, 2026-11-28](excel-mac-oracle-2026-11-28.md): first valid runner results; 30/30 comparable formula probes match, 10/10 edited fixtures reopen without repair, including created charts.
+- [Excel for Mac VBA oracle, 2026-11-28](excel-mac-vba-oracle-2026-11-28.md): first VBA run inside Excel; 345 of 386 semantics cases match elixcee, with the elixcee bugs and missing built-ins found.
 - [Release speed v1.0.12–v1.0.15, 2026-11-28](release-speed-1.0.12-1.0.15-2026-11-28.md): four release binaries in one equal-workbook run on a noisy Linux container; no consistent regression, v1.0.15 1.2–1.8 MiB lower peak RSS at 10000×10.
 
 ## Reader and release validation

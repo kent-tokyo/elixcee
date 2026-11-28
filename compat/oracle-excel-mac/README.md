@@ -154,7 +154,8 @@ to its own project. So `vba` runs each case through a host workbook,
 The same source runs in elixcee (`Vm.run`). Outcomes compare by cell values
 and by VBA error number, because Excel's `Err.Description` is localized.
 Cases that would block unattended Excel (`MsgBox`, `InputBox`, `Stop`, `End`,
-`Option Explicit`) are `UNSUPPORTED`. A hung case is killed like any other
+`Option Explicit`, and `ReDim` of a fixed-size array, which is a compile error)
+are `UNSUPPORTED`. A hung case is killed like any other
 call, and the host is reopened.
 
 ### Building the host workbook (once)
@@ -173,6 +174,11 @@ compiled VBA project. Build it in Excel:
 4. Save as "Excel Macro-Enabled Workbook" to
    `compat/oracle-excel-mac/vba/oracle-host.xlsm`, quit Excel, and commit the
    file.
+
+The committed `vba/oracle-host.xlsm` was instead generated as a file from
+`fixture2_vba_macro.xlsm` with the module embedded as source (Excel compiles
+it on open), and it works the same way. Rebuild it with the steps above only if
+`OracleBootstrap.bas` changes.
 
 ### Running it
 

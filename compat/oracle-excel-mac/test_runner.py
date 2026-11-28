@@ -90,6 +90,10 @@ def test_applescript_literals() -> None:
     check(vba_oracle.error_number("Division by zero") == 11 and vba_oracle.error_number("nope") is None, "error numbers")
     check(vba_oracle.unattended_blocker("Sub Scenario()\n  End\nEnd Sub") is not None, "End is a blocker")
     check(vba_oracle.unattended_blocker("Sub Scenario()\n  Exit Sub\nEnd Sub") is None, "End Sub is not")
+    check(vba_oracle.unattended_blocker("Sub Scenario()\n  Dim a(3)\n  ReDim Preserve a(5)\nEnd Sub") is not None,
+          "ReDim of a fixed array is a compile error")
+    check(vba_oracle.unattended_blocker("Sub Scenario()\n  Dim a()\n  ReDim a(5)\nEnd Sub") is None,
+          "ReDim of a dynamic array is fine")
     check(applescript_string_errors('set x to "a" & ",""")"') != [], "the checker catches the old bug")
     check(runner.is_repair_prompt("We found a problem with some content in 'a.xlsx'."), "English repair prompt")
     check(runner.is_repair_prompt("ブック内容の一部に問題が見つかりました。可能な限り内容を回復しますか?"), "Japanese repair prompt")
