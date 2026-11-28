@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+- Excel for Mac oracle runner: probes that Excel's AppleScript entry leaves
+  as `#NAME?` (`MAXIFS`, `XMATCH`, `TEXTJOIN`, `SEQUENCE`, ...) are retried
+  through an XLSX file that Excel recalculates on open. Reopen cases can now
+  call the authoring APIs (`set_freeze_panes`, `set_row_height`,
+  `set_column_width`, `set_hyperlink`, `set_comment`, ...), and five new
+  cases cover layout, hyperlink and comment creation on Excel-authored
+  fixtures.
+- Excel for Mac rerun (elixcee 9e068d6): 15 of 15 edited fixtures reopen
+  without a repair prompt, including the five layout, hyperlink and comment
+  creation cases. The XLSX-file entry gave no new formula comparisons: this
+  Excel build returns `#NAME?` for `MAXIFS`, `MINIFS`, `XMATCH`, `TEXTJOIN`
+  and `SEQUENCE` in a file too. The runner now treats probes that wrap such a
+  function (`COUNT(SEQUENCE(3))`) as not comparable on that path as well.
 - First valid Excel for Mac oracle results (Excel 16.108): 30 of 30 comparable
   formula probes match, and 10 of 10 edited fixtures reopen without a repair
   prompt, including line, bar and line+bar charts created with `add_chart`.

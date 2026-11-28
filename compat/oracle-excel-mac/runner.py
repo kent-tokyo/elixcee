@@ -311,7 +311,7 @@ def values_match(excel: dict[str, Any], ours: dict[str, Any], rel_tol: float = 1
 # numbers and text: AA TYPE(), AB ERROR.TYPE(), AC the number, AD the text and
 # AE the logical value (1/0, -1 when not logical). They are formatted General
 # so a date result comes back as its serial instead of a date object.
-FORMULA_SCRIPT = f"""
+ENC_HANDLER = """
 on enc(v)
   set c to class of v
   if c is real or c is integer then return "n:" & (v as text)
@@ -324,7 +324,9 @@ on enc(v)
   if v is missing value then return "e:"
   return "?:" & (v as text)
 end enc
+"""
 
+FORMULA_SCRIPT = ENC_HANDLER + f"""
 on run argv
   set firstRow to (item 1 of argv) as integer
   set setupCount to (item 2 of argv) as integer
@@ -540,7 +542,7 @@ def unregistered_dependency(formula: str, unregistered: set[str]) -> str | None:
     return ", ".join(hits) or None
 
 
-def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str, Any]:
+def run_formula(osa: Osascript, probe_path: Path, timeout_s: float, file_entry: bool = True) -> dict[str, Any]:
     doc = load_probe_file(probe_path)
     cases = []
     unregistered = set(APPLESCRIPT_UNREGISTERED)
@@ -569,7 +571,240 @@ def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str,
             if names:
                 case["verdict"] = "ORACLE_FAILURE"
                 case["error"] = f"uses {names}, which Excel's AppleScript formula entry leaves as #NAME?"
+        case["entry"] = "applescript"
+    if file_entry:
+        retry_through_file(osa, doc, cases, unregistered)
     return {"kind": "formula", "probe_file": _rel(probe_path), "cases": cases}
+
+
+def needs_file_entry(case: dict[str, Any], unregistered: set[str]) -> bool:
+    if case["verdict"] != "ORACLE_FAILURE":
+        return False
+    return case["excel"] == {"type": "error", "value": "#NAME?"} or bool(unregistered_dependency(case["formula"], unregistered))
+
+
+def retry_through_file(osa: Osascript, doc: dict[str, Any], cases: list[dict[str, Any]], unregistered: set[str]) -> None:
+    """Re-run AppleScript-entry failures caused by unregistered functions through an XLSX file."""
+    base = default_workdir()
+    base.mkdir(exist_ok=True)
+    retried: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="formula-", dir=base) as tmp:
+        for group in doc["groups"]:
+            targets = []
+            for index, probe in enumerate(group["probes"]):
+                case = next(c for c in cases if c["id"] == probe["id"] and c["group"] == group.get("id", ""))
+                if needs_file_entry(case, unregistered):
+                    targets.append((index + 1, case))
+            if not targets:
+                continue
+            call, by_row = evaluate_excel_file(osa, group, [(row, c["formula"]) for row, c in targets], Path(tmp))
+            for row, case in targets:
+                excel = by_row.get(row)
+                verdict, error = formula_verdict(call, excel, case["elixcee"])
+                if verdict == "ORACLE_FAILURE" and excel == {"type": "error", "value": "#NAME?"}:
+                    error = "Excel returned #NAME? for the probe in an XLSX file too"
+                case.update(entry="xlsx_file", status=call.status, excel=excel, verdict=verdict, error=error,
+                            applescript_error=case.get("error"))
+                retried.append(case)
+    # Same rule as the AppleScript pass: a function that is #NAME? in the file
+    # too poisons every probe that calls it, e.g. COUNT(SEQUENCE(3)) counts the
+    # error as 0. Learn only from single-function probes.
+    still_unknown: set[str] = set()
+    for case in retried:
+        names = function_names(case["formula"])
+        if case["excel"] == {"type": "error", "value": "#NAME?"} and len(names) == 1:
+            still_unknown |= names
+    for case in retried:
+        if case["verdict"] in ("MATCH", "MISMATCH"):
+            names = unregistered_dependency(case["formula"], still_unknown)
+            if names:
+                case["verdict"] = "ORACLE_FAILURE"
+                case["error"] = f"uses {names}, which Excel returned as #NAME? in an XLSX file too"
+
+
+# ── formula entry through an XLSX file ───────────────────────────────────────
+#
+# Excel 16.108's AppleScript `formula` setter leaves some newer functions as
+# #NAME?. A probe that hit that is retried by writing it into a minimal XLSX
+# file (stored with the `_xlfn.` prefixes Excel itself writes), which Excel
+# recalculates on open. The probe is a single-cell array formula, so array
+# arguments are evaluated the way a dynamic-array Excel does for a scalar
+# result. The same helper columns as FORMULA_SCRIPT are read back.
+
+XLFN_FUNCTIONS = frozenset({
+    "MAXIFS", "MINIFS", "XMATCH", "XLOOKUP", "TEXTJOIN", "CONCAT", "IFS", "SWITCH", "SEQUENCE",
+    "FILTER", "SORT", "SORTBY", "UNIQUE", "RANDARRAY", "LET", "LAMBDA", "VSTACK", "HSTACK",
+    "TAKE", "DROP", "CHOOSEROWS", "CHOOSECOLS", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS",
+    "TEXTBEFORE", "TEXTAFTER", "TEXTSPLIT", "EXPAND", "ARRAYTOTEXT", "VALUETOTEXT",
+})
+HELPER_FORMULAS = (
+    ("AA", "TYPE(Z{r})"),
+    ("AB", "IFERROR(ERROR.TYPE(Z{r}),0)"),
+    ("AC", "IF(ISNUMBER(Z{r}),Z{r},0)"),
+    ("AD", 'IF(ISTEXT(Z{r}),Z{r},"")'),
+    ("AE", "IF(ISLOGICAL(Z{r}),IF(Z{r},1,0),-1)"),
+)
+
+
+def file_formula_text(formula: str) -> str:
+    """A formula as stored in sheet XML: no leading '=', newer names prefixed."""
+    body = formula[1:] if formula.startswith("=") else formula
+    out, i = [], 0
+    for m in re.finditer(r'"(?:[^"]|"")*"|([A-Za-z_][A-Za-z0-9_.]*)(?=\s*\()', body):
+        out.append(body[i:m.start()])
+        name = m.group(1)
+        if name and name.upper() in XLFN_FUNCTIONS:
+            out.append("_xlfn." + name)
+        else:
+            out.append(m.group(0))
+        i = m.end()
+    out.append(body[i:])
+    return "".join(out)
+
+
+def _xml_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _setup_cell_xml(address: str, value: Any) -> str:
+    if isinstance(value, bool):
+        return f'<c r="{address}" t="b"><v>{int(value)}</v></c>'
+    if isinstance(value, (int, float)):
+        return f'<c r="{address}"><v>{value!r}</v></c>'
+    text = str(value)
+    if text.startswith("="):
+        return f'<c r="{address}"><f>{_xml_escape(file_formula_text(text))}</f></c>'
+    return f'<c r="{address}" t="inlineStr"><is><t>{_xml_escape(text)}</t></is></c>'
+
+
+def build_probe_workbook(group: dict[str, Any], rows: list[tuple[int, str]], path: Path) -> None:
+    """Write `group`'s setup cells and each (row, formula) probe into a new XLSX."""
+    import zipfile  # noqa: PLC0415
+
+    cells: dict[int, list[tuple[int, str]]] = {}
+    for address, value in group.get("setup", {}).items():
+        row, col = a1_to_rc(address)
+        cells.setdefault(row, []).append((col, _setup_cell_xml(address, value)))
+    for row, formula in rows:
+        cells.setdefault(row, []).append(
+            (26, f'<c r="Z{row}"><f t="array" ref="Z{row}">{_xml_escape(file_formula_text(formula))}</f></c>'))
+        for offset, (column, helper) in enumerate(HELPER_FORMULAS):
+            cells[row].append((27 + offset, f'<c r="{column}{row}"><f>{_xml_escape(helper.format(r=row))}</f></c>'))
+    sheet_rows = "".join(
+        f'<row r="{row}">' + "".join(xml for _, xml in sorted(cells[row])) + "</row>" for row in sorted(cells))
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rel_ns = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    parts = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            "</Types>"),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>"),
+        "xl/workbook.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook {ns} {rel_ns}>'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+            '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>'),
+        "xl/_rels/workbook.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            "</Relationships>"),
+        # the minimum Excel expects: one font, the two required fills, one border, General
+        "xl/styles.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet {ns}>'
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+            '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+            "</styleSheet>"),
+        "xl/worksheets/sheet1.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet {ns}>'
+            f"<sheetData>{sheet_rows}</sheetData></worksheet>"),
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, xml in parts.items():
+            zf.writestr(name, xml)
+
+
+# argv: <workbook name> <first row> <last row> <posix path, for logs>
+# The workbook is already open (OPEN_SCRIPT).
+FILE_FORMULA_READ_SCRIPT = ENC_HANDLER + f"""
+-- file-entry readback
+on run argv
+  set wbName to item 1 of argv
+  set firstRow to (item 2 of argv) as integer
+  set lastRow to (item 3 of argv) as integer
+  tell application "{EXCEL_APP}"
+    set wb to workbook wbName
+    try
+      calculate
+      set rowsOut to value of range ("AA" & firstRow & ":AE" & lastRow) of worksheet 1 of wb
+    on error errMsg number errNum
+      try
+        close wb saving no
+      end try
+      error errMsg number errNum
+    end try
+    close wb saving no
+  end tell
+  set out to ""
+  repeat with rowItem in rowsOut
+    set lineOut to ""
+    repeat with v in rowItem
+      set lineOut to lineOut & my enc(contents of v) & "{FIELD_SEP}"
+    end repeat
+    set out to out & lineOut & "{ROW_SEP}"
+  end repeat
+  return out
+end run
+"""
+
+
+def evaluate_excel_file(
+    osa: Osascript, group: dict[str, Any], rows: list[tuple[int, str]], workdir: Path, open_wait_s: int = 45
+) -> tuple[CallResult, dict[int, dict[str, Any]]]:
+    """Evaluate (row, formula) probes through an XLSX file; return values by row."""
+    path = workdir / f"formula-{group.get('id', 'group')}.xlsx"
+    build_probe_workbook(group, rows, path)
+    opened = osa.run(OPEN_SCRIPT, [str(path), path.name, str(open_wait_s)], timeout_s=open_wait_s + osa.timeout_s / 2)
+    state = opened.stdout.strip().partition(FIELD_SEP)[0] if opened.status == "DONE" else ""
+    if state != "OPENED":
+        if opened.status == "DONE":
+            opened.status = "ERROR"
+            opened.stderr = f"probe workbook did not open cleanly: {opened.stdout.strip()!r}"
+        if osa.recover is not None and opened.status != "TIMEOUT":
+            osa.recover()
+        return opened, {}
+    first, last = min(r for r, _ in rows), max(r for r, _ in rows)
+    result = osa.run(FILE_FORMULA_READ_SCRIPT, [path.name, str(first), str(last), str(path)])
+    if result.status != "DONE":
+        return result, {}
+    lines = [line for line in result.stdout.rstrip("\n").split(ROW_SEP) if line != ""]
+    by_row: dict[int, dict[str, Any]] = {}
+    try:
+        wanted = {row for row, _ in rows}
+        for offset, line in enumerate(lines):
+            if first + offset not in wanted:  # rows between probes are empty
+                continue
+            fields = [parse_excel_field(f) for f in line.split(FIELD_SEP) if f != ""]
+            by_row[first + offset] = decode_helper_row(fields)
+    except ValueError as exc:
+        result.status = "ERROR"
+        result.stderr = f"undecodable Excel value: {exc}"
+        return result, {}
+    return result, by_row
 
 
 # ── reopen oracle ────────────────────────────────────────────────────────────
@@ -741,12 +976,23 @@ def validate_reopen_manifest(doc: Any, root: Path) -> list[str]:
             errors.append(f"case {cid}: edits must be a list")
             continue
         for edit in edits:
-            if edit.get("op") == "add_chart":
+            if edit.get("op") == "vm_call":
+                if edit.get("method") not in VM_CALL_METHODS:
+                    errors.append(f"case {cid}: vm_call method must be one of {sorted(VM_CALL_METHODS)}")
+            elif edit.get("op") == "add_chart":
                 if not {"drawing_part", "chart_type", "categories", "values"} <= set(edit):
                     errors.append(f"case {cid}: add_chart needs drawing_part, chart_type, categories, values")
             elif not {"sheet", "cell"} <= set(edit) or ("value" in edit) == ("formula" in edit):
                 errors.append(f"case {cid}: each cell edit needs sheet, cell and exactly one of value/formula")
     return errors
+
+
+# Vm methods a reopen case may call through `{"op": "vm_call", ...}`: the
+# authoring APIs whose output Excel has to accept.
+VM_CALL_METHODS = frozenset({
+    "set_freeze_panes", "set_row_height", "set_column_width",
+    "set_hyperlink", "remove_hyperlink", "set_comment", "remove_comment",
+})
 
 
 def apply_edits(src: Path, dst: Path, case: dict[str, Any]) -> list[dict[str, Any]]:
@@ -761,6 +1007,11 @@ def apply_edits(src: Path, dst: Path, case: dict[str, Any]) -> list[dict[str, An
         if edit["sheet"] not in sheets:  # set_sheet would silently create it
             raise ValueError(f"sheet {edit['sheet']!r} not in workbook (has {sorted(sheets)})")
     for edit in case["edits"]:
+        if edit.get("op") == "vm_call":
+            if edit["method"] not in VM_CALL_METHODS:
+                raise ValueError(f"vm_call method {edit['method']!r} is not one of {sorted(VM_CALL_METHODS)}")
+            getattr(vm, edit["method"])(*edit.get("args", []), **edit.get("kwargs", {}))
+            continue
         if edit.get("op") == "add_chart":
             vm.add_chart(
                 edit["drawing_part"],
@@ -798,6 +1049,8 @@ def expected_edited_parts(case: dict[str, Any]) -> set[str]:
             drawing = edit["drawing_part"]
             folder, _, name = drawing.rpartition("/")
             parts |= {drawing, f"{folder}/_rels/{name}.rels"}
+        if edit.get("op") == "vm_call":
+            parts |= set(edit.get("edited_parts", []))
     return parts
 
 
@@ -822,13 +1075,59 @@ def mechanical(src: Path, dst: Path, case: dict[str, Any] | None = None) -> dict
         "defined_names": ("defined_names_verdict", "CLEAN", mc.check_defined_names),
     }
     verdicts = {}
+    notes: list[str] = []
     for name, (key, clean, fn) in checks.items():
         try:
-            verdicts[name] = fn(str(src), str(dst)).get(key, "MISSING")
+            report = fn(str(src), str(dst))
+            verdicts[name] = report.get(key, "MISSING")
         except Exception as exc:  # noqa: BLE001
             verdicts[name] = f"CHECK_ERROR: {exc}"
+            continue
+        if name == "source_references" and verdicts[name] != clean:
+            # mechanical_check.py refuses any changed worksheet .rels, because the
+            # writer never used to touch one. A case that declares the .rels as
+            # edited (hyperlink/comment creation) gets a superset check instead.
+            violations = report.get("violations", [])
+            declared = [v for v in violations if any(f"'{part}'" in v and part.endswith(".rels") for part in extra)]
+            if violations and len(declared) == len(violations):
+                rels_errors = [e for part in sorted(p for p in extra if p.endswith(".rels"))
+                               for e in rels_superset_errors(src, dst, part)]
+                if not rels_errors:
+                    verdicts[name] = clean
+                    notes.append("declared worksheet .rels edits keep every original relationship")
+                else:
+                    notes.extend(rels_errors)
     ok = all(verdicts[n] == checks[n][1] for n in checks)
-    return {"ok": ok, "verdicts": verdicts}
+    result: dict[str, Any] = {"ok": ok, "verdicts": verdicts}
+    if notes:
+        result["notes"] = notes
+    return result
+
+
+def rels_superset_errors(src: Path, dst: Path, part: str) -> list[str]:
+    """A rewritten .rels must keep every original relationship unchanged, and every
+    new internal relationship must point at a part that exists."""
+    import posixpath  # noqa: PLC0415
+    import xml.etree.ElementTree as ET  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    def rels(zf: zipfile.ZipFile) -> dict[str, tuple[str, str, str]]:
+        if part not in zf.namelist():
+            return {}
+        root = ET.fromstring(zf.read(part))
+        return {r.get("Id"): (r.get("Type", ""), r.get("Target", ""), r.get("TargetMode", "Internal")) for r in root}
+
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst) as b:
+        before, after, names = rels(a), rels(b), set(b.namelist())
+    errors = [f"{part}: relationship {rid} changed or was dropped" for rid, rel in before.items() if after.get(rid) != rel]
+    base = posixpath.dirname(posixpath.dirname(part))  # xl/worksheets/_rels/x.rels -> xl/worksheets
+    for rid, (_, target, mode) in after.items():
+        if rid in before or mode == "External":
+            continue
+        resolved = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(base, target))
+        if resolved not in names:
+            errors.append(f"{part}: new relationship {rid} points at missing part {resolved}")
+    return errors
 
 
 def excel_cell(field: str) -> dict[str, Any]:
@@ -1013,6 +1312,8 @@ def main(argv: list[str] | None = None) -> int:
     formula = sub.add_parser("formula")
     formula.add_argument("--probes", type=Path, default=HERE / "probes" / "formula-baseline.json")
     formula.add_argument("--out", type=Path, required=True)
+    formula.add_argument("--no-file-entry", action="store_true",
+                         help="do not retry #NAME? probes through an XLSX file that Excel recalculates on open")
     reopen = sub.add_parser("reopen")
     reopen.add_argument("--manifest", type=Path, default=HERE / "reopen-cases.json")
     reopen.add_argument("--out", type=Path, required=True)
@@ -1036,7 +1337,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     if args.command == "formula":
-        body = run_formula(osa, args.probes, args.timeout)
+        body = run_formula(osa, args.probes, args.timeout, file_entry=not args.no_file_entry)
     else:
         body = run_reopen(osa, args.manifest, args.open_wait, set(args.only) if args.only else None)
     document = {"schema_version": SCHEMA_VERSION, "environment": env, **body}
