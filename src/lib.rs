@@ -462,7 +462,107 @@ fn clone_pending_cell_style_sheets(
 
 /// `<cols>` emission's merge-by-exact-range accumulator (`write_xlsx_sheet`) --
 /// `(hidden, width, style)`, one entry per exact `(min,max)` range.
-type ColAttrsMap = std::collections::BTreeMap<(u32, u32), (bool, Option<f64>, Option<u32>)>;
+type ColAttrs = (bool, Option<f64>, Option<u32>);
+type ColAttrsMap = std::collections::BTreeMap<(u32, u32), ColAttrs>;
+
+/// Turns `ColAttrsMap`'s possibly-overlapping exact ranges into disjoint
+/// `<col>` ranges. Excel rejects a worksheet whose `<col>` elements overlap
+/// (it shows the repair prompt), which happens when, e.g., a hidden column sits
+/// inside a wider width range. Each column takes the union of every range that
+/// covers it; adjacent columns with identical attributes are merged again.
+/// Non-overlapping input is returned unchanged.
+fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
+    let entries: Vec<_> = map.into_iter().collect();
+    if entries.windows(2).all(|w| w[0].0.1 < w[1].0.0) {
+        return entries;
+    }
+    let mut points: Vec<u32> = entries
+        .iter()
+        .flat_map(|&((min, max), _)| [min, max.saturating_add(1)])
+        .collect();
+    points.sort_unstable();
+    points.dedup();
+    let mut out: Vec<((u32, u32), ColAttrs)> = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1] - 1);
+        let mut covered = false;
+        let mut attrs: ColAttrs = (false, None, None);
+        for &((min, max), (hidden, width, style)) in &entries {
+            if min <= start && end <= max {
+                covered = true;
+                attrs.0 |= hidden;
+                attrs.1 = width.or(attrs.1);
+                attrs.2 = style.or(attrs.2);
+            }
+        }
+        if !covered {
+            continue;
+        }
+        match out.last_mut() {
+            Some(((_, prev_end), prev)) if *prev_end + 1 == start && *prev == attrs => {
+                *prev_end = end;
+            }
+            _ => out.push(((start, end), attrs)),
+        }
+    }
+    out
+}
+
+/// Parses a single A1 cell address (`"B2"`, `"$B$2"`) for the Python API.
+#[cfg(feature = "python")]
+fn single_cell_addr(addr: &str) -> PyResult<(u32, u32)> {
+    let ((r1, c1), (r2, c2)) =
+        validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    if (r1, c1) != (r2, c2) {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "expected a single cell address such as \"B2\", got {addr:?}"
+        )));
+    }
+    Ok((r1, c1))
+}
+
+/// Parses a Python column argument for `set_column_width`: a 1-based `int`,
+/// a letter (`"B"`), or a letter range (`"B:D"`), into an inclusive span.
+#[cfg(feature = "python")]
+fn parse_column_span(col: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
+    const MAX_COL: u32 = 16_384;
+    let bad = |msg: &str| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg.to_string());
+    if let Ok(n) = col.extract::<i64>() {
+        if !(1..=MAX_COL as i64).contains(&n) {
+            return Err(bad("column must be between 1 and 16_384"));
+        }
+        return Ok((n as u32, n as u32));
+    }
+    let text: String = col.extract().map_err(|_| {
+        PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "column must be an int or letters such as \"B\" or \"B:D\"",
+        )
+    })?;
+    let letters = |part: &str| -> PyResult<u32> {
+        let part = part.trim().trim_start_matches('$');
+        if part.is_empty() || part.len() > 3 || !part.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err(bad("column letters must be A through XFD"));
+        }
+        let n = part.chars().fold(0u32, |acc, c| {
+            acc * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
+        });
+        if n > MAX_COL {
+            return Err(bad("column letters must be A through XFD"));
+        }
+        Ok(n)
+    };
+    let (first, last) = match text.split_once(':') {
+        Some((a, b)) => (letters(a)?, letters(b)?),
+        None => {
+            let n = letters(&text)?;
+            (n, n)
+        }
+    };
+    if first > last {
+        return Err(bad("column range must run left to right, e.g. \"B:D\""));
+    }
+    Ok((first, last))
+}
 
 /// Validates and parses a single-area A1 range address for the bulk-range
 /// Python API (`get_range`/`set_range`). Deliberately NOT a new A1 parser —
@@ -4136,11 +4236,7 @@ impl PyVm {
 
     /// A row's explicit height in points (P2), or ``None`` if it was never
     /// explicitly set (it uses the sheet's default row height, which this VM
-    /// doesn't track as a queryable value). Read-only: there's no
-    /// ``set_row_height`` yet, and a loaded file's row heights are dropped on
-    /// EVERY save regardless of what this reports (the writer unconditionally
-    /// regenerates ``<row>`` from hidden-row state alone) -- no real fixture
-    /// has a custom row height to validate a writer shape against.
+    /// doesn't track as a queryable value). Set it with :meth:`set_row_height`.
     ///
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (row, sheet = None))]
@@ -4154,8 +4250,7 @@ impl PyVm {
 
     /// Column-axis mirror of :meth:`row_height` -- a column's explicit width
     /// in "characters" (the XLSX unit, font-relative), or ``None`` if never
-    /// explicitly set. Same read-only caveat: no ``set_column_width`` yet, and
-    /// a loaded file's column widths are dropped on every save today.
+    /// explicitly set. Set it with :meth:`set_column_width`.
     ///
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (col, sheet = None))]
@@ -4165,6 +4260,178 @@ impl PyVm {
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
         Ok(self.inner.column_width_on_sheet(&key, col))
+    }
+
+    /// Sets 1-based *row*'s height in points (openpyxl's
+    /// ``row_dimensions[row].height``), or restores the default height with
+    /// ``None``. Saved as ``<row customHeight="1" ht="...">``.
+    ///
+    /// Raises ``ValueError`` if *row* is outside 1..=1,048,576, *height* is
+    /// outside 0..=409 (Excel's limit), or *sheet* is unknown.
+    #[pyo3(signature = (row, height, sheet = None))]
+    fn set_row_height(
+        &mut self,
+        row: u32,
+        height: Option<f64>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        if row == 0 || row > 1_048_576 {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "row must be between 1 and 1_048_576",
+            ));
+        }
+        if let Some(h) = height
+            && !(h.is_finite() && (0.0..=409.0).contains(&h))
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "height must be between 0 and 409 points",
+            ));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_row_height_on_sheet(&key, row, height);
+        Ok(())
+    }
+
+    /// Sets the width, in characters, of a column (openpyxl's
+    /// ``column_dimensions["B"].width``), or restores the default with ``None``.
+    /// *col* is a 1-based number, a column letter (``"B"``), or a letter range
+    /// (``"B:D"``). Saved as ``<col customWidth="1" width="...">``.
+    ///
+    /// Raises ``ValueError`` on a bad column, a *width* outside 0..=255
+    /// (Excel's limit), or an unknown *sheet*.
+    #[pyo3(signature = (col, width, sheet = None))]
+    fn set_column_width(
+        &mut self,
+        col: &Bound<'_, PyAny>,
+        width: Option<f64>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let (first, last) = parse_column_span(col)?;
+        if let Some(w) = width
+            && !(w.is_finite() && (0.0..=255.0).contains(&w))
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "width must be between 0 and 255 characters",
+            ));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .set_column_width_on_sheet(&key, first, last, width);
+        Ok(())
+    }
+
+    /// Freezes the rows above and the columns left of *cell* (openpyxl's
+    /// ``ws.freeze_panes = "B2"``): ``"B2"`` freezes row 1 and column A,
+    /// ``"A2"`` only row 1, ``"B1"`` only column A. ``None`` or ``"A1"``
+    /// removes the freeze. Other view settings of the loaded sheet (zoom,
+    /// selected tab) are kept.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell address or *sheet*
+    /// is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn set_freeze_panes(&mut self, cell: Option<&str>, sheet: Option<&str>) -> PyResult<()> {
+        let top_left = match cell {
+            None => None,
+            Some(addr) => Some(single_cell_addr(addr)?),
+        };
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_freeze_panes_on_sheet(&key, top_left);
+        Ok(())
+    }
+
+    /// The first scrollable cell of the sheet's frozen panes (e.g. ``"B2"``),
+    /// or ``None`` when nothing is frozen. Reflects :meth:`set_freeze_panes`,
+    /// otherwise the loaded file's own frozen view.
+    ///
+    /// Raises ``ValueError`` if *sheet* is unknown, ``OSError`` if the loaded
+    /// file can no longer be read.
+    #[pyo3(signature = (sheet = None))]
+    fn freeze_panes(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let top_left = self
+            .inner
+            .freeze_panes_on_sheet(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        Ok(top_left.map(|(row, col)| {
+            let mut buffer = [0u8; 17];
+            xlsx_cell_ref(row, col, &mut buffer).to_string()
+        }))
+    }
+
+    /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
+    /// link already covering it. Give exactly one of *url* (an external address
+    /// such as ``"https://example.com"`` or ``"mailto:a@example.com"``, saved as
+    /// an external relationship) or *location* (a place in this workbook such
+    /// as ``"Sheet2!A1"`` or a defined name). *tooltip* is the hover text. The
+    /// cell's value is not changed: set it with :meth:`set_cell`, and style it
+    /// with :meth:`set_style` if you want Excel's blue underline.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell, both or neither of
+    /// *url*/*location* are given, or *sheet* is unknown.
+    #[pyo3(signature = (cell, url = None, location = None, tooltip = None, display = None, sheet = None))]
+    fn set_hyperlink(
+        &mut self,
+        cell: &str,
+        url: Option<String>,
+        location: Option<String>,
+        tooltip: Option<String>,
+        display: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let target = match (url, location) {
+            (Some(url), None) if !url.is_empty() => vm::HyperlinkTarget::Url(url),
+            (None, Some(location)) if !location.is_empty() => {
+                vm::HyperlinkTarget::Location(location.trim_start_matches('#').to_string())
+            }
+            _ => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "set_hyperlink needs exactly one non-empty url or location",
+                ));
+            }
+        };
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_hyperlink_on_sheet(
+            &key,
+            row,
+            col,
+            Some(vm::HyperlinkSpec {
+                target,
+                tooltip,
+                display,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Removes any hyperlink covering *cell* on the next save. The cell's value
+    /// and style are kept.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn remove_hyperlink(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_hyperlink_on_sheet(&key, row, col, None);
+        Ok(())
     }
 
     /// Python-native, single-key sort of a rectangular range, in place. Not
@@ -8480,49 +8747,15 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             // not `openpyxl`'s own absolute-path convention (`/xl/tables/tableN.xml`),
             // which is equally valid OPC but inconsistent with what's already here.
             let target = format!("../tables/table{next_fresh_table_n}.xml");
-            let existing_rels_idx = passthrough
-                .iter()
-                .position(|(name, _)| name == &plan.output_rels_name);
-            let existing_rels_xml = existing_rels_idx
-                .map(|i| String::from_utf8_lossy(&passthrough[i].1).into_owned())
-                .or_else(|| {
-                    source_relationship_parts
-                        .get(&plan.output_rels_name)
-                        .cloned()
-                });
-            let next_rid = existing_rels_xml
-                .as_deref()
-                .map(reader::relationship_ids)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
-                .max()
-                .unwrap_or(0)
-                + 1;
-            let new_rel = format!(
-                "<Relationship Id=\"rId{next_rid}\" \
-                 Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" \
-                 Target=\"{target}\"/>"
+            let next_rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &plan.output_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table",
+                &target,
+                false,
             );
-            let new_rels_bytes = match &existing_rels_xml {
-                Some(xml) => reader::insert_before_close(xml, &new_rel).into_bytes(),
-                None => format!(
-                    concat!(
-                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
-                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/",
-                        "package/2006/relationships\">{}</Relationships>\n",
-                    ),
-                    new_rel
-                )
-                .into_bytes(),
-            };
-            match existing_rels_idx {
-                Some(i) => passthrough[i].1 = new_rels_bytes,
-                None => {
-                    passthrough_source_names.retain(|name| name != &plan.output_rels_name);
-                    passthrough.push((plan.output_rels_name.clone(), new_rels_bytes));
-                }
-            }
 
             new_table_parts_by_sheet
                 .entry(plan.sheet_key.clone())
@@ -8533,12 +8766,72 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 ));
         }
     }
+    // Hyperlinks created by `set_hyperlink` with an external URL each need their
+    // own `TargetMode="External"` relationship in the owning sheet's `.rels`,
+    // minted the same way as a new table's above. Location-only links need none.
+    let mut new_hyperlinks_by_sheet: HashMap<String, Vec<String>> = HashMap::new();
+    for plan in &worksheet_plans {
+        let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) else {
+            continue;
+        };
+        let mut cells: Vec<_> = edits.iter().collect();
+        cells.sort_unstable_by_key(|(pos, _)| **pos);
+        for (&(row, col), edit) in cells {
+            let Some(link) = edit else {
+                continue;
+            };
+            let mut buffer = [0u8; 17];
+            let cell = xlsx_cell_ref(row, col, &mut buffer).to_string();
+            let mut element = format!("<hyperlink ref=\"{cell}\"");
+            match &link.target {
+                vm::HyperlinkTarget::Url(url) => {
+                    let rid = append_worksheet_relationship(
+                        &mut passthrough,
+                        &mut passthrough_source_names,
+                        &source_relationship_parts,
+                        &plan.output_rels_name,
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+                        url,
+                        true,
+                    );
+                    element.push_str(&format!(
+                        " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rId{rid}\""
+                    ));
+                }
+                vm::HyperlinkTarget::Location(location) => {
+                    element.push_str(&format!(" location=\"{}\"", xml_escape(location)));
+                }
+            }
+            if let Some(tooltip) = &link.tooltip {
+                element.push_str(&format!(" tooltip=\"{}\"", xml_escape(tooltip)));
+            }
+            if let Some(display) = &link.display {
+                element.push_str(&format!(" display=\"{}\"", xml_escape(display)));
+            }
+            element.push_str("/>");
+            new_hyperlinks_by_sheet
+                .entry(plan.sheet_key.clone())
+                .or_default()
+                .push(element);
+        }
+    }
     // A new table only patches the rels of its owning sheet. Once those rels are
     // known, defer every other worksheet rels payload even when the workbook has
     // a new table elsewhere.
     let rels_needing_patch: std::collections::HashSet<&str> = worksheet_plans
         .iter()
-        .filter(|plan| new_table_parts_by_sheet.contains_key(&plan.sheet_key))
+        .filter(|plan| {
+            new_table_parts_by_sheet.contains_key(&plan.sheet_key)
+                || vm
+                    .hyperlink_edits
+                    .get(&plan.sheet_key)
+                    .is_some_and(|edits| {
+                        edits
+                            .values()
+                            .flatten()
+                            .any(|link| matches!(link.target, vm::HyperlinkTarget::Url(_)))
+                    })
+        })
         .map(|plan| plan.output_rels_name.as_str())
         .collect();
     let mut retained_passthrough = Vec::with_capacity(passthrough.len());
@@ -8806,6 +9099,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
         let sheet_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetPr"));
         let sheet_views = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetViews"));
+        let sheet_views = match vm.freeze_panes_override(&sheet_name.to_lowercase()) {
+            Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
+            None => sheet_views,
+        };
         let sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
@@ -8842,9 +9139,27 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
         // Location-only hyperlinks are always kept; r:id-bearing ones only when
         // rels_survived (see extract_hyperlinks' own doc comment).
-        let hyperlinks = source_xml
+        let mut hyperlinks = source_xml
             .map(|xml| reader::extract_hyperlinks(xml, rels_survived))
             .unwrap_or_default();
+        if let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) {
+            // A cell touched by `set_hyperlink`/`remove_hyperlink` drops every
+            // source link whose `ref` range contains it.
+            hyperlinks.retain(|element| {
+                let Some(r) = reader::span_attr_str(element, "ref") else {
+                    return true;
+                };
+                let Ok(((r1, c1), (r2, c2))) = validate_range_addr(&r) else {
+                    return true;
+                };
+                !edits
+                    .keys()
+                    .any(|&(row, col)| r1 <= row && row <= r2 && c1 <= col && col <= c2)
+            });
+            if let Some(created) = new_hyperlinks_by_sheet.get(&plan.sheet_key) {
+                hyperlinks.extend(created.iter().cloned());
+            }
+        }
         let (existing_table_parts, drawing, legacy_drawing) = if rels_survived {
             (
                 source_xml.and_then(|xml| reader::extract_raw_element(xml, "tableParts")),
@@ -10261,7 +10576,7 @@ fn write_xlsx_sheet<W: XmlSink>(
     }
     if !col_attrs.is_empty() {
         out.xml_str("<cols>\n")?;
-        for ((min, max), (hidden, width, style)) in col_attrs {
+        for ((min, max), (hidden, width, style)) in disjoint_col_attrs(col_attrs) {
             let width_attr = width
                 .map(|w| format!(" customWidth=\"1\" width=\"{w}\""))
                 .unwrap_or_default();
@@ -10765,6 +11080,165 @@ mod shared_strings_tests {
 
 /// Allocation-free A1 address: a u32 column takes at most seven letters and a
 /// u32 row ten decimal digits. Keep the full u32 range of the existing writer.
+/// Appends one relationship to a worksheet's `.rels` part (`rels_name`) and
+/// returns its numeric `rId`. Patches the copy already in `passthrough`, else the
+/// source `.rels`, else creates the part. `external` adds `TargetMode="External"`
+/// (hyperlinks); `target` is escaped for the attribute.
+fn append_worksheet_relationship(
+    passthrough: &mut Vec<(String, Vec<u8>)>,
+    passthrough_source_names: &mut Vec<String>,
+    source_relationship_parts: &std::collections::HashMap<String, String>,
+    rels_name: &str,
+    rel_type: &str,
+    target: &str,
+    external: bool,
+) -> u32 {
+    let existing_rels_idx = passthrough.iter().position(|(name, _)| name == rels_name);
+    let existing_rels_xml = existing_rels_idx
+        .map(|i| String::from_utf8_lossy(&passthrough[i].1).into_owned())
+        .or_else(|| source_relationship_parts.get(rels_name).cloned());
+    let next_rid = existing_rels_xml
+        .as_deref()
+        .map(reader::relationship_ids)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mode = if external {
+        " TargetMode=\"External\""
+    } else {
+        ""
+    };
+    let new_rel = format!(
+        "<Relationship Id=\"rId{next_rid}\" Type=\"{rel_type}\" Target=\"{}\"{mode}/>",
+        xml_escape(target)
+    );
+    let new_rels_bytes = match &existing_rels_xml {
+        Some(xml) => reader::insert_before_close(xml, &new_rel).into_bytes(),
+        None => format!(
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/",
+                "package/2006/relationships\">{}</Relationships>\n",
+            ),
+            new_rel
+        )
+        .into_bytes(),
+    };
+    match existing_rels_idx {
+        Some(i) => passthrough[i].1 = new_rels_bytes,
+        None => {
+            passthrough_source_names.retain(|name| name != rels_name);
+            passthrough.push((rels_name.to_string(), new_rels_bytes));
+        }
+    }
+    next_rid
+}
+
+/// Rewrites (or creates) a worksheet's `<sheetViews>` so its first `<sheetView>`
+/// freezes the panes above/left of `top_left` (1-based `(row, col)` of the first
+/// scrollable cell), or carries no freeze when `top_left` is `None`. Any existing
+/// `<pane>` and `<selection>` children of that view are replaced -- a selection's
+/// `pane` attribute must name a pane that exists -- while the view's own attributes
+/// (zoom, tabSelected, ...) and its later children are kept. Returns `None` only
+/// when there was no source view and nothing to freeze.
+fn sheet_views_with_freeze(source: Option<&str>, top_left: Option<(u32, u32)>) -> Option<String> {
+    let mut children = String::new();
+    if let Some((row, col)) = top_left {
+        let mut buffer = [0u8; 17];
+        let cell = xlsx_cell_ref(row, col, &mut buffer).to_string();
+        let active = match (row > 1, col > 1) {
+            (true, true) => "bottomRight",
+            (true, false) => "bottomLeft",
+            _ => "topRight",
+        };
+        children.push_str("<pane");
+        if col > 1 {
+            children.push_str(&format!(" xSplit=\"{}\"", col - 1));
+        }
+        if row > 1 {
+            children.push_str(&format!(" ySplit=\"{}\"", row - 1));
+        }
+        children.push_str(&format!(
+            " topLeftCell=\"{cell}\" activePane=\"{active}\" state=\"frozen\"/>\
+             <selection pane=\"{active}\" activeCell=\"{cell}\" sqref=\"{cell}\"/>"
+        ));
+    }
+    let Some(source) = source else {
+        return top_left.map(|_| {
+            format!(
+                "<sheetViews><sheetView workbookViewId=\"0\">{children}</sheetView></sheetViews>"
+            )
+        });
+    };
+    let view_start = source.match_indices("<sheetView").find_map(|(i, _)| {
+        let next = source.as_bytes().get(i + "<sheetView".len()).copied();
+        matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')).then_some(i)
+    });
+    let Some(view_start) = view_start else {
+        return Some(source.to_string());
+    };
+    let Some(tag_len) = source[view_start..].find('>') else {
+        return Some(source.to_string());
+    };
+    let tag_end = view_start + tag_len + 1;
+    let open_tag = &source[view_start..tag_end];
+    if let Some(attrs) = open_tag.strip_suffix("/>") {
+        let attrs = attrs.trim_end();
+        return Some(format!(
+            "{}{attrs}>{children}</sheetView>{}",
+            &source[..view_start],
+            &source[tag_end..]
+        ));
+    }
+    let Some(close_rel) = source[tag_end..].find("</sheetView>") else {
+        return Some(source.to_string());
+    };
+    let body = &source[tag_end..tag_end + close_rel];
+    let kept = strip_xml_elements(&strip_xml_elements(body, "pane"), "selection");
+    Some(format!(
+        "{}{children}{}{}",
+        &source[..tag_end],
+        kept,
+        &source[tag_end + close_rel..]
+    ))
+}
+
+/// Removes every `<name .../>` or `<name ...>...</name>` element (non-nested)
+/// from an XML fragment.
+fn strip_xml_elements(xml: &str, name: &str) -> String {
+    let open = format!("<{name}");
+    let close = format!("</{name}>");
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    loop {
+        let found = rest.match_indices(&open).find(|(i, _)| {
+            matches!(
+                rest.as_bytes().get(i + open.len()).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            )
+        });
+        let Some((start, _)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        let Some(tag_len) = rest[start..].find('>') else {
+            return out;
+        };
+        let tag_end = start + tag_len + 1;
+        if rest[start..tag_end].ends_with("/>") {
+            rest = &rest[tag_end..];
+        } else if let Some(close_rel) = rest[tag_end..].find(&close) {
+            rest = &rest[tag_end + close_rel + close.len()..];
+        } else {
+            rest = &rest[tag_end..];
+        }
+    }
+}
+
 fn xlsx_cell_ref(mut row: u32, mut col: u32, buffer: &mut [u8; 17]) -> &str {
     let mut start = buffer.len();
     loop {
@@ -13015,6 +13489,182 @@ mod tests {
                 .into_iter()
                 .collect();
         assert_eq!(rewrite_defined_names_xml(xml, &renames), None);
+    }
+
+    #[test]
+    fn freeze_panes_widths_and_heights_set_through_the_api_survive_a_save_and_reload() {
+        let mut vm = Vm::new();
+        vm.cells_mut().insert(
+            (1, 1),
+            CellContent {
+                formula: None,
+                value: Variant::Str("header".to_string()),
+            },
+        );
+        vm.set_freeze_panes_on_sheet("sheet1", Some((2, 2)));
+        vm.set_column_width_on_sheet("sheet1", 1, 3, Some(20.0));
+        vm.set_column_width_on_sheet("sheet1", 2, 2, Some(8.0));
+        vm.set_row_height_on_sheet("sheet1", 1, Some(30.0));
+        // A hidden column inside the width range must not create overlapping
+        // <col> elements.
+        vm.set_column_hidden_on_sheet("sheet1", 3, true);
+
+        let path = "/tmp/elixcee_test_freeze_width_height_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save should succeed");
+        let sheet_xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(path, "xl/worksheets/sheet1.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(sheet_xml.contains(
+            "<pane xSplit=\"1\" ySplit=\"1\" topLeftCell=\"B2\" activePane=\"bottomRight\" state=\"frozen\"/>"
+        ));
+        assert!(sheet_xml.contains("<col min=\"1\" max=\"1\" customWidth=\"1\" width=\"20\"/>"));
+        assert!(sheet_xml.contains("<col min=\"2\" max=\"2\" customWidth=\"1\" width=\"8\"/>"));
+        assert!(
+            sheet_xml
+                .contains("<col min=\"3\" max=\"3\" customWidth=\"1\" width=\"20\" hidden=\"1\"/>")
+        );
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        assert_eq!(reloaded.freeze_panes_on_sheet(&key).unwrap(), Some((2, 2)));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 1), Some(20.0));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 2), Some(8.0));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 3), Some(20.0));
+        assert_eq!(reloaded.row_height_on_sheet(&key, 1), Some(30.0));
+
+        // Unfreezing a loaded frozen sheet removes the pane on the next save.
+        reloaded.set_freeze_panes_on_sheet(&key, None);
+        reloaded.set_column_width_on_sheet(&key, 1, 3, None);
+        let path2 = "/tmp/elixcee_test_freeze_width_height_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet_xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(path2, "xl/worksheets/sheet1.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!sheet_xml.contains("<pane"));
+        assert!(!sheet_xml.contains("customWidth"));
+        let mut again = Vm::new();
+        again.load_workbook_file(path2).expect("reload 2");
+        assert_eq!(again.freeze_panes_on_sheet(&key).unwrap(), None);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn hyperlinks_set_through_the_api_are_written_with_relationships_and_survive_edits() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut vm = Vm::new();
+        for col in 1..=3 {
+            vm.cells_mut().insert(
+                (1, col),
+                CellContent {
+                    formula: None,
+                    value: Variant::Str(format!("link{col}")),
+                },
+            );
+        }
+        let url = |u: &str| vm::HyperlinkSpec {
+            target: vm::HyperlinkTarget::Url(u.to_string()),
+            tooltip: None,
+            display: None,
+        };
+        vm.set_hyperlink_on_sheet("sheet1", 1, 1, Some(url("https://example.com/?a=1&b=2")));
+        vm.set_hyperlink_on_sheet(
+            "sheet1",
+            1,
+            2,
+            Some(vm::HyperlinkSpec {
+                target: vm::HyperlinkTarget::Location("Sheet1!C3".to_string()),
+                tooltip: Some("Go".to_string()),
+                display: None,
+            }),
+        );
+        let path = "/tmp/elixcee_test_hyperlink_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path, "xl/worksheets/_rels/sheet1.xml.rels");
+        assert!(sheet.contains("<hyperlinks>"), "{sheet}");
+        assert!(sheet.contains("ref=\"A1\""));
+        assert!(sheet.contains("r:id=\"rId1\""));
+        assert!(sheet.contains("<hyperlink ref=\"B1\" location=\"Sheet1!C3\" tooltip=\"Go\"/>"));
+        assert!(
+            rels.contains("Target=\"https://example.com/?a=1&amp;b=2\" TargetMode=\"External\"")
+        );
+
+        // Reload, keep A1, add C1, replace B1 with a URL: rIds stay unique.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        reloaded.set_hyperlink_on_sheet(&key, 1, 3, Some(url("https://example.org/")));
+        reloaded.set_hyperlink_on_sheet(&key, 1, 2, None);
+        let path2 = "/tmp/elixcee_test_hyperlink_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet = read_part(path2, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path2, "xl/worksheets/_rels/sheet1.xml.rels");
+        assert!(sheet.contains("ref=\"A1\""), "{sheet}");
+        assert!(!sheet.contains("ref=\"B1\""), "{sheet}");
+        assert!(sheet.contains("ref=\"C1\""), "{sheet}");
+        assert!(sheet.contains("r:id=\"rId2\""), "{sheet}");
+        assert!(
+            rels.contains("Id=\"rId1\"") && rels.contains("Id=\"rId2\""),
+            "{rels}"
+        );
+        assert!(rels.contains("https://example.org/"));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn sheet_views_with_freeze_rewrites_only_pane_and_selection() {
+        let source = "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><pane ySplit=\"3\" topLeftCell=\"A4\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"C9\" sqref=\"C9\"/><extLst/></sheetView></sheetViews>";
+        let rewritten = sheet_views_with_freeze(Some(source), Some((1, 3))).unwrap();
+        assert_eq!(
+            rewritten,
+            "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><pane xSplit=\"2\" topLeftCell=\"C1\" activePane=\"topRight\" state=\"frozen\"/><selection pane=\"topRight\" activeCell=\"C1\" sqref=\"C1\"/><extLst/></sheetView></sheetViews>"
+        );
+        let cleared = sheet_views_with_freeze(Some(source), None).unwrap();
+        assert_eq!(
+            cleared,
+            "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><extLst/></sheetView></sheetViews>"
+        );
+        let self_closing = "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>";
+        assert_eq!(
+            sheet_views_with_freeze(Some(self_closing), Some((2, 1))).unwrap(),
+            "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews>"
+        );
+        assert_eq!(sheet_views_with_freeze(None, None), None);
+    }
+
+    #[test]
+    fn disjoint_col_attrs_splits_overlapping_ranges() {
+        let mut map: ColAttrsMap = std::collections::BTreeMap::new();
+        map.insert((1, 5), (false, Some(10.0), None));
+        map.insert((3, 3), (true, None, None));
+        assert_eq!(
+            disjoint_col_attrs(map),
+            vec![
+                ((1, 2), (false, Some(10.0), None)),
+                ((3, 3), (true, Some(10.0), None)),
+                ((4, 5), (false, Some(10.0), None)),
+            ]
+        );
+        let mut plain: ColAttrsMap = std::collections::BTreeMap::new();
+        plain.insert((1, 1), (false, Some(5.0), None));
+        plain.insert((2, 2), (false, Some(5.0), None));
+        assert_eq!(disjoint_col_attrs(plain).len(), 2);
     }
 
     #[test]
