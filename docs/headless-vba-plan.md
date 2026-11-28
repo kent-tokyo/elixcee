@@ -74,7 +74,7 @@ Excelでそれらを実行できない意味ではない。
 
 ### V0 — 比較契約と回帰の固定（P0）
 
-進捗: **部分実装**。manifest、結果分類語彙、Transfer／ByRef／Sort・Filter・Findの固定fixture、自己検証、XLSM provenance監査は実装済み。ローカルrunnerはCIの`compat-vba` jobからも実行する。
+進捗: **部分実装**。manifest、結果分類語彙、Transfer／ByRef／Sort・Filter・Findの固定fixture、自己検証、XLSM provenance監査は実装済み。ローカルrunnerはCIの`test` jobからも実行する。
 xlflow＋Excel runner、実測、独立holdoutは未実装・未測定。
 
 - [x] `compat/vba-workflows/`にmanifestを設計する。入力hash、元VBA、entrypoint、引数、初期状態、期待出力、許可効果、上限、出典、licenseを保存する。現状は合成fixtureである。

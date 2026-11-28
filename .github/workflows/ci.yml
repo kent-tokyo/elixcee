@@ -9,29 +9,24 @@ on:
 permissions:
   contents: read
 
-jobs:
-  check-versions:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./scripts/check-versions.sh
-      # Every README/docs/matrix/packaging version claim must name the root
-      # Cargo.toml version, and @elixcee/xlsx must agree with its lockfile and
-      # CHANGELOG. Local files only; registry checks run in verify-published.yml.
-      - run: python3 scripts/check-published.py --self-test
-      - run: python3 scripts/check-published.py local
+# A new push to a PR branch supersedes the run already in flight for it. Without
+# this, every push queued another full run behind the old one, and the account's
+# concurrent-job limit (not job run time, which is ~6 min end to end) was what
+# kept PRs waiting 20-50 min. main/release pushes are never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
+  # Fast stdlib-Python repository checks (version claims, oracle/feature-matrix
+  # evidence, measurement artifacts). Each finishes in seconds; they share one job
+  # so they take one runner slot instead of three.
+  #
   # compat/oracle-excel-com/mechanical_check.py's own self-test (--self-test) -- a
   # checker that can't fail is worthless (see the module's own docstring), so this is
-  # the calibration every real-fixture check in this file depends on, yet had no CI
-  # signal at all before this job existed despite growing substantially across the
-  # 0.9.0-A and 0.10.0-A/B rounds (structural round-trip, formula preservation,
-  # SOURCE_REFERENCE_LOSS, INLINE_ELEMENT_LOSS, INTERNAL_HYPERLINK_LOSS). Pure Python
-  # stdlib (zipfile, xml.etree, no third-party packages, no elixcee binary, no Node) --
-  # builds its own synthetic fixtures in-memory and runs in well under a second, so this
-  # is deliberately its own minimal job rather than folded into `compat-vba` (which
-  # needs a release Rust build first) or `node-js` (which needs npm).
-  mechanical-check-self-test:
+  # the calibration every real-fixture check in this file depends on. Pure Python
+  # stdlib (zipfile, xml.etree, no third-party packages, no elixcee binary, no Node).
+  repo-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +34,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - run: ./scripts/check-versions.sh
+      # Every README/docs/matrix/packaging version claim must name the root
+      # Cargo.toml version, and @elixcee/xlsx must agree with its lockfile and
+      # CHANGELOG. Local files only; registry checks run in verify-published.yml.
+      - run: python3 scripts/check-published.py --self-test
+      - run: python3 scripts/check-published.py local
 
       - name: mechanical_check.py --self-test
         working-directory: compat/oracle-excel-com
@@ -54,15 +56,6 @@ jobs:
 
       - name: OOXML feature matrix and its reopen evidence
         run: python3 scripts/check-ooxml-feature-matrix.py
-
-  reader-measurement-contract:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: validate checked-in reader measurement artifacts
         run: >-
@@ -89,6 +82,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      # Reuses ~/.cargo registry and target/ across runs, keyed on Cargo.lock
+      # and the toolchain; saved only from main so PRs can't evict each other.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Explicit so pyo3's build script always finds a real interpreter
       # from this job's own PATH — never an inherited/ambient $PYO3_PYTHON
@@ -126,6 +125,46 @@ jobs:
           python -I tests/python/test_comments.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 
+      # compat/corpus/ (581 scenarios) and compat/vba-semantics/ (386 cases) need a
+      # release elixcee binary, which the step above already built -- so they run
+      # here instead of in a separate job that rebuilt it. scenarios.json /
+      # expected-outcomes.json / cases.json are committed, deterministic inputs.
+      # Both gate scripts exit non-zero on UNEXPLAINED/MISMATCH (corpus) or
+      # BUG/UNCLASSIFIED (vba-semantics).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: compat/vba-workflows — validate contract
+        run: python3 -B scripts/check-vba-workflow-manifest.py
+
+      - name: compat/vba-workflows — verify XLSM provenance boundary
+        run: python3 -B scripts/test-xlsm-vba-provenance.py
+
+      - name: compat/vba-workflows — run local headless self-check
+        run: python3 -B scripts/run-vba-workflow-local.py --binary target/release/elixcee
+
+      - name: compat — npm ci
+        working-directory: compat
+        run: npm ci
+
+      - name: compat/corpus — run 581 scenarios against the elixcee CLI binary
+        working-directory: compat
+        run: npm run corpus:run
+
+      - name: compat/corpus — classify outcomes (0 UNEXPLAINED, 0 MISMATCH expected)
+        working-directory: compat
+        run: npm run corpus:outcomes
+
+      - name: compat/vba-semantics — run 386 cases against the elixcee CLI binary
+        working-directory: compat
+        run: npm run semantics:run
+
+      - name: compat/vba-semantics — report (0 BUG, 0 UNCLASSIFIED expected)
+        working-directory: compat
+        run: npm run semantics:report
+
+
       # elixcee-types only, matching the standing policy that root crate's
       # pre-existing clippy warnings aren't a release blocker (tracked
       # separately in tasks/todo.md) — this crate is held to -D warnings
@@ -137,7 +176,11 @@ jobs:
   # --workspace` as `test` under cargo-llvm-cov and uploads lcov to Codecov.
   # Upload failures (e.g. CODECOV_TOKEN missing on a fork PR) never fail CI —
   # coverage is informational, not a merge gate.
+  #
+  # Runs on main pushes only: it repeats the whole test suite under
+  # instrumentation, the badge tracks main, and it never gated a merge.
   coverage:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,6 +188,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+
+      # Reuses ~/.cargo registry and target/ across runs, keyed on Cargo.lock
+      # and the toolchain; saved only from main so PRs can't evict each other.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Same reasoning as the `test` job: an explicit, job-local interpreter.
       - uses: actions/setup-python@v5
@@ -259,6 +308,12 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # Reuses ~/.cargo registry and target/ across runs, keyed on Cargo.lock
+      # and the toolchain; saved only from main so PRs can't evict each other.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       # Same reasoning as the `test` job's identical block: an explicit, job-local
       # interpreter so pyo3's build script never picks up an inherited/ambient
       # $PYO3_PYTHON or $VIRTUAL_ENV.
@@ -290,14 +345,16 @@ jobs:
       # `cargo audit` (RustSec advisory-db scan of Cargo.lock) had no CI signal at all
       # before this — the first-ever local run found 3 real advisories (crossbeam-epoch,
       # and two HIGH-severity quick-xml DoS advisories via the calamine dev-dependency),
-      # all fixed; see CHANGELOG.md. Installed via `cargo install --locked`, not a
-      # marketplace Action, matching this job's own wasm-pack/cargo-fuzz precedent of
-      # pinning an exact tool version rather than trusting an Action's own resolution.
+      # all fixed; see CHANGELOG.md. The exact version is pinned; install-action
+      # fetches that release's prebuilt binary (checksum-verified) instead of
+      # compiling it from source, which took ~2 min per run.
       # No ignore-list: Cargo.lock is clean as of this commit, so a bare `cargo audit`
       # is the plain, unqualified check — add an `audit.toml` ignore entry only if a
       # future advisory genuinely has no upgrade path and is accepted as a known risk.
-      - name: install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
+      - name: install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.1,cargo-deny@0.19.9
 
       - name: cargo audit
         run: cargo audit
@@ -305,9 +362,6 @@ jobs:
       # Keep the dependency policy in deny.toml executable in CI as well as in
       # the offline local gate. The version is pinned so a toolchain update does
       # not silently change license/source interpretation.
-      - name: install cargo-deny
-        run: cargo install cargo-deny --version 0.19.9 --locked
-
       - name: cargo deny
         run: cargo deny check
 
@@ -326,7 +380,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [20, 22]
+        # PRs test Node 22 only; main/release pushes cover 20 and 22.
+        node-version: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20, 22]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -443,6 +498,12 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
 
+      # Reuses ~/.cargo registry and target/ across runs, keyed on Cargo.lock
+      # and the toolchain; saved only from main so PRs can't evict each other.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       # Real wasm32 target, not the host target `rust-quality`'s workspace-wide clippy
       # already covers — a lint that only fires (or only stays silent) under wasm32's
       # own cfg/feature resolution wouldn't be caught by that job at all. Placed here
@@ -455,11 +516,11 @@ jobs:
         with:
           node-version: 22
 
-      # Pinned and installed via cargo itself (not a third-party Action) so this job's
-      # wasm-pack version is exactly what's declared here, not whatever a marketplace
-      # Action happens to resolve today.
+      # Exact version pinned; prebuilt binary instead of a ~1 min source build.
       - name: install wasm-pack
-        run: cargo install wasm-pack --version 0.13.1 --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.13.1
 
       # Builds BOTH `wasm-pack --target nodejs` and `--target web`, then vendors the
       # result into packages/xlsx/src/internal/wasm/ — see build.sh's own header comment.
@@ -523,62 +584,6 @@ jobs:
         working-directory: packages/xlsx
         run: npm run browser:smoke
 
-  # compat/corpus/ (581 scenarios) and compat/vba-semantics/ (386 cases) — previously not
-  # wired into CI at all (see compat/README.md's own "CI" section, which explicitly called
-  # this out before this job existed) because both need a release build of the elixcee CLI
-  # binary first, which the `node-js` job above deliberately doesn't do. Separate job
-  # rather than folded into `node-js`, matching `wasm`'s precedent of needing both
-  # toolchains in the same place. `scenarios.json`/`expected-outcomes.json` (corpus) and
-  # `cases.json` (vba-semantics) are committed, generated-deterministically inputs — no
-  # regeneration step needed here, only for whoever edits the generator scripts themselves
-  # (see each suite's own README). Both gate scripts already set a non-zero exit code on
-  # UNEXPLAINED/MISMATCH (corpus) or BUG/UNCLASSIFIED (vba-semantics) — verified live
-  # before adding this job (corpus: 0/0 across 581; vba-semantics: 0/0 across 386, 14
-  # disclosed non-gating KNOWN_LIMITATION as of a later round — see CHANGELOG.md), nothing
-  # extra needed to make this job fail correctly.
-  compat-vba:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: cargo build --release --bin elixcee
-        run: cargo build --release --bin elixcee
-
-      - name: compat/vba-workflows — validate contract
-        run: python3 -B scripts/check-vba-workflow-manifest.py
-
-      - name: compat/vba-workflows — verify XLSM provenance boundary
-        run: python3 -B scripts/test-xlsm-vba-provenance.py
-
-      - name: compat/vba-workflows — run local headless self-check
-        run: python3 -B scripts/run-vba-workflow-local.py --binary target/release/elixcee
-
-      - name: compat — npm ci
-        working-directory: compat
-        run: npm ci
-
-      - name: compat/corpus — run 581 scenarios against the elixcee CLI binary
-        working-directory: compat
-        run: npm run corpus:run
-
-      - name: compat/corpus — classify outcomes (0 UNEXPLAINED, 0 MISMATCH expected)
-        working-directory: compat
-        run: npm run corpus:outcomes
-
-      - name: compat/vba-semantics — run 386 cases against the elixcee CLI binary
-        working-directory: compat
-        run: npm run semantics:run
-
-      - name: compat/vba-semantics — report (0 BUG, 0 UNCLASSIFIED expected)
-        working-directory: compat
-        run: npm run semantics:report
-
   # fuzz/ (4 libFuzzer targets: fuzz_formula_eval, fuzz_formula_parser, fuzz_vba_parser,
   # fuzz_xlsx_reader) had no CI signal at all before this job existed — fuzz/Cargo.lock
   # had gone stale since the elixcee v0.1.2 release with nothing to catch it. The first
@@ -594,7 +599,11 @@ jobs:
   # discarded when the job ends) — a persisted, cross-run corpus would find deeper bugs
   # over time but means deciding where that corpus lives and how it's curated, which is a
   # real design question left for later, not assumed here.
+  #
+  # Runs on main/release pushes, not on PRs: a 2-minute random smoke check is a
+  # regression net, not a merge gate, and it held a runner slot for ~6 min per PR run.
   fuzz:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -605,11 +614,18 @@ jobs:
       # default, which still requires every invocation below to say `cargo +nightly`.
       - uses: dtolnay/rust-toolchain@nightly
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       # Version-pinned and installed via cargo itself. cargo-fuzz 0.13.1's published
       # dependency graph selected rustix 0.36.5, which no longer compiles on current
       # nightly. 0.13.2 is the current upstream release and carries an updated lockfile.
       - name: install cargo-fuzz
-        run: cargo install cargo-fuzz --version 0.13.2 --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
 
       # 30s per target — the same budget that found the fuzz_vba_parser crash above on
       # this job's very first real run, kept here as a fast regression smoke check
