@@ -30,6 +30,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -212,6 +213,10 @@ def normalize_elixcee(value: Any) -> dict[str, Any]:
         return {"type": "number", "value": float(value)}
     if isinstance(value, (_dt.date, _dt.datetime)):
         return {"type": "number", "value": date_serial(value)}
+    if value == "1900-02-29":
+        # serial 60: datetime.date cannot hold Excel's fictitious leap day, so the
+        # Python API returns it as text
+        return {"type": "number", "value": 60.0}
     if isinstance(value, str):
         return {"type": "string", "value": value}
     if isinstance(value, list):
@@ -518,14 +523,35 @@ def formula_verdict(call: CallResult, excel: dict[str, Any] | None, mine: dict[s
     return ("MATCH" if values_match(excel, mine) else "MISMATCH"), None
 
 
+# Functions that Excel 16.108's AppleScript `formula` setter leaves as #NAME?
+# (observed on 2026-11-28). A probe that uses one is not Excel's answer even when
+# the #NAME? is hidden, e.g. COUNT(SEQUENCE(3)) counts the error as 0.
+APPLESCRIPT_UNREGISTERED = frozenset({"MAXIFS", "MINIFS", "XMATCH", "TEXTJOIN", "IFS", "SEQUENCE"})
+
+
+def function_names(formula: str) -> set[str]:
+    """Upper-case names called in a formula, ignoring string literals."""
+    code = re.sub(r'"(?:[^"]|"")*"', '""', formula)
+    return {name.upper().removeprefix("_XLFN.") for name in re.findall(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(", code)}
+
+
+def unregistered_dependency(formula: str, unregistered: set[str]) -> str | None:
+    hits = sorted(function_names(formula) & unregistered)
+    return ", ".join(hits) or None
+
+
 def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str, Any]:
     doc = load_probe_file(probe_path)
     cases = []
+    unregistered = set(APPLESCRIPT_UNREGISTERED)
     for group in doc["groups"]:
         ours = evaluate_elixcee(group)
         theirs = excel_per_probe(osa, group, timeout_s)
         for probe, mine, (call, excel) in zip(group["probes"], ours, theirs):
             verdict, error = formula_verdict(call, excel, mine)
+            names = function_names(probe["formula"])
+            if verdict == "ORACLE_FAILURE" and excel == {"type": "error", "value": "#NAME?"} and len(names) == 1:
+                unregistered |= names  # learn only when the culprit is unambiguous
             cases.append({
                 "id": probe["id"],
                 "group": group.get("id", ""),
@@ -536,6 +562,13 @@ def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str,
                 "verdict": verdict,
                 "error": error,
             })
+    # second pass: a probe that depends on an unregistered function cannot be compared
+    for case in cases:
+        if case["verdict"] in ("MATCH", "MISMATCH"):
+            names = unregistered_dependency(case["formula"], unregistered)
+            if names:
+                case["verdict"] = "ORACLE_FAILURE"
+                case["error"] = f"uses {names}, which Excel's AppleScript formula entry leaves as #NAME?"
     return {"kind": "formula", "probe_file": _rel(probe_path), "cases": cases}
 
 
@@ -556,9 +589,9 @@ on run argv
       if exists workbook wbName then close workbook wbName saving no
     end try
   end tell
-  ignoring application responses
-    tell application "{EXCEL_APP}" to open (POSIX file p)
-  end ignoring
+  -- `open -a` goes through Launch Services, which grants Excel's sandbox access
+  -- to the file; an Apple Event open shows a "grant file access" panel instead
+  do shell script "/usr/bin/open -a " & quoted form of "{EXCEL_APP}" & " " & quoted form of p
   repeat with i from 1 to (waitSeconds * 2)
     delay 0.5
     try

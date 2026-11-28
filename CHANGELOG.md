@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+- Fixed Excel's fictitious 1900-02-29 (serial 60). `DATE(1900,2,29)` returned
+  61 instead of 60, and `DAY(60)`/`MONTH(60)` returned 1/3 instead of 29/2.
+  Found by the Excel for Mac oracle. In Python, serial 60 comes back as the
+  text `"1900-02-29"`, because `datetime.date` cannot hold it; it used to come
+  back as `datetime.date(1900, 3, 1)`, the same as serial 61.
+- Excel for Mac oracle runner, third round: workbooks open through
+  `open -a` so Excel's sandbox does not ask for file access, and a formula
+  probe that calls a function Excel's AppleScript entry does not register
+  (`SEQUENCE`, `XMATCH`, ...) is `ORACLE_FAILURE` even when the `#NAME?` is
+  hidden inside another function.
 - Excel for Mac oracle runner, second round of fixes from a real run: the
   formula script had an unescaped `""` that AppleScript could not compile,
   reopen copies now live under the checkout (Excel's sandbox prompted for

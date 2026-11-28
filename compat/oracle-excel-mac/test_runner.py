@@ -85,6 +85,8 @@ def test_applescript_literals() -> None:
     check(runner.is_repair_prompt("ブック内容の一部に問題が見つかりました。可能な限り内容を回復しますか?"), "Japanese repair prompt")
     check(not runner.is_repair_prompt("開く"), "sandbox file-access panel is not a repair prompt")
     check(not runner.is_repair_prompt(""), "an empty dialog is not a repair prompt")
+    check(runner.function_names('=IF(A1="X(",_xlfn.XMATCH(1,A1:A3),0)') == {"IF", "XMATCH"}, "function names skip strings")
+    check(runner.normalize_elixcee("1900-02-29") == {"type": "number", "value": 60.0}, "fictitious leap day")
 
 
 def test_shipped_inputs_validate() -> None:
@@ -144,6 +146,8 @@ def test_formula_end_to_end(tmp: Path) -> None:
             '="a"': text("b"),
             "=1/0": error(2),
             "=DATE(1900,3,1)": num(61),
+            "=DATE(1900,2,29)": num(60),
+            "=COUNT(SEQUENCE(3))": num(0),
             "=SEQUENCE(2)": ["n:64", "n:0", "n:0", "e:", "n:-1"],
             "=ISBLANK(C1)": ["n:4", "n:0", "n:0", "e:", "n:1"],
             "=MAXIFS(A1:A1,A1:A1,\">0\")": error(5),
@@ -158,6 +162,8 @@ def test_formula_end_to_end(tmp: Path) -> None:
             {"id": "text", "formula": '="a"'},
             {"id": "div0", "formula": "=1/0"},
             {"id": "date", "formula": "=DATE(1900,3,1)"},
+            {"id": "leap_day", "formula": "=DATE(1900,2,29)"},
+            {"id": "hidden_name", "formula": "=COUNT(SEQUENCE(3))"},
             {"id": "spill", "formula": "=SEQUENCE(2)"},
             {"id": "logical", "formula": "=ISBLANK(C1)"},
             {"id": "name_entry", "formula": '=MAXIFS(A1:A1,A1:A1,">0")'},
@@ -172,6 +178,10 @@ def test_formula_end_to_end(tmp: Path) -> None:
     expected = {
         "add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED",
         "logical": "MATCH", "name_entry": "ORACLE_FAILURE",
+        # Excel's fictitious 1900-02-29 is serial 60 on both sides
+        "leap_day": "MATCH",
+        # Excel counts SEQUENCE's #NAME? as 0; that is not its answer to the formula
+        "hidden_name": "ORACLE_FAILURE",
         # one failing probe no longer takes its group down: the retry runs each alone
         "broken": "ORACLE_FAILURE", "survivor": "MATCH",
     }
