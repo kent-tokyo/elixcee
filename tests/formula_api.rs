@@ -12,6 +12,7 @@ use elixcee::formula::{
 use elixcee::types::{CellContent, Variant};
 
 type Sheet = HashMap<(u32, u32), CellContent>;
+type SheetSpec<'a> = (&'a str, Vec<((u32, u32), CellContent)>);
 
 fn value(v: Variant) -> CellContent {
     CellContent {
@@ -35,7 +36,7 @@ fn num(v: &Variant) -> f64 {
     }
 }
 
-fn book(sheets: Vec<(&str, Vec<((u32, u32), CellContent)>)>) -> HashMap<String, Sheet> {
+fn book(sheets: Vec<SheetSpec<'_>>) -> HashMap<String, Sheet> {
     sheets
         .into_iter()
         .map(|(name, cells)| (name.to_string(), cells.into_iter().collect()))
