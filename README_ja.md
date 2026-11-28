@@ -69,6 +69,7 @@ APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
 elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
+elixcee validate <workbook.xlsx> [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```

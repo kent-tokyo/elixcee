@@ -1,0 +1,1630 @@
+//! `elixcee validate`: structural checks on an `.xlsx`/`.xlsm` package that find
+//! the usual causes of Excel's "We found a problem with some content ... Do you
+//! want us to try to recover as much as we can?" prompt, without Excel.
+//!
+//! The checks cover the package (content types, relationships, well-formed
+//! XML), the workbook (sheet names and ids, defined names), each worksheet
+//! (element order, row and cell order, shared-string and style indexes,
+//! overlapping merges, dangling `r:id`s) and tables (ids, names, overlaps).
+//! A clean result does not prove Excel will open a file without a prompt; it
+//! rules out the failures listed here.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek};
+
+/// How bad a finding is. Errors are the kind Excel repairs or refuses;
+/// warnings are suspicious but tolerated by Excel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// One problem found in the package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub severity: Severity,
+    /// The package part the problem is in, e.g. `xl/worksheets/sheet1.xml`.
+    pub part: String,
+    /// A stable kebab-case identifier for the kind of problem.
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// At most this many findings of one code in one part are reported; the rest
+/// are summarised in one extra finding.
+const MAX_PER_CODE_AND_PART: usize = 20;
+/// Parts larger than this (uncompressed) are not read.
+const MAX_PART_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ROWS: u32 = 1_048_576;
+const MAX_COLS: u32 = 16_384;
+const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL_TYPE_PREFIXES: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/",
+];
+
+/// Validates the package at `path`. `Err` only when the file cannot be read
+/// as a ZIP archive at all.
+pub fn validate_path(path: &str) -> Result<Vec<Finding>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    validate_reader(std::io::BufReader::new(file))
+}
+
+/// Validates a package held in memory.
+pub fn validate_bytes(bytes: &[u8]) -> Result<Vec<Finding>, String> {
+    validate_reader(std::io::Cursor::new(bytes))
+}
+
+fn validate_reader<R: Read + Seek>(reader: R) -> Result<Vec<Finding>, String> {
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| format!("not a ZIP archive: {e}"))?;
+    let mut out = Findings::default();
+    let mut parts: Vec<String> = Vec::new();
+    let mut texts: HashMap<String, String> = HashMap::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
+    for index in 0..archive.len() {
+        let mut entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(e) => {
+                out.push(
+                    Severity::Error,
+                    "",
+                    "zip-entry-unreadable",
+                    format!("entry {index}: {e}"),
+                );
+                continue;
+            }
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = match entry.name() {
+            Ok(name) => name.into_owned(),
+            Err(e) => {
+                out.push(
+                    Severity::Error,
+                    "",
+                    "zip-entry-unreadable",
+                    format!("entry {index}: {e}"),
+                );
+                continue;
+            }
+        };
+        if !seen_lower.insert(name.to_ascii_lowercase()) {
+            out.push(
+                Severity::Error,
+                &name,
+                "zip-duplicate-part",
+                "the package has two parts with this name (names are case-insensitive)".into(),
+            );
+            continue;
+        }
+        parts.push(name.clone());
+        if !is_xml_part(&name) {
+            continue;
+        }
+        if entry.size() > MAX_PART_BYTES {
+            out.push(
+                Severity::Warning,
+                &name,
+                "part-too-large-to-check",
+                format!("{} bytes uncompressed; not checked", entry.size()),
+            );
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        if let Err(e) = (&mut entry).take(MAX_PART_BYTES).read_to_end(&mut bytes) {
+            out.push(
+                Severity::Error,
+                &name,
+                "zip-entry-unreadable",
+                e.to_string(),
+            );
+            continue;
+        }
+        match decode_xml_bytes(&bytes) {
+            Ok(text) => {
+                texts.insert(name, text);
+            }
+            Err(message) => out.push(Severity::Error, &name, "xml-encoding", message),
+        }
+    }
+
+    let mut docs: HashMap<String, Doc> = HashMap::new();
+    for (name, text) in &texts {
+        match parse(text) {
+            Ok(doc) => {
+                docs.insert(name.clone(), doc);
+            }
+            Err(message) => out.push(Severity::Error, name, "xml-malformed", message),
+        }
+    }
+
+    let part_set: HashSet<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
+    let package = Package {
+        parts: &parts,
+        part_set: &part_set,
+        docs: &docs,
+    };
+    check_content_types(&package, &mut out);
+    let rels = check_relationships(&package, &mut out);
+    check_workbook(&package, &rels, &mut out);
+    Ok(out.finish())
+}
+
+fn is_xml_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".xml") || lower.ends_with(".rels")
+}
+
+fn decode_xml_bytes(bytes: &[u8]) -> Result<String, String> {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if body.starts_with(&[0xFF, 0xFE]) || body.starts_with(&[0xFE, 0xFF]) {
+        let little = body[0] == 0xFF;
+        let units: Vec<u16> = body[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                if little {
+                    u16::from_le_bytes(*c)
+                } else {
+                    u16::from_be_bytes(*c)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units).map_err(|_| "invalid UTF-16".to_string());
+    }
+    String::from_utf8(body.to_vec())
+        .map_err(|e| format!("not valid UTF-8 at byte {}", e.utf8_error().valid_up_to()))
+}
+
+#[derive(Default)]
+struct Findings {
+    list: Vec<Finding>,
+    counts: HashMap<(String, &'static str), usize>,
+}
+
+impl Findings {
+    fn push(&mut self, severity: Severity, part: &str, code: &'static str, message: String) {
+        let count = self.counts.entry((part.to_string(), code)).or_default();
+        *count += 1;
+        if *count <= MAX_PER_CODE_AND_PART {
+            self.list.push(Finding {
+                severity,
+                part: part.to_string(),
+                code,
+                message,
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<Finding> {
+        let mut extra: Vec<Finding> = Vec::new();
+        for ((part, code), count) in &self.counts {
+            if *count > MAX_PER_CODE_AND_PART {
+                let severity = self
+                    .list
+                    .iter()
+                    .find(|f| f.part == *part && f.code == *code)
+                    .map(|f| f.severity)
+                    .unwrap_or(Severity::Warning);
+                extra.push(Finding {
+                    severity,
+                    part: part.clone(),
+                    code,
+                    message: format!("{} more like this not shown", count - MAX_PER_CODE_AND_PART),
+                });
+            }
+        }
+        self.list.extend(extra);
+        let order = |s: Severity| if s == Severity::Error { 0 } else { 1 };
+        self.list
+            .sort_by(|a, b| (order(a.severity), &a.part).cmp(&(order(b.severity), &b.part)));
+        self.list
+    }
+}
+
+struct Package<'a> {
+    parts: &'a [String],
+    part_set: &'a HashSet<String>,
+    docs: &'a HashMap<String, Doc>,
+}
+
+impl Package<'_> {
+    fn has(&self, part: &str) -> bool {
+        self.part_set.contains(&part.to_ascii_lowercase())
+    }
+
+    fn doc(&self, part: &str) -> Option<&Doc> {
+        self.docs.get(part).or_else(|| {
+            self.docs
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(part))
+                .map(|(_, doc)| doc)
+        })
+    }
+}
+
+// ── a small XML parser: well-formedness plus an element tree ─────────────────
+
+#[derive(Debug)]
+struct Element {
+    name: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<usize>,
+    /// Concatenated character data directly inside this element.
+    text: String,
+}
+
+impl Element {
+    fn local(&self) -> &str {
+        local_name(&self.name)
+    }
+
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Debug)]
+struct Doc {
+    nodes: Vec<Element>,
+}
+
+impl Doc {
+    fn root(&self) -> &Element {
+        &self.nodes[0]
+    }
+
+    fn children<'a>(&'a self, el: &'a Element) -> impl Iterator<Item = &'a Element> + 'a {
+        el.children.iter().map(move |&i| &self.nodes[i])
+    }
+
+    fn child<'a>(&'a self, el: &'a Element, local: &str) -> Option<&'a Element> {
+        self.children(el).find(|c| c.local() == local)
+    }
+
+    /// Every element in document order.
+    fn all(&self) -> impl Iterator<Item = &Element> {
+        self.nodes.iter()
+    }
+
+    /// Prefixes bound to the relationships namespace anywhere in the document.
+    fn rel_prefixes(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for el in &self.nodes {
+            for (name, value) in &el.attrs {
+                if value == REL_NS
+                    && let Some(prefix) = name.strip_prefix("xmlns:")
+                {
+                    out.insert(prefix.to_string());
+                }
+            }
+        }
+        out
+    }
+}
+
+fn local_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+fn parse(text: &str) -> Result<Doc, String> {
+    let bytes = text.as_bytes();
+    let mut nodes: Vec<Element> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut root_closed = false;
+    let mut i = 0;
+    let line_of = |pos: usize| text[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            let end = memchr(b'<', bytes, i).unwrap_or(bytes.len());
+            let chunk = &text[i..end];
+            match stack.last() {
+                Some(&top) => {
+                    check_text(chunk).map_err(|m| format!("line {}: {m}", line_of(i)))?;
+                    nodes[top].text.push_str(chunk);
+                }
+                None => {
+                    if !chunk.trim().is_empty() {
+                        return Err(format!(
+                            "line {}: text outside the root element",
+                            line_of(i)
+                        ));
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        let rest = &text[i..];
+        if rest.starts_with("<?") {
+            let end = rest
+                .find("?>")
+                .ok_or_else(|| format!("line {}: unterminated <?", line_of(i)))?;
+            i += end + 2;
+        } else if let Some(comment) = rest.strip_prefix("<!--") {
+            let end = comment
+                .find("-->")
+                .ok_or_else(|| format!("line {}: unterminated comment", line_of(i)))?;
+            i += 4 + end + 3;
+        } else if rest.starts_with("<![CDATA[") {
+            if stack.is_empty() {
+                return Err(format!(
+                    "line {}: CDATA outside the root element",
+                    line_of(i)
+                ));
+            }
+            let end = rest
+                .find("]]>")
+                .ok_or_else(|| format!("line {}: unterminated CDATA", line_of(i)))?;
+            let top = *stack.last().unwrap();
+            nodes[top].text.push_str(&rest[9..end]);
+            i += end + 3;
+        } else if rest.starts_with("<!") {
+            if !nodes.is_empty() {
+                return Err(format!(
+                    "line {}: <! declaration inside the document",
+                    line_of(i)
+                ));
+            }
+            let end = rest
+                .find('>')
+                .ok_or_else(|| format!("line {}: unterminated <!", line_of(i)))?;
+            i += end + 1;
+        } else if let Some(stripped) = rest.strip_prefix("</") {
+            let end = stripped
+                .find('>')
+                .ok_or_else(|| format!("line {}: unterminated end tag", line_of(i)))?;
+            let name = stripped[..end].trim_end();
+            let open = stack
+                .pop()
+                .ok_or_else(|| format!("line {}: </{name}> with no open element", line_of(i)))?;
+            if nodes[open].name != name {
+                return Err(format!(
+                    "line {}: </{name}> closes <{}>",
+                    line_of(i),
+                    nodes[open].name
+                ));
+            }
+            if stack.is_empty() {
+                root_closed = true;
+            }
+            i += 2 + end + 1;
+        } else {
+            if root_closed || (stack.is_empty() && !nodes.is_empty()) {
+                return Err(format!("line {}: more than one root element", line_of(i)));
+            }
+            let (name, attrs, self_closing, len) =
+                parse_start_tag(rest).map_err(|m| format!("line {}: {m}", line_of(i)))?;
+            let index = nodes.len();
+            nodes.push(Element {
+                name,
+                attrs,
+                children: Vec::new(),
+                text: String::new(),
+            });
+            if let Some(&parent) = stack.last() {
+                nodes[parent].children.push(index);
+            }
+            if self_closing {
+                if stack.is_empty() {
+                    root_closed = true;
+                }
+            } else {
+                stack.push(index);
+            }
+            i += len;
+        }
+    }
+    if let Some(&open) = stack.last() {
+        return Err(format!("<{}> is never closed", nodes[open].name));
+    }
+    if nodes.is_empty() {
+        return Err("no root element".into());
+    }
+    Ok(Doc { nodes })
+}
+
+fn memchr(needle: u8, haystack: &[u8], from: usize) -> Option<usize> {
+    haystack[from..]
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| p + from)
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':') || (c as u32) >= 0xB7
+}
+
+/// A start tag: name, attributes, whether it is self-closing, and its length.
+type StartTag = (String, Vec<(String, String)>, bool, usize);
+
+fn parse_start_tag(s: &str) -> Result<StartTag, String> {
+    let bytes = s.as_bytes();
+    let mut i = 1;
+    let name_start = i;
+    while i < s.len() && is_name_char(s[i..].chars().next().unwrap()) {
+        i += s[i..].chars().next().unwrap().len_utf8();
+    }
+    if i == name_start {
+        return Err("'<' not followed by an element name".into());
+    }
+    let name = s[name_start..i].to_string();
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    loop {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        match bytes.get(i) {
+            None => return Err(format!("unterminated start tag <{name}")),
+            Some(b'>') => return Ok((name, attrs, false, i + 1)),
+            Some(b'/') => {
+                if bytes.get(i + 1) == Some(&b'>') {
+                    return Ok((name, attrs, true, i + 2));
+                }
+                return Err(format!("stray '/' in <{name}>"));
+            }
+            _ => {}
+        }
+        if i == ws_start {
+            return Err(format!("missing space between attributes in <{name}>"));
+        }
+        let attr_start = i;
+        while i < s.len() && is_name_char(s[i..].chars().next().unwrap()) {
+            i += s[i..].chars().next().unwrap().len_utf8();
+        }
+        if i == attr_start {
+            return Err(format!("bad attribute in <{name}>"));
+        }
+        let attr = s[attr_start..i].to_string();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'=') {
+            return Err(format!("attribute {attr} in <{name}> has no value"));
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let quote = match bytes.get(i) {
+            Some(&q @ (b'"' | b'\'')) => q,
+            _ => return Err(format!("attribute {attr} in <{name}> is not quoted")),
+        };
+        let value_start = i + 1;
+        let value_end = memchr(quote, bytes, value_start)
+            .ok_or_else(|| format!("unterminated value of {attr} in <{name}>"))?;
+        let raw = &s[value_start..value_end];
+        if raw.contains('<') {
+            return Err(format!("'<' in the value of {attr} in <{name}>"));
+        }
+        check_text(raw).map_err(|m| format!("{attr} in <{name}>: {m}"))?;
+        if attrs.iter().any(|(n, _)| *n == attr) {
+            return Err(format!("duplicate attribute {attr} in <{name}>"));
+        }
+        attrs.push((attr, unescape(raw)));
+        i = value_end + 1;
+    }
+}
+
+/// Checks entity references and characters that XML 1.0 forbids.
+fn check_text(s: &str) -> Result<(), String> {
+    for c in s.chars() {
+        let code = c as u32;
+        if code < 0x20 && !matches!(c, '\t' | '\n' | '\r') {
+            return Err(format!(
+                "control character U+{code:04X} (not allowed in XML 1.0)"
+            ));
+        }
+        if matches!(code, 0xFFFE | 0xFFFF) {
+            return Err(format!("character U+{code:04X} is not allowed in XML"));
+        }
+    }
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        let after = &rest[amp + 1..];
+        let end = after
+            .find(';')
+            .ok_or("'&' not starting an entity reference")?;
+        let entity = &after[..end];
+        let ok = matches!(entity, "lt" | "gt" | "amp" | "quot" | "apos")
+            || entity
+                .strip_prefix("#x")
+                .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
+            || entity
+                .strip_prefix('#')
+                .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+        if !ok {
+            return Err(format!("unknown entity &{entity};"));
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
+fn unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    crate::reader::xml_unescape(s)
+}
+
+// ── package: content types and relationships ─────────────────────────────────
+
+fn check_content_types(package: &Package, out: &mut Findings) {
+    const PART: &str = "[Content_Types].xml";
+    if !package.has(PART) {
+        out.push(
+            Severity::Error,
+            PART,
+            "content-types-missing",
+            "the package has no [Content_Types].xml".into(),
+        );
+        return;
+    }
+    let Some(doc) = package.doc(PART) else { return };
+    let mut defaults: HashMap<String, String> = HashMap::new();
+    let mut overrides: HashMap<String, String> = HashMap::new();
+    for el in doc.children(doc.root()) {
+        match el.local() {
+            "Default" => {
+                if let Some(ext) = el.attr("Extension") {
+                    let ct = el.attr("ContentType").unwrap_or("").to_string();
+                    if defaults.insert(ext.to_ascii_lowercase(), ct).is_some() {
+                        out.push(
+                            Severity::Error,
+                            PART,
+                            "content-type-duplicate",
+                            format!("two Default entries for extension {ext}"),
+                        );
+                    }
+                }
+            }
+            "Override" => {
+                if let Some(name) = el.attr("PartName") {
+                    let ct = el.attr("ContentType").unwrap_or("").to_string();
+                    let key = name.trim_start_matches('/').to_ascii_lowercase();
+                    if overrides.insert(key.clone(), ct).is_some() {
+                        out.push(
+                            Severity::Error,
+                            PART,
+                            "content-type-duplicate",
+                            format!("two Override entries for {name}"),
+                        );
+                    }
+                    if !name.starts_with('/') {
+                        out.push(
+                            Severity::Error,
+                            PART,
+                            "content-type-bad-part-name",
+                            format!("PartName {name} must start with '/'"),
+                        );
+                    } else if !package.has(&key) {
+                        out.push(
+                            Severity::Error,
+                            PART,
+                            "content-type-orphan",
+                            format!("Override for {name}, which is not in the package"),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for part in package.parts {
+        if part.eq_ignore_ascii_case(PART) {
+            continue;
+        }
+        let lower = part.to_ascii_lowercase();
+        if overrides.contains_key(&lower) {
+            continue;
+        }
+        let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+        if !defaults.contains_key(ext) {
+            out.push(
+                Severity::Error,
+                part,
+                "content-type-missing",
+                "no Override or Default content type covers this part".into(),
+            );
+        }
+    }
+    for (part, ct) in &overrides {
+        if part.ends_with("workbook.xml")
+            && !ct.contains("sheet.main")
+            && !ct.contains("template.main")
+        {
+            continue;
+        }
+        let expected = expected_content_type(part);
+        if let Some(expected) = expected
+            && !ct.contains(expected)
+            && package.has(part)
+        {
+            out.push(
+                Severity::Error,
+                PART,
+                "content-type-wrong",
+                format!("/{part} is declared as {ct}, expected …{expected}"),
+            );
+        }
+    }
+}
+
+fn expected_content_type(part: &str) -> Option<&'static str> {
+    let file = part.rsplit('/').next().unwrap_or(part);
+    let dir = part.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    match dir {
+        "xl/worksheets" if file.starts_with("sheet") => Some("worksheet+xml"),
+        "xl/tables" => Some("table+xml"),
+        "xl/drawings" if file.ends_with(".xml") => Some("drawing+xml"),
+        "xl/charts" if file.starts_with("chart") => Some("drawingml.chart+xml"),
+        _ if part == "xl/styles.xml" => Some("styles+xml"),
+        _ if part == "xl/sharedstrings.xml" => Some("sharedStrings+xml"),
+        _ => None,
+    }
+}
+
+/// Relationships keyed by source part: id → (type suffix, resolved target;
+/// empty for an external target).
+type Rels = HashMap<String, HashMap<String, (String, String)>>;
+
+fn rels_source(rels_part: &str) -> Option<String> {
+    let (dir, file) = rels_part.rsplit_once('/').unwrap_or(("", rels_part));
+    let source_file = file.strip_suffix(".rels")?;
+    let base = dir.strip_suffix("_rels")?.trim_end_matches('/');
+    Some(if base.is_empty() {
+        source_file.to_string()
+    } else {
+        format!("{base}/{source_file}")
+    })
+}
+
+fn rel_type_suffix(ty: &str) -> String {
+    for prefix in REL_TYPE_PREFIXES {
+        if let Some(rest) = ty.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    ty.rsplit('/').next().unwrap_or(ty).to_string()
+}
+
+fn check_relationships(package: &Package, out: &mut Findings) -> Rels {
+    let mut rels: Rels = HashMap::new();
+    for part in package.parts {
+        if !part.to_ascii_lowercase().ends_with(".rels") {
+            continue;
+        }
+        let Some(source) = rels_source(part) else {
+            out.push(
+                Severity::Warning,
+                part,
+                "relationships-misplaced",
+                "a .rels part outside a _rels folder".into(),
+            );
+            continue;
+        };
+        if !source.is_empty() && !package.has(&source) {
+            out.push(
+                Severity::Warning,
+                part,
+                "relationships-orphan",
+                format!("relationships for {source}, which is not in the package"),
+            );
+        }
+        let Some(doc) = package.doc(part) else {
+            continue;
+        };
+        let base = source
+            .rsplit_once('/')
+            .map(|(d, _)| format!("{d}/"))
+            .unwrap_or_default();
+        let mut ids: HashSet<String> = HashSet::new();
+        let entry = rels.entry(source.clone()).or_default();
+        for el in doc.children(doc.root()) {
+            if el.local() != "Relationship" {
+                continue;
+            }
+            let (Some(id), Some(ty), Some(target)) =
+                (el.attr("Id"), el.attr("Type"), el.attr("Target"))
+            else {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "relationship-incomplete",
+                    "a Relationship without Id, Type or Target".into(),
+                );
+                continue;
+            };
+            if !ids.insert(id.to_string()) {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "relationship-duplicate-id",
+                    format!("Id {id} is used twice"),
+                );
+            }
+            let suffix = rel_type_suffix(ty);
+            if el.attr("TargetMode") == Some("External") {
+                entry.insert(id.to_string(), (suffix, String::new()));
+                continue;
+            }
+            let path = target.split('#').next().unwrap_or("");
+            let resolved = crate::reader::resolve_part_target(&base, &percent_decode(path));
+            if !package.has(&resolved) {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "relationship-target-missing",
+                    format!("{id} ({suffix}) points to {target}, which is not in the package"),
+                );
+            }
+            entry.insert(id.to_string(), (suffix, resolved));
+        }
+    }
+    let root = rels.get("").cloned().unwrap_or_default();
+    if !package.has("_rels/.rels") {
+        out.push(
+            Severity::Error,
+            "_rels/.rels",
+            "relationships-missing",
+            "the package has no _rels/.rels".into(),
+        );
+    } else if !root.values().any(|(ty, _)| ty == "officeDocument") {
+        out.push(
+            Severity::Error,
+            "_rels/.rels",
+            "office-document-missing",
+            "no officeDocument relationship, so no workbook part".into(),
+        );
+    }
+    rels
+}
+
+fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ── workbook, sheets and tables ──────────────────────────────────────────────
+
+fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
+    let Some(workbook_part) = rels
+        .get("")
+        .and_then(|r| r.values().find(|(ty, _)| ty == "officeDocument"))
+        .map(|(_, target)| target.clone())
+    else {
+        return;
+    };
+    let Some(doc) = package.doc(&workbook_part) else {
+        return;
+    };
+    let empty = HashMap::new();
+    let workbook_rels = rels.get(&workbook_part).unwrap_or(&empty);
+    let rel_prefixes = doc.rel_prefixes();
+    let root = doc.root();
+
+    // Shared strings and cell formats, for the per-cell checks.
+    let shared_count = workbook_rels
+        .values()
+        .find(|(ty, _)| ty == "sharedStrings")
+        .and_then(|(_, target)| package.doc(target))
+        .map(|sst| {
+            sst.children(sst.root())
+                .filter(|c| c.local() == "si")
+                .count()
+        });
+    let xf_count = workbook_rels
+        .values()
+        .find(|(ty, _)| ty == "styles")
+        .and_then(|(_, target)| package.doc(target))
+        .and_then(|styles| {
+            styles
+                .child(styles.root(), "cellXfs")
+                .map(|xfs| styles.children(xfs).filter(|c| c.local() == "xf").count())
+        });
+
+    let mut sheet_names: HashSet<String> = HashSet::new();
+    let mut sheet_ids: HashSet<String> = HashSet::new();
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut visible = 0;
+    if let Some(list) = doc.child(root, "sheets") {
+        for sheet in doc.children(list).filter(|c| c.local() == "sheet") {
+            let name = sheet.attr("name").unwrap_or("");
+            if let Some(problem) = sheet_name_problem(name) {
+                out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "sheet-name-invalid",
+                    format!("sheet name {name:?}: {problem}"),
+                );
+            }
+            if !sheet_names.insert(name.to_lowercase()) {
+                out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "sheet-name-duplicate",
+                    format!("two sheets are named {name:?} (names are case-insensitive)"),
+                );
+            }
+            match sheet.attr("sheetId") {
+                Some(id) if id.parse::<u32>().is_ok_and(|v| v > 0) => {
+                    if !sheet_ids.insert(id.to_string()) {
+                        out.push(
+                            Severity::Error,
+                            &workbook_part,
+                            "sheet-id-duplicate",
+                            format!("sheetId {id} is used twice"),
+                        );
+                    }
+                }
+                other => out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "sheet-id-invalid",
+                    format!(
+                        "sheet {name:?} has sheetId {:?}; it must be a positive integer",
+                        other.unwrap_or("")
+                    ),
+                ),
+            }
+            if !matches!(sheet.attr("state"), Some("hidden" | "veryHidden")) {
+                visible += 1;
+            }
+            let rid = rel_attr(sheet, &rel_prefixes, "id");
+            match rid.and_then(|id| workbook_rels.get(id).map(|rel| (id, rel))) {
+                Some((_, (_, target))) => sheets.push((name.to_string(), target.clone())),
+                None => out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "sheet-relationship-missing",
+                    format!("sheet {name:?} refers to {:?}, which xl/_rels/workbook.xml.rels does not define", rid.unwrap_or("")),
+                ),
+            }
+        }
+    }
+    if sheet_names.is_empty() {
+        out.push(
+            Severity::Error,
+            &workbook_part,
+            "no-sheets",
+            "the workbook has no sheets".into(),
+        );
+    } else if visible == 0 {
+        out.push(
+            Severity::Error,
+            &workbook_part,
+            "no-visible-sheet",
+            "every sheet is hidden; Excel needs at least one visible sheet".into(),
+        );
+    }
+
+    if let Some(names) = doc.child(root, "definedNames") {
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for dn in doc.children(names).filter(|c| c.local() == "definedName") {
+            let name = dn.attr("name").unwrap_or("");
+            let scope = dn.attr("localSheetId").unwrap_or("").to_string();
+            if name.is_empty() {
+                out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "defined-name-invalid",
+                    "a defined name with no name".into(),
+                );
+            }
+            if !seen.insert((name.to_lowercase(), scope.clone())) {
+                out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "defined-name-duplicate",
+                    format!("{name:?} is defined twice in the same scope"),
+                );
+            }
+            if !scope.is_empty()
+                && scope
+                    .parse::<usize>()
+                    .map_or(true, |s| s >= sheets.len().max(sheet_names.len()))
+            {
+                out.push(
+                    Severity::Error,
+                    &workbook_part,
+                    "defined-name-scope",
+                    format!("{name:?} has localSheetId {scope}, but there is no such sheet"),
+                );
+            }
+        }
+    }
+
+    let mut table_ids: HashMap<String, String> = HashMap::new();
+    let mut table_names: HashMap<String, String> = HashMap::new();
+    for (name, part) in &sheets {
+        let Some(sheet_doc) = package.doc(part) else {
+            continue;
+        };
+        if sheet_doc.root().local() != "worksheet" {
+            continue; // chartsheets and dialog sheets
+        }
+        let sheet_rels = rels.get(part).unwrap_or(&empty);
+        check_worksheet(
+            name,
+            part,
+            sheet_doc,
+            sheet_rels,
+            shared_count,
+            xf_count,
+            out,
+        );
+        let mut table_rects: Vec<(String, Rect)> = Vec::new();
+        for (_, (ty, target)) in sheet_rels.iter().filter(|(_, (ty, _))| ty == "table") {
+            let _ = ty;
+            let Some(table) = package.doc(target) else {
+                continue;
+            };
+            let el = table.root();
+            if let Some(id) = el.attr("id")
+                && let Some(other) = table_ids.insert(id.to_string(), target.clone())
+            {
+                out.push(
+                    Severity::Error,
+                    target,
+                    "table-id-duplicate",
+                    format!("table id {id} is also used by {other}"),
+                );
+            }
+            let display = el
+                .attr("displayName")
+                .or_else(|| el.attr("name"))
+                .unwrap_or("");
+            if let Some(other) = table_names.insert(display.to_lowercase(), target.clone()) {
+                out.push(
+                    Severity::Error,
+                    target,
+                    "table-name-duplicate",
+                    format!("table name {display:?} is also used by {other}"),
+                );
+            }
+            if let Some(problem) = table_name_problem(display) {
+                out.push(
+                    Severity::Error,
+                    target,
+                    "table-name-invalid",
+                    format!("table name {display:?}: {problem}"),
+                );
+            }
+            if sheet_names.contains(&display.to_lowercase()) {
+                out.push(
+                    Severity::Warning,
+                    target,
+                    "table-name-clash",
+                    format!("table name {display:?} is also a sheet name"),
+                );
+            }
+            match el.attr("ref").and_then(parse_rect) {
+                Some(rect) => {
+                    for (other, prior) in &table_rects {
+                        if rect.overlaps(prior) {
+                            out.push(
+                                Severity::Error,
+                                target,
+                                "table-overlap",
+                                format!("{display:?} overlaps table {other:?} on sheet {name:?}"),
+                            );
+                        }
+                    }
+                    table_rects.push((display.to_string(), rect));
+                }
+                None => out.push(
+                    Severity::Error,
+                    target,
+                    "table-ref-invalid",
+                    format!("{display:?} has ref {:?}", el.attr("ref").unwrap_or("")),
+                ),
+            }
+        }
+    }
+}
+
+/// Excel's rules for table (and defined) names.
+fn table_name_problem(name: &str) -> Option<&'static str> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return Some("empty");
+    };
+    if name.chars().count() > 255 {
+        return Some("longer than 255 characters");
+    }
+    if !(first.is_alphabetic() || first == '_' || first == '\\') {
+        return Some("must start with a letter, '_' or '\\'");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\'))
+    {
+        return Some("may only contain letters, digits, '_', '.' and '\\'");
+    }
+    if matches!(name.to_ascii_uppercase().as_str(), "C" | "R") {
+        return Some("\"C\" and \"R\" are reserved");
+    }
+    if parse_cell(name).is_some_and(|(row, col)| (1..=MAX_ROWS).contains(&row) && col <= MAX_COLS) {
+        return Some("looks like a cell reference");
+    }
+    let upper = name.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix('R') {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after = &rest[digits.len()..];
+        if after.is_empty() && !digits.is_empty()
+            || after
+                .strip_prefix('C')
+                .is_some_and(|c| c.chars().all(|d| d.is_ascii_digit()))
+        {
+            return Some("looks like an R1C1 reference");
+        }
+    }
+    if let Some(rest) = upper.strip_prefix('C')
+        && !rest.is_empty()
+        && rest.chars().all(|d| d.is_ascii_digit())
+    {
+        return Some("looks like an R1C1 reference");
+    }
+    None
+}
+
+fn sheet_name_problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("empty");
+    }
+    if name.chars().count() > 31 {
+        return Some("longer than 31 characters");
+    }
+    if name.contains(['[', ']', ':', '*', '?', '/', '\\']) {
+        return Some("contains one of [ ] : * ? / \\");
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return Some("starts or ends with an apostrophe");
+    }
+    if name.eq_ignore_ascii_case("history") {
+        return Some("\"History\" is reserved by Excel");
+    }
+    None
+}
+
+/// The value of a relationship-namespace attribute (`r:id`, `r:embed`, ...).
+fn rel_attr<'a>(el: &'a Element, prefixes: &HashSet<String>, local: &str) -> Option<&'a str> {
+    el.attrs
+        .iter()
+        .find(|(name, _)| {
+            name.split_once(':')
+                .is_some_and(|(prefix, l)| l == local && prefixes.contains(prefix))
+        })
+        .map(|(_, v)| v.as_str())
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    r1: u32,
+    c1: u32,
+    r2: u32,
+    c2: u32,
+}
+
+impl Rect {
+    fn overlaps(&self, other: &Rect) -> bool {
+        self.r1 <= other.r2 && other.r1 <= self.r2 && self.c1 <= other.c2 && other.c1 <= self.c2
+    }
+}
+
+fn parse_cell(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim().trim_start_matches('$');
+    let split = s.find(|c: char| !c.is_ascii_alphabetic())?;
+    let (letters, digits) = s.split_at(split);
+    let digits = digits.trim_start_matches('$');
+    if letters.is_empty()
+        || letters.len() > 3
+        || digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let col = letters.bytes().fold(0u32, |acc, b| {
+        acc * 26 + (b.to_ascii_uppercase() - b'A' + 1) as u32
+    });
+    let row: u32 = digits.parse().ok()?;
+    Some((row, col))
+}
+
+fn parse_rect(s: &str) -> Option<Rect> {
+    let (a, b) = s.split_once(':').unwrap_or((s, s));
+    let (r1, c1) = parse_cell(a)?;
+    let (r2, c2) = parse_cell(b)?;
+    Some(Rect {
+        r1: r1.min(r2),
+        c1: c1.min(c2),
+        r2: r1.max(r2),
+        c2: c1.max(c2),
+    })
+}
+
+/// `CT_Worksheet`'s child order (ECMA-376 Part 1, 18.3.1.99). Excel repairs a
+/// worksheet whose children are out of this order.
+const WORKSHEET_ORDER: [&str; 39] = [
+    "sheetPr",
+    "dimension",
+    "sheetViews",
+    "sheetFormatPr",
+    "cols",
+    "sheetData",
+    "sheetCalcPr",
+    "sheetProtection",
+    "protectedRanges",
+    "scenarios",
+    "autoFilter",
+    "sortState",
+    "dataConsolidate",
+    "customSheetViews",
+    "mergeCells",
+    "phoneticPr",
+    "conditionalFormatting",
+    "dataValidations",
+    "hyperlinks",
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+    "customProperties",
+    "cellWatches",
+    "ignoredErrors",
+    "smartTags",
+    "drawing",
+    "legacyDrawing",
+    "legacyDrawingHF",
+    "drawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn check_worksheet(
+    sheet: &str,
+    part: &str,
+    doc: &Doc,
+    sheet_rels: &HashMap<String, (String, String)>,
+    shared_count: Option<usize>,
+    xf_count: Option<usize>,
+    out: &mut Findings,
+) {
+    let root = doc.root();
+    let rel_prefixes = doc.rel_prefixes();
+
+    // Element order and singletons.
+    let mut last: Option<(usize, &str)> = None;
+    let mut seen: HashSet<&str> = HashSet::new();
+    for child in doc.children(root) {
+        let local = child.local();
+        let Some(position) = WORKSHEET_ORDER.iter().position(|n| *n == local) else {
+            continue;
+        };
+        if local != "conditionalFormatting" && !seen.insert(WORKSHEET_ORDER[position]) {
+            out.push(
+                Severity::Error,
+                part,
+                "worksheet-element-repeated",
+                format!("<{local}> appears more than once"),
+            );
+        }
+        if let Some((prior, prior_name)) = last
+            && position < prior
+        {
+            out.push(
+                Severity::Error,
+                part,
+                "worksheet-element-order",
+                format!("<{local}> comes after <{prior_name}>; the schema puts it before"),
+            );
+        }
+        last = Some((position, WORKSHEET_ORDER[position]));
+    }
+    if doc.child(root, "sheetData").is_none() {
+        out.push(
+            Severity::Error,
+            part,
+            "sheet-data-missing",
+            format!("sheet {sheet:?} has no <sheetData>"),
+        );
+    }
+
+    // Rows and cells.
+    if let Some(data) = doc.child(root, "sheetData") {
+        let mut last_row = 0u32;
+        for row in doc.children(data).filter(|c| c.local() == "row") {
+            let row_number = match row.attr("r") {
+                Some(r) => match r.parse::<u32>() {
+                    Ok(n) if (1..=MAX_ROWS).contains(&n) => n,
+                    _ => {
+                        out.push(
+                            Severity::Error,
+                            part,
+                            "row-invalid",
+                            format!("row r={r:?} is not 1..{MAX_ROWS}"),
+                        );
+                        continue;
+                    }
+                },
+                None => last_row + 1,
+            };
+            if row_number <= last_row {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "row-order",
+                    format!("row {row_number} comes after row {last_row}; rows must be in ascending order"),
+                );
+            }
+            last_row = row_number;
+            if let Some(s) = row.attr("s")
+                && row
+                    .attr("customFormat")
+                    .is_some_and(|v| v == "1" || v == "true")
+            {
+                check_style_index(part, &format!("row {row_number}"), s, xf_count, out);
+            }
+            let mut last_col = 0u32;
+            for cell in doc.children(row).filter(|c| c.local() == "c") {
+                let col = match cell.attr("r") {
+                    Some(r) => match parse_cell(r) {
+                        Some((cr, cc)) if cr == row_number && cc <= MAX_COLS => cc,
+                        Some((cr, cc)) if cc <= MAX_COLS => {
+                            out.push(
+                                Severity::Error,
+                                part,
+                                "cell-row-mismatch",
+                                format!("cell {r} is inside row {row_number} (row {cr})"),
+                            );
+                            cc
+                        }
+                        _ => {
+                            out.push(
+                                Severity::Error,
+                                part,
+                                "cell-ref-invalid",
+                                format!("cell reference {r:?} in row {row_number}"),
+                            );
+                            continue;
+                        }
+                    },
+                    None => last_col + 1,
+                };
+                let label = cell
+                    .attr("r")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("row {row_number} col {col}"));
+                if col <= last_col {
+                    out.push(
+                        Severity::Error,
+                        part,
+                        "cell-order",
+                        format!(
+                            "{label} comes after a cell to its right; cells must be in column order"
+                        ),
+                    );
+                }
+                last_col = col;
+                if let Some(s) = cell.attr("s") {
+                    check_style_index(part, &label, s, xf_count, out);
+                }
+                let value = doc.child(cell, "v").map(|v| v.text.trim());
+                match cell.attr("t").unwrap_or("n") {
+                    "s" => {
+                        if let Some(v) = value {
+                            match v.parse::<usize>() {
+                                Ok(index) => {
+                                    if let Some(count) = shared_count
+                                        && index >= count
+                                    {
+                                        out.push(Severity::Error, part, "shared-string-index", format!("{label} uses shared string {index}, but there are only {count}"));
+                                    } else if shared_count.is_none() {
+                                        out.push(Severity::Error, part, "shared-strings-missing", format!("{label} is a shared string, but the workbook has no shared-strings part"));
+                                    }
+                                }
+                                Err(_) => out.push(
+                                    Severity::Error,
+                                    part,
+                                    "cell-value-invalid",
+                                    format!("{label} has t=\"s\" and value {v:?}"),
+                                ),
+                            }
+                        }
+                    }
+                    "n" => {
+                        if let Some(v) = value
+                            && !v.is_empty()
+                            && v.parse::<f64>().map_or(true, |f| !f.is_finite())
+                        {
+                            out.push(
+                                Severity::Error,
+                                part,
+                                "cell-value-invalid",
+                                format!("{label} is a number with value {v:?}"),
+                            );
+                        }
+                    }
+                    "b" => {
+                        if let Some(v) = value
+                            && !matches!(v, "0" | "1")
+                        {
+                            out.push(
+                                Severity::Error,
+                                part,
+                                "cell-value-invalid",
+                                format!("{label} is a boolean with value {v:?}"),
+                            );
+                        }
+                    }
+                    "e" | "str" | "inlineStr" | "d" => {}
+                    other => out.push(
+                        Severity::Error,
+                        part,
+                        "cell-type-invalid",
+                        format!("{label} has unknown type t={other:?}"),
+                    ),
+                }
+            }
+        }
+    }
+
+    // Merged cells.
+    if let Some(merges) = doc.child(root, "mergeCells") {
+        let mut rects: Vec<(String, Rect)> = Vec::new();
+        for merge in doc.children(merges).filter(|c| c.local() == "mergeCell") {
+            let reference = merge.attr("ref").unwrap_or("");
+            match parse_rect(reference) {
+                Some(rect) => {
+                    if let Some((other, _)) = rects.iter().find(|(_, prior)| rect.overlaps(prior)) {
+                        out.push(
+                            Severity::Error,
+                            part,
+                            "merge-overlap",
+                            format!("merged range {reference} overlaps {other}"),
+                        );
+                    }
+                    rects.push((reference.to_string(), rect));
+                }
+                None => out.push(
+                    Severity::Error,
+                    part,
+                    "merge-ref-invalid",
+                    format!("merged range {reference:?}"),
+                ),
+            }
+        }
+    }
+
+    // Relationship ids used by the sheet.
+    for el in doc.all() {
+        for local in ["id", "embed", "link", "pict"] {
+            if let Some(rid) = rel_attr(el, &rel_prefixes, local)
+                && !rid.is_empty()
+                && !sheet_rels.contains_key(rid)
+            {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "sheet-relationship-missing",
+                    format!(
+                        "<{}> refers to {rid}, which the sheet's relationships do not define",
+                        el.local()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn check_style_index(
+    part: &str,
+    label: &str,
+    s: &str,
+    xf_count: Option<usize>,
+    out: &mut Findings,
+) {
+    match (s.parse::<usize>(), xf_count) {
+        (Ok(index), Some(count)) if index >= count => out.push(
+            Severity::Error,
+            part,
+            "style-index",
+            format!("{label} uses cell format {index}, but styles.xml has only {count}"),
+        ),
+        (Ok(index), None) if index > 0 => out.push(
+            Severity::Error,
+            part,
+            "style-index",
+            format!("{label} uses cell format {index}, but the workbook has no cell formats"),
+        ),
+        (Err(_), _) => out.push(
+            Severity::Error,
+            part,
+            "style-index",
+            format!("{label} has s={s:?}"),
+        ),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buffer);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, body) in parts {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buffer.into_inner()
+    }
+
+    const CT: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+    const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    const WB_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    const WB: &str = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+
+    fn with_sheet(sheet: &str) -> Vec<Finding> {
+        validate_bytes(&package(&[
+            ("[Content_Types].xml", CT),
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", WB),
+            ("xl/_rels/workbook.xml.rels", WB_RELS),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ]))
+        .unwrap()
+    }
+
+    fn codes(findings: &[Finding]) -> Vec<&'static str> {
+        findings.iter().map(|f| f.code).collect()
+    }
+
+    const NS: &str = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+    #[test]
+    fn a_minimal_package_is_clean() {
+        let findings = with_sheet(&format!(
+            r#"<worksheet {NS}><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+        ));
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn finds_sheet_level_problems() {
+        let findings = with_sheet(&format!(
+            r#"<worksheet {NS}><sheetData><row r="2"><c r="B2"><v>1</v></c><c r="A2"><v>x</v></c></row><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData><cols/><mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="B2:C3"/></mergeCells><drawing r:id="rId9"/></worksheet>"#
+        ));
+        let codes = codes(&findings);
+        for expected in [
+            "cell-order",
+            "cell-value-invalid",
+            "row-order",
+            "shared-strings-missing",
+            "worksheet-element-order",
+            "merge-overlap",
+            "sheet-relationship-missing",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "{expected} missing from {findings:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_package_problems() {
+        let findings = validate_bytes(&package(&[
+            ("[Content_Types].xml", &CT.replace("<Default Extension=\"xml\" ContentType=\"application/xml\"/>", "")),
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", &WB.replace("name=\"Data\"", "name=\"a/b\"")),
+            ("xl/_rels/workbook.xml.rels", &WB_RELS.replace("</Relationships>", r#"<Relationship Id="rId1" Type="x/styles" Target="styles.xml"/></Relationships>"#)),
+            ("xl/worksheets/sheet1.xml", "<worksheet><sheetData></worksheet>"),
+            ("docProps/core.xml", "<x/>"),
+        ]))
+        .unwrap();
+        let codes = codes(&findings);
+        for expected in [
+            "content-type-missing",
+            "relationship-duplicate-id",
+            "relationship-target-missing",
+            "sheet-name-invalid",
+            "xml-malformed",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "{expected} missing from {findings:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn table_names_follow_excel_rules() {
+        for good in ["Table1", "Sales_2024", "_x", "TBL", "\\q", "Données"] {
+            assert_eq!(table_name_problem(good), None, "{good}");
+        }
+        for bad in [
+            "T2", "ab12", "R", "c", "R1C1", "R12", "C3", "1st", "my table", "a-b", "",
+        ] {
+            assert!(table_name_problem(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn xml_parser_accepts_and_rejects() {
+        assert!(parse(r#"<?xml version="1.0"?><!-- c --><a x='1' y="&amp;&#x41;"><![CDATA[<b>]]><b/>t</a>"#).is_ok());
+        for bad in [
+            "<a><b></a></b>",
+            "<a x=1/>",
+            "<a>&nbsp;</a>",
+            "<a/><b/>",
+            "<a x=\"1\" x=\"2\"/>",
+            "<a>\u{1}</a>",
+            "<a>",
+        ] {
+            assert!(parse(bad).is_err(), "{bad} should be rejected");
+        }
+    }
+
+    #[test]
+    fn findings_are_capped_per_code() {
+        let mut rows = String::new();
+        for r in (1..=30).rev() {
+            rows.push_str(&format!(r#"<row r="{r}"/>"#));
+        }
+        let findings = with_sheet(&format!(
+            r#"<worksheet {NS}><sheetData>{rows}</sheetData></worksheet>"#
+        ));
+        let row_order: Vec<_> = findings.iter().filter(|f| f.code == "row-order").collect();
+        assert_eq!(row_order.len(), MAX_PER_CODE_AND_PART + 1, "{row_order:#?}");
+        assert!(row_order.last().unwrap().message.contains("more like this"));
+    }
+}
