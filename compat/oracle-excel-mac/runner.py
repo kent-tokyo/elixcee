@@ -30,6 +30,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -212,6 +213,10 @@ def normalize_elixcee(value: Any) -> dict[str, Any]:
         return {"type": "number", "value": float(value)}
     if isinstance(value, (_dt.date, _dt.datetime)):
         return {"type": "number", "value": date_serial(value)}
+    if value == "1900-02-29":
+        # serial 60: datetime.date cannot hold Excel's fictitious leap day, so the
+        # Python API returns it as text
+        return {"type": "number", "value": 60.0}
     if isinstance(value, str):
         return {"type": "string", "value": value}
     if isinstance(value, list):
@@ -339,7 +344,7 @@ on run argv
         set formula of range ("AA" & r) of ws to "=TYPE(Z" & r & ")"
         set formula of range ("AB" & r) of ws to "=IFERROR(ERROR.TYPE(Z" & r & "),0)"
         set formula of range ("AC" & r) of ws to "=IF(ISNUMBER(Z" & r & "),Z" & r & ",0)"
-        set formula of range ("AD" & r) of ws to "=IF(ISTEXT(Z" & r & "),Z" & r & ",\"\")"
+        set formula of range ("AD" & r) of ws to "=IF(ISTEXT(Z" & r & "),Z" & r & ",\\"\\")"
         set formula of range ("AE" & r) of ws to "=IF(ISLOGICAL(Z" & r & "),IF(Z" & r & ",1,0),-1)"
       end repeat
       set number format of range ("AA" & firstRow & ":AE" & lastRow) of ws to "General"
@@ -518,14 +523,35 @@ def formula_verdict(call: CallResult, excel: dict[str, Any] | None, mine: dict[s
     return ("MATCH" if values_match(excel, mine) else "MISMATCH"), None
 
 
+# Functions that Excel 16.108's AppleScript `formula` setter leaves as #NAME?
+# (observed on 2026-11-28). A probe that uses one is not Excel's answer even when
+# the #NAME? is hidden, e.g. COUNT(SEQUENCE(3)) counts the error as 0.
+APPLESCRIPT_UNREGISTERED = frozenset({"MAXIFS", "MINIFS", "XMATCH", "TEXTJOIN", "IFS", "SEQUENCE"})
+
+
+def function_names(formula: str) -> set[str]:
+    """Upper-case names called in a formula, ignoring string literals."""
+    code = re.sub(r'"(?:[^"]|"")*"', '""', formula)
+    return {name.upper().removeprefix("_XLFN.") for name in re.findall(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(", code)}
+
+
+def unregistered_dependency(formula: str, unregistered: set[str]) -> str | None:
+    hits = sorted(function_names(formula) & unregistered)
+    return ", ".join(hits) or None
+
+
 def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str, Any]:
     doc = load_probe_file(probe_path)
     cases = []
+    unregistered = set(APPLESCRIPT_UNREGISTERED)
     for group in doc["groups"]:
         ours = evaluate_elixcee(group)
         theirs = excel_per_probe(osa, group, timeout_s)
         for probe, mine, (call, excel) in zip(group["probes"], ours, theirs):
             verdict, error = formula_verdict(call, excel, mine)
+            names = function_names(probe["formula"])
+            if verdict == "ORACLE_FAILURE" and excel == {"type": "error", "value": "#NAME?"} and len(names) == 1:
+                unregistered |= names  # learn only when the culprit is unambiguous
             cases.append({
                 "id": probe["id"],
                 "group": group.get("id", ""),
@@ -536,6 +562,13 @@ def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str,
                 "verdict": verdict,
                 "error": error,
             })
+    # second pass: a probe that depends on an unregistered function cannot be compared
+    for case in cases:
+        if case["verdict"] in ("MATCH", "MISMATCH"):
+            names = unregistered_dependency(case["formula"], unregistered)
+            if names:
+                case["verdict"] = "ORACLE_FAILURE"
+                case["error"] = f"uses {names}, which Excel's AppleScript formula entry leaves as #NAME?"
     return {"kind": "formula", "probe_file": _rel(probe_path), "cases": cases}
 
 
@@ -556,9 +589,10 @@ on run argv
       if exists workbook wbName then close workbook wbName saving no
     end try
   end tell
-  ignoring application responses
-    tell application "{EXCEL_APP}" to open (POSIX file p)
-  end ignoring
+  -- `open -a` goes through Launch Services, which grants Excel's sandbox access
+  -- to the file; an Apple Event open shows a "grant file access" panel instead
+  do shell script "/usr/bin/open -a " & quoted form of "{EXCEL_APP}" & " " & quoted form of p
+  set seenDialog to 0
   repeat with i from 1 to (waitSeconds * 2)
     delay 0.5
     try
@@ -568,11 +602,29 @@ on run argv
           if (count of sheets of w) > 0 then set end of dialogs to (sheet 1 of w)
         end repeat
         if (count of dialogs) > 0 then
+          set seenDialog to seenDialog + 1
+          set d to item 1 of dialogs
           set txt to ""
           try
-            set txt to (value of every static text of (item 1 of dialogs)) as text
+            set dName to name of d
+            if dName is not missing value then set txt to dName as text
           end try
-          return "DIALOG{FIELD_SEP}" & txt
+          try
+            repeat with el in (entire contents of d)
+              try
+                if (role of el) is "AXStaticText" then set txt to txt & " " & ((value of el) as text)
+              end try
+            end repeat
+          end try
+          -- the dialog's text can lag its window; give it up to 5 s before deciding
+          if (count of words of txt) > 1 or seenDialog > 10 then
+            -- dismiss it: a modal dialog also blocks quitting Excel
+            try
+              set frontmost to true
+              key code 53
+            end try
+            return "DIALOG{FIELD_SEP}" & txt
+          end if
         end if
       end tell
     end try
@@ -790,6 +842,22 @@ def excel_cell(field: str) -> dict[str, Any]:
     return {"type": "string", "value": value}
 
 
+REPAIR_PROMPT_WORDS = ("修復", "問題が見つかりました", "回復", "repair", "found a problem", "recover")
+
+
+def is_repair_prompt(text: str) -> bool:
+    """True when a dialog's text reads as Excel's repair prompt. An empty or other
+    dialog (a sandbox file-access panel, a sign-in sheet) says nothing about the file."""
+    lowered = text.lower()
+    return any(word in lowered for word in REPAIR_PROMPT_WORDS)
+
+
+def default_workdir() -> Path:
+    """Reopen copies live under the checkout: Excel's sandbox asks for file access
+    (a modal panel) when it opens a file from a temporary directory."""
+    return Path(__file__).resolve().parent / ".work"
+
+
 def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wait_s: int) -> dict[str, Any]:
     src = REPO / case["fixture"]
     suffix = Path(case.get("output_suffix") or src.suffix).suffix or src.suffix
@@ -809,7 +877,12 @@ def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wa
         return record
     state, _, detail = opened.stdout.strip().partition(FIELD_SEP)
     if state == "DIALOG":
-        record.update(verdict="EXCEL_REPAIR_REQUIRED", dialog_text=detail.strip())
+        text = detail.strip()
+        if is_repair_prompt(text):
+            record.update(verdict="EXCEL_REPAIR_REQUIRED", dialog_text=text)
+        else:
+            # e.g. the sandbox "grant file access" panel: Excel never judged the file
+            record.update(verdict="ORACLE_FAILURE", dialog_text=text, error="unexpected dialog, not a repair prompt")
         if osa.recover is not None:
             osa.recover()  # the prompt is modal; a fresh Excel is the only safe state
         return record
@@ -855,7 +928,9 @@ def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wa
 def run_reopen(osa: Osascript, manifest_path: Path, open_wait_s: int, only: set[str] | None) -> dict[str, Any]:
     manifest = load_reopen_manifest(manifest_path)
     results = []
-    with tempfile.TemporaryDirectory(prefix="elixcee-reopen-") as tmp:
+    base = default_workdir()
+    base.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="reopen-", dir=base) as tmp:
         for case in manifest["cases"]:
             if only and case["id"] not in only:
                 continue

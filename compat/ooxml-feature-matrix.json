@@ -10,9 +10,15 @@
       "preserve": "preserved",
       "edit": "supported",
       "recalculate": "warned",
-      "excel_reopen": "unverified",
+      "excel_reopen": "supported",
       "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
-      "notes": "Drawing/chart parts and relationships are retained when connectivity checks pass. A loaded workbook may rename a sheet and update qualified chart <c:f> references; bounded edits cover selected series formulas, caches, marker attributes, solid RGB line/fill colors, smooth, negative-value display, and visibility flags, title, legend, axes, style, and data labels. BUILD-stage creation covers line/bar/area/pie charts and additional series in an existing Drawing. The single line-chart reopen smoke test passed on macOS Excel; bar-only and multi-chart/bar creation outputs trigger Excel recovery. An independent LibreOffice probe also refused the generated multi-chart/bar file, although ZIP and XML checks passed. The new chart result is not accepted as reusable evidence, so excel_reopen remains unverified."
+      "notes": "Drawing/chart parts and relationships are retained when connectivity checks pass. A loaded workbook may rename a sheet and update qualified chart <c:f> references; bounded edits cover selected series formulas, caches, marker attributes, solid RGB line/fill colors, smooth, negative-value display, and visibility flags, title, legend, axes, style, and data labels. BUILD-stage creation covers line/bar/area/pie charts and additional series in an existing Drawing. Excel for Mac 16.108 (2026-11-28) reopened a cell edit of the chart fixture and line, bar, and line+bar charts created in its existing Drawing without a repair prompt. Before that run, created charts dropped the sheet's <drawing r:id>, wrote empty number-cache points, and pointed at another chart's style parts; all three are fixed. Area/pie creation and charts in a new Drawing are not yet covered by reopen evidence.",
+      "excel_reopen_evidence": [
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_chart_image_edit",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_line_chart",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_bar_chart",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_line_and_bar_charts"
+      ]
     },
     {
       "id": "pivot_tables",
@@ -30,9 +36,15 @@
       "preserve": "preserved",
       "edit": "warned",
       "recalculate": "warned",
-      "excel_reopen": "unverified",
+      "excel_reopen": "supported",
       "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
-      "notes": "Worksheet drawing and legacy-drawing owners are restored only when their relationships and reachable targets survive. Bounded edits cover existing anchor markers, shape metadata/text, hidden/rotation/flip, preset geometry, and selected RGB fill/line properties; drawing creation and broad object editing are not supported."
+      "notes": "Worksheet drawing and legacy-drawing owners are restored only when their relationships and reachable targets survive. Bounded edits cover existing anchor markers, shape metadata/text, hidden/rotation/flip, preset geometry, and selected RGB fill/line properties; drawing creation and broad object editing are not supported. Excel for Mac 16.108 (2026-11-28) reopened the drawing fixture after a cell edit and after adding chart anchors to its Drawing without a repair prompt; shape and anchor edits are not yet covered by reopen evidence.",
+      "excel_reopen_evidence": [
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_chart_image_edit",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_line_chart",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_bar_chart",
+        "compat/oracle-excel-mac/results/reopen-2026-11-28.json#fixture5_add_line_and_bar_charts"
+      ]
     },
     {
       "id": "external_links",

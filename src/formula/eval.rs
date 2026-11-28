@@ -3239,8 +3239,9 @@ fn date_to_serial(y: i32, m: u32, d: u32) -> i64 {
         serial += days_in_month(y, mo) as i64;
     }
     serial += d as i64 - 1;
-    // Excel pretends Feb 29 1900 exists (serial 60), so dates after Feb 28 1900 are +1
-    if y > 1900 || (y == 1900 && (m > 2 || (m == 2 && d == 29))) {
+    // Excel pretends Feb 29 1900 exists (serial 60, which the day count above
+    // already reaches), so only dates after it are +1
+    if y > 1900 || (y == 1900 && m > 2) {
         serial += 1;
     }
     serial
@@ -20050,6 +20051,21 @@ mod tests {
         assert_eq!(calc("=YEAR(DATE(2000,6,15))", &c), Variant::Integer(2000));
         assert_eq!(calc("=MONTH(DATE(2000,6,15))", &c), Variant::Integer(6));
         assert_eq!(calc("=DAY(DATE(2000,6,15))", &c), Variant::Integer(15));
+    }
+
+    #[test]
+    fn test_fictitious_1900_leap_day() {
+        // Excel (checked on Excel for Mac 16.108): serial 60 is 1900-02-29.
+        let c = HashMap::new();
+        assert_eq!(calc("=DATE(1900,2,29)", &c), Variant::Date(60));
+        assert_eq!(calc("=DATE(1900,2,28)", &c), Variant::Date(59));
+        assert_eq!(calc("=DATE(1900,3,1)", &c), Variant::Date(61));
+        assert_eq!(date_to_serial(1900, 2, 29), 60);
+        assert_eq!(date_to_serial(1900, 3, 1), 61);
+        assert_eq!(calc("=DAY(60)", &c), Variant::Integer(29));
+        assert_eq!(calc("=MONTH(60)", &c), Variant::Integer(2));
+        assert_eq!(calc("=DAY(61)", &c), Variant::Integer(1));
+        assert_eq!(calc("=MONTH(61)", &c), Variant::Integer(3));
     }
 
     #[test]

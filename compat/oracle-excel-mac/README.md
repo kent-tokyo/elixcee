@@ -69,12 +69,22 @@ that is unsaved in it.
   functions (`MAXIFS`, `MINIFS`, `XMATCH`, `TEXTJOIN`, `IFS`; `_xlfn.`,
   `formula local` and `formula2` did not help). Excel then reports `#NAME?`.
   The runner records these as `ORACLE_FAILURE`, never as a mismatch, because
-  that value is not Excel's answer to the formula.
+  that value is not Excel's answer to the formula. The same applies to any
+  probe that calls one of them, even when the `#NAME?` is hidden
+  (`COUNT(SEQUENCE(3))` counts it as 0). The list is
+  `APPLESCRIPT_UNREGISTERED` in `runner.py`, plus any single-function probe
+  that returns `#NAME?` in the same run.
 - `reopen-cases.json` lists the reopen cases. Each case copies a pristine
   Excel-authored fixture, edits it with elixcee (cell values, formulas, or
   `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks
   for a repair prompt, and reads the edited cells back. `features` names the
   `ooxml-feature-matrix.json` rows that the case is evidence for.
+
+Workbooks are opened with `open -a "Microsoft Excel"`, which goes through
+Launch Services and grants Excel's sandbox access to the file. An AppleScript
+`open` showed a modal "grant file access" panel (`開く`) instead, and that
+panel is not a repair prompt. Reopen copies are written under
+`compat/oracle-excel-mac/.work/` (ignored by git).
 
 ## Verdicts
 
@@ -82,8 +92,9 @@ Formula: `MATCH`, `MISMATCH`, `ELIXCEE_ERROR`, `ORACLE_FAILURE` (Excel did
 not answer), and `UNSUPPORTED` (an array result or an undecodable value; it
 is not compared).
 
-Reopen: `CLEAN_REOPEN`, `EXCEL_REPAIR_REQUIRED` (a prompt appeared, or the
-window title says the workbook was repaired), `READBACK_MISMATCH`,
+Reopen: `CLEAN_REOPEN`, `EXCEL_REPAIR_REQUIRED` (a dialog whose text reads as
+Excel's repair prompt appeared, or the window title says the workbook was
+repaired; any other dialog is an `ORACLE_FAILURE`), `READBACK_MISMATCH`,
 `ELIXCEE_ERROR`, `MECHANICAL_CHECK_FAILED`, and `ORACLE_FAILURE`.
 
 ## Turning results into matrix evidence
