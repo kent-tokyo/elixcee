@@ -1896,9 +1896,10 @@ fn validate_zip_archive_with_budget<R: Read + Seek>(
     for i in 0..archive.len() {
         budget.check()?;
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        budget.charge(entry.size(), entry.name())?;
+        let name = entry.name().map_err(|e| e.to_string())?;
+        budget.charge(entry.size(), &name)?;
         total_uncompressed = validate_zip_entry_metadata(
-            entry.name(),
+            &name,
             entry.size(),
             entry.compressed_size(),
             total_uncompressed,
@@ -2249,7 +2250,7 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         let mut buf = Vec::new();
         // Relationship analysis and the writer's structural edits need these
         // XML families. Other XML parts are passed through on demand by the
@@ -3639,10 +3640,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
 
-    let shared: Vec<String> = if archive
-        .file_names()
-        .any(|name| name == "xl/sharedStrings.xml")
-    {
+    let shared: Vec<String> = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
@@ -3652,7 +3650,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
         vec![]
     };
 
-    let styles = if archive.file_names().any(|name| name == "xl/styles.xml") {
+    let styles = if archive.index_for_name("xl/styles.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/styles.xml", &budget)?;
         budget.check()?;
         xlsx_styles(&xml)
@@ -3666,7 +3664,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
             .get(&rid)
             .ok_or_else(|| format!("worksheet relationship is missing for {name} ({rid})"))?;
         let zip_path = resolve_xlsx_target(target)?;
-        let sheet_xml = if archive.file_names().any(|name| name == zip_path) {
+        let sheet_xml = if archive.index_for_name(&zip_path).is_some() {
             let xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
             budget.check()?;
             xml
@@ -3695,7 +3693,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
         // missing `.rels`/unresolvable target/unparseable table part -- each just
         // contributes nothing, matching this reader's convention elsewhere.
         let sheet_rels_name = crate::part_rels_name(&zip_path);
-        let has_sheet_rels = archive.file_names().any(|name| name == sheet_rels_name);
+        let has_sheet_rels = archive.index_for_name(&sheet_rels_name).is_some();
         let sheet_rels_xml = if has_sheet_rels {
             Some(zip_read_text_with_budget(
                 &mut archive,
@@ -3769,7 +3767,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
         if let Some(sheet_rels_xml) = &sheet_rels_xml {
             for target in xlsx_rels(sheet_rels_xml, "/comments").into_values() {
                 let resolved = resolve_part_target(&sheet_rels_base, &target);
-                let exists = archive.file_names().any(|name| name == resolved);
+                let exists = archive.index_for_name(&resolved).is_some();
                 if exists {
                     let comments_xml = zip_read_text_with_budget(&mut archive, &resolved, &budget)?;
                     comment_cells.extend(xlsx_comment_cells(&comments_xml));

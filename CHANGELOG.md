@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+- Upgraded `zip` 7 → 9 and `calamine` 0.36 → 0.38 to clear RustSec advisories
+  published after 1.0.14 (RUSTSEC-2026-0367/0368/0369/0429/0545/0546/0547/0548
+  for `zip`, RUSTSEC-2026-0436 for calamine's CFB/OLE2 parser). ZIP entry names
+  that are not valid UTF-8 are now rejected with an error instead of being
+  lossily decoded.
 - Prepared `@elixcee/xlsx` 0.1.2. Reading now exposes
   `Workbook.WBProps.date1904`, and writing preserves the 1904 date system:
   `workbook.xml` keeps `date1904="1"` and date cells are serialized with the

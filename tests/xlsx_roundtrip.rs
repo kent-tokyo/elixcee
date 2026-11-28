@@ -238,7 +238,7 @@ fn read_all_zip_entries(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry.name().unwrap().into_owned();
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf).unwrap();
         out.insert(name, buf);
