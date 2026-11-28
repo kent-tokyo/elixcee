@@ -58,7 +58,7 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
-openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。
+openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。Pythonから110万セルを書き出す時間は、elixcee 1.2秒、XlsxWriter 4.4秒、openpyxl 7.6秒です（[ベンチマーク](docs/benchmarks/python-libraries-2026-11-28.md)）。
 
 範囲、スタイル、テーブル、検証、Undo/Redo、イベント、ストリーミング入出力にも対応します。
 APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。

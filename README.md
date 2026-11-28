@@ -65,7 +65,9 @@ Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
 [migration guide](docs/openpyxl-migration.md). For pandas,
 `elixcee.pandas.read_excel`/`to_excel` replace `pd.read_excel`/`df.to_excel`
-without openpyxl ([guide](docs/pandas.md)).
+without openpyxl ([guide](docs/pandas.md)). Writing 1.1M cells from Python takes
+1.2 s with elixcee, 4.4 s with XlsxWriter and 7.6 s with openpyxl
+([benchmark](docs/benchmarks/python-libraries-2026-11-28.md)).
 
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and
