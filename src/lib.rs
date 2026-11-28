@@ -9,6 +9,7 @@ pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
 pub mod testworkbook;
+pub mod validate;
 pub mod vm;
 
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
@@ -5026,6 +5027,41 @@ pub fn save_workbook_verified(vm: &Vm, path: &str) -> Result<(), String> {
 /// disposable/cache outputs; durable callers should use [`save_workbook`].
 pub fn save_workbook_fast(vm: &Vm, path: &str) -> Result<(), String> {
     save_workbook_impl_with_sync(vm, path, false)
+}
+
+/// Checks an ``.xlsx``/``.xlsm`` package for the structural problems that make
+/// Excel offer to repair a file: missing parts or content types, dangling
+/// relationships, malformed XML, invalid or duplicate sheet names, rows and
+/// cells out of order, out-of-range shared-string and style indexes,
+/// overlapping merges and tables, and worksheet elements out of schema order.
+///
+/// Returns a list of dicts with ``severity`` (``"error"`` or ``"warning"``),
+/// ``part``, ``code`` and ``message``; an empty list means none of these
+/// problems were found. Raises ``ValueError`` if the file is not a ZIP archive
+/// and ``OSError`` if it cannot be read.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "validate")]
+fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let findings = py
+        .detach(|| validate::validate_path(path))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    findings
+        .into_iter()
+        .map(|f| {
+            let d = PyDict::new(py);
+            d.set_item("severity", f.severity.as_str())?;
+            d.set_item("part", f.part)?;
+            d.set_item("code", f.code)?;
+            d.set_item("message", f.message)?;
+            Ok(d)
+        })
+        .collect()
 }
 
 #[cfg(feature = "python")]
@@ -13170,7 +13206,7 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, run_macro, validate_workbook,
     };
 
     #[pymodule_init]

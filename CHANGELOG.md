@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- Added `elixcee validate <file> [--json]` and `elixcee.validate(path)`:
+  structural checks for the problems that make Excel offer to repair a file
+  (content types, relationships, malformed XML, sheet names and ids, defined
+  names, worksheet element order, row/cell order, shared-string and style
+  indexes, overlapping merges and tables, invalid table names). Findings carry
+  a severity, part, stable code and message; the CLI exits 1 on errors. Files
+  written by Excel, openpyxl, XlsxWriter and elixcee check clean. See
+  docs/validate.md.
 - VBA procedure calls written without `Call` (`Fill 5`, `Fill 1, "x"`,
   `Fill row:=2`) now run the Sub or Function. They were parsed as an
   unsupported statement and silently skipped, reported only as info I1002.

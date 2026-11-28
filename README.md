@@ -79,11 +79,13 @@ bounded reader/execution controls. See [elixcee.pyi](elixcee.pyi) for the API.
 elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
+elixcee validate <workbook.xlsx> [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-Use `--json` for automation. The stable output contract is documented in
+`validate` finds the structural problems that make Excel offer to repair a
+file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
 
 ## Supported scope
