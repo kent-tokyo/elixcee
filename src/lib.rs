@@ -2218,7 +2218,15 @@ impl PyVm {
         &self.inner.active_sheet
     }
 
-    /// Return all sheet names.
+    /// Return sheet names as the workbook shows them (original casing), in tab
+    /// order. :meth:`sheet_names` returns lowercased lookup keys sorted
+    /// alphabetically instead.
+    fn sheet_titles(&self) -> Vec<String> {
+        self.inner.sheet_titles()
+    }
+
+    /// Return all sheet names as lowercased lookup keys, sorted alphabetically.
+    /// Use :meth:`sheet_titles` for display names in tab order.
     fn sheet_names(&self, py: Python<'_>) -> Py<PyAny> {
         let names = self.inner.sheet_names();
         names.into_pyobject(py).unwrap().into_any().unbind()
@@ -11791,10 +11799,25 @@ mod elixcee {
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        module.add(
-            "InternalError",
-            module.py().get_type::<super::InternalError>(),
-        )
+        let py = module.py();
+        module.add("InternalError", py.get_type::<super::InternalError>())?;
+        // `elixcee.openpyxl`: a pure-Python openpyxl-style object API over `Vm`,
+        // compiled from source at import so the wheel layout stays a single
+        // extension module.
+        let code = std::ffi::CString::new(include_str!("python/openpyxl.py"))
+            .expect("openpyxl.py contains no NUL bytes");
+        let compat = PyModule::from_code(
+            py,
+            code.as_c_str(),
+            c"elixcee/openpyxl.py",
+            c"elixcee.openpyxl",
+        )?;
+        compat.setattr("_native", module)?;
+        module.add_submodule(&compat)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.openpyxl", &compat)?;
+        Ok(())
     }
 }
 
