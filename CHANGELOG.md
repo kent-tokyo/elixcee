@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+- Fixed VBA procedure-local variables leaking between procedures. The VM
+  kept every local in one shared map and only saved and restored parameter
+  names, so a callee's `Dim` variables were visible to its caller (and the
+  reverse), kept their values across calls, and a callee's `For i` loop
+  overwrote the caller's `i`. Each call now gets its own local frame; ByRef
+  arguments still write through to the caller, `Static` locals still persist,
+  and recursion keeps one frame per activation.
+- Fixed `Public` standard-module variables not being visible from other
+  modules, and module-level `Private` variables and constants not being found
+  from a module whose `Attribute VB_Name` is not all lowercase.
+- Fixed dotted type names (`As Scripting.Dictionary`) being truncated to
+  `scripting` for module-level variables, parameters and return types, so
+  such variables are now treated as objects.
+- Fixed a VBA `For` counter after the loop: it is now one step past the end
+  value (`For i = 1 To 3` leaves `i = 4`), and an assignment to the counter
+  inside the body now moves the loop, as in VBA.
+
 - Fixed VBA `Optional` parameters declared without a default
   (`Optional x As Variant`, `Optional n As Long`, `Optional c As Collection`)
   failing with "missing required argument" when omitted. An omitted argument
