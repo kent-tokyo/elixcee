@@ -88,7 +88,7 @@ that is unsaved in it.
   `XMATCH`, `TEXTJOIN` and `SEQUENCE` on both paths.
 - `reopen-cases.json` lists the reopen cases. Each case copies a pristine
   Excel-authored fixture, edits it with elixcee (cell values, formulas, or
-  `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks
+  `add_chart`, optionally with more `series` through `add_chart_series`), runs `mechanical_check.py`, opens the output in Excel, looks
   for a repair prompt, and reads the edited cells back. `features` names the
   `ooxml-feature-matrix.json` rows that the case is evidence for.
   Besides cell edits and `add_chart`, a case can call an authoring method

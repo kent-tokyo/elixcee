@@ -14,7 +14,9 @@
   `Split`/`Array`, or a `Dim arr(...)` array) failing with "'x' is Nothing —
   Set was never called". Arrays are now iterated in VBA's storage order, with
   the first subscript varying fastest for multi-dimensional arrays.
-
+- Excel for Mac oracle: reopen cases for area and pie chart creation and
+  for a created chart with a second series (`add_chart_series`). Excel for
+  Mac 16.108 reopened all 18 cases without a repair prompt.
 - Fixed `XLOOKUP`/`XMATCH` approximate match (`match_mode` -1/1) failing
   with "Cannot convert ... to a number" for text keys; text now compares
   case-insensitively with text, and values of another type are skipped as in
