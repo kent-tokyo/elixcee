@@ -982,6 +982,10 @@ def validate_reopen_manifest(doc: Any, root: Path) -> list[str]:
             elif edit.get("op") == "add_chart":
                 if not {"drawing_part", "chart_type", "categories", "values"} <= set(edit):
                     errors.append(f"case {cid}: add_chart needs drawing_part, chart_type, categories, values")
+                series = edit.get("series", [])
+                if not isinstance(series, list) or not all(
+                        isinstance(x, dict) and {"categories", "values"} <= set(x) for x in series):
+                    errors.append(f"case {cid}: add_chart series must be a list of {{categories, values, title?}}")
             elif not {"sheet", "cell"} <= set(edit) or ("value" in edit) == ("formula" in edit):
                 errors.append(f"case {cid}: each cell edit needs sheet, cell and exactly one of value/formula")
     return errors
@@ -1013,7 +1017,7 @@ def apply_edits(src: Path, dst: Path, case: dict[str, Any]) -> list[dict[str, An
             getattr(vm, edit["method"])(*edit.get("args", []), **edit.get("kwargs", {}))
             continue
         if edit.get("op") == "add_chart":
-            vm.add_chart(
+            chart_part = vm.add_chart(
                 edit["drawing_part"],
                 edit["chart_type"],
                 edit["categories"],
@@ -1021,6 +1025,8 @@ def apply_edits(src: Path, dst: Path, case: dict[str, Any]) -> list[dict[str, An
                 edit.get("title"),
                 *edit.get("anchor", [2, 2, 12, 10]),
             )
+            for series in edit.get("series", []):
+                vm.add_chart_series(chart_part, series["categories"], series["values"], series.get("title"))
             continue
         vm.set_sheet(edit["sheet"])
         row, col = a1_to_rc(edit["cell"])
