@@ -36,8 +36,8 @@ Python sketch:
 import elixcee
 
 vm = elixcee.load_workbook("input.xlsm", external_links="reject")
-vm.set_cell_value(2, 1, 42)
-vm.recalculate_all()
+vm.set_cell(2, 1, 42)
+vm.recalculate()
 vm.save_workbook("output.xlsm")
 ```
 

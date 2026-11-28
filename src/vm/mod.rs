@@ -1433,6 +1433,24 @@ struct EditTransaction {
     undo_len: usize,
 }
 
+/// Where a hyperlink created by `set_hyperlink_on_sheet` points.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HyperlinkTarget {
+    /// An external address (`https://...`, `mailto:...`, a file path), stored
+    /// as a `TargetMode="External"` worksheet relationship.
+    Url(String),
+    /// A place in this workbook, e.g. `Sheet2!A1` or a defined name.
+    Location(String),
+}
+
+/// A hyperlink to write on save: target plus optional tooltip and display text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HyperlinkSpec {
+    pub target: HyperlinkTarget,
+    pub tooltip: Option<String>,
+    pub display: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Vm {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
@@ -1894,6 +1912,15 @@ pub struct Vm {
     /// status as `row_heights` above, on the column axis instead
     /// (`shift_column_widths_for_structural_edit`).
     pub(crate) column_widths: HashMap<String, Vec<(u32, u32, f64)>>,
+    /// Per-sheet freeze-pane override set by `set_freeze_panes_on_sheet`, keyed
+    /// the same way as `row_heights`. `Some((row, col))` freezes everything above
+    /// `row` and left of `col` (the pane's top-left cell); `None` unfreezes. A
+    /// sheet with no entry keeps its source `<sheetViews>` unchanged on save.
+    pub(crate) freeze_panes: HashMap<String, Option<(u32, u32)>>,
+    /// Per-sheet hyperlinks created or removed by `set_hyperlink_on_sheet`,
+    /// keyed by 1-based `(row, col)`. `None` removes the cell's link. On save a
+    /// touched cell drops every source `<hyperlink>` whose range contains it.
+    pub(crate) hyperlink_edits: HashMap<String, HashMap<(u32, u32), Option<HyperlinkSpec>>>,
     /// Per-sheet, per-row default style index (0.15.0-C2), keyed the same way as
     /// `row_heights`. Populated by `populate_from_sheets` from the reader's
     /// `WorkbookSheet::row_styles`. Write API: `set_row_style` (deferred via
@@ -2222,6 +2249,8 @@ impl Vm {
             sheet_states: HashMap::new(),
             row_heights: HashMap::new(),
             column_widths: HashMap::new(),
+            freeze_panes: HashMap::new(),
+            hyperlink_edits: HashMap::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
             tables: HashMap::new(),
@@ -3285,6 +3314,10 @@ impl Vm {
         if let Some(formats) = self.cell_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(formats, axis, edit);
             self.cell_number_formats.insert(key.to_string(), shifted);
+        }
+        if let Some(links) = self.hyperlink_edits.get(key) {
+            let shifted = shift_keyed_cell_map(links, axis, edit);
+            self.hyperlink_edits.insert(key.to_string(), shifted);
         }
         if let Some(pending) = self.pending_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(pending, axis, edit);
@@ -5314,6 +5347,140 @@ impl Vm {
             .iter()
             .find(|&&(min, max, _)| min <= col && col <= max)
             .map(|&(_, _, width)| width)
+    }
+
+    /// Sets 1-based `row`'s explicit height in points on `key`, or clears it
+    /// back to the default height with `None`.
+    pub fn set_row_height_on_sheet(&mut self, key: &str, row: u32, height: Option<f64>) {
+        match height {
+            Some(h) => {
+                self.row_heights
+                    .entry(key.to_string())
+                    .or_default()
+                    .insert(row, h);
+            }
+            None => {
+                if let Some(heights) = self.row_heights.get_mut(key) {
+                    heights.remove(&row);
+                }
+            }
+        }
+    }
+
+    /// Sets the explicit width (in characters) of columns `first..=last` on
+    /// `key`, or clears it with `None`. Existing `(min, max, width)` ranges that
+    /// overlap are split so the remaining columns keep their widths, and
+    /// adjacent ranges with the same width are merged again.
+    pub fn set_column_width_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        last: u32,
+        width: Option<f64>,
+    ) {
+        let existing = self.column_widths.remove(key).unwrap_or_default();
+        let mut ranges: Vec<(u32, u32, f64)> = Vec::with_capacity(existing.len() + 2);
+        for (min, max, w) in existing {
+            if max < first || min > last {
+                ranges.push((min, max, w));
+                continue;
+            }
+            if min < first {
+                ranges.push((min, first - 1, w));
+            }
+            if max > last {
+                ranges.push((last + 1, max, w));
+            }
+        }
+        if let Some(w) = width {
+            ranges.push((first, last, w));
+        }
+        ranges.sort_by_key(|&(min, _, _)| min);
+        let mut merged: Vec<(u32, u32, f64)> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                Some(prev) if prev.1 + 1 == range.0 && prev.2 == range.2 => prev.1 = range.1,
+                _ => merged.push(range),
+            }
+        }
+        if !merged.is_empty() {
+            self.column_widths.insert(key.to_string(), merged);
+        }
+    }
+
+    /// Sets (`Some`) or removes (`None`) the hyperlink on 1-based `(row, col)`
+    /// of `key`. Written on save; see `hyperlink_edits`.
+    pub fn set_hyperlink_on_sheet(
+        &mut self,
+        key: &str,
+        row: u32,
+        col: u32,
+        link: Option<HyperlinkSpec>,
+    ) {
+        self.hyperlink_edits
+            .entry(key.to_string())
+            .or_default()
+            .insert((row, col), link);
+    }
+
+    /// Freezes the rows above `row` and the columns left of `col` on `key`
+    /// (`(row, col)` is the first scrollable cell, as in Excel's "Freeze
+    /// Panes" at that cell). `None`, or `Some((1, 1))`, removes the freeze.
+    pub fn set_freeze_panes_on_sheet(&mut self, key: &str, top_left: Option<(u32, u32)>) {
+        let top_left = top_left.filter(|&(row, col)| row > 1 || col > 1);
+        self.freeze_panes.insert(key.to_string(), top_left);
+    }
+
+    /// The effective freeze-pane top-left cell on `key`: the value set by
+    /// `set_freeze_panes_on_sheet` in this session if any, otherwise the frozen
+    /// `<pane>` of the loaded `.xlsx`/`.xlsm` worksheet, otherwise `None`.
+    pub fn freeze_panes_on_sheet(&self, key: &str) -> Result<Option<(u32, u32)>, String> {
+        if let Some(&value) = self.freeze_panes.get(key) {
+            return Ok(value);
+        }
+        let Some(path) = self.loaded_workbook_path.as_deref() else {
+            return Ok(None);
+        };
+        let Some(part) = self
+            .worksheet_origins
+            .get(key)
+            .and_then(|origin| origin.original_part_name.as_deref())
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = reader::read_raw_zip_entry_if_present(path, part)? else {
+            return Ok(None);
+        };
+        let Ok(xml) = std::str::from_utf8(&bytes) else {
+            return Ok(None);
+        };
+        let Some(pane) = reader::extract_raw_element(xml, "sheetViews")
+            .and_then(|views| reader::extract_raw_element(&views, "pane"))
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            xml_attr_value(&pane, "state").as_deref(),
+            Some("frozen") | Some("frozenSplit")
+        ) {
+            return Ok(None);
+        }
+        let split = |name: &str| -> u32 {
+            xml_attr_value(&pane, name)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v as u32)
+                .unwrap_or(0)
+        };
+        let (rows, cols) = (split("ySplit"), split("xSplit"));
+        Ok((rows > 0 || cols > 0).then_some((rows + 1, cols + 1)))
+    }
+
+    /// The freeze-pane top-left cell set by `set_freeze_panes_on_sheet` in
+    /// this session: `Some(Some((row, col)))` frozen, `Some(None)` explicitly
+    /// unfrozen, `None` when not set here (the loaded file's own view is kept).
+    pub fn freeze_panes_override(&self, key: &str) -> Option<Option<(u32, u32)>> {
+        self.freeze_panes.get(key).copied()
     }
 
     /// Hides or unhides a single row on `key`. Hiding an already-hidden row
@@ -8539,6 +8706,8 @@ impl Vm {
             self.sheet_states.remove(key);
             self.row_heights.remove(key);
             self.column_widths.remove(key);
+            self.freeze_panes.remove(key);
+            self.hyperlink_edits.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -8751,6 +8920,12 @@ impl Vm {
         }
         if let Some(v) = self.column_widths.remove(&old_key) {
             self.column_widths.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.freeze_panes.remove(&old_key) {
+            self.freeze_panes.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.hyperlink_edits.remove(&old_key) {
+            self.hyperlink_edits.insert(new_key.clone(), v);
         }
         if let Some(v) = self.row_styles.remove(&old_key) {
             self.row_styles.insert(new_key.clone(), v);
@@ -10573,6 +10748,12 @@ impl Vm {
         }
         if let Some(v) = self.column_widths.get(&source_key).cloned() {
             self.column_widths.insert(new_key.clone(), v);
+        }
+        if let Some(&v) = self.freeze_panes.get(&source_key) {
+            self.freeze_panes.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.hyperlink_edits.get(&source_key).cloned() {
+            self.hyperlink_edits.insert(new_key.clone(), v);
         }
         if let Some(v) = self.row_styles.get(&source_key).cloned() {
             self.row_styles.insert(new_key.clone(), v);

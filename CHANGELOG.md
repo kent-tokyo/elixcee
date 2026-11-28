@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+- Added `Vm.set_freeze_panes`/`freeze_panes`, `Vm.set_row_height`, and
+  `Vm.set_column_width` (number, `"B"`, or `"B:D"`), the openpyxl
+  `freeze_panes`/`row_dimensions`/`column_dimensions` equivalents. Freezing a
+  loaded sheet keeps its zoom and tab selection.
+- Added `Vm.set_hyperlink(cell, url=... | location=..., tooltip=...)` and
+  `Vm.remove_hyperlink`. External URLs are written as `TargetMode="External"`
+  worksheet relationships with fresh ids; existing links in a loaded file are
+  kept unless their range covers an edited cell. These new layout and hyperlink
+  outputs have not yet been run through the Excel reopen oracle.
+- The writer no longer emits overlapping `<col>` ranges when a hidden or styled
+  column sits inside a wider width range; Excel treats overlapping ranges as
+  corruption. Overlaps are split into disjoint ranges.
+- `elixcee.pyi` now declares 30 methods that were implemented but invisible to
+  IDEs and type checkers: `set_style`, `set_number_format`, row/column styles,
+  `copy_style`, `create_table`/`edit_table`, data validation, autofilter and
+  table filters, `set_sheet_named_range`, `set_budgets`, and
+  `StreamWriter.abort`. The stub no longer declares a `Vm.named_ranges`
+  attribute that never existed, and `add_chart` shows its real defaults.
+  `tests/python/test_stub_parity.py` now fails CI when the stub and the
+  compiled module disagree on names, parameters, or defaults.
+- The migration guide's Python example used Rust method names
+  (`set_cell_value`, `recalculate_all`); it now uses `set_cell`/`recalculate`.
 - Fixed chart creation on a worksheet that already has a Drawing. After
   `add_chart`, the saved worksheet dropped its `<drawing r:id>` element, so
   Excel showed none of that Drawing's charts or images, old or new. The new
