@@ -51,6 +51,18 @@ def open_stream(
     timeout_ms: int | None = None,
     cancellation: ReadCancellation | None = None,
 ) -> StreamReader: ...
+class ValidationFinding(TypedDict):
+    severity: str
+    part: str
+    code: str
+    message: str
+
+def validate(path: str) -> list[ValidationFinding]:
+    """Check an .xlsx/.xlsm package for the structural problems that make Excel
+    offer to repair it. An empty list means none were found. Raises ValueError
+    for a non-ZIP file and OSError if it cannot be read. See docs/validate.md."""
+    ...
+
 def create_stream(path: str, max_pending_bytes: int | None = None, max_rows: int | None = None, max_columns: int | None = None) -> StreamWriter: ...
 def create_stream_bounded(
     path: str,
@@ -1680,6 +1692,39 @@ def load_workbook(
     external_links:
         ``"preserve"`` (default) keeps external-link parts for round-trip only;
         ``"reject"`` fails closed; ``"drop"`` removes external-link parts on save.
+    """
+    ...
+
+def read_values(
+    path: str,
+    sheet: Optional[str] = None,
+    max_work_units: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    cancellation: Optional[ReadCancellation] = None,
+) -> list[list[Any]]:
+    """Read one worksheet's cell values without building an editable workbook.
+
+    Returns the same values as ``load_workbook(path, sheet).get_range(...)``
+    over the sheet's used range starting at ``A1``: one list per row (row 1
+    to the last used row), each as long as the last used column, ``None`` for
+    empty cells. Formula cells give their cached value. Styles, formulas,
+    merges and other workbook features are skipped, so this is the fastest
+    way to get bulk data out of a file. Use :func:`load_workbook` to edit,
+    recalculate or save.
+
+    Parameters
+    ----------
+    path:
+        Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+    sheet:
+        Sheet name (case-insensitive). Defaults to the first sheet. An unknown
+        name raises :exc:`ValueError`.
+    max_work_units:
+        Optional conservative total read-work budget.
+    timeout_ms:
+        Optional maximum read time in milliseconds.
+    cancellation:
+        Optional :class:`ReadCancellation` handle.
     """
     ...
 

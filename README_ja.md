@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.15/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.15-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.15)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.16/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.16-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.16)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -10,7 +10,7 @@ Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
 CLIと実験的なJavaScript/WASMパッケージも提供します。
 
-現行リリースは`1.0.15`です。ブラウザーplaygroundでは、範囲選択、セル編集、
+現行リリースは`1.0.16`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
 試せます。限定されたVBAの実行と診断も確認できます。ブラウザー版のVBAは限定された
 データ処理サブセットであり、任意のVBAや
@@ -58,7 +58,7 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
-openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。
+openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。Pythonから110万セルを書き出す時間は、elixcee 1.2秒、XlsxWriter 4.6秒、openpyxl 7.6秒です。値だけを読む場合は `elixcee.read_values("input.xlsx")` がシートを行のリストで返し、110万セルを0.24秒で読みます（python-calamine 0.80秒、openpyxl `read_only` 5.4秒）。編集可能なブックとして読む `load_workbook` + `get_range` も約0.8秒で、python-calamineとほぼ同等です（[ベンチマーク](docs/benchmarks/python-libraries-2026-11-28.md)）。
 
 範囲、スタイル、テーブル、検証、Undo/Redo、イベント、ストリーミング入出力にも対応します。
 APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
@@ -69,6 +69,7 @@ APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
 elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
+elixcee validate <workbook.xlsx> [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```

@@ -9,6 +9,7 @@ pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
 pub mod testworkbook;
+pub mod validate;
 pub mod vm;
 
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
@@ -2332,6 +2333,36 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let height = (end.0 - start.0 + 1) as usize;
+        let width = (end.1 - start.1 + 1) as usize;
+        if let Some(cells) = self.inner.get_sheet_cells(&key)
+            && let Some(area) = height.checked_mul(width)
+            && area >= cells.len()
+            && area >= BULK_RANGE_MIN_CELLS
+        {
+            // A range covering at least as many positions as the sheet has
+            // cells: one pass over the sheet's cells is cheaper than a hash
+            // lookup per position, and borrowing the values avoids cloning
+            // every string before it becomes a Python object. Same values as
+            // `read_rect`, which reads the same `CellContent::value`s.
+            let mut grid: Vec<Option<&Variant>> = vec![None; area];
+            for (&(row, col), content) in cells {
+                if (start.0..=end.0).contains(&row) && (start.1..=end.1).contains(&col) {
+                    grid[(row - start.0) as usize * width + (col - start.1) as usize] =
+                        Some(&content.value);
+                }
+            }
+            let _paused = GcPause::new(py)?;
+            let mut rows = Vec::with_capacity(height);
+            for row in grid.chunks(width) {
+                let items = row.iter().map(|value| match value {
+                    Some(value) => variant_to_py(py, value),
+                    None => py.None(),
+                });
+                rows.push(pyo3::types::PyList::new(py, items)?);
+            }
+            return Ok(pyo3::types::PyList::new(py, rows)?.into_any().unbind());
+        }
         let grid = self.inner.read_rect(&key, start.0, start.1, end.0, end.1);
         grid_to_py(py, &grid)
     }
@@ -4908,6 +4939,149 @@ fn run_macro(
     vm.cells(py)
 }
 
+/// Read one worksheet's cell values into a list of row lists, without
+/// building an editable workbook.
+///
+/// The result is exactly what ``load_workbook(path, sheet).get_range(...)``
+/// returns for the sheet's used range starting at ``A1``: one list per row
+/// from row 1 to the last used row, each as long as the last used column,
+/// ``None`` for empty cells, ``int``/``float``/``str``/``bool``/``ExcelError``
+/// otherwise (formula cells give their cached value). Styles, formulas,
+/// merges and every other workbook feature are skipped, which makes this
+/// several times faster than ``load_workbook`` for bulk data.
+///
+/// Parameters
+/// ----------
+/// path : str
+///     Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+/// sheet : str, optional
+///     Sheet name (case-insensitive). Defaults to the first sheet.
+/// max_work_units : int, optional
+///     Maximum conservative read-work budget. Defaults to 2 GiB-equivalent units.
+/// timeout_ms : int, optional
+///     Maximum read time in milliseconds.
+/// cancellation : ReadCancellation, optional
+///     Cooperative cancellation handle shared with another thread.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (path, sheet = None, max_work_units = None, timeout_ms = None, cancellation = None))]
+fn read_values(
+    py: Python<'_>,
+    path: &str,
+    sheet: Option<&str>,
+    max_work_units: Option<u64>,
+    timeout_ms: Option<u64>,
+    cancellation: Option<PyRef<'_, PyReadCancellation>>,
+) -> PyResult<Py<PyAny>> {
+    contain_panic("reading values", || {
+        let options = reader::ReadOptions {
+            max_work_units: max_work_units.or(Some(reader::DEFAULT_READ_MAX_WORK_UNITS)),
+            timeout_ms,
+            cancellation: cancellation.map(|value| value.flag.clone()),
+            external_links: reader::ExternalLinksPolicy::Preserve,
+        };
+        options
+            .validate()
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let values = py
+            .detach(|| reader::fast_values::read_sheet_values(path, sheet, &options))
+            .map_err(|error| {
+                if error.starts_with("sheet not found:") || error == "Workbook has no sheets" {
+                    PyErr::new::<pyo3::exceptions::PyValueError, _>(error)
+                } else {
+                    PyErr::new::<pyo3::exceptions::PyIOError, _>(error)
+                }
+            })?;
+        // Building ~1M fresh lists would trigger the cyclic garbage collector
+        // dozens of times, each pass walking every live container, including
+        // the caller's earlier results. The rows built here hold only ints,
+        // floats, strings and ExcelError values, so they cannot form cycles:
+        // pause automatic collection while building them, as bulk loaders
+        // commonly do, and restore the caller's setting afterwards.
+        let _paused = GcPause::new(py)?;
+        values_to_py(py, &values)
+    })
+}
+
+/// Below this many positions `get_range` keeps the cached per-cell path.
+#[cfg(feature = "python")]
+const BULK_RANGE_MIN_CELLS: usize = 4096;
+
+/// Pauses Python's automatic cyclic GC until dropped (also on error or
+/// panic), restoring it only if it was enabled before.
+#[cfg(feature = "python")]
+struct GcPause<'py> {
+    gc: Option<Bound<'py, PyModule>>,
+}
+
+#[cfg(feature = "python")]
+impl<'py> GcPause<'py> {
+    fn new(py: Python<'py>) -> PyResult<Self> {
+        let gc = py.import("gc")?;
+        if gc.call_method0("isenabled")?.is_truthy()? {
+            gc.call_method0("disable")?;
+            Ok(Self { gc: Some(gc) })
+        } else {
+            Ok(Self { gc: None })
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+impl Drop for GcPause<'_> {
+    fn drop(&mut self) {
+        if let Some(gc) = &self.gc {
+            let _ = gc.call_method0("enable");
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+fn values_to_py(py: Python<'_>, values: &reader::fast_values::SheetValues) -> PyResult<Py<PyAny>> {
+    use reader::fast_values::FastCell;
+    {
+        let cols = values.cols as usize;
+        // One Python string per distinct shared string, reused by every cell
+        // that refers to it.
+        let mut shared: Vec<Option<Py<PyAny>>> = Vec::new();
+        shared.resize_with(values.shared.len(), || None);
+        let mut cells = values.cells.iter().peekable();
+        let mut rows: Vec<Py<PyAny>> = Vec::with_capacity(values.rows as usize);
+        let mut row_values: Vec<Py<PyAny>> = Vec::with_capacity(cols);
+        for row in 1..=values.rows {
+            row_values.clear();
+            row_values.resize_with(cols, || py.None());
+            while let Some((_, col, cell)) = cells.next_if(|(r, _, _)| *r == row) {
+                let object = match cell {
+                    FastCell::Int(n) => n.into_pyobject(py)?.into_any().unbind(),
+                    FastCell::Float(f) => f.into_pyobject(py)?.into_any().unbind(),
+                    FastCell::Shared(index) => shared[*index as usize]
+                        .get_or_insert_with(|| {
+                            pyo3::types::PyString::new(py, &values.shared[*index as usize])
+                                .into_any()
+                                .unbind()
+                        })
+                        .clone_ref(py),
+                    FastCell::Slice { .. } | FastCell::Owned(_) => {
+                        pyo3::types::PyString::new(py, values.text(cell))
+                            .into_any()
+                            .unbind()
+                    }
+                    FastCell::Bool(b) => variant_to_py(py, &Variant::Boolean(*b)),
+                    FastCell::Error(e) => variant_to_py(py, &Variant::Error(e.clone())),
+                };
+                row_values[*col as usize - 1] = object;
+            }
+            rows.push(
+                pyo3::types::PyList::new(py, row_values.drain(..))?
+                    .into_any()
+                    .unbind(),
+            );
+        }
+        Ok(pyo3::types::PyList::new(py, rows)?.into_any().unbind())
+    }
+}
+
 /// Load cell data from a spreadsheet file (.xlsx / .xlsm / .ods) into a new ``Vm``.
 ///
 /// The VBA source code is **not** extracted from the file — pass it separately
@@ -4963,8 +5137,9 @@ fn load_workbook(
         options
             .validate()
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let sheets = reader::read_workbook_with_options(path, &options)
-            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+        let sheets = reader::read_workbook_for_vm(path, &options)
+            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?
+            .sheets;
 
         if sheets.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -4979,7 +5154,10 @@ fn load_workbook(
             reader::xlsx_date1904_for_path(path)
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,
         );
-        vm.populate_from_sheets(sheets);
+        vm.populate_from_loaded(sheets);
+        if reader::is_legacy_path(path) {
+            vm.queue_loaded_number_formats_for_save();
+        }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
@@ -5026,6 +5204,41 @@ pub fn save_workbook_verified(vm: &Vm, path: &str) -> Result<(), String> {
 /// disposable/cache outputs; durable callers should use [`save_workbook`].
 pub fn save_workbook_fast(vm: &Vm, path: &str) -> Result<(), String> {
     save_workbook_impl_with_sync(vm, path, false)
+}
+
+/// Checks an ``.xlsx``/``.xlsm`` package for the structural problems that make
+/// Excel offer to repair a file: missing parts or content types, dangling
+/// relationships, malformed XML, invalid or duplicate sheet names, rows and
+/// cells out of order, out-of-range shared-string and style indexes,
+/// overlapping merges and tables, and worksheet elements out of schema order.
+///
+/// Returns a list of dicts with ``severity`` (``"error"`` or ``"warning"``),
+/// ``part``, ``code`` and ``message``; an empty list means none of these
+/// problems were found. Raises ``ValueError`` if the file is not a ZIP archive
+/// and ``OSError`` if it cannot be read.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "validate")]
+fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let findings = py
+        .detach(|| validate::validate_path(path))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    findings
+        .into_iter()
+        .map(|f| {
+            let d = PyDict::new(py);
+            d.set_item("severity", f.severity.as_str())?;
+            d.set_item("part", f.part)?;
+            d.set_item("code", f.code)?;
+            d.set_item("message", f.message)?;
+            Ok(d)
+        })
+        .collect()
 }
 
 #[cfg(feature = "python")]
@@ -13170,7 +13383,8 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, read_values, run_macro,
+        validate_workbook,
     };
 
     #[pymodule_init]
@@ -13204,6 +13418,16 @@ mod elixcee {
         py.import("sys")?
             .getattr("modules")?
             .set_item("elixcee.pandas", &frames)?;
+        // `elixcee.csv`: CSV import/export without a separate dependency.
+        let code = std::ffi::CString::new(include_str!("python/csv.py"))
+            .expect("csv.py contains no NUL bytes");
+        let csv = PyModule::from_code(py, code.as_c_str(), c"elixcee/csv.py", c"elixcee.csv")?;
+        csv.setattr("_native", module)?;
+        csv.setattr("_compat", &compat)?;
+        module.add_submodule(&csv)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.csv", &csv)?;
         Ok(())
     }
 }

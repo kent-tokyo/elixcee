@@ -567,6 +567,50 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
+/// The order in which to insert a loaded sheet's cell list (unique keys)
+/// into a freshly sized map: grouped by each key's home bucket, via a
+/// two-pass counting sort on the bucket's high bits. Inserting a million
+/// cells in document order writes the table at random and is dominated by
+/// cache misses; in bucket order the writes walk the table almost
+/// sequentially. Only the insertion order changes, never the contents.
+fn bucket_order<V>(
+    list: &[((u32, u32), V)],
+    hasher: &std::collections::hash_map::RandomState,
+) -> Vec<u32> {
+    use std::hash::BuildHasher;
+    let len = list.len();
+    if len < 4096 {
+        return (0..len as u32).collect();
+    }
+    // hashbrown sizes the table to the next power of two above 8/7 of the
+    // capacity and takes the home bucket from the hash's low bits. (Only
+    // speed depends on this matching.)
+    let buckets = (len * 8 / 7).next_power_of_two() as u64;
+    const GROUP_BITS: u32 = 12;
+    let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
+    let groups: Vec<u16> = list
+        .iter()
+        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u16)
+        .collect();
+    let mut starts = vec![0u32; 1 << GROUP_BITS];
+    for &group in &groups {
+        starts[group as usize] += 1;
+    }
+    let mut total = 0u32;
+    for start in starts.iter_mut() {
+        let count = *start;
+        *start = total;
+        total += count;
+    }
+    let mut order = vec![0u32; len];
+    for (index, &group) in groups.iter().enumerate() {
+        let slot = &mut starts[group as usize];
+        order[*slot as usize] = index as u32;
+        *slot += 1;
+    }
+    order
+}
+
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
 /// runs are formed first, then identical runs on adjacent rows are merged.
 fn coalesce_cells_to_rects(cells: BTreeSet<(u32, u32)>) -> Vec<Rect> {
@@ -5135,6 +5179,18 @@ impl Vm {
             for col in c1..=c2 {
                 formats.insert((row, col), format_code.to_string());
                 pending.insert((row, col), format_code.to_string());
+            }
+        }
+    }
+
+    /// After loading a `.xls`/`.xlsb` file, queues its cells' number formats (dates)
+    /// for the next save: such a source has no `xl/styles.xml` whose cell formats the
+    /// writer could carry over.
+    pub(crate) fn queue_loaded_number_formats_for_save(&mut self) {
+        for (key, formats) in &self.cell_number_formats {
+            let pending = self.pending_number_formats.entry(key.clone()).or_default();
+            for (pos, code) in formats {
+                pending.entry(*pos).or_insert_with(|| code.clone());
             }
         }
     }
@@ -12252,40 +12308,23 @@ impl Vm {
             .map(|n| n.to_string_lossy().to_string());
         self.loaded_workbook_path = Some(path.to_string());
         self.external_links_policy = options.external_links;
-        let is_ods = std::path::Path::new(path)
-            .extension()
-            .is_some_and(|value| value.eq_ignore_ascii_case("ods"));
-        let (sheets, date1904, defined_names) = if is_ods {
-            (
-                reader::read_workbook_with_options(path, options)
-                    .map_err(|error| format!("cannot read '{}': {}", path, error))?,
-                false,
-                Vec::new(),
-            )
-        } else {
-            let workbook =
-                reader::read_workbook_buffer_with_options(path, options).map_err(|error| {
-                    if error == "unsupported input extension; use .xlsx, .xlsm, or .ods" {
-                        error
-                    } else {
-                        format!("cannot read '{}': {}", path, error)
-                    }
-                })?;
-            (
-                workbook
-                    .sheets
-                    .into_iter()
-                    .map(|sheet| sheet.sheet)
-                    .collect(),
-                workbook.date1904,
-                workbook.defined_names,
-            )
-        };
+        let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
+            if error.starts_with("unsupported input extension") {
+                error
+            } else {
+                format!("cannot read '{}': {}", path, error)
+            }
+        })?;
+        let (sheets, date1904, defined_names) =
+            (workbook.sheets, workbook.date1904, workbook.defined_names);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
         self.workbook_date1904 = date1904;
-        let names = self.populate_from_sheets(sheets);
+        let names = self.populate_from_loaded(sheets);
+        if reader::is_legacy_path(path) {
+            self.queue_loaded_number_formats_for_save();
+        }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
     }
@@ -12309,6 +12348,9 @@ impl Vm {
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
+        if reader::is_legacy_path(path) {
+            return Ok(());
+        }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
             .map_err(|e| format!("cannot read '{}': {}", path, e))?
         else {
@@ -12431,7 +12473,17 @@ impl Vm {
     /// only ever called once per `Vm` (right after `Vm::new()`, before any
     /// macro runs — see `load_workbook_file` and `lib.rs`'s `load_workbook`
     /// PyO3 binding), so this is a full replace, not a data-losing merge.
+    #[cfg(test)]
     pub(crate) fn populate_from_sheets(&mut self, sheets: Vec<WorkbookSheet>) -> Vec<String> {
+        self.populate_from_loaded(sheets.into_iter().map(|sheet| (sheet, None)).collect())
+    }
+
+    /// `populate_from_sheets` for `reader::read_workbook_for_vm`'s output: a
+    /// sheet whose cells came as a list (unique keys) is copied from it.
+    pub(crate) fn populate_from_loaded(
+        &mut self,
+        sheets: Vec<(WorkbookSheet, Option<reader::CellList>)>,
+    ) -> Vec<String> {
         self.sheets.clear();
         self.sheet_order.clear();
         self.next_append_rows.clear();
@@ -12439,7 +12491,7 @@ impl Vm {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
         let mut names = Vec::with_capacity(sheets.len());
-        for mut sheet_data in sheets {
+        for (mut sheet_data, cell_list) in sheets {
             self.ensure_sheet(&sheet_data.name);
             let prev = self.active_sheet.clone();
             // Lowercased, matching `active_sheet`'s documented invariant —
@@ -12457,9 +12509,33 @@ impl Vm {
                 .sheets
                 .get_mut(&key)
                 .expect("just-inserted sheet must exist");
-            target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
+            let cell_count = cell_list.as_ref().map_or(source_cells.len(), Vec::len);
+            if cell_list.is_some() {
+                if target_cells.is_empty() {
+                    *target_cells =
+                        HashMap::with_capacity(cell_count.saturating_add(formulas.len()));
+                } else {
+                    target_cells.reserve(cell_count.saturating_add(formulas.len()));
+                }
+            } else if target_cells.is_empty() {
+                // Build the sheet's map with the reader map's own hasher keys
+                // and capacity: draining the source then visits keys in
+                // roughly the target's bucket order, so a million-cell load
+                // writes the new table almost sequentially instead of at
+                // random. (Same `HashMap<_, _, RandomState>` type, same
+                // contents; only the per-map random seed is shared.)
+                *target_cells = HashMap::with_capacity_and_hasher(
+                    source_cells.len().saturating_add(formulas.len()),
+                    source_cells.hasher().clone(),
+                );
+            } else {
+                target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
+            }
             let formulas_present = !formulas.is_empty();
-            for ((row, col), cell) in source_cells {
+            let list_order = cell_list
+                .as_ref()
+                .map(|list| bucket_order(list, target_cells.hasher()));
+            let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
                     SheetCell::Float(f) => Variant::Float(f),
@@ -12482,6 +12558,19 @@ impl Vm {
                         value,
                     },
                 );
+            };
+            match cell_list {
+                Some(mut list) => {
+                    for index in list_order.unwrap_or_default() {
+                        let (position, cell) = &mut list[index as usize];
+                        insert_cell(*position, std::mem::replace(cell, SheetCell::Bool(false)));
+                    }
+                }
+                None => {
+                    for (position, cell) in source_cells {
+                        insert_cell(position, cell);
+                    }
+                }
             }
             // A formula cell with no cached value at all -- `<c r="A1"><f>1+1</f></c>`,
             // no `<v>` sibling (a freshly-typed/not-yet-recalculated cell, or one
@@ -30441,6 +30530,51 @@ End Sub
     }
 
     #[test]
+    fn list_based_load_matches_map_based_populate_on_repository_workbooks() {
+        // `load_workbook_file` takes the reader's cell lists; the older path
+        // populated from `WorkbookSheet::cells` maps. Both must give the same
+        // cells, formulas and sheet order.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for dir in [
+            "compat/corpus/workbooks",
+            "tests/fixtures/e2e",
+            "compat/oracle-excel-com/fixtures/pristine",
+        ] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if !path
+                    .extension()
+                    .is_some_and(|e| e == "xlsx" || e == "xlsm" || e == "ods")
+                {
+                    continue;
+                }
+                let path = path.to_str().unwrap();
+                let mut listed = Vm::new();
+                listed.load_workbook_file(path).unwrap();
+                let mut mapped = Vm::new();
+                mapped.populate_from_sheets(reader::read_workbook(path).unwrap());
+                assert_eq!(listed.sheet_names(), mapped.sheet_names(), "{path}");
+                for name in listed.sheet_names() {
+                    let dump = |vm: &Vm| {
+                        let mut cells: Vec<_> = vm
+                            .get_sheet_cells(&name)
+                            .unwrap()
+                            .iter()
+                            .map(|(k, v)| format!("{k:?} {v:?}"))
+                            .collect();
+                        cells.sort();
+                        cells
+                    };
+                    assert_eq!(dump(&listed), dump(&mapped), "{path} {name}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
     fn load_workbook_file_populates_cells_and_sets_active_sheet() {
         // Build a real .xlsx in-process via the existing writer (same
         // technique as lib.rs's diff_reader_tests) rather than shelling out
@@ -30703,12 +30837,9 @@ End Sub
     fn load_workbook_file_preserves_the_safe_unsupported_extension_error() {
         let mut vm = Vm::new();
         let err = vm
-            .load_workbook_file("/sensitive/input/location/workbook.xlsb")
+            .load_workbook_file("/sensitive/input/location/workbook.numbers")
             .unwrap_err();
-        assert_eq!(
-            err,
-            "unsupported input extension; use .xlsx, .xlsm, or .ods"
-        );
+        assert_eq!(err, crate::reader::unsupported_input_extension());
         assert!(!err.contains("sensitive/input/location"));
     }
 

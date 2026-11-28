@@ -11,7 +11,7 @@ use std::{
 use elixcee::{
     check, diagnose, diagnoseworkbook,
     diagnostics::{self, ElixceeError},
-    parser, reader, save_workbook_verified, snapshot, testworkbook,
+    parser, reader, save_workbook_verified, snapshot, testworkbook, validate,
     vm::{DebugAssertPolicy, Variant, Vm, serial_to_display},
 };
 
@@ -113,6 +113,11 @@ fn usage() -> ! {
          \x20   [--cancel-file <path>]\n\
          \x20   Reads a .xlsx/.ods file directly (no VBA execution) and prints every\n\
          \x20   sheet's non-empty cells — Markdown by default, JSON with --json.\n\
+           elixcee validate <file> [--json]\n\
+         \x20   Checks an .xlsx/.xlsm package for structural problems that make Excel\n\
+         \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
+         \x20   row/cell order, style and shared-string indexes, merges, tables).\n\
+         \x20   Exits 0 when no errors are found (warnings allowed), 1 with errors.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
          \x20   Property-based test runner: reruns a macro against a starting\n\
          \x20   workbook many times with generated boundary-value inputs, checking\n\
@@ -431,6 +436,73 @@ fn run_check_command(args: &[String]) -> ! {
         }
     }
     process::exit(if ok { 0 } else { 1 });
+}
+
+/// `elixcee validate <file> [--json]`: structural checks for Excel repair
+/// prompts. Exit status 0 without errors, 1 with errors, 2 when the file
+/// cannot be read as a package.
+fn run_validate_command(args: &[String]) -> ! {
+    let mut json = false;
+    let mut path: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
+            _ if path.is_none() => path = Some(arg.clone()),
+            _ => die("validate takes exactly one file"),
+        }
+    }
+    let path = path.unwrap_or_else(|| die("validate requires a file"));
+    let findings = match validate::validate_path(&path) {
+        Ok(findings) => findings,
+        Err(message) => {
+            if json {
+                println!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    elixcee::diagnostics::json_string(&message)
+                );
+            } else {
+                eprintln!("error: {message}");
+            }
+            process::exit(2);
+        }
+    };
+    let errors = findings
+        .iter()
+        .filter(|f| f.severity == validate::Severity::Error)
+        .count();
+    let warnings = findings.len() - errors;
+    if json {
+        let items: Vec<String> = findings
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"severity\":\"{}\",\"part\":{},\"code\":\"{}\",\"message\":{}}}",
+                    f.severity.as_str(),
+                    elixcee::diagnostics::json_string(&f.part),
+                    f.code,
+                    elixcee::diagnostics::json_string(&f.message)
+                )
+            })
+            .collect();
+        println!(
+            "{{\"ok\":{},\"errors\":{errors},\"warnings\":{warnings},\"findings\":[{}]}}",
+            errors == 0,
+            items.join(",")
+        );
+    } else {
+        for f in &findings {
+            println!(
+                "{:<7} {}  [{}] {}",
+                f.severity.as_str(),
+                f.part,
+                f.code,
+                f.message
+            );
+        }
+        println!("{path}: {errors} error(s), {warnings} warning(s)");
+    }
+    process::exit(if errors == 0 { 0 } else { 1 });
 }
 
 /// `elixcee snapshot <file> [--json]` — reads a `.xlsx`/`.ods` workbook file
@@ -1052,6 +1124,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("snapshot") {
         run_snapshot_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("validate") {
+        run_validate_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("test-workbook") {
         run_test_workbook_command(&args[2..]);

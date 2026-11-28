@@ -102,6 +102,9 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
+      - name: cargo test legacy-formats (xls/xlsb via calamine)
+        run: cargo test --features legacy-formats --lib legacy_format
+
       - name: cargo build --release --workspace
         run: cargo build --release --workspace
 
@@ -128,6 +131,10 @@ jobs:
           python -I tests/python/test_conditional_formats.py
           python -I tests/python/test_pandas_io.py
           python -I tests/python/test_images.py
+          python -I tests/python/test_read_values.py
+          python -I tests/python/test_validate.py
+          python -I tests/python/test_legacy_formats.py
+          python -I tests/python/test_csv.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 
       # compat/corpus/ (581 scenarios) and compat/vba-semantics/ (386 cases) need a
