@@ -1,6 +1,6 @@
 {
   "name": "@elixcee/xlsx",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": false,
   "description": "Drop-in-compatible reimplementation of xlsx (SheetJS) with bounded XLSX/XLSM read-write, formula calculation, and opaque VBA-project preservation. See README.md for exact scope.",
   "license": "MIT",
@@ -56,6 +56,7 @@
     "wasm:smoke": "node scripts/wasm-smoke.mjs",
     "chart:smoke": "node test/chart-roundtrip.mjs",
     "formula:spill": "node test/formula-spill.mjs",
+    "date1904:smoke": "node test/date1904-roundtrip.mjs",
     "xlsm:smoke": "node test/xlsm-roundtrip.mjs",
     "xlsm:reopen:smoke": "node test/xlsm-reopen-smoke.mjs",
     "comment:smoke": "node test/comment-roundtrip.mjs",

@@ -15,6 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./scripts/check-versions.sh
+      # Every README/docs/matrix/packaging version claim must name the root
+      # Cargo.toml version, and @elixcee/xlsx must agree with its lockfile and
+      # CHANGELOG. Local files only; registry checks run in verify-published.yml.
+      - run: python3 scripts/check-published.py --self-test
+      - run: python3 scripts/check-published.py local
 
   # compat/oracle-excel-com/mechanical_check.py's own self-test (--self-test) -- a
   # checker that can't fail is worthless (see the module's own docstring), so this is
@@ -314,6 +319,19 @@ jobs:
       - name: packages/xlsx — packed-tarball consumer smoke (real npm install from a .tgz)
         working-directory: packages/xlsx
         run: npm run pack:consumer
+
+      # 1900/1904 date-system round trip. The fixture workbooks are authored by
+      # openpyxl (an independent writer) and the output is re-read by openpyxl,
+      # so the date1904 flag and serials are checked by a second implementation.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: packages/xlsx — 1900/1904 date-system round trip
+        working-directory: packages/xlsx
+        run: |
+          python3 -m pip install openpyxl==3.1.5
+          npm run date1904:smoke
 
       - name: compat — npm ci
         working-directory: compat

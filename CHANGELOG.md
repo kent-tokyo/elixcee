@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+- Prepared `@elixcee/xlsx` 0.1.2. Reading now exposes
+  `Workbook.WBProps.date1904`, and writing preserves the 1904 date system:
+  `workbook.xml` keeps `date1904="1"` and date cells are serialized with the
+  1904 epoch. Covered by an openpyxl-authored round trip now run in CI.
+- Added `scripts/check-published.py`. CI compares every README, docs, OOXML
+  matrix, and packaging version claim with the root `Cargo.toml` version, and
+  checks that `@elixcee/xlsx` agrees with its lockfile and this changelog.
+  A new `verify-published` workflow polls the GitHub Release assets, PyPI
+  files, and npm after a release tag; crates.io is checked on manual runs
+  because its publication is itself manual.
+
 ## [1.0.14] - 2026-10-03
 
 - Disabled Rust debuginfo stripping for macOS Python wheels so extension modules
