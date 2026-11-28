@@ -757,7 +757,7 @@ pub enum Stmt {
 
 /// The iterable accepted by `For Each`. Range iteration retains its
 /// single-cell object/default-value behavior; a variable source is resolved
-/// at runtime and currently accepts a real `Collection` object.
+/// at runtime and accepts a real `Collection` object or a Variant array.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForEachSource {
     Range(String),
