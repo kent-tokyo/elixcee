@@ -63,7 +63,9 @@ vm.save_workbook("output.xlsx")
 
 Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
-[migration guide](docs/openpyxl-migration.md).
+[migration guide](docs/openpyxl-migration.md). For pandas,
+`elixcee.pandas.read_excel`/`to_excel` replace `pd.read_excel`/`df.to_excel`
+without openpyxl ([guide](docs/pandas.md)).
 
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and

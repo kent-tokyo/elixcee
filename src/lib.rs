@@ -12931,6 +12931,17 @@ mod elixcee {
         py.import("sys")?
             .getattr("modules")?
             .set_item("elixcee.openpyxl", &compat)?;
+        // `elixcee.pandas`: `read_excel`/`to_excel` built on the same layer.
+        let code = std::ffi::CString::new(include_str!("python/pandas.py"))
+            .expect("pandas.py contains no NUL bytes");
+        let frames =
+            PyModule::from_code(py, code.as_c_str(), c"elixcee/pandas.py", c"elixcee.pandas")?;
+        frames.setattr("_native", module)?;
+        frames.setattr("_compat", &compat)?;
+        module.add_submodule(&frames)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.pandas", &frames)?;
         Ok(())
     }
 }
