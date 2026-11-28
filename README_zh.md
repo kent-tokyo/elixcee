@@ -57,7 +57,7 @@ vm.save_workbook("output.xlsx")
 ```
 
 Python API还支持范围、样式、表格、验证、撤销/重做、事件和流式读写。
-从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。从 Python 写入 110 万个单元格：elixcee 1.2 秒，XlsxWriter 4.6 秒，openpyxl 7.6 秒。只读取值时，`elixcee.read_values("input.xlsx")` 以行列表返回工作表，读取 110 万个单元格只需 0.24 秒（python-calamine 0.80 秒，openpyxl `read_only` 5.4 秒）（[基准测试](docs/benchmarks/python-libraries-2026-11-28.md)）。
+从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。从 Python 写入 110 万个单元格：elixcee 1.2 秒，XlsxWriter 4.6 秒，openpyxl 7.6 秒。只读取值时，`elixcee.read_values("input.xlsx")` 以行列表返回工作表，读取 110 万个单元格只需 0.24 秒（python-calamine 0.80 秒，openpyxl `read_only` 5.4 秒）。保持整个工作簿可编辑的 `load_workbook` + `get_range` 约需 0.8 秒，与 python-calamine 基本持平（[基准测试](docs/benchmarks/python-libraries-2026-11-28.md)）。
 接口详情见[elixcee.pyi](elixcee.pyi)。
 
 ## CLI

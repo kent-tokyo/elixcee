@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
-#[cfg(any(test, feature = "python"))]
-#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub(crate) mod fast_values;
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -1390,28 +1388,6 @@ fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, 
         });
     }
     Ok(sheets)
-}
-
-/// Path-based buffer reader used by the VM load path. Keeping the workbook-level
-/// metadata alongside the sheets avoids reopening the same ZIP entry for date1904
-/// and defined-name handling after the main parse has completed.
-pub(crate) fn read_workbook_buffer_with_options(
-    path: &str,
-    options: &ReadOptions,
-) -> Result<BufferWorkbook, String> {
-    ReadBudget::new(options)?.check()?;
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|value| value.to_str());
-    if extension.is_some_and(|value| {
-        value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
-    }) {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-        read_workbook_from_archive(archive, options)
-    } else {
-        Err(unsupported_input_extension())
-    }
 }
 
 /// Read an in-memory XLSX/XLSM (Office Open XML ZIP) buffer into sheets — the buffer-
@@ -3773,9 +3749,74 @@ fn read_xlsx(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, St
 /// — see `docs/xlsx-architecture.md`'s "reader.rs buffer-API resolution". Shared extraction
 /// from the former `read_xlsx`, preserving errors from malformed present parts.
 fn read_workbook_from_archive<R: Read + Seek>(
-    mut archive: ZipArchive<R>,
+    archive: ZipArchive<R>,
     options: &ReadOptions,
 ) -> Result<BufferWorkbook, String> {
+    Ok(read_workbook_from_archive_impl(archive, options, false)?.0)
+}
+
+/// A sheet's cells kept as a `(cell, value)` list, unique and sorted, in
+/// place of `WorkbookSheet::cells` (see `read_workbook_for_vm`).
+pub(crate) type CellList = Vec<((u32, u32), SheetCell)>;
+
+/// What the VM load path needs from a workbook file in one pass.
+pub(crate) struct VmWorkbook {
+    /// Each sheet, with its cells either in `WorkbookSheet::cells` (`None`)
+    /// or in the list (then `cells` is empty).
+    pub(crate) sheets: Vec<(WorkbookSheet, Option<CellList>)>,
+    pub(crate) date1904: bool,
+    pub(crate) defined_names: Vec<XlsxDefinedName>,
+}
+
+/// Read a workbook for `Vm` loading. The VM copies every cell into its own
+/// map, so plain worksheets hand their cells over as a list instead of
+/// filling an intermediate `HashMap` that would be dropped right after.
+/// Same values, metadata and errors as `read_workbook_with_options` (and,
+/// for `.xlsx`/`.xlsm`, the workbook's date1904 flag and defined names).
+pub(crate) fn read_workbook_for_vm(
+    path: &str,
+    options: &ReadOptions,
+) -> Result<VmWorkbook, String> {
+    ReadBudget::new(options)?.check()?;
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str());
+    if !extension.is_some_and(|value| {
+        value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
+    }) {
+        // .ods, .xls/.xlsb, or an unsupported extension (same error).
+        return Ok(VmWorkbook {
+            sheets: read_workbook_with_options(path, options)?
+                .into_iter()
+                .map(|sheet| (sheet, None))
+                .collect(),
+            date1904: false,
+            defined_names: Vec::new(),
+        });
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let (workbook, lists) = read_workbook_from_archive_impl(archive, options, true)?;
+    Ok(VmWorkbook {
+        sheets: workbook
+            .sheets
+            .into_iter()
+            .map(|sheet| sheet.sheet)
+            .zip(lists)
+            .collect(),
+        date1904: workbook.date1904,
+        defined_names: workbook.defined_names,
+    })
+}
+
+/// `read_workbook_from_archive`, optionally returning fast-path cells as
+/// lists (`list_cells`), one entry per sheet.
+fn read_workbook_from_archive_impl<R: Read + Seek>(
+    mut archive: ZipArchive<R>,
+    options: &ReadOptions,
+    list_cells: bool,
+) -> Result<(BufferWorkbook, Vec<Option<CellList>>), String> {
+    let mut lists = Vec::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -3829,11 +3870,36 @@ fn read_workbook_from_archive<R: Read + Seek>(
         } else {
             return Err(format!("worksheet part is missing: {zip_path}"));
         };
-        let sheet_data =
-            xlsx_sheet_cells_validated(&zip_path, &sheet_xml, &shared, &styles.cell_xfs, &budget)?;
+        // Plain worksheets go through the byte scanner; anything it does not
+        // handle is parsed by the full event reader with the same result.
+        // The scanner also hands back the worksheet without its
+        // <sheetData> body: every optional-feature parser below reads
+        // elements outside <sheetData>, so they scan that instead of
+        // rescanning a large data body several times.
+        let (sheet_data, sheet_xml, list) = match fast_values::sheet_cells_fast(
+            &zip_path,
+            &sheet_xml,
+            &shared,
+            &styles.cell_xfs,
+            &budget,
+            list_cells,
+        )? {
+            Some((data, outer, list)) => (data, outer, list),
+            None => (
+                xlsx_sheet_cells_validated(
+                    &zip_path,
+                    &sheet_xml,
+                    &shared,
+                    &styles.cell_xfs,
+                    &budget,
+                )?,
+                sheet_xml,
+                None,
+            ),
+        };
         validate_sheet_model(
             &name,
-            sheet_data.cells.len(),
+            list.as_ref().map_or(sheet_data.cells.len(), Vec::len),
             sheet_data.merged_ranges.len(),
         )?;
         // GitHub #4: resolved from the same style_ids BufferSheet::style_ids already
@@ -4012,8 +4078,9 @@ fn read_workbook_from_archive<R: Read + Seek>(
             cell_styles,
             freeze_pane,
         });
+        lists.push(list);
     }
-    Ok(BufferWorkbook {
+    let workbook = BufferWorkbook {
         sheets,
         number_formats: styles.number_formats,
         date1904,
@@ -4025,7 +4092,8 @@ fn read_workbook_from_archive<R: Read + Seek>(
         } else {
             Vec::new()
         },
-    })
+    };
+    Ok((workbook, lists))
 }
 
 /// Whether `xl/workbook.xml` declares `<workbookPr date1904="1"/>` (the 1904 date

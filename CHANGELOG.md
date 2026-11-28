@@ -12,6 +12,13 @@
   `get_range`. Plain worksheet XML is scanned directly; unusual markup
   (namespace prefixes, rich inline text, CDATA, comments, ...) goes through
   the full reader, so values and errors stay the same.
+- `load_workbook` + `get_range` on xlsx/xlsm is about 2× faster (1.1M cells:
+  1.70 s to about 0.8 s, level with python-calamine). Plain `<sheetData>` is
+  read with the same byte scanner as `read_values` (other markup still goes
+  through the full reader), cells go straight into the workbook's cell map
+  with no intermediate map, and a `get_range` that covers the whole used area
+  builds its rows in one pass. Values, styles, formulas and errors are
+  unchanged.
 - Large worksheet parts are now decompressed into a buffer sized from the
   ZIP entry's (already validated) declared size instead of a growing one.
 - Added `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`)

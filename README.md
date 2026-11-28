@@ -69,7 +69,8 @@ without openpyxl ([guide](docs/pandas.md)). Writing 1.1M cells from Python takes
 1.2 s with elixcee, 4.6 s with XlsxWriter and 7.6 s with openpyxl. To only read
 values, `elixcee.read_values("input.xlsx")` returns the sheet as a list of rows;
 it reads 1.1M cells in 0.24 s, against 0.80 s for python-calamine and 5.4 s for
-openpyxl `read_only` ([benchmark](docs/benchmarks/python-libraries-2026-11-28.md)).
+openpyxl `read_only`. `load_workbook` plus `get_range`, which keeps the whole
+workbook editable, takes about 0.8 s, level with python-calamine ([benchmark](docs/benchmarks/python-libraries-2026-11-28.md)).
 
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and

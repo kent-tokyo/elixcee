@@ -2333,6 +2333,36 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let height = (end.0 - start.0 + 1) as usize;
+        let width = (end.1 - start.1 + 1) as usize;
+        if let Some(cells) = self.inner.get_sheet_cells(&key)
+            && let Some(area) = height.checked_mul(width)
+            && area >= cells.len()
+            && area >= BULK_RANGE_MIN_CELLS
+        {
+            // A range covering at least as many positions as the sheet has
+            // cells: one pass over the sheet's cells is cheaper than a hash
+            // lookup per position, and borrowing the values avoids cloning
+            // every string before it becomes a Python object. Same values as
+            // `read_rect`, which reads the same `CellContent::value`s.
+            let mut grid: Vec<Option<&Variant>> = vec![None; area];
+            for (&(row, col), content) in cells {
+                if (start.0..=end.0).contains(&row) && (start.1..=end.1).contains(&col) {
+                    grid[(row - start.0) as usize * width + (col - start.1) as usize] =
+                        Some(&content.value);
+                }
+            }
+            let _paused = GcPause::new(py)?;
+            let mut rows = Vec::with_capacity(height);
+            for row in grid.chunks(width) {
+                let items = row.iter().map(|value| match value {
+                    Some(value) => variant_to_py(py, value),
+                    None => py.None(),
+                });
+                rows.push(pyo3::types::PyList::new(py, items)?);
+            }
+            return Ok(pyo3::types::PyList::new(py, rows)?.into_any().unbind());
+        }
         let grid = self.inner.read_rect(&key, start.0, start.1, end.0, end.1);
         grid_to_py(py, &grid)
     }
@@ -4973,6 +5003,10 @@ fn read_values(
     })
 }
 
+/// Below this many positions `get_range` keeps the cached per-cell path.
+#[cfg(feature = "python")]
+const BULK_RANGE_MIN_CELLS: usize = 4096;
+
 /// Pauses Python's automatic cyclic GC until dropped (also on error or
 /// panic), restoring it only if it was enabled before.
 #[cfg(feature = "python")]
@@ -5103,8 +5137,9 @@ fn load_workbook(
         options
             .validate()
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let sheets = reader::read_workbook_with_options(path, &options)
-            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+        let sheets = reader::read_workbook_for_vm(path, &options)
+            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?
+            .sheets;
 
         if sheets.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -5119,7 +5154,7 @@ fn load_workbook(
             reader::xlsx_date1904_for_path(path)
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,
         );
-        vm.populate_from_sheets(sheets);
+        vm.populate_from_loaded(sheets);
         if reader::is_legacy_path(path) {
             vm.queue_loaded_number_formats_for_save();
         }
