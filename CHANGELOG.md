@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+- Fixed `XLOOKUP`/`XMATCH` approximate match (`match_mode` -1/1) failing
+  with "Cannot convert ... to a number" for text keys; text now compares
+  case-insensitively with text, and values of another type are skipped as in
+  Excel. With `search_mode` -1 the last of several equally close values is
+  returned, as in Excel, instead of the first.
+- Fixed dynamic-array spills over a plain range (`UNIQUE(A1:B3)`,
+  `SORT`, `SORTBY`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `VSTACK`,
+  `HSTACK`) being written across a single row: spill planning evaluated the
+  range as a scalar, failed, and fell back to a 1×N shape. They now spill in
+  the same rectangle as Excel.
+- Fixed `UNIQUE` reading its optional arguments in the wrong order. Excel's
+  signature is `UNIQUE(array, [by_col], [exactly_once])`; the second argument
+  was treated as `exactly_once` and the third as `by_col`. One-dimensional
+  `UNIQUE` now also honours `exactly_once`.
+- Fixed chart data-label edits (`set_chart_data_labels_show_*`, `_position`,
+  `_number_format`, `_separator`) writing schema-invalid XML: the `show*`
+  flags were written as attributes on `<c:dLbls>` (which defines none) while
+  the existing `<c:showVal val="0"/>`-style children stayed in effect, the
+  separator was written as a `val` attribute instead of element text, and new
+  `dLblPos`/`numFmt` children were appended after the flags. All edits now
+  replace or insert the child element in ECMA-376 `Group_DLbls` order and
+  leave per-point `<c:dLbl>` overrides untouched.
 - Excel for Mac oracle runner: probes that Excel's AppleScript entry leaves
   as `#NAME?` (`MAXIFS`, `XMATCH`, `TEXTJOIN`, `SEQUENCE`, ...) are retried
   through an XLSX file that Excel recalculates on open. Reopen cases can now

@@ -8,3 +8,8 @@ coverage:
       default:
         informational: true
 comment: false
+# Local calibration/benchmark binaries are excluded from registry packages
+# (see Cargo.toml `exclude`) and never run under `cargo test`.
+ignore:
+  - "src/bin/measure_*.rs"
+  - "src/bin/benchmark_vba_vm.rs"
