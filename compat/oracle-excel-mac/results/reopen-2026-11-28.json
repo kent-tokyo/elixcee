@@ -1,0 +1,232 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "oracle": "microsoft_excel",
+    "excel_version": "16.108",
+    "excel_build": "412",
+    "macos_version": "27.0.1",
+    "locale": "ja_JP",
+    "elixcee_commit": "cd20ee12c92d77fcdfe895fc55dacef57b32ef89",
+    "elixcee_worktree_dirty": false,
+    "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
+    "python": "3.13.6",
+    "run_at": "2026-11-28T04:11:03+00:00"
+  },
+  "kind": "reopen",
+  "manifest": "compat/oracle-excel-mac/reopen-cases.json",
+  "cases": [
+    {
+      "id": "fixture1_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture1_value_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture2_vba_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture2_vba_macro.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture2_vba_value_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture3_table_validation_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture3_table_validation_conditional.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture3_table_validation_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture4_hyperlink_comment_name_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture4_hyperlink_comment_name_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture5_chart_image_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture5_chart_image_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture5_add_line_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "missing value",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture5_add_bar_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "TIMEOUT",
+      "verdict": "ORACLE_FAILURE",
+      "error": "workbook did not open within 45s"
+    },
+    {
+      "id": "fixture5_add_line_and_bar_charts",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "missing value",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    },
+    {
+      "id": "fixture6_internal_hyperlink_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture6_internal_hyperlink.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "TIMEOUT",
+      "verdict": "ORACLE_FAILURE",
+      "error": "workbook did not open within 45s"
+    },
+    {
+      "id": "fixture7_freeze_pane_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture7_freeze_pane.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "ERROR",
+      "window_title": "fixture7_freeze_pane_edit",
+      "verdict": "ORACLE_FAILURE",
+      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+    }
+  ],
+  "summary": {
+    "ORACLE_FAILURE": 10
+  }
+}
