@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
+#[cfg(any(test, feature = "python"))]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
+pub(crate) mod fast_values;
+
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Limits and cancellation controls for a workbook read.
@@ -2162,7 +2166,10 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     let entry = archive
         .by_name(name)
         .map_err(|e| format!("{}: {}", name, e))?;
-    let mut s = String::new();
+    // The declared size was already bounded by `validate_zip_archive*`
+    // (per-entry cap and compression-ratio limit); reserving it up front
+    // avoids repeatedly regrowing and copying a large worksheet buffer.
+    let mut s = String::with_capacity(entry.size().min(ZIP_ENTRY_MAX_BYTES) as usize);
     BudgetedRead {
         inner: entry.take(ZIP_ENTRY_MAX_BYTES),
         budget,

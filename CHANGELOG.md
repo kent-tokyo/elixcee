@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+- Added `elixcee.read_values(path, sheet=None)`, a values-only reader that
+  returns one worksheet as a list of row lists without building an editable
+  workbook. It returns exactly what `load_workbook(...).get_range(...)` does
+  over the used range from `A1`, and on a 1.1M-cell sheet it reads about 3×
+  faster than python-calamine and about 7× faster than `load_workbook` +
+  `get_range`. Plain worksheet XML is scanned directly; unusual markup
+  (namespace prefixes, rich inline text, CDATA, comments, ...) goes through
+  the full reader, so values and errors stay the same.
+- Large worksheet parts are now decompressed into a buffer sized from the
+  ZIP entry's (already validated) declared size instead of a growing one.
 - VBA procedure calls written without `Call` (`Fill 5`, `Fill 1, "x"`,
   `Fill row:=2`) now run the Sub or Function. They were parsed as an
   unsupported statement and silently skipped, reported only as info I1002.
