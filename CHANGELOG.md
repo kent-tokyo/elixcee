@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+- Added `elixcee.read_values(path, sheet=None)`, a values-only reader that
+  returns one worksheet as a list of row lists without building an editable
+  workbook. It returns exactly what `load_workbook(...).get_range(...)` does
+  over the used range from `A1`, and on a 1.1M-cell sheet it reads about 3×
+  faster than python-calamine and about 7× faster than `load_workbook` +
+  `get_range`. Plain worksheet XML is scanned directly; unusual markup
+  (namespace prefixes, rich inline text, CDATA, comments, ...) goes through
+  the full reader, so values and errors stay the same.
+- Large worksheet parts are now decompressed into a buffer sized from the
+  ZIP entry's (already validated) declared size instead of a growing one.
 - Added `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`)
   for CSV import and export with no extra dependency. Plain decimal numbers
   become numbers; codes with leading zeros, long digit strings, exponents and

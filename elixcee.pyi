@@ -1695,6 +1695,39 @@ def load_workbook(
     """
     ...
 
+def read_values(
+    path: str,
+    sheet: Optional[str] = None,
+    max_work_units: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    cancellation: Optional[ReadCancellation] = None,
+) -> list[list[Any]]:
+    """Read one worksheet's cell values without building an editable workbook.
+
+    Returns the same values as ``load_workbook(path, sheet).get_range(...)``
+    over the sheet's used range starting at ``A1``: one list per row (row 1
+    to the last used row), each as long as the last used column, ``None`` for
+    empty cells. Formula cells give their cached value. Styles, formulas,
+    merges and other workbook features are skipped, so this is the fastest
+    way to get bulk data out of a file. Use :func:`load_workbook` to edit,
+    recalculate or save.
+
+    Parameters
+    ----------
+    path:
+        Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+    sheet:
+        Sheet name (case-insensitive). Defaults to the first sheet. An unknown
+        name raises :exc:`ValueError`.
+    max_work_units:
+        Optional conservative total read-work budget.
+    timeout_ms:
+        Optional maximum read time in milliseconds.
+    cancellation:
+        Optional :class:`ReadCancellation` handle.
+    """
+    ...
+
 def hello() -> str:
     """Return a greeting string (smoke-test helper)."""
     ...

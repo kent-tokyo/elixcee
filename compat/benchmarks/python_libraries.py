@@ -134,6 +134,12 @@ def read_elixcee_vm(path, n_rows):
     return vm.get_range(f"A1:{last}{n_rows}")
 
 
+def read_elixcee_values(path, n_rows):
+    import elixcee
+
+    return elixcee.read_values(str(path))
+
+
 def read_elixcee_stream(path, n_rows):
     import elixcee
 
@@ -164,6 +170,7 @@ def read_calamine(path, n_rows):
 
 
 READERS: dict[str, tuple[str, Callable]] = {
+    "elixcee (read_values)": ("elixcee", read_elixcee_values),
     "elixcee (load_workbook + get_range)": ("elixcee", read_elixcee_vm),
     "elixcee (open_stream)": ("elixcee", read_elixcee_stream),
     "openpyxl": ("openpyxl", read_openpyxl),

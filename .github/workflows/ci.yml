@@ -131,6 +131,7 @@ jobs:
           python -I tests/python/test_conditional_formats.py
           python -I tests/python/test_pandas_io.py
           python -I tests/python/test_images.py
+          python -I tests/python/test_read_values.py
           python -I tests/python/test_validate.py
           python -I tests/python/test_legacy_formats.py
           python -I tests/python/test_csv.py
