@@ -66,9 +66,6 @@ pub(crate) struct SheetValues {
     /// Last used row / column (0 for an empty sheet). The grid starts at A1.
     pub(crate) rows: u32,
     pub(crate) cols: u32,
-    /// Whether the byte scanner handled the sheet (false: the full reader did).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fast: bool,
 }
 
 impl SheetValues {
@@ -82,11 +79,7 @@ impl SheetValues {
         }
     }
 
-    fn from_sheet_cells(
-        cells: HashMap<(u32, u32), SheetCell>,
-        shared: Vec<String>,
-        fast: bool,
-    ) -> Self {
+    fn from_sheet_cells(cells: HashMap<(u32, u32), SheetCell>, shared: Vec<String>) -> Self {
         let mut owned = Vec::new();
         let mut list: Vec<(u32, u32, FastCell)> = cells
             .into_iter()
@@ -112,7 +105,6 @@ impl SheetValues {
             cells: list,
             rows: 0,
             cols: 0,
-            fast,
         };
         values.compute_extent();
         values
@@ -153,7 +145,7 @@ pub(crate) fn read_sheet_values(
         let chosen = choose_sheet(sheets.iter().map(|s| s.name.as_str()), sheet)?;
         let mut sheets = sheets;
         let ws = sheets.swap_remove(chosen);
-        let values = SheetValues::from_sheet_cells(ws.cells, Vec::new(), false);
+        let values = SheetValues::from_sheet_cells(ws.cells, Vec::new());
         values.check_grid_size()?;
         return Ok(values);
     }
@@ -204,7 +196,6 @@ pub(crate) fn read_sheet_values(
                 cells: scan.cells,
                 rows: 0,
                 cols: 0,
-                fast: true,
             };
             if !scan.sorted {
                 normalise_order(&mut values.cells);
@@ -214,7 +205,7 @@ pub(crate) fn read_sheet_values(
         }
         None => {
             let data = xlsx_sheet_cells_validated(&zip_path, &xml, &shared, &[], &budget)?;
-            SheetValues::from_sheet_cells(data.cells, shared, false)
+            SheetValues::from_sheet_cells(data.cells, shared)
         }
     };
     validate_sheet_model(name, values.cells.len(), 0)?;
@@ -769,7 +760,6 @@ mod tests {
             cells: scan.cells,
             rows: 0,
             cols: 0,
-            fast: true,
         };
         if !scan.sorted {
             normalise_order(&mut values.cells);
