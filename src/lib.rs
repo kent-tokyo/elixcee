@@ -4442,6 +4442,92 @@ impl PyVm {
         Ok(())
     }
 
+    /// Adds or replaces the note (openpyxl's ``cell.comment``, Excel's
+    /// "New Note") on *cell*. *author* is shown in the note's status line.
+    /// Existing notes elsewhere on the sheet are kept unchanged on save.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, text, author = None, sheet = None))]
+    fn set_comment(
+        &mut self,
+        cell: &str,
+        text: String,
+        author: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_comment_on_sheet(
+            &key,
+            row,
+            col,
+            Some(vm::CommentSpec {
+                text,
+                author: author.unwrap_or_default(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Removes the note on *cell* on the next save. Does nothing if there is none.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn remove_comment(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        if self.inner.comment_on_sheet(&key, row, col).is_some() {
+            self.inner.set_comment_on_sheet(&key, row, col, None);
+        }
+        Ok(())
+    }
+
+    /// The note on *cell* as ``{"text": ..., "author": ...}``, or ``None``.
+    /// Reflects unsaved :meth:`set_comment`/:meth:`remove_comment` calls.
+    /// Rich-text runs are joined into plain text.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn get_comment<'py>(
+        &self,
+        py: Python<'py>,
+        cell: &str,
+        sheet: Option<&str>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .comment_on_sheet(&key, row, col)
+            .map(|note| comment_dict(py, None, &note))
+            .transpose()
+    }
+
+    /// Every note on the sheet, sorted by position, as dicts with ``cell``,
+    /// ``text`` and ``author``.
+    #[pyo3(signature = (sheet = None))]
+    fn comments<'py>(
+        &self,
+        py: Python<'py>,
+        sheet: Option<&str>,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .comments_on_sheet(&key)
+            .iter()
+            .map(|(pos, note)| comment_dict(py, Some(*pos), note))
+            .collect()
+    }
+
     /// Python-native, single-key sort of a rectangular range, in place. Not
     /// from openpyxl (which has no sort primitive of its own) — this exposes
     /// the existing VBA ``Range(addr).Sort key:=, order:=, header:=``
@@ -7584,8 +7670,9 @@ fn relationship_owner_graph_is_connected(
             if target.starts_with("http://") || target.starts_with("https://") {
                 continue;
             }
-            let resolved =
-                normalize_part_path(&format!("{}{}", rels_target_dir(current_rels_name), target));
+            // `resolve_part_target` also handles package-absolute targets
+            // (`/xl/drawings/...`, as openpyxl writes them).
+            let resolved = reader::resolve_part_target(rels_target_dir(current_rels_name), target);
             if !surviving_parts.contains(&resolved) {
                 return false;
             }
@@ -7783,6 +7870,9 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // Same policy as `reserved_sheet_part_numbers`, for `xl/tables/tableN.xml`
     // (0.16.0-A3's `create_table`) -- empty for a from-scratch `Vm` (nothing to reserve).
     let mut reserved_table_part_numbers: Vec<u32> = Vec::new();
+    // Every part name in the source package, so freshly created comments/VML
+    // parts never reuse a name (even one this save drops).
+    let mut source_part_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let allow_sheet_rename = vm.ooxml_structural_edit_dirty && vm.sheet_rename_only;
     let has_chart_series_edits = !vm.chart_series_edits.is_empty();
     let has_chart_creations = !vm.chart_creations.is_empty();
@@ -8028,6 +8118,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .keys()
             .filter_map(|name| parse_table_part_number(name))
             .collect();
+        source_part_names = raw_entries.keys().cloned().collect();
 
         let (defaults, overrides) = raw_entries
             .remove("[Content_Types].xml")
@@ -8737,6 +8828,168 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 .push(element);
         }
     }
+    // Notes (`set_comment`). A sheet whose source has no comments part gets a
+    // fresh `xl/commentsN.xml` + `xl/drawings/vmlDrawingN.vml` pair wired up
+    // through its `.rels` and a new `<legacyDrawing>`. A sheet that already has
+    // notes keeps both parts: edited cells' `<comment>`/`<v:shape>` entries are
+    // replaced and everything else is kept byte for byte.
+    let mut new_legacy_drawing_by_sheet: HashMap<String, String> = HashMap::new();
+    let mut comment_sheets_merged: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    // VML shape ids are `idmap data * 1024 + k` and must not collide across the
+    // workbook's drawings, so a new drawing's idmap block starts after every
+    // block an existing VML part already claims.
+    let mut next_vml_idmap: Option<u32> = None;
+    let mut claim_vml_idmap = |passthrough: &[(String, Vec<u8>)]| -> u32 {
+        let next = next_vml_idmap.get_or_insert_with(|| {
+            let mut texts: Vec<String> = passthrough
+                .iter()
+                .filter(|(name, _)| name.ends_with(".vml"))
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+                .collect();
+            if let Some(source) = passthrough_source {
+                for name in source_part_names.iter().filter(|n| n.ends_with(".vml")) {
+                    if let Ok(Some(bytes)) = reader::read_raw_zip_entry_if_present(source, name) {
+                        texts.push(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+            texts
+                .iter()
+                .flat_map(|xml| vml_idmap_blocks(xml))
+                .max()
+                .unwrap_or(0)
+                + 1
+        });
+        let claimed = *next;
+        *next += 1;
+        claimed
+    };
+    let fresh_part_number = |prefix: &str, suffix: &str, passthrough: &[(String, Vec<u8>)]| {
+        (1u32..)
+            .find(|n| {
+                let name = format!("{prefix}{n}{suffix}");
+                !source_part_names.contains(&name)
+                    && !passthrough.iter().any(|(existing, _)| *existing == name)
+            })
+            .expect("unbounded range")
+    };
+    for plan in &worksheet_plans {
+        let Some(edits) = vm.comment_edits.get(&plan.sheet_key) else {
+            continue;
+        };
+        if edits.is_empty() {
+            continue;
+        }
+        let mut edits: Vec<((u32, u32), Option<&vm::CommentSpec>)> = edits
+            .iter()
+            .map(|(pos, note)| (*pos, note.as_ref()))
+            .collect();
+        edits.sort_unstable_by_key(|(pos, _)| *pos);
+        let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
+        let source_has_legacy_drawing = sheet_source_xml
+            .get(&plan.sheet_key)
+            .is_some_and(|xml| reader::extract_raw_element(xml, "legacyDrawing").is_some());
+        let existing_pair = rels_xml.and_then(|rels| {
+            let base = rels_target_dir(&plan.output_rels_name).to_string();
+            let comments = reader::xlsx_rels(rels, "/comments").into_values().next()?;
+            let vml = reader::xlsx_rels(rels, "/vmlDrawing")
+                .into_values()
+                .next()?;
+            Some((
+                reader::resolve_part_target(&base, &comments),
+                reader::resolve_part_target(&base, &vml),
+            ))
+        });
+        match (plan.is_existing && source_has_legacy_drawing, existing_pair) {
+            (true, Some((comments_part, vml_part))) => {
+                let read_part = |name: &str| -> Result<String, String> {
+                    if let Some((_, bytes)) = passthrough.iter().find(|(n, _)| n == name) {
+                        return Ok(String::from_utf8_lossy(bytes).into_owned());
+                    }
+                    let source = passthrough_source.ok_or_else(|| {
+                        format!("cannot edit notes: source part {name} is unavailable")
+                    })?;
+                    let bytes =
+                        reader::read_raw_zip_entry_if_present(source, name)?.ok_or_else(|| {
+                            format!("cannot edit notes: source part {name} is missing")
+                        })?;
+                    Ok(String::from_utf8_lossy(&bytes).into_owned())
+                };
+                let comments_xml = merge_comments_xml(&read_part(&comments_part)?, &edits)?;
+                let vml_xml = merge_vml_drawing(&read_part(&vml_part)?, &edits);
+                for (name, bytes) in [
+                    (comments_part, comments_xml.into_bytes()),
+                    (vml_part, vml_xml.into_bytes()),
+                ] {
+                    passthrough_source_names.retain(|n| *n != name);
+                    match passthrough.iter_mut().find(|(n, _)| *n == name) {
+                        Some(entry) => entry.1 = bytes,
+                        None => passthrough.push((name, bytes)),
+                    }
+                }
+                comment_sheets_merged.insert(plan.sheet_key.clone());
+            }
+            (true, None) => {
+                return Err(format!(
+                    "cannot add notes to sheet '{}': it already has a legacy VML drawing \
+                     (form controls) without a comments part",
+                    vm.sheet_display_name(&plan.sheet_key)
+                ));
+            }
+            (false, _) => {
+                if edits.iter().all(|(_, note)| note.is_none()) {
+                    continue;
+                }
+                let comments_n = fresh_part_number("xl/comments", ".xml", &passthrough);
+                let comments_part = format!("xl/comments{comments_n}.xml");
+                passthrough.push((
+                    comments_part.clone(),
+                    render_comments_xml(&edits).into_bytes(),
+                ));
+                let vml_n = fresh_part_number("xl/drawings/vmlDrawing", ".vml", &passthrough);
+                let vml_part = format!("xl/drawings/vmlDrawing{vml_n}.vml");
+                passthrough.push((
+                    vml_part.clone(),
+                    render_vml_drawing(claim_vml_idmap(&passthrough), &edits).into_bytes(),
+                ));
+                carried_overrides.push((
+                    format!("/{comments_part}"),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"
+                        .to_string(),
+                ));
+                carried_overrides.push((
+                    format!("/{vml_part}"),
+                    "application/vnd.openxmlformats-officedocument.vmlDrawing".to_string(),
+                ));
+                append_worksheet_relationship(
+                    &mut passthrough,
+                    &mut passthrough_source_names,
+                    &source_relationship_parts,
+                    &plan.output_rels_name,
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+                    &format!("../comments{comments_n}.xml"),
+                    false,
+                );
+                let vml_rid = append_worksheet_relationship(
+                    &mut passthrough,
+                    &mut passthrough_source_names,
+                    &source_relationship_parts,
+                    &plan.output_rels_name,
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
+                    &format!("../drawings/vmlDrawing{vml_n}.vml"),
+                    false,
+                );
+                new_legacy_drawing_by_sheet.insert(
+                    plan.sheet_key.clone(),
+                    format!(
+                        "<legacyDrawing xmlns:r=\"http://schemas.openxmlformats.org/\
+                         officeDocument/2006/relationships\" r:id=\"rId{vml_rid}\"/>"
+                    ),
+                );
+            }
+        }
+    }
     // A new table only patches the rels of its owning sheet. Once those rels are
     // known, defer every other worksheet rels payload even when the workbook has
     // a new table elsewhere.
@@ -8744,6 +8997,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .iter()
         .filter(|plan| {
             new_table_parts_by_sheet.contains_key(&plan.sheet_key)
+                || new_legacy_drawing_by_sheet.contains_key(&plan.sheet_key)
                 || vm
                     .hyperlink_edits
                     .get(&plan.sheet_key)
@@ -9118,6 +9372,17 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             )
         } else {
             (None, None, None)
+        };
+        if comment_sheets_merged.contains(&plan.sheet_key) && legacy_drawing.is_none() {
+            return Err(format!(
+                "cannot save note edits on sheet '{}': its existing notes cannot be kept \
+                 after this workbook's structural edits",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        }
+        let legacy_drawing = match new_legacy_drawing_by_sheet.remove(&plan.sheet_key) {
+            Some(created) => Some(created),
+            None => legacy_drawing,
         };
         // 0.16.0-A3: merge in any freshly-created table's `<tablePart>` regardless of
         // `rels_survived` -- that gate protects restoring EXISTING relationship-backed
@@ -11002,6 +11267,390 @@ mod shared_strings_tests {
 
 /// Allocation-free A1 address: a u32 column takes at most seven letters and a
 /// u32 row ten decimal digits. Keep the full u32 range of the existing writer.
+#[cfg(feature = "python")]
+fn comment_dict<'py>(
+    py: Python<'py>,
+    cell: Option<(u32, u32)>,
+    note: &vm::CommentSpec,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    if let Some((row, col)) = cell {
+        let mut buffer = [0u8; 17];
+        dict.set_item("cell", xlsx_cell_ref(row, col, &mut buffer))?;
+    }
+    dict.set_item("text", &note.text)?;
+    dict.set_item("author", &note.author)?;
+    Ok(dict)
+}
+
+/// Writes a brand-new `xl/commentsN.xml` for the notes in `edits` (removals are
+/// skipped). Authors are listed in first-use order.
+fn render_comments_xml(edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let mut authors: Vec<&str> = Vec::new();
+    let mut list = String::new();
+    for &((row, col), note) in edits {
+        let Some(note) = note else { continue };
+        list.push_str(&comment_element(row, col, note, &mut authors));
+    }
+    let authors_xml: String = authors
+        .iter()
+        .map(|a| format!("<author>{}</author>", xml_escape(a)))
+        .collect();
+    format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+            "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<authors>{}</authors><commentList>{}</commentList></comments>\n"
+        ),
+        authors_xml, list
+    )
+}
+
+fn comment_element<'a>(
+    row: u32,
+    col: u32,
+    note: &'a vm::CommentSpec,
+    authors: &mut Vec<&'a str>,
+) -> String {
+    let author_id = match authors.iter().position(|a| *a == note.author) {
+        Some(i) => i,
+        None => {
+            authors.push(&note.author);
+            authors.len() - 1
+        }
+    };
+    let mut buffer = [0u8; 17];
+    let cell = xlsx_cell_ref(row, col, &mut buffer);
+    format!(
+        "<comment ref=\"{cell}\" authorId=\"{author_id}\"><text><t xml:space=\"preserve\">{}</t></text></comment>",
+        xml_escape(&note.text)
+    )
+}
+
+/// Rewrites an existing comments part: drops `<comment>`s on edited cells,
+/// appends the new ones, and keeps every other byte of the part.
+fn merge_comments_xml(
+    source: &str,
+    edits: &[((u32, u32), Option<&vm::CommentSpec>)],
+) -> Result<String, String> {
+    let list_start = source
+        .find("<commentList")
+        .ok_or("cannot edit notes: the comments part has no <commentList>")?;
+    let open_end = list_start
+        + source[list_start..]
+            .find('>')
+            .ok_or("cannot edit notes: malformed <commentList>")?;
+    let list_end = if source[..open_end].ends_with('/') {
+        open_end + 1
+    } else {
+        source[open_end..]
+            .find("</commentList>")
+            .map(|i| open_end + i + "</commentList>".len())
+            .ok_or("cannot edit notes: malformed <commentList>")?
+    };
+    let mut authors: Vec<String> = reader::extract_records(source, "authors", "author")
+        .iter()
+        .map(|el| {
+            let inner = el
+                .split_once('>')
+                .map(|(_, rest)| rest.trim_end_matches("</author>"))
+                .unwrap_or("");
+            if el.ends_with("/>") {
+                String::new()
+            } else {
+                xml_unescape(inner)
+            }
+        })
+        .collect();
+    let original_author_count = authors.len();
+    let kept: Vec<String> = reader::extract_records(source, "commentList", "comment")
+        .into_iter()
+        .filter(|el| {
+            let Some(r) = reader::span_attr_str(el, "ref") else {
+                return true;
+            };
+            let Ok(((r1, c1), _)) = validate_range_addr(&r) else {
+                return true;
+            };
+            !edits.iter().any(|((row, col), _)| (*row, *col) == (r1, c1))
+        })
+        .collect();
+    let mut created = String::new();
+    {
+        let mut refs: Vec<&str> = authors.iter().map(String::as_str).collect();
+        let mut new_notes = Vec::new();
+        for &((row, col), note) in edits {
+            if let Some(note) = note {
+                new_notes.push(comment_element(row, col, note, &mut refs));
+            }
+        }
+        let added: Vec<String> = refs[original_author_count..]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        authors.extend(added);
+        created.push_str(&new_notes.concat());
+    }
+    let mut out = String::with_capacity(source.len() + created.len());
+    out.push_str(&source[..list_start]);
+    out.push_str("<commentList>");
+    out.push_str(&kept.concat());
+    out.push_str(&created);
+    out.push_str("</commentList>");
+    out.push_str(&source[list_end..]);
+    if authors.len() > original_author_count {
+        let extra: String = authors[original_author_count..]
+            .iter()
+            .map(|a| format!("<author>{}</author>", xml_escape(a)))
+            .collect();
+        out = match (out.find("</authors>"), out.find("<authors/>")) {
+            (Some(i), _) => format!("{}{}{}", &out[..i], extra, &out[i..]),
+            (None, Some(i)) => format!(
+                "{}<authors>{}</authors>{}",
+                &out[..i],
+                extra,
+                &out[i + "<authors/>".len()..]
+            ),
+            (None, None) => {
+                return Err("cannot edit notes: the comments part has no <authors>".into());
+            }
+        };
+    }
+    Ok(out)
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+const VML_NS: &str = "urn:schemas-microsoft-com:vml";
+const VML_OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
+const VML_EXCEL_NS: &str = "urn:schemas-microsoft-com:office:excel";
+
+/// The element-name prefixes (`"v:"`, `"ns1:"`, or `""` for a default
+/// namespace) a VML document uses for the VML, Office and Excel namespaces.
+struct VmlPrefixes {
+    v: String,
+    o: String,
+    x: String,
+}
+
+impl VmlPrefixes {
+    fn standard() -> Self {
+        VmlPrefixes {
+            v: "v:".into(),
+            o: "o:".into(),
+            x: "x:".into(),
+        }
+    }
+}
+
+fn vml_note_shapetype(p: &VmlPrefixes) -> String {
+    let (v, o) = (&p.v, &p.o);
+    format!(
+        concat!(
+            "<{v}shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" {o}spt=\"202\" ",
+            "path=\"m,l,21600r21600,l21600,xe\"><{v}stroke joinstyle=\"miter\"/>",
+            "<{v}path gradientshapeok=\"t\" {o}connecttype=\"rect\"/></{v}shapetype>"
+        ),
+        v = v,
+        o = o
+    )
+}
+
+/// One hidden note box anchored next to 1-based `(row, col)`, like Excel's own.
+fn vml_note_shape(p: &VmlPrefixes, shape_id: u32, row: u32, col: u32) -> String {
+    let (r0, c0) = (row - 1, col - 1);
+    let top = r0.saturating_sub(1);
+    format!(
+        concat!(
+            "<{v}shape id=\"_x0000_s{id}\" type=\"#_x0000_t202\" ",
+            "style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;",
+            "height:59.25pt;z-index:1;visibility:hidden\" fillcolor=\"#ffffe1\" ",
+            "{o}insetmode=\"auto\"><{v}fill color2=\"#ffffe1\"/>",
+            "<{v}shadow on=\"t\" color=\"black\" obscured=\"t\"/>",
+            "<{v}path {o}connecttype=\"none\"/><{v}textbox style=\"mso-direction-alt:auto\">",
+            "<div style=\"text-align:left\"></div></{v}textbox>",
+            "<{x}ClientData ObjectType=\"Note\"><{x}MoveWithCells/><{x}SizeWithCells/>",
+            "<{x}Anchor>{c1}, 15, {top}, 10, {c2}, 15, {bottom}, 4</{x}Anchor>",
+            "<{x}AutoFill>False</{x}AutoFill><{x}Row>{r0}</{x}Row><{x}Column>{c0}</{x}Column>",
+            "</{x}ClientData></{v}shape>"
+        ),
+        v = p.v,
+        o = p.o,
+        x = p.x,
+        id = shape_id,
+        c1 = c0 + 1,
+        c2 = c0 + 3,
+        top = top,
+        bottom = top + 4,
+        r0 = r0,
+        c0 = c0,
+    )
+}
+
+/// Every `<o:idmap data="...">` block number a VML part claims (`data` is a
+/// comma-separated list).
+fn vml_idmap_blocks(xml: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("idmap") {
+        rest = &rest[i + "idmap".len()..];
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..tag_end];
+        if let Some((_, tail)) = tag.split_once("data=") {
+            let tail = tail.trim_start_matches(['"', '\'']);
+            let value = &tail[..tail.find(['"', '\'']).unwrap_or(tail.len())];
+            out.extend(
+                value
+                    .split(',')
+                    .filter_map(|n| n.trim().parse::<u32>().ok()),
+            );
+        }
+    }
+    out
+}
+
+/// A new `xl/drawings/vmlDrawingN.vml` holding one note shape per created note.
+fn render_vml_drawing(idmap: u32, edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let p = VmlPrefixes::standard();
+    let mut shapes = String::new();
+    let mut next_id = idmap * 1024 + 1;
+    for &((row, col), note) in edits {
+        if note.is_some() {
+            shapes.push_str(&vml_note_shape(&p, next_id, row, col));
+            next_id += 1;
+        }
+    }
+    format!(
+        concat!(
+            "<xml xmlns:v=\"{vns}\" xmlns:o=\"{ons}\" xmlns:x=\"{xns}\">",
+            "<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{idmap}\"/></o:shapelayout>",
+            "{shapetype}{shapes}</xml>\n"
+        ),
+        vns = VML_NS,
+        ons = VML_OFFICE_NS,
+        xns = VML_EXCEL_NS,
+        idmap = idmap,
+        shapetype = vml_note_shapetype(&p),
+        shapes = shapes
+    )
+}
+
+/// Rewrites an existing VML drawing: removes the note shapes of edited cells,
+/// appends shapes for created notes, and keeps every other shape (form
+/// controls, untouched notes) unchanged. New shapes use the prefixes the
+/// source already binds; a namespace the root doesn't declare is declared.
+fn merge_vml_drawing(source: &str, edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let root_start = source.find("<xml").unwrap_or(0);
+    let root_end = source[root_start..]
+        .find('>')
+        .map(|i| root_start + i)
+        .unwrap_or(root_start);
+    let root_tag = &source[root_start..root_end];
+    let mut missing_decls = String::new();
+    let mut prefix_for = |uri: &str, fallback: &str| -> String {
+        let mut rest = root_tag;
+        while let Some(i) = rest.find("xmlns") {
+            let tail = &rest[i + "xmlns".len()..];
+            let (prefix, after) = match tail.strip_prefix(':') {
+                Some(t) => {
+                    let end = t.find('=').unwrap_or(0);
+                    (Some(t[..end].trim()), &t[end..])
+                }
+                None => (None, tail),
+            };
+            let value = after
+                .trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+                .trim_start_matches(['"', '\'']);
+            let value = &value[..value.find(['"', '\'']).unwrap_or(0)];
+            if value == uri {
+                return match prefix {
+                    Some(p) => format!("{p}:"),
+                    None => String::new(),
+                };
+            }
+            rest = tail;
+        }
+        missing_decls.push_str(&format!(" xmlns:{fallback}=\"{uri}\""));
+        format!("{fallback}:")
+    };
+    let p = VmlPrefixes {
+        v: prefix_for(VML_NS, "v"),
+        o: prefix_for(VML_OFFICE_NS, "o"),
+        x: prefix_for(VML_EXCEL_NS, "x"),
+    };
+    let edited: std::collections::HashSet<(u32, u32)> = edits
+        .iter()
+        .map(|((row, col), _)| (*row - 1, *col - 1))
+        .collect();
+    let shape_open = format!("<{}shape", p.v);
+    let shape_close = format!("</{}shape>", p.v);
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    let mut max_id = 0u32;
+    loop {
+        // `<v:shape` but not `<v:shapetype`/`<v:shapelayout`.
+        let start = rest.match_indices(shape_open.as_str()).find_map(|(i, _)| {
+            matches!(
+                rest.as_bytes().get(i + shape_open.len()),
+                Some(b' ' | b'>' | b'\t' | b'\n' | b'\r')
+            )
+            .then_some(i)
+        });
+        let Some(start) = start else { break };
+        let Some(end_rel) = rest[start..].find(shape_close.as_str()) else {
+            break;
+        };
+        let end = start + end_rel + shape_close.len();
+        let shape = &rest[start..end];
+        if let Some(id) = shape
+            .split_once("_x0000_s")
+            .and_then(|(_, tail)| tail.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|digits| digits.parse::<u32>().ok())
+        {
+            max_id = max_id.max(id);
+        }
+        let tag_text = |name: &str| -> Option<u32> {
+            let open = format!("<{}{name}>", p.x);
+            let (_, tail) = shape.split_once(open.as_str())?;
+            tail.split('<').next()?.trim().parse().ok()
+        };
+        let is_note = shape.contains("ObjectType=\"Note\"");
+        let drop = is_note
+            && matches!((tag_text("Row"), tag_text("Column")), (Some(r), Some(c)) if edited.contains(&(r, c)));
+        out.push_str(&rest[..start]);
+        if !drop {
+            out.push_str(shape);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    let mut created = String::new();
+    if !out.contains("\"_x0000_t202\"") && edits.iter().any(|(_, note)| note.is_some()) {
+        created.push_str(&vml_note_shapetype(&p));
+    }
+    let mut next_id = max_id.max(1024) + 1;
+    for &((row, col), note) in edits {
+        if note.is_some() {
+            created.push_str(&vml_note_shape(&p, next_id, row, col));
+            next_id += 1;
+        }
+    }
+    if !missing_decls.is_empty() && source[root_start..].starts_with("<xml") {
+        // `root_end` is unchanged in `out`: everything before the first shape is copied.
+        out.insert_str(root_end, &missing_decls);
+    }
+    match out.rfind("</xml>") {
+        Some(i) => format!("{}{}{}", &out[..i], created, &out[i..]),
+        None => out + &created,
+    }
+}
+
 /// Appends one relationship to a worksheet's `.rels` part (`rels_name`) and
 /// returns its numeric `rId`. Patches the copy already in `passthrough`, else the
 /// source `.rels`, else creates the part. `external` adds `TargetMode="External"`
@@ -13477,6 +14126,139 @@ mod tests {
         assert_eq!(again.freeze_panes_on_sheet(&key).unwrap(), None);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn notes_set_through_the_api_create_parts_and_merge_into_existing_ones() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let note = |text: &str, author: &str| {
+            Some(vm::CommentSpec {
+                text: text.to_string(),
+                author: author.to_string(),
+            })
+        };
+        let mut vm = Vm::new();
+        vm.set_comment_on_sheet("sheet1", 2, 2, note("a < b & c", "kent"));
+        vm.set_comment_on_sheet("sheet1", 3, 3, note("second", "bob"));
+        let path = "/tmp/elixcee_test_notes_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path, "xl/worksheets/_rels/sheet1.xml.rels");
+        let comments = read_part(path, "xl/comments1.xml");
+        let vml = read_part(path, "xl/drawings/vmlDrawing1.vml");
+        let types = read_part(path, "[Content_Types].xml");
+        assert!(sheet.contains("<legacyDrawing"), "{sheet}");
+        assert!(rels.contains("relationships/comments\" Target=\"../comments1.xml\""));
+        assert!(rels.contains("Target=\"../drawings/vmlDrawing1.vml\""));
+        assert!(comments.contains("<author>kent</author><author>bob</author>"));
+        assert!(comments.contains("a &lt; b &amp; c"));
+        assert_eq!(vml.matches("ObjectType=\"Note\"").count(), 2);
+        assert!(types.contains("/xl/comments1.xml"));
+        assert!(types.contains("vmlDrawing"));
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        assert_eq!(
+            reloaded.comment_on_sheet(&key, 2, 2).unwrap().text,
+            "a < b & c"
+        );
+        reloaded.set_comment_on_sheet(&key, 3, 3, None);
+        reloaded.set_comment_on_sheet(&key, 5, 1, note("added", "carol"));
+        let path2 = "/tmp/elixcee_test_notes_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let comments = read_part(path2, "xl/comments1.xml");
+        let vml = read_part(path2, "xl/drawings/vmlDrawing1.vml");
+        assert!(!comments.contains("second"), "{comments}");
+        assert!(comments.contains("ref=\"B2\""), "{comments}");
+        assert!(comments.contains("<author>carol</author>"), "{comments}");
+        assert!(
+            vml.contains("<x:Row>4</x:Row><x:Column>0</x:Column>"),
+            "{vml}"
+        );
+        assert!(!vml.contains("<x:Row>2</x:Row>"), "{vml}");
+        let mut third = Vm::new();
+        third.load_workbook_file(path2).expect("third load");
+        let key = third.resolve_sheet_key(None).unwrap();
+        let cells: Vec<_> = third
+            .comments_on_sheet(&key)
+            .into_iter()
+            .map(|(pos, n)| (pos, n.author))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![((2, 2), "kent".to_string()), ((5, 1), "carol".to_string())]
+        );
+    }
+
+    #[test]
+    fn merge_vml_drawing_reuses_the_source_prefixes_and_ids() {
+        let source = concat!(
+            "<xml xmlns:ns0=\"urn:schemas-microsoft-com:office:office\" ",
+            "xmlns:ns1=\"urn:schemas-microsoft-com:vml\" ",
+            "xmlns:ns2=\"urn:schemas-microsoft-com:office:excel\">",
+            "<ns1:shapetype id=\"_x0000_t202\"/>",
+            "<ns1:shape id=\"_x0000_s1030\"><ns2:ClientData ObjectType=\"Note\">",
+            "<ns2:Row>0</ns2:Row><ns2:Column>0</ns2:Column></ns2:ClientData></ns1:shape>",
+            "<ns1:shape id=\"_x0000_s1031\"><ns2:ClientData ObjectType=\"Button\">",
+            "<ns2:Row>1</ns2:Row><ns2:Column>1</ns2:Column></ns2:ClientData></ns1:shape></xml>"
+        );
+        let note = vm::CommentSpec {
+            text: "x".into(),
+            author: String::new(),
+        };
+        // Replace A1's note; the form-control button at B2 must survive even if
+        // B2 is edited, since it isn't a note.
+        let merged = merge_vml_drawing(source, &[((1, 1), Some(&note)), ((2, 2), None)]);
+        assert!(!merged.contains("_x0000_s1030"), "{merged}");
+        assert!(merged.contains("ObjectType=\"Button\""), "{merged}");
+        assert!(
+            merged.contains("<ns1:shape id=\"_x0000_s1032\""),
+            "{merged}"
+        );
+        assert!(merged.contains("<ns2:Row>0</ns2:Row>"), "{merged}");
+        assert!(!merged.contains("<v:"), "{merged}");
+        assert_eq!(merged.matches("id=\"_x0000_t202\"").count(), 1, "{merged}");
+    }
+
+    #[test]
+    fn merge_comments_xml_keeps_untouched_notes_verbatim() {
+        let source = concat!(
+            "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<authors><author>a&amp;b</author></authors><commentList>",
+            "<comment ref=\"A1\" authorId=\"0\"><text><r><rPr><b/></rPr><t>bold</t></r></text></comment>",
+            "<comment ref=\"B1\" authorId=\"0\"><text><t>old</t></text></comment>",
+            "</commentList></comments>"
+        );
+        let note = vm::CommentSpec {
+            text: "new".into(),
+            author: "a&b".into(),
+        };
+        let merged = merge_comments_xml(source, &[((1, 2), Some(&note))]).unwrap();
+        assert!(
+            merged.contains("<r><rPr><b/></rPr><t>bold</t></r>"),
+            "{merged}"
+        );
+        assert!(!merged.contains("<t>old</t>"), "{merged}");
+        assert!(merged.contains("ref=\"B1\" authorId=\"0\""), "{merged}");
+        assert_eq!(merged.matches("<author>").count(), 1, "{merged}");
+        let empty = "<comments><authors/><commentList/></comments>";
+        let merged = merge_comments_xml(empty, &[((1, 1), Some(&note))]).unwrap();
+        assert!(
+            merged.contains("<authors><author>a&amp;b</author></authors>"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("<commentList><comment ref=\"A1\""),
+            "{merged}"
+        );
     }
 
     #[test]
