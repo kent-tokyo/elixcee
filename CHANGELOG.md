@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+- First valid Excel for Mac oracle results (Excel 16.108): 30 of 30 comparable
+  formula probes match, and 10 of 10 edited fixtures reopen without a repair
+  prompt, including line, bar and line+bar charts created with `add_chart`.
+  `charts` and `drawings` now have `excel_reopen: supported` in the feature
+  matrix, citing those results. See
+  `docs/measurements/excel-mac-oracle-2026-11-28.md`.
 - Charts created with `add_chart` made Excel for Mac offer to repair the file.
   Three likely causes are fixed together: a number cache wrote an empty
   `<c:v/>` for a blank or text cell (Excel omits that point), the chart's

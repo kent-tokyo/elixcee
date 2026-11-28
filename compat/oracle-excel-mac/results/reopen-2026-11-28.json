@@ -1,0 +1,370 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "oracle": "microsoft_excel",
+    "ui_scripting": true,
+    "excel_version": "16.108",
+    "excel_build": "412",
+    "macos_version": "27.0.1",
+    "locale": "ja_JP",
+    "elixcee_commit": "e597ee328e99ad50e0313acc07c2f63023a38c0d",
+    "elixcee_worktree_dirty": false,
+    "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
+    "python": "3.13.6",
+    "run_at": "2026-11-28T07:40:59+00:00"
+  },
+  "kind": "reopen",
+  "manifest": "compat/oracle-excel-mac/reopen-cases.json",
+  "cases": [
+    {
+      "id": "fixture1_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture1_value_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "elixcee": {
+            "type": "number",
+            "value": 123.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 123.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture2_vba_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture2_vba_macro.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture2_vba_value_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B1",
+          "elixcee": {
+            "type": "number",
+            "value": 5.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 5.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture3_table_validation_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture3_table_validation_conditional.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture3_table_validation_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "elixcee": {
+            "type": "string",
+            "value": "edited"
+          },
+          "excel": {
+            "type": "string",
+            "value": "edited"
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture4_hyperlink_comment_name_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture4_hyperlink_comment_name_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "elixcee": {
+            "type": "number",
+            "value": 7.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 7.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture5_chart_image_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture5_chart_image_edit",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "elixcee": {
+            "type": "number",
+            "value": 9.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 9.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture5_add_line_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture5_add_line_chart",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture5_add_bar_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture5_add_bar_chart",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture5_add_line_and_bar_charts",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture5_add_line_and_bar_charts",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture6_internal_hyperlink_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture6_internal_hyperlink.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture6_internal_hyperlink_edit",
+      "excel_sheet_names": [
+        "Sheet1",
+        "Sheet2",
+        "Sheet3"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet2",
+          "cell": "B2",
+          "elixcee": {
+            "type": "string",
+            "value": "x"
+          },
+          "excel": {
+            "type": "string",
+            "value": "x"
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    },
+    {
+      "id": "fixture7_freeze_pane_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture7_freeze_pane.xlsm",
+      "features": [],
+      "mechanical_check": {
+        "ok": true,
+        "verdicts": {
+          "structural": "STRUCTURALLY_CLEAN",
+          "formulas": "CLEAN",
+          "source_references": "CLEAN",
+          "inline_elements": "CLEAN",
+          "workbook_elements": "CLEAN",
+          "defined_names": "CLEAN"
+        }
+      },
+      "status": "DONE",
+      "window_title": "fixture7_freeze_pane_edit",
+      "excel_sheet_names": [
+        "Sheet1",
+        "Sheet2",
+        "Sheet3"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [
+        {
+          "sheet": "sheet3",
+          "cell": "A1",
+          "elixcee": {
+            "type": "number",
+            "value": 1.0
+          },
+          "excel": {
+            "type": "number",
+            "value": 1.0
+          }
+        }
+      ],
+      "verdict": "CLEAN_REOPEN"
+    }
+  ],
+  "summary": {
+    "CLEAN_REOPEN": 10
+  }
+}
