@@ -73,10 +73,17 @@ runner now marks such probes `ORACLE_FAILURE` on the file path too, as it
 already did on the AppleScript path. These functions need an Excel build
 that has them, such as Excel for Windows (Microsoft 365).
 
+## Chart types: 18 of 18 CLEAN_REOPEN
+
+[Raw result](../../compat/oracle-excel-mac/results/reopen-2026-11-28c.json),
+elixcee 162a6a8, same host. Three cases were added to the 15 above:
+`fixture5_add_area_chart`, `fixture5_add_pie_chart`, and
+`fixture5_add_two_series_line_chart` (a created line chart plus a second
+series from `add_chart_series`). All 18 reopen without a repair prompt.
+
 ## Not covered
 
-- Area and pie chart creation.
-- Charts in a new Drawing.
+- Charts on a sheet with no Drawing (`add_chart` needs an existing Drawing part).
 - Shape and anchor edits.
 - Pivot tables and external links, which have no Excel-authored fixture.
 - VBA execution (P1-D).

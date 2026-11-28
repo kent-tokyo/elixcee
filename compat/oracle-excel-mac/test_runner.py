@@ -265,6 +265,9 @@ def test_rels_superset(tmp: Path) -> None:
     bad = {"schema_version": 1, "cases": [{"id": "x", "fixture": "README.md", "features": [],
                                            "edits": [{"op": "vm_call", "method": "save_workbook"}]}]}
     check(any("vm_call" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "vm_call is allow-listed")
+    bad["cases"][0]["edits"] = [{"op": "add_chart", "drawing_part": "d", "chart_type": "line", "categories": "c",
+                                 "values": "v", "series": [{"values": "v"}]}]
+    check(any("series" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "add_chart series are checked")
 
 
 def with_real_env(doc: dict) -> dict:
