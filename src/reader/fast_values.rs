@@ -347,17 +347,11 @@ fn check_preamble(name: &str, xml: &str) -> Result<(), String> {
             | (b == b'!')
     }
     let bytes = xml.as_bytes();
-    let mut blocks = bytes.chunks_exact(64);
-    let mut flagged = false;
-    for block in &mut blocks {
-        if block.iter().fold(false, |acc, &b| acc | suspicious(b)) {
-            flagged = true;
-            break;
-        }
-    }
-    if !flagged {
-        flagged = blocks.remainder().iter().any(|&b| suspicious(b));
-    }
+    let (blocks, remainder) = bytes.as_chunks::<64>();
+    let flagged = blocks
+        .iter()
+        .any(|block| block.iter().fold(false, |acc, &b| acc | suspicious(b)))
+        || remainder.iter().any(|&b| suspicious(b));
     if flagged {
         validate_xml_preamble(name, xml)
     } else {
