@@ -260,6 +260,10 @@ pub struct WorkbookSheet {
     /// needs membership, while unknown comment-part bytes remain handled by
     /// the package passthrough layer.
     pub comment_cells: Vec<(u32, u32)>,
+    /// Plain-text legacy notes (author + concatenated runs), sorted by cell.
+    /// Lets the Python API read an existing note back; the writer still keeps
+    /// unedited notes' original XML verbatim.
+    pub comment_notes: Vec<CommentNote>,
     /// Standalone (worksheet-level) `<autoFilter>`, when present (0.16.0-B) -- `None` for
     /// a sheet with no autofilter at all, distinct from `Some` with an empty `columns`
     /// list (a bare `<autoFilter ref="...">` with no active criteria, real Excel's own
@@ -3842,6 +3846,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
                 data_validations,
                 conditional_format_ranges,
                 comment_cells,
+                comment_notes: comment_notes.clone(),
                 autofilter,
             },
             formulas: sheet_data.formulas,
@@ -4082,7 +4087,7 @@ pub(crate) fn xlsx_defined_names(xml: &str) -> Result<Vec<(String, String)>, Str
 /// Returns `{rId → target_path}` for relationships whose `Type` ends with
 /// `type_suffix` (e.g. `"/worksheet"`, `"/table"` — 0.16.0-A1 generalized this from a
 /// worksheet-only filter once a second relationship type needed the identical parse).
-fn xlsx_rels(xml: &str, type_suffix: &str) -> HashMap<String, String> {
+pub(crate) fn xlsx_rels(xml: &str, type_suffix: &str) -> HashMap<String, String> {
     let mut iter = XmlIter::new(xml);
     let mut map = HashMap::new();
     while let Some(ev) = iter.next_ev() {
@@ -4310,7 +4315,7 @@ fn drawing_chart_anchors(xml: &str) -> Vec<(String, u32, u32)> {
     out
 }
 
-fn resolve_part_target(base: &str, target: &str) -> String {
+pub(crate) fn resolve_part_target(base: &str, target: &str) -> String {
     if target.starts_with('/') {
         crate::normalize_part_path(target.trim_start_matches('/'))
     } else {
@@ -6681,6 +6686,7 @@ fn ods_parse(xml: &str) -> Vec<WorkbookSheet> {
                             data_validations: Vec::new(),
                             conditional_format_ranges: Vec::new(),
                             comment_cells: Vec::new(),
+                            comment_notes: Vec::new(),
                             autofilter: None,
                         });
                         in_sheet = true;

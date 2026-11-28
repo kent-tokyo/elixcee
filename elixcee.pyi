@@ -1190,6 +1190,26 @@ class Vm:
         """Remove any hyperlink covering *cell* on the next save."""
         ...
 
+    def set_comment(
+        self, cell: str, text: str, author: str | None = None, sheet: str | None = None
+    ) -> None:
+        """Add or replace the note (openpyxl's ``cell.comment``) on *cell*.
+        Other notes on the sheet are kept unchanged on save."""
+        ...
+
+    def remove_comment(self, cell: str, sheet: str | None = None) -> None:
+        """Remove the note on *cell* on the next save, if there is one."""
+        ...
+
+    def get_comment(self, cell: str, sheet: str | None = None) -> dict[str, str] | None:
+        """The note on *cell* as ``{"text", "author"}``, including unsaved edits."""
+        ...
+
+    def comments(self, sheet: str | None = None) -> list[dict[str, str]]:
+        """Every note on the sheet, sorted by position, as dicts with
+        ``cell``, ``text`` and ``author``."""
+        ...
+
     def freeze_panes(self, sheet: str | None = None) -> str | None:
         """The first scrollable cell of the frozen panes (e.g. ``"B2"``), or
         ``None``. Reflects :meth:`set_freeze_panes`, else the loaded file."""
