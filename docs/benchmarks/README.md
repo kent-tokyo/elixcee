@@ -4,6 +4,10 @@ These are dated local measurements, not universal library rankings.
 Each report records its own baseline, versions, timing/durability policy,
 validation, raw samples, and limitations. The current source may be newer.
 
+| Report (2026-11-28) | What it establishes |
+|---|---|
+| [Python libraries](python-libraries-2026-11-28.md) | Python-level read/write vs openpyxl, XlsxWriter, python-calamine on 1.1M cells: fastest writer (3.4× XlsxWriter, 4.5–6.5× openpyxl); reads 2.7× faster than openpyxl `read_only`, 2× slower than calamine |
+
 | Report (2026-09-11) | What it establishes |
 |---|---|
 | [ClosedXML / openpyxl / elixcee](workbook-closedxml-2026-09-11.md) | Current-source 1.0.10 comparison on macOS arm64; 2.04–9.36× versus ClosedXML and 2.50–12.19× versus openpyxl across the recorded fixtures |
