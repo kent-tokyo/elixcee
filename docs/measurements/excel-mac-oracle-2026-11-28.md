@@ -43,6 +43,36 @@ the file. And the chart pointed at another chart's style parts. With these
 results, `charts` and `drawings` have `excel_reopen: supported` in
 [`ooxml-feature-matrix.json`](../../compat/ooxml-feature-matrix.json).
 
+## Rerun on 9e068d6: XLSX-file entry and authoring reopen cases
+
+Raw results:
+[formula](../../compat/oracle-excel-mac/results/formula-baseline-2026-11-28b.json),
+[reopen](../../compat/oracle-excel-mac/results/reopen-2026-11-28b.json),
+same host, clean checkout of elixcee 9e068d6.
+
+**Reopen: 15 of 15 CLEAN_REOPEN.** The 10 cases above, plus five that use
+the authoring APIs on Excel-authored fixtures:
+
+| Case | Edit |
+|---|---|
+| fixture1_layout_create | `set_freeze_panes`, `set_row_height`, `set_column_width` |
+| fixture1_hyperlink_create | `set_hyperlink` to a URL (with tooltip) and to a sheet location, on a sheet with no hyperlinks |
+| fixture4_hyperlink_add | `set_hyperlink` next to existing hyperlinks |
+| fixture1_comment_create | `set_comment` on a sheet with no comments (new comments and VML parts) |
+| fixture4_comment_add | `set_comment` next to existing comments |
+
+**Formula: 30 MATCH, still 17 not comparable.** The 17 probes were retried
+through an XLSX file that Excel recalculates on open. Excel returned
+`#NAME?` for `MAXIFS`, `MINIFS`, `XMATCH`, `TEXTJOIN` and `SEQUENCE` there
+too, so this build (16.108, build 412) does not evaluate them at all; it is
+not an AppleScript limitation alone. 14 probes report that `#NAME?`. The
+other 3 (`count_sequence`, `count_choose_error`, `counta_choose_error`)
+were recorded as `MISMATCH`, but each wraps `SEQUENCE` in `COUNT`/`COUNTA`,
+so Excel counted its own `#NAME?`. They are not elixcee bugs, and the
+runner now marks such probes `ORACLE_FAILURE` on the file path too, as it
+already did on the AppleScript path. These functions need an Excel build
+that has them, such as Excel for Windows (Microsoft 365).
+
 ## Not covered
 
 - Area and pie chart creation.
@@ -50,4 +80,4 @@ results, `charts` and `drawings` have `excel_reopen: supported` in
 - Shape and anchor edits.
 - Pivot tables and external links, which have no Excel-authored fixture.
 - VBA execution (P1-D).
-- Excel for Windows.
+- Excel for Windows, and the dynamic-array functions this Excel build lacks.

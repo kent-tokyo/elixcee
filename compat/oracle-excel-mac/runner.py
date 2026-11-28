@@ -587,6 +587,7 @@ def retry_through_file(osa: Osascript, doc: dict[str, Any], cases: list[dict[str
     """Re-run AppleScript-entry failures caused by unregistered functions through an XLSX file."""
     base = default_workdir()
     base.mkdir(exist_ok=True)
+    retried: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="formula-", dir=base) as tmp:
         for group in doc["groups"]:
             targets = []
@@ -604,6 +605,21 @@ def retry_through_file(osa: Osascript, doc: dict[str, Any], cases: list[dict[str
                     error = "Excel returned #NAME? for the probe in an XLSX file too"
                 case.update(entry="xlsx_file", status=call.status, excel=excel, verdict=verdict, error=error,
                             applescript_error=case.get("error"))
+                retried.append(case)
+    # Same rule as the AppleScript pass: a function that is #NAME? in the file
+    # too poisons every probe that calls it, e.g. COUNT(SEQUENCE(3)) counts the
+    # error as 0. Learn only from single-function probes.
+    still_unknown: set[str] = set()
+    for case in retried:
+        names = function_names(case["formula"])
+        if case["excel"] == {"type": "error", "value": "#NAME?"} and len(names) == 1:
+            still_unknown |= names
+    for case in retried:
+        if case["verdict"] in ("MATCH", "MISMATCH"):
+            names = unregistered_dependency(case["formula"], still_unknown)
+            if names:
+                case["verdict"] = "ORACLE_FAILURE"
+                case["error"] = f"uses {names}, which Excel returned as #NAME? in an XLSX file too"
 
 
 # ── formula entry through an XLSX file ───────────────────────────────────────

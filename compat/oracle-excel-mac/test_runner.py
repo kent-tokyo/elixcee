@@ -152,6 +152,7 @@ def test_formula_end_to_end(tmp: Path) -> None:
             "=ISBLANK(C1)": ["n:4", "n:0", "n:0", "e:", "n:1"],
             "=MAXIFS(A1:A1,A1:A1,\">0\")": error(5),
             '=TEXTJOIN(",",TRUE,"a")': error(5),
+            '=COUNTA(TEXTJOIN(",",TRUE,"a"))': num(1),
             "=FAIL()": "FAIL",
             "=2+2": num(4),
         },
@@ -160,6 +161,7 @@ def test_formula_end_to_end(tmp: Path) -> None:
             "_xlfn.MAXIFS(A1:A1,A1:A1,&quot;&gt;0&quot;)": num(1),
             "COUNT(_xlfn.SEQUENCE(3))": num(3),
             "_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;)": error(5),
+            "COUNTA(_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;))": num(1),
         },
         "open": {}, "readback": {},
     })
@@ -175,6 +177,7 @@ def test_formula_end_to_end(tmp: Path) -> None:
             {"id": "logical", "formula": "=ISBLANK(C1)"},
             {"id": "name_entry", "formula": '=MAXIFS(A1:A1,A1:A1,">0")'},
             {"id": "name_everywhere", "formula": '=TEXTJOIN(",",TRUE,"a")'},
+            {"id": "hidden_everywhere", "formula": '=COUNTA(TEXTJOIN(",",TRUE,"a"))'},
         ]},
         {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}, {"id": "survivor", "formula": "=2+2"}]},
     ]}
@@ -186,6 +189,7 @@ def test_formula_end_to_end(tmp: Path) -> None:
     expected = {
         "add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED",
         "logical": "MATCH", "name_entry": "ORACLE_FAILURE", "name_everywhere": "ORACLE_FAILURE",
+        "hidden_everywhere": "ORACLE_FAILURE",
         # Excel's fictitious 1900-02-29 is serial 60 on both sides
         "leap_day": "MATCH",
         # Excel counts SEQUENCE's #NAME? as 0; that is not its answer to the formula
@@ -206,6 +210,9 @@ def test_formula_end_to_end(tmp: Path) -> None:
     check(verdicts == {**expected, "name_entry": "MATCH", "hidden_name": "MATCH"}, f"file-entry verdicts: {verdicts}")
     check(by_id["name_entry"]["entry"] == "xlsx_file" and by_id["add"]["entry"] == "applescript", "entry is recorded")
     check("XLSX file too" in (by_id["name_everywhere"]["error"] or ""), "a #NAME? in the file stays an oracle failure")
+    # COUNTA counts the file's #NAME? as 1: still not Excel's answer
+    check(by_id["hidden_everywhere"]["entry"] == "xlsx_file"
+          and "TEXTJOIN" in (by_id["hidden_everywhere"]["error"] or ""), "hidden #NAME? in the file is caught")
     check(not any(runner.default_workdir().glob("formula-*")), "probe workbooks are removed")
     doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
     check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")

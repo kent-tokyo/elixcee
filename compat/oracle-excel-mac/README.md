@@ -81,7 +81,11 @@ that is unsaved in it.
   dynamic-array Excel does for a scalar result. The workbook asks for a full
   recalculation on load (`fullCalcOnLoad`), and the same helper columns are
   read back. Such cases record `"entry": "xlsx_file"`, and other cases record
-  `"applescript"`. Pass `--no-file-entry` to skip the retry.
+  `"applescript"`. Pass `--no-file-entry` to skip the retry. The dependency
+  rule applies again after the retry: a function that a single-function
+  probe still returns as `#NAME?` from the file makes every probe that calls
+  it `ORACLE_FAILURE`. Excel 16.108 (build 412) lacks `MAXIFS`, `MINIFS`,
+  `XMATCH`, `TEXTJOIN` and `SEQUENCE` on both paths.
 - `reopen-cases.json` lists the reopen cases. Each case copies a pristine
   Excel-authored fixture, edits it with elixcee (cell values, formulas, or
   `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks
