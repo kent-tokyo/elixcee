@@ -4,6 +4,7 @@
 [![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.15/elixcee/)
 [![Version](https://img.shields.io/badge/version-1.0.15-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.15)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
 Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を再計算し、
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
