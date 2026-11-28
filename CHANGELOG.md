@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+- `compat/benchmarks/equal_workbook_speed.py` can compare several elixcee
+  binaries in one run (`--binary LABEL=PATH`, repeatable), records peak RSS
+  per arm, and lists arms more than 5% slower than the first. Added the
+  v1.0.12 to v1.0.15 comparison in
+  `docs/measurements/release-speed-1.0.12-1.0.15-2026-11-28.md`: no
+  consistent slowdown on this host, and v1.0.15 uses 1.2 to 1.8 MiB less peak
+  memory on the 10000×10 fixture.
 - Fixed chart creation on a worksheet that already has a Drawing. After
   `add_chart`, the saved worksheet dropped its `<drawing r:id>` element, so
   Excel showed none of that Drawing's charts or images, old or new. The new
