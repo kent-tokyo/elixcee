@@ -1,0 +1,54 @@
+# Moving an openpyxl script to elixcee
+
+`elixcee.openpyxl` provides the commonly used part of openpyxl's object API on
+top of `elixcee.Vm`. For many scripts the change is one import line:
+
+```python
+import elixcee.openpyxl as openpyxl   # was: import openpyxl
+
+wb = openpyxl.load_workbook("input.xlsx")
+ws = wb["Data"]
+ws["B2"] = 42
+ws["C2"] = "=B2*2"            # a string starting with "=" is a formula
+ws.append(["total", "=SUM(B2:B10)"])
+ws.freeze_panes = "A2"
+ws.column_dimensions["A"].width = 20
+wb.calculate()                 # not in openpyxl: recalculate the formulas
+wb.save("output.xlsx")
+```
+
+What you gain over openpyxl:
+
+- **Formulas are calculated.** openpyxl only keeps the cached values Excel
+  wrote last time. `wb.calculate()` recalculates supported formulas, so a file
+  opened with `data_only=True` shows current results after your edits.
+- **VBA can run.** `wb.vm.run(source, "Macro")` runs data-processing VBA
+  headlessly against the same workbook.
+- **Speed.** Load-edit-save runs 2.5–12× faster than openpyxl in the
+  [recorded benchmark](benchmarks/workbook-closedxml-2026-09-11.md).
+
+## Supported surface
+
+| openpyxl | elixcee.openpyxl |
+|---|---|
+| `Workbook()`, `load_workbook(path, data_only=, keep_links=)` | Yes. `read_only`/`keep_vba`/`rich_text` are accepted; the VBA project of an `.xlsm` is always kept |
+| `wb.sheetnames`, `wb.active`, `wb["Name"]`, `in`, `len`, iteration | Yes |
+| `wb.create_sheet(title, index)`, `wb.remove(ws)`, `del wb[name]`, `wb.copy_worksheet(ws)`, `wb.move_sheet` | Yes |
+| `ws.title` (rename), `ws.sheet_state` | Yes (state is read-only) |
+| `ws["A1"]`, `ws["A1:C3"]`, `ws["A"]`, `ws[1]`, `ws.cell(row, column, value)` | Yes |
+| `cell.value`, `.row`, `.column`, `.column_letter`, `.coordinate`, `.offset()` | Yes |
+| `cell.number_format`, `cell.is_date`, dates/times as values | Yes |
+| `cell.hyperlink = "https://..."` or `"#Sheet2!A1"` | Write only |
+| `cell.comment = Comment("text", "author")`, `cell.comment` | Yes (`elixcee.openpyxl.Comment`); other notes in a loaded file are kept byte for byte |
+| `ws.append`, `ws.iter_rows/iter_cols(values_only=)`, `ws.values`, `ws.rows` | Yes |
+| `ws.max_row`, `ws.max_column`, `ws.min_row`, `ws.dimensions` | Yes. Empty merged cells are not counted |
+| `ws.insert_rows/delete_rows/insert_cols/delete_cols` | Yes, with formula references updated |
+| `ws.merge_cells/unmerge_cells`, `ws.merged_cells` | Yes |
+| `ws.freeze_panes`, `column_dimensions[..].width/hidden`, `row_dimensions[..].height/hidden` | Yes |
+| `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
+| `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
+| Charts, images, conditional formatting, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
+| File-like objects for `load_workbook`/`save` | Not yet; pass a path |
+
+The underlying `Vm` is always available as `wb.vm` for everything else in
+[elixcee.pyi](../elixcee.pyi).

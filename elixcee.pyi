@@ -781,8 +781,13 @@ class Vm:
         """Return the name of the currently active sheet."""
         ...
 
+    def sheet_titles(self) -> list[str]:
+        """Sheet names as the workbook shows them (original casing), in tab order."""
+        ...
+
     def sheet_names(self) -> list[str]:
-        """Return all sheet names in this workbook."""
+        """Lowercased lookup keys, sorted alphabetically. Use :meth:`sheet_titles`
+        for display names in tab order."""
         ...
 
     def get_sheet(self, name: str) -> dict[tuple[int, int], Any]:
@@ -1183,6 +1188,26 @@ class Vm:
 
     def remove_hyperlink(self, cell: str, sheet: str | None = None) -> None:
         """Remove any hyperlink covering *cell* on the next save."""
+        ...
+
+    def set_comment(
+        self, cell: str, text: str, author: str | None = None, sheet: str | None = None
+    ) -> None:
+        """Add or replace the note (openpyxl's ``cell.comment``) on *cell*.
+        Other notes on the sheet are kept unchanged on save."""
+        ...
+
+    def remove_comment(self, cell: str, sheet: str | None = None) -> None:
+        """Remove the note on *cell* on the next save, if there is one."""
+        ...
+
+    def get_comment(self, cell: str, sheet: str | None = None) -> dict[str, str] | None:
+        """The note on *cell* as ``{"text", "author"}``, including unsaved edits."""
+        ...
+
+    def comments(self, sheet: str | None = None) -> list[dict[str, str]]:
+        """Every note on the sheet, sorted by position, as dicts with
+        ``cell``, ``text`` and ``author``."""
         ...
 
     def freeze_panes(self, sheet: str | None = None) -> str | None:

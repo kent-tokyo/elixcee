@@ -40,6 +40,27 @@
   `docs/measurements/release-speed-1.0.12-1.0.15-2026-11-28.md`: no
   consistent slowdown on this host, and v1.0.15 uses 1.2 to 1.8 MiB less peak
   memory on the 10000×10 fixture.
+- Added cell notes: `Vm.set_comment(cell, text, author=...)`,
+  `remove_comment`, `get_comment` and `comments()`, plus `cell.comment` /
+  `Comment` in `elixcee.openpyxl`. A sheet without notes gets new
+  `xl/commentsN.xml` and VML parts; on a sheet that already has notes only the
+  edited cells change and every other note (including rich text and form
+  controls in the same VML drawing) is kept as is, unlike openpyxl, which
+  rewrites them all. `copy_sheet` now carries notes to the copy, and
+  `Range.Clear` removes them from the saved file. Not yet checked with the Excel
+  reopen oracle.
+- Fixed: a loaded workbook whose worksheet relationships use package-absolute
+  targets (`/xl/...`, as openpyxl writes them) lost its `<legacyDrawing>` on
+  save, which detached existing notes from their boxes.
+- Added `elixcee.openpyxl`, an openpyxl-style object API (`Workbook`,
+  `load_workbook`, `ws["A1"].value`, `ws.append`, `iter_rows(values_only=True)`,
+  `freeze_panes`, `column_dimensions`, merges, row/column insertion, dates) over
+  `Vm`, so many openpyxl scripts move over by changing one import. Formulas are
+  written from `"=..."` strings and can be recalculated with `wb.calculate()`.
+  CI checks it against real openpyxl output when openpyxl is installed. See
+  [docs/openpyxl-migration.md](docs/openpyxl-migration.md).
+- Added `Vm.sheet_titles()`: sheet names in tab order with their original
+  casing. `sheet_names()` keeps returning sorted lowercase lookup keys.
 - Added `Vm.set_freeze_panes`/`freeze_panes`, `Vm.set_row_height`, and
   `Vm.set_column_width` (number, `"B"`, or `"B:D"`), the openpyxl
   `freeze_panes`/`row_dimensions`/`column_dimensions` equivalents. Freezing a
