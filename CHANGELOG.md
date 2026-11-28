@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- Fixed chart data-label edits (`set_chart_data_labels_show_*`, `_position`,
+  `_number_format`, `_separator`) writing schema-invalid XML: the `show*`
+  flags were written as attributes on `<c:dLbls>` (which defines none) while
+  the existing `<c:showVal val="0"/>`-style children stayed in effect, the
+  separator was written as a `val` attribute instead of element text, and new
+  `dLblPos`/`numFmt` children were appended after the flags. All edits now
+  replace or insert the child element in ECMA-376 `Group_DLbls` order and
+  leave per-point `<c:dLbl>` overrides untouched.
 - Added `Vm.set_freeze_panes`/`freeze_panes`, `Vm.set_row_height`, and
   `Vm.set_column_width` (number, `"B"`, or `"B:D"`), the openpyxl
   `freeze_panes`/`row_dimensions`/`column_dimensions` equivalents. Freezing a
