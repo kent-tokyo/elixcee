@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+- Excel for Mac oracle runner: probes that Excel's AppleScript entry leaves
+  as `#NAME?` (`MAXIFS`, `XMATCH`, `TEXTJOIN`, `SEQUENCE`, ...) are retried
+  through an XLSX file that Excel recalculates on open. Reopen cases can now
+  call the authoring APIs (`set_freeze_panes`, `set_row_height`,
+  `set_column_width`, `set_hyperlink`, `set_comment`, ...), and five new
+  cases cover layout, hyperlink and comment creation on Excel-authored
+  fixtures.
 - First valid Excel for Mac oracle results (Excel 16.108): 30 of 30 comparable
   formula probes match, and 10 of 10 edited fixtures reopen without a repair
   prompt, including line, bar and line+bar charts created with `add_chart`.

@@ -77,7 +77,7 @@ def applescript_string_errors(script: str) -> list[str]:
 
 def test_applescript_literals() -> None:
     # Python f-string escaping once produced `,"")` here, which osascript rejects (-2741)
-    for name in ("ENV_SCRIPT", "FORMULA_SCRIPT", "OPEN_SCRIPT", "READBACK_SCRIPT", "CLOSE_SCRIPT", "UI_SCRIPTING_SCRIPT"):
+    for name in ("ENV_SCRIPT", "FORMULA_SCRIPT", "OPEN_SCRIPT", "READBACK_SCRIPT", "CLOSE_SCRIPT", "UI_SCRIPTING_SCRIPT", "FILE_FORMULA_READ_SCRIPT"):
         errors = applescript_string_errors(getattr(runner, name))
         check(errors == [], f"{name} has an unclosed string literal: {errors}")
     check(applescript_string_errors('set x to "a" & ",""")"') != [], "the checker catches the old bug")
@@ -151,8 +151,15 @@ def test_formula_end_to_end(tmp: Path) -> None:
             "=SEQUENCE(2)": ["n:64", "n:0", "n:0", "e:", "n:-1"],
             "=ISBLANK(C1)": ["n:4", "n:0", "n:0", "e:", "n:1"],
             "=MAXIFS(A1:A1,A1:A1,\">0\")": error(5),
+            '=TEXTJOIN(",",TRUE,"a")': error(5),
             "=FAIL()": "FAIL",
             "=2+2": num(4),
+        },
+        # the XLSX-file entry: formulas as stored in sheet XML (escaped, `_xlfn.` names)
+        "file_formulas": {
+            "_xlfn.MAXIFS(A1:A1,A1:A1,&quot;&gt;0&quot;)": num(1),
+            "COUNT(_xlfn.SEQUENCE(3))": num(3),
+            "_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;)": error(5),
         },
         "open": {}, "readback": {},
     })
@@ -167,17 +174,18 @@ def test_formula_end_to_end(tmp: Path) -> None:
             {"id": "spill", "formula": "=SEQUENCE(2)"},
             {"id": "logical", "formula": "=ISBLANK(C1)"},
             {"id": "name_entry", "formula": '=MAXIFS(A1:A1,A1:A1,">0")'},
+            {"id": "name_everywhere", "formula": '=TEXTJOIN(",",TRUE,"a")'},
         ]},
         {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}, {"id": "survivor", "formula": "=2+2"}]},
     ]}
     probe_path = tmp / "probes.json"
     probe_path.write_text(json.dumps(probes), encoding="utf-8")
     osa = runner.Osascript(timeout_s=10, executable=FAKE, recover=None)
-    body = runner.run_formula(osa, probe_path, 10)
+    body = runner.run_formula(osa, probe_path, 10, file_entry=False)
     verdicts = {c["id"]: c["verdict"] for c in body["cases"]}
     expected = {
         "add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED",
-        "logical": "MATCH", "name_entry": "ORACLE_FAILURE",
+        "logical": "MATCH", "name_entry": "ORACLE_FAILURE", "name_everywhere": "ORACLE_FAILURE",
         # Excel's fictitious 1900-02-29 is serial 60 on both sides
         "leap_day": "MATCH",
         # Excel counts SEQUENCE's #NAME? as 0; that is not its answer to the formula
@@ -190,6 +198,66 @@ def test_formula_end_to_end(tmp: Path) -> None:
     check("group call failed first" in (survivor["error"] or "") or survivor["error"] is None, "retry is recorded")
     doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
     check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+
+    # with the XLSX-file entry, #NAME? probes get a second chance
+    body = runner.run_formula(osa, probe_path, 10)
+    by_id = {c["id"]: c for c in body["cases"]}
+    verdicts = {k: c["verdict"] for k, c in by_id.items()}
+    check(verdicts == {**expected, "name_entry": "MATCH", "hidden_name": "MATCH"}, f"file-entry verdicts: {verdicts}")
+    check(by_id["name_entry"]["entry"] == "xlsx_file" and by_id["add"]["entry"] == "applescript", "entry is recorded")
+    check("XLSX file too" in (by_id["name_everywhere"]["error"] or ""), "a #NAME? in the file stays an oracle failure")
+    check(not any(runner.default_workdir().glob("formula-*")), "probe workbooks are removed")
+    doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
+    check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+
+
+def test_file_entry_workbook(tmp: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    check(runner.file_formula_text('=SUM(SEQUENCE(2,3))') == "SUM(_xlfn.SEQUENCE(2,3))", "xlfn prefix")
+    check(runner.file_formula_text('=IF(A1="XMATCH(",xmatch(1,A1:A3),0)') == 'IF(A1="XMATCH(",_xlfn.xmatch(1,A1:A3),0)',
+          "names inside strings are left alone")
+    path = tmp / "probe.xlsx"
+    runner.build_probe_workbook({"setup": {"A1": 1, "B2": "x", "C3": True, "D4": "=A1+1"}}, [(2, '=TEXTJOIN(",",TRUE,"a")')], path)
+    with zipfile.ZipFile(path) as zf:
+        sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+        workbook = zf.read("xl/workbook.xml").decode()
+    check('fullCalcOnLoad="1"' in workbook, "Excel recalculates on open")
+    check('<f t="array" ref="Z2">_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;)</f>' in sheet, f"probe cell: {sheet}")
+    check('<c r="AB2"><f>IFERROR(ERROR.TYPE(Z2),0)</f></c>' in sheet, "helper cells")
+    check('<c r="B2" t="inlineStr"><is><t>x</t></is></c>' in sheet and '<c r="C3" t="b"><v>1</v></c>' in sheet, "setup cells")
+    # cells in a row must be in column order: B2 (col 2) before Z2 (col 26)
+    check(sheet.index('r="B2"') < sheet.index('r="Z2"') < sheet.index('r="AA2"'), "column order")
+
+
+def test_rels_superset(tmp: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    part = "xl/worksheets/_rels/sheet1.xml.rels"
+    head = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    old = '<Relationship Id="rId1" Type="t/comments" Target="../comments1.xml"/>'
+
+    def package(name: str, rels: str, extra: tuple[str, ...] = ()) -> Path:
+        path = tmp / name
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr(part, head + rels + "</Relationships>")
+            for other in ("xl/comments1.xml", *extra):
+                zf.writestr(other, "<x/>")
+        return path
+
+    src = package("a.xlsx", old)
+    added = package("b.xlsx", old + '<Relationship Id="rId2" Type="t/hyperlink" Target="https://x" TargetMode="External"/>')
+    check(runner.rels_superset_errors(src, added, part) == [], "an added external link is fine")
+    dropped = package("c.xlsx", '<Relationship Id="rId2" Type="t/hyperlink" Target="https://x" TargetMode="External"/>')
+    check(runner.rels_superset_errors(src, dropped, part) != [], "a dropped relationship is caught")
+    dangling = package("d.xlsx", old + '<Relationship Id="rId3" Type="t/vml" Target="../drawings/vmlDrawing9.vml"/>')
+    check(runner.rels_superset_errors(src, dangling, part) != [], "a new relationship to a missing part is caught")
+    present = package("e.xlsx", old + '<Relationship Id="rId3" Type="t/vml" Target="../drawings/vmlDrawing9.vml"/>',
+                      ("xl/drawings/vmlDrawing9.vml",))
+    check(runner.rels_superset_errors(src, present, part) == [], "a new relationship to an existing part is fine")
+    bad = {"schema_version": 1, "cases": [{"id": "x", "fixture": "README.md", "features": [],
+                                           "edits": [{"op": "vm_call", "method": "save_workbook"}]}]}
+    check(any("vm_call" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "vm_call is allow-listed")
 
 
 def with_real_env(doc: dict) -> dict:
@@ -303,6 +371,8 @@ def main() -> int:
         tmp = Path(raw)
         test_timeout_recovers_and_continues(tmp)
         test_matrix_evidence(tmp)
+        test_file_entry_workbook(tmp)
+        test_rels_superset(tmp)
         if have_elixcee:
             test_formula_end_to_end(tmp)
             test_reopen_end_to_end(tmp)

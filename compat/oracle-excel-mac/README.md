@@ -74,11 +74,26 @@ that is unsaved in it.
   (`COUNT(SEQUENCE(3))` counts it as 0). The list is
   `APPLESCRIPT_UNREGISTERED` in `runner.py`, plus any single-function probe
   that returns `#NAME?` in the same run.
+- Those probes are then retried through an XLSX file. The runner writes the
+  group's setup cells and the probes into a minimal workbook, storing newer
+  names with the `_xlfn.` prefix that Excel itself writes. Each probe is a
+  single-cell array formula, so array arguments are evaluated the way
+  dynamic-array Excel does for a scalar result. The workbook asks for a full
+  recalculation on load (`fullCalcOnLoad`), and the same helper columns are
+  read back. Such cases record `"entry": "xlsx_file"`, and other cases record
+  `"applescript"`. Pass `--no-file-entry` to skip the retry.
 - `reopen-cases.json` lists the reopen cases. Each case copies a pristine
   Excel-authored fixture, edits it with elixcee (cell values, formulas, or
   `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks
   for a repair prompt, and reads the edited cells back. `features` names the
   `ooxml-feature-matrix.json` rows that the case is evidence for.
+  Besides cell edits and `add_chart`, a case can call an authoring method
+  with `{"op": "vm_call", "method": ..., "args": [...], "kwargs": {...}}`.
+  The allowed methods are `VM_CALL_METHODS` in `runner.py`: freeze panes,
+  row height, column width, hyperlinks and comments. `edited_parts` lists the
+  parts the call rewrites. A declared worksheet `.rels` is checked to keep
+  every original relationship, and each new internal relationship must point
+  at an existing part.
 
 Workbooks are opened with `open -a "Microsoft Excel"`, which goes through
 Launch Services and grants Excel's sandbox access to the file. An AppleScript

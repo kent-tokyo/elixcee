@@ -184,6 +184,184 @@
         }
       ],
       "note": "freeze panes on three sheets"
+    },
+    {
+      "id": "fixture1_layout_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "freeze panes, row height and a column-width range over a hidden column, created with the authoring API",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_freeze_panes",
+          "args": [
+            "B2"
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "op": "vm_call",
+          "method": "set_row_height",
+          "args": [
+            3,
+            30.5
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "op": "vm_call",
+          "method": "set_column_width",
+          "args": [
+            "B:E",
+            18.0
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "value": 7
+        }
+      ]
+    },
+    {
+      "id": "fixture1_hyperlink_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "external and internal hyperlinks on a sheet that had none",
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "H2",
+          "value": "link"
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "H3",
+          "value": "jump"
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H2"
+          ],
+          "kwargs": {
+            "url": "https://example.com/elixcee",
+            "tooltip": "external",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H3"
+          ],
+          "kwargs": {
+            "location": "sheet1!A1",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture4_hyperlink_add",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "note": "a new external hyperlink beside the Excel-authored ones",
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "H5",
+          "value": "more"
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H5"
+          ],
+          "kwargs": {
+            "url": "https://example.com/more",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture1_comment_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "a note on a sheet that had no comments part",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_comment",
+          "args": [
+            "G2",
+            "created by elixcee"
+          ],
+          "kwargs": {
+            "author": "elixcee",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            "xl/comments1.xml",
+            "xl/drawings/vmlDrawing1.vml"
+          ]
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "G2",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "fixture4_comment_add",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "note": "a note beside the Excel-authored comment",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_comment",
+          "args": [
+            "H6",
+            "second note"
+          ],
+          "kwargs": {
+            "author": "elixcee",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/comments1.xml",
+            "xl/drawings/vmlDrawing1.vml"
+          ]
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "H6",
+          "value": 2
+        }
+      ]
     }
   ]
 }
