@@ -1205,6 +1205,38 @@ class Vm:
         """The note on *cell* as ``{"text", "author"}``, including unsaved edits."""
         ...
 
+    def add_conditional_format(
+        self,
+        sqref: str,
+        kind: str,
+        operator: str | None = None,
+        formula: str | None = None,
+        formula2: str | None = None,
+        text: str | None = None,
+        rank: int = 10,
+        percent: bool = False,
+        bottom: bool = False,
+        above: bool = True,
+        colors: list[str] | None = None,
+        color: str | None = None,
+        font_color: str | None = None,
+        fill_color: str | None = None,
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        stop_if_true: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Add a conditional-format rule. *kind* is ``"cellIs"``, ``"expression"``,
+        ``"containsText"``, ``"notContainsText"``, ``"beginsWith"``, ``"endsWith"``,
+        ``"duplicateValues"``, ``"uniqueValues"``, ``"top10"``, ``"aboveAverage"``,
+        ``"colorScale"`` or ``"dataBar"``. Existing rules are kept unchanged."""
+        ...
+
+    def clear_conditional_formats(self, sheet: str | None = None) -> None:
+        """Remove every conditional-format rule on the sheet on the next save."""
+        ...
+
     def comments(self, sheet: str | None = None) -> list[dict[str, str]]:
         """Every note on the sheet, sorted by position, as dicts with
         ``cell``, ``text`` and ``author``."""
