@@ -183,10 +183,7 @@ fn stream_rows(
                 let file = File::open(&path).map_err(|e| e.to_string())?;
                 let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
                 reader::validate_zip_archive_for_stream(&mut archive)?;
-                let shared_xml = if archive
-                    .file_names()
-                    .any(|name| name == "xl/sharedStrings.xml")
-                {
+                let shared_xml = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
                     reader::zip_read_text_for_stream(&mut archive, "xl/sharedStrings.xml")?
                 } else {
                     String::new()

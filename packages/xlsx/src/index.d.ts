@@ -91,7 +91,7 @@ export type WorkSheet = { [address: string]: CellObject | unknown } & {
 export interface WorkBook {
   SheetNames: string[];
   Sheets: { [name: string]: WorkSheet };
-  Workbook?: { Sheets?: Array<{ Hidden?: 0 | 1 | 2 }>; Names?: Array<{ Name: string; Ref: string; Sheet?: number; Hidden?: boolean }> };
+  Workbook?: { WBProps?: { date1904?: boolean }; Sheets?: Array<{ Hidden?: 0 | 1 | 2 }>; Names?: Array<{ Name: string; Ref: string; Sheet?: number; Hidden?: boolean }> };
   /** Opaque XLSM VBA project bytes. The browser preserves them but never executes them. */
   '!vbaProject'?: Uint8Array | ArrayBuffer;
 }

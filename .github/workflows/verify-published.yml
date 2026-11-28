@@ -1,0 +1,64 @@
+name: Verify published release
+
+# Runs alongside the publishing workflows after a release tag and fails if the
+# public registries do not converge on the tagged version within the wait
+# window. Read-only: it never publishes, edits, or deletes anything.
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'xlsx-v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "core (GitHub Release + PyPI + crates.io) or xlsx (npm)"
+        required: true
+        default: core
+        type: choice
+        options: [core, xlsx]
+      ref:
+        description: "Tag to verify (e.g. v1.0.15 or xlsx-v0.1.2)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Local version claims agree
+        run: python3 scripts/check-published.py local
+
+      # crates.io publication is a manual workflow_dispatch (crates-publish.yml),
+      # so a tag push only waits for the automatic GitHub Release and PyPI uploads.
+      - name: Registries agree (tag push, core)
+        if: github.event_name == 'push' && startsWith(github.ref_name, 'v')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check-published.py remote core --wait-minutes 60
+
+      - name: Registries agree (tag push, xlsx)
+        if: github.event_name == 'push' && startsWith(github.ref_name, 'xlsx-v')
+        run: python3 scripts/check-published.py remote xlsx --wait-minutes 30
+
+      - name: Registries agree (manual, including crates.io)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ "$TARGET" = core ]; then
+            python3 scripts/check-published.py remote core --with-crates
+          else
+            python3 scripts/check-published.py remote xlsx
+          fi

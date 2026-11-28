@@ -13133,6 +13133,7 @@ mod tests {
         let mut zip = zip::ZipArchive::new(file).unwrap();
         let sheet_part = zip
             .file_names()
+            .map(|n| n.unwrap().into_owned())
             .find(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
             .unwrap()
             .to_string();
@@ -13263,6 +13264,7 @@ mod tests {
         // No drawing/legacyDrawing was ever requested, so none should appear regardless.
         let sheet_name = zip
             .file_names()
+            .map(|n| n.unwrap().into_owned())
             .find(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
             .unwrap()
             .to_string();
