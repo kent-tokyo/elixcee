@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "note": "Each case copies a pristine Excel-authored fixture, edits it with elixcee, then reopens it in Excel. 'features' lists the ooxml-feature-matrix.json rows the case is evidence for. pivot_tables and external_links have no Excel-authored fixture yet.",
+  "cases": [
+    {
+      "id": "fixture1_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "value": 123
+        }
+      ],
+      "note": "values, formula, style, merge, hidden row/col"
+    },
+    {
+      "id": "fixture2_vba_value_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture2_vba_macro.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "B1",
+          "value": 5
+        }
+      ],
+      "note": "vbaProject.bin must survive"
+    },
+    {
+      "id": "fixture3_table_validation_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture3_table_validation_conditional.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "value": "edited"
+        }
+      ],
+      "note": "table, data validation, conditional formatting"
+    },
+    {
+      "id": "fixture4_hyperlink_comment_name_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "value": 7
+        }
+      ],
+      "note": "hyperlink, comment, defined name"
+    },
+    {
+      "id": "fixture5_chart_image_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "B2",
+          "value": 9
+        }
+      ],
+      "note": "existing chart and image in a Drawing; edits a chart source cell"
+    },
+    {
+      "id": "fixture5_add_line_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "line",
+          "categories": "Sheet1!$A$1:$A$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created line",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ]
+        }
+      ],
+      "note": "BUILD-stage line chart; reopened cleanly in the earlier smoke test"
+    },
+    {
+      "id": "fixture5_add_bar_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "bar",
+          "categories": "Sheet1!$C$1:$C$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created bar",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ]
+        }
+      ],
+      "note": "known regression: bar-only creation triggered Excel recovery"
+    },
+    {
+      "id": "fixture5_add_line_and_bar_charts",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "line",
+          "categories": "Sheet1!$A$1:$A$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created line",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ]
+        },
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "bar",
+          "categories": "Sheet1!$C$1:$C$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created bar",
+          "anchor": [
+            14,
+            6,
+            24,
+            14
+          ]
+        }
+      ],
+      "note": "known regression: multi-chart/bar creation triggered Excel recovery"
+    },
+    {
+      "id": "fixture6_internal_hyperlink_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture6_internal_hyperlink.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet2",
+          "cell": "B2",
+          "value": "x"
+        }
+      ],
+      "note": "same-workbook hyperlinks across three sheets"
+    },
+    {
+      "id": "fixture7_freeze_pane_edit",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture7_freeze_pane.xlsm",
+      "features": [],
+      "edits": [
+        {
+          "sheet": "sheet3",
+          "cell": "A1",
+          "value": 1
+        }
+      ],
+      "note": "freeze panes on three sheets"
+    }
+  ]
+}

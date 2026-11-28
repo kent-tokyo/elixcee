@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "source": "docs/measurements/formula-excel-oracle-2026-09-11.md (Excel for Mac 16.108 observations, re-run through the shared runner)",
+  "groups": [
+    {
+      "id": "a1_a3_1_2_3",
+      "setup": {
+        "A1": 1,
+        "A2": 2,
+        "A3": 3
+      },
+      "probes": [
+        {
+          "id": "maxifs",
+          "formula": "=MAXIFS(A1:A3,A1:A3,\">1\")"
+        },
+        {
+          "id": "minifs",
+          "formula": "=MINIFS(A1:A3,A1:A3,\">1\")"
+        },
+        {
+          "id": "days",
+          "formula": "=DAYS(DATE(2024,3,1),DATE(2024,2,28))"
+        },
+        {
+          "id": "ifna",
+          "formula": "=IFNA(VLOOKUP(9,A1:A3,1,FALSE),\"missing\")"
+        },
+        {
+          "id": "xmatch",
+          "formula": "=XMATCH(2,A1:A3)"
+        },
+        {
+          "id": "textjoin",
+          "formula": "=TEXTJOIN(\",\",TRUE,\"a\",\"b\")"
+        },
+        {
+          "id": "round_positive",
+          "formula": "=ROUND(2.675,2)"
+        },
+        {
+          "id": "round_negative",
+          "formula": "=ROUND(-2.675,2)"
+        },
+        {
+          "id": "date_start",
+          "formula": "=DATE(1900,1,1)"
+        },
+        {
+          "id": "date_leap_boundary",
+          "formula": "=DATE(1900,2,29)"
+        },
+        {
+          "id": "iferror",
+          "formula": "=IFERROR(1/0,\"fallback\")"
+        },
+        {
+          "id": "isblank",
+          "formula": "=ISBLANK(C1)"
+        },
+        {
+          "id": "rows",
+          "formula": "=ROWS(A1:B2)"
+        },
+        {
+          "id": "columns",
+          "formula": "=COLUMNS(A1:B2)"
+        },
+        {
+          "id": "average_text_arg",
+          "formula": "=AVERAGE(\"1\",2)"
+        },
+        {
+          "id": "min_text_logical",
+          "formula": "=MIN(\"1\",TRUE)"
+        },
+        {
+          "id": "max_text_logical",
+          "formula": "=MAX(\"1\",TRUE)"
+        },
+        {
+          "id": "product_text_logical",
+          "formula": "=PRODUCT(\"2\",TRUE)"
+        },
+        {
+          "id": "count_numeric_text",
+          "formula": "=COUNT(\"1\")"
+        },
+        {
+          "id": "count_logical",
+          "formula": "=COUNT(TRUE)"
+        },
+        {
+          "id": "count_text",
+          "formula": "=COUNT(\"x\")"
+        },
+        {
+          "id": "counta_empty_string_arg",
+          "formula": "=COUNTA(\"\")"
+        },
+        {
+          "id": "counta_error_arg",
+          "formula": "=COUNTA(1/0)"
+        },
+        {
+          "id": "counta_text",
+          "formula": "=COUNTA(\"x\")"
+        },
+        {
+          "id": "counta_logical",
+          "formula": "=COUNTA(TRUE)"
+        },
+        {
+          "id": "sum_sequence",
+          "formula": "=SUM(SEQUENCE(2,3))"
+        },
+        {
+          "id": "count_sequence",
+          "formula": "=COUNT(SEQUENCE(2,3))"
+        },
+        {
+          "id": "rows_sequence",
+          "formula": "=ROWS(SEQUENCE(2,3))"
+        },
+        {
+          "id": "columns_sequence",
+          "formula": "=COLUMNS(SEQUENCE(2,3))"
+        },
+        {
+          "id": "index_sequence",
+          "formula": "=INDEX(SEQUENCE(2,2),2,2)"
+        },
+        {
+          "id": "sum_sequence_plus",
+          "formula": "=SUM(SEQUENCE(2,3)+1)"
+        },
+        {
+          "id": "sum_broadcast",
+          "formula": "=SUM(SEQUENCE(2,1)+SEQUENCE(1,2))"
+        },
+        {
+          "id": "sum_incompatible_axes",
+          "formula": "=SUM(SEQUENCE(2)+SEQUENCE(3))"
+        },
+        {
+          "id": "sum_negated_sequence",
+          "formula": "=SUM(-SEQUENCE(2,3))"
+        },
+        {
+          "id": "count_choose_error",
+          "formula": "=COUNT(CHOOSE(SEQUENCE(2),1,1/0))"
+        },
+        {
+          "id": "counta_choose_error",
+          "formula": "=COUNTA(CHOOSE(SEQUENCE(2),1,1/0))"
+        },
+        {
+          "id": "sum_lazy_if",
+          "formula": "=SUM(IF(SEQUENCE(2),1,1/0))"
+        },
+        {
+          "id": "sum_choose_error",
+          "formula": "=SUM(CHOOSE(SEQUENCE(2),1,1/0))"
+        }
+      ]
+    },
+    {
+      "id": "mixed_a1_b2",
+      "setup": {
+        "A1": 1,
+        "B1": 1,
+        "A2": true,
+        "B2": "x"
+      },
+      "probes": [
+        {
+          "id": "averagea_range",
+          "formula": "=AVERAGEA(A1:B2)"
+        },
+        {
+          "id": "mina_range",
+          "formula": "=MINA(A1:B2)"
+        },
+        {
+          "id": "maxa_range",
+          "formula": "=MAXA(A1:B2)"
+        },
+        {
+          "id": "count_range",
+          "formula": "=COUNT(A1:B2)"
+        },
+        {
+          "id": "counta_range",
+          "formula": "=COUNTA(A1:B2)"
+        }
+      ]
+    },
+    {
+      "id": "blank_empty_error_c1_c3",
+      "setup": {
+        "C2": "=\"\"",
+        "C3": "=1/0"
+      },
+      "probes": [
+        {
+          "id": "counta_blank",
+          "formula": "=COUNTA(C1)"
+        },
+        {
+          "id": "counta_empty_string_formula",
+          "formula": "=COUNTA(C2)"
+        },
+        {
+          "id": "counta_error_cell",
+          "formula": "=COUNTA(C3)"
+        },
+        {
+          "id": "countblank_range",
+          "formula": "=COUNTBLANK(C1:C3)"
+        }
+      ]
+    }
+  ]
+}

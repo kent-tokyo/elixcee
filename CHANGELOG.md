@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+- Fixed chart creation on a worksheet that already has a Drawing. After
+  `add_chart`, the saved worksheet dropped its `<drawing r:id>` element, so
+  Excel showed none of that Drawing's charts or images, old or new. The new
+  chart part is now counted as a surviving relationship target.
+- Added `compat/oracle-excel-mac/runner.py`, a shared Excel for Mac oracle
+  runner. Each Excel call has a deadline; a hung call kills and relaunches
+  Excel, the case is recorded as `TIMEOUT`, and the run continues. It runs the
+  47 published formula observations as data (`formula`) and reopens edited
+  Excel-authored fixtures, including created charts, to detect repair prompts
+  (`reopen`). CI tests it against a fake Excel and validates committed results.
+- `scripts/check-ooxml-feature-matrix.py` now requires an `excel_reopen`
+  status other than `unverified`/`rejected` to cite reopen results through
+  `excel_reopen_evidence`, and CI now runs it.
+
 ## [1.0.15] - 2026-11-28
 
 - CLI release assets now also include `elixcee-x86_64-macos` and

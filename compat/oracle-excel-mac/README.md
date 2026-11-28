@@ -1,0 +1,99 @@
+# Excel for Mac oracle runner
+
+`runner.py` drives Microsoft Excel for Mac through `osascript` and compares
+it with elixcee. Excel is used only as an oracle. Nothing here edits a
+workbook inside Excel and saves it.
+
+Every Excel call runs as a child process with a deadline. If a call hangs (a
+modal prompt, a VBE break, an unresponsive Excel), the runner kills Excel,
+relaunches it, records that case as `TIMEOUT` and goes on to the next case.
+
+## What runs where
+
+| Step | Where |
+|---|---|
+| `runner.py formula` and `runner.py reopen` | A Mac with Excel. They write a result JSON file. |
+| `test_runner.py` (fake Excel) | Anywhere, including CI. |
+| `scripts/check-excel-oracle-results.py` | CI. Checks the shape of every committed result. |
+| `scripts/check-ooxml-feature-matrix.py` | CI. A matrix `excel_reopen` status other than `unverified`/`rejected` must cite reopen results. |
+
+## One-time setup on the Mac
+
+1. Install Excel for Mac and open it once, so that it is licensed and signed in.
+2. Build elixcee from the checkout you are measuring. Results record the
+   commit, so a dirty or mismatched build makes the evidence useless.
+
+   ```sh
+   python3 -m venv .venv-oracle
+   .venv-oracle/bin/pip install maturin
+   .venv-oracle/bin/maturin develop --release --features python
+   ```
+3. The first run asks for two permissions. Approve both.
+   - The terminal may control "Microsoft Excel" and "System Events"
+     (System Settings > Privacy & Security > Automation).
+   - The terminal may use accessibility (System Settings > Privacy & Security >
+     Accessibility). This is required to detect Excel's repair prompt.
+
+## Running
+
+```sh
+.venv-oracle/bin/python compat/oracle-excel-mac/runner.py env
+.venv-oracle/bin/python compat/oracle-excel-mac/runner.py formula \
+  --out compat/oracle-excel-mac/results/formula-baseline-$(date +%Y-%m-%d).json
+.venv-oracle/bin/python compat/oracle-excel-mac/runner.py reopen \
+  --out compat/oracle-excel-mac/results/reopen-$(date +%Y-%m-%d).json
+```
+
+`env` prints the record that each result file embeds. It exits with status 1
+when it cannot read Excel's version. Use `--only <case id>` to rerun a single
+reopen case, and `--timeout` / `--open-wait` to change the deadlines (defaults
+60 s per call and 45 s for a workbook to open).
+
+Close other Excel workbooks first. The runner opens and closes its own
+workbooks without saving, but a hang recovery kills Excel along with anything
+that is unsaved in it.
+
+## Inputs
+
+- `probes/formula-baseline.json` holds the observations in
+  `docs/measurements/formula-excel-oracle-2026-09-11.md`, as data. Each
+  group creates a fresh workbook, writes its `setup` cells, and puts the
+  probes in column Z. Columns AA and AB hold `TYPE()` and `ERROR.TYPE()`, so
+  dates, errors and blanks come back exactly instead of as localized text.
+  Results are compared with a relative tolerance of 1e-9.
+- `reopen-cases.json` lists the reopen cases. Each case copies a pristine
+  Excel-authored fixture, edits it with elixcee (cell values, formulas, or
+  `add_chart`), runs `mechanical_check.py`, opens the output in Excel, looks
+  for a repair prompt, and reads the edited cells back. `features` names the
+  `ooxml-feature-matrix.json` rows that the case is evidence for.
+
+## Verdicts
+
+Formula: `MATCH`, `MISMATCH`, `ELIXCEE_ERROR`, `ORACLE_FAILURE` (Excel did
+not answer), and `UNSUPPORTED` (an array result or an undecodable value; it
+is not compared).
+
+Reopen: `CLEAN_REOPEN`, `EXCEL_REPAIR_REQUIRED` (a prompt appeared, or the
+window title says the workbook was repaired), `READBACK_MISMATCH`,
+`ELIXCEE_ERROR`, `MECHANICAL_CHECK_FAILED`, and `ORACLE_FAILURE`.
+
+## Turning results into matrix evidence
+
+Commit the result file under `results/`. Then set the matrix row's
+`excel_reopen` and cite the cases:
+
+```json
+"excel_reopen": "supported",
+"excel_reopen_evidence": ["compat/oracle-excel-mac/results/reopen-2026-12-01.json#fixture5_chart_image_edit"]
+```
+
+`supported` requires every cited case to be `CLEAN_REOPEN`. `warned` must
+cite at least one case and should say in `notes` why Excel repaired the file.
+`pivot_tables` and `external_links` have no Excel-authored fixture yet, so
+they stay `unverified` until one is added to `reopen-cases.json`.
+
+## Not covered yet
+
+VBA execution (P1-D) needs the Bootstrap self-injection described in
+`../oracle-excel-com/MACOS_APPLESCRIPT_EXPLORATION.md`. It will use this
+runner's deadline and recovery, but it is not implemented here.

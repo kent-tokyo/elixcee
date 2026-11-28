@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Self-test for runner.py against a fake Excel (fake_osascript.py).
+
+Runs anywhere. The end-to-end parts need the ``elixcee`` Python module; without
+it they are skipped unless ``--require-elixcee`` is given (CI gives it).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import runner  # noqa: E402
+
+FAKE = str(HERE / "fake_osascript.py")
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def test_pure_helpers() -> None:
+    check(runner.date_serial(dt.date(1900, 1, 1)) == 1, "1900-01-01 is serial 1")
+    check(runner.date_serial(dt.date(1900, 2, 28)) == 59, "1900-02-28 is serial 59")
+    check(runner.date_serial(dt.date(1900, 3, 1)) == 61, "1900-03-01 is serial 61 (phantom leap day)")
+    check(runner.date_serial(dt.datetime(2024, 3, 1, 12)) == 45352.5, "datetime keeps the time fraction")
+    check(runner.a1_to_rc("AB12") == (12, 28), "A1 parsing")
+    check(runner.excel_input_text(True) == "TRUE", "booleans become TRUE")
+    check(runner.excel_input_text("12") == "'12", "numeric text is kept as text")
+    check(runner.excel_input_text("true") == "'true", "logical-looking text is kept as text")
+    check(runner.excel_input_text('=""') == '=""', "formulas pass through")
+    check(runner.parse_excel_field("n:2,5") == 2.5, "comma decimal separator")
+    check(runner.parse_excel_field("e:") is None, "empty field")
+    err = runner.normalize_excel(-2146826281.0, 16, 2)
+    check(err == {"type": "error", "value": "#DIV/0!"}, f"error decoding: {err}")
+    check(runner.normalize_excel(None, 1, 0)["type"] == "blank", "blank number cell")
+    check(runner.normalize_excel(True, 4, 0) == {"type": "boolean", "value": True}, "boolean decoding")
+    check(runner.normalize_excel(None, 64, 0)["type"] == "array", "array result")
+    num = {"type": "number", "value": 0.1 + 0.2}
+    check(runner.values_match({"type": "number", "value": 0.3}, num), "relative tolerance")
+    check(not runner.values_match({"type": "number", "value": 1.0}, {"type": "string", "value": "1"}), "type mismatch")
+    check(runner.values_match({"type": "number", "value": 0.0}, {"type": "blank", "value": None}), "blank reads as 0")
+
+
+def test_shipped_inputs_validate() -> None:
+    probes = json.loads((HERE / "probes" / "formula-baseline.json").read_text(encoding="utf-8"))
+    check(runner.validate_probe_file(probes) == [], f"probe file: {runner.validate_probe_file(probes)}")
+    count = sum(len(g["probes"]) for g in probes["groups"])
+    check(count >= 14, f"the baseline must keep at least the 14 published probes, has {count}")
+    manifest = json.loads((HERE / "reopen-cases.json").read_text(encoding="utf-8"))
+    errors = runner.validate_reopen_manifest(manifest, runner.REPO)
+    check(errors == [], f"reopen manifest: {errors}")
+    bad = {"schema_version": 1, "groups": [{"setup": {"Z1": 1}, "probes": [{"id": "a", "formula": "1"}]}]}
+    errors = runner.validate_probe_file(bad)
+    check(any("reserved" in e for e in errors) and any("must start" in e for e in errors), f"bad probe file: {errors}")
+
+
+def fake_env(tmp: Path, answers: dict) -> None:
+    path = tmp / "answers.json"
+    path.write_text(json.dumps(answers), encoding="utf-8")
+    os.environ["FAKE_EXCEL_ANSWERS"] = str(path)
+
+
+class Recoveries:
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __call__(self) -> None:
+        self.count += 1
+
+
+def test_timeout_recovers_and_continues(tmp: Path) -> None:
+    fake_env(tmp, {"formulas": {"=HANG()": "HANG", "=1+1": ["n:2", "n:1", "n:0"]}, "open": {}, "readback": {}})
+    recoveries = Recoveries()
+    osa = runner.Osascript(timeout_s=2, executable=FAKE, recover=recoveries)
+    hung = runner.evaluate_excel(osa, {"probes": [{"id": "h", "formula": "=HANG()"}]}, 2)[0]
+    check(hung.status == "TIMEOUT", f"hung call must time out, got {hung.status}")
+    check(recoveries.count == 1 and osa.timeouts == 1, "a timeout must trigger exactly one recovery")
+    call, values = runner.evaluate_excel(osa, {"probes": [{"id": "ok", "formula": "=1+1"}]}, 2)
+    check(call.status == "DONE" and values == [{"type": "number", "value": 2.0}], f"next call must run: {call}, {values}")
+
+
+def test_formula_end_to_end(tmp: Path) -> None:
+    fake_env(tmp, {
+        "formulas": {
+            "=1+1": ["n:2", "n:1", "n:0"],
+            '="a"': ["s:b", "n:2", "n:0"],
+            "=1/0": ["n:-2146826281", "n:16", "n:2"],
+            "=DATE(1900,3,1)": ["n:61", "n:1", "n:0"],
+            "=SEQUENCE(2)": ["n:1", "n:64", "n:0"],
+            "=FAIL()": "FAIL",
+        },
+        "open": {}, "readback": {},
+    })
+    probes = {"schema_version": 1, "groups": [
+        {"id": "g1", "setup": {"A1": 1}, "probes": [
+            {"id": "add", "formula": "=1+1"},
+            {"id": "text", "formula": '="a"'},
+            {"id": "div0", "formula": "=1/0"},
+            {"id": "date", "formula": "=DATE(1900,3,1)"},
+            {"id": "spill", "formula": "=SEQUENCE(2)"},
+        ]},
+        {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}]},
+    ]}
+    probe_path = tmp / "probes.json"
+    probe_path.write_text(json.dumps(probes), encoding="utf-8")
+    osa = runner.Osascript(timeout_s=10, executable=FAKE, recover=None)
+    body = runner.run_formula(osa, probe_path, 10)
+    verdicts = {c["id"]: c["verdict"] for c in body["cases"]}
+    expected = {"add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED", "broken": "ORACLE_FAILURE"}
+    check(verdicts == expected, f"formula verdicts: {verdicts}")
+    doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
+    check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+
+
+def with_real_env(doc: dict) -> dict:
+    doc["environment"] = {
+        "oracle": "microsoft_excel", "excel_version": "16.999", "excel_build": "fake", "macos_version": "26.0",
+        "locale": "ja_JP", "elixcee_commit": "0" * 40, "run_at": "2026-11-28T00:00:00+00:00",
+    }
+    doc["summary"] = runner.summarize(doc)
+    return doc
+
+
+def test_reopen_end_to_end(tmp: Path) -> None:
+    fixture = "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm"
+    edit = [{"sheet": "sheet1", "cell": "D2", "value": 123}]
+    cases = [
+        {"id": "clean", "fixture": fixture, "features": [], "edits": edit},
+        {"id": "repair", "fixture": fixture, "features": ["charts"], "edits": edit},
+        {"id": "repaired_title", "fixture": fixture, "features": [], "edits": edit},
+        {"id": "hang", "fixture": fixture, "features": [], "edits": edit},
+        {"id": "never_opens", "fixture": fixture, "features": [], "edits": edit},
+        {"id": "wrong_value", "fixture": fixture, "features": [], "edits": edit},
+        {"id": "bad_sheet", "fixture": fixture, "features": [], "edits": [{"sheet": "nope", "cell": "A1", "value": 1}]},
+    ]
+    manifest = tmp / "manifest.json"
+    manifest.write_text(json.dumps({"schema_version": 1, "cases": cases}), encoding="utf-8")
+    fake_env(tmp, {
+        "formulas": {},
+        "open": {"repair.xlsm": "DIALOG", "repaired_title.xlsm": "REPAIRED_TITLE", "hang.xlsm": "HANG", "never_opens.xlsm": "NEVER"},
+        "readback": {"clean.xlsm": ["n:123"], "repaired_title.xlsm": ["n:123"], "wrong_value.xlsm": ["n:124"]},
+    })
+    recoveries = Recoveries()
+    osa = runner.Osascript(timeout_s=5, executable=FAKE, recover=recoveries)
+    body = runner.run_reopen(osa, manifest, open_wait_s=1, only=None)
+    verdicts = {c["id"]: c["verdict"] for c in body["cases"]}
+    expected = {
+        "clean": "CLEAN_REOPEN",
+        "repair": "EXCEL_REPAIR_REQUIRED",
+        "repaired_title": "EXCEL_REPAIR_REQUIRED",
+        "hang": "ORACLE_FAILURE",
+        "never_opens": "ORACLE_FAILURE",
+        "wrong_value": "READBACK_MISMATCH",
+        "bad_sheet": "ELIXCEE_ERROR",
+    }
+    check(verdicts == expected, f"reopen verdicts: {verdicts}")
+    statuses = {c["id"]: c["status"] for c in body["cases"]}
+    check(statuses["hang"] == "TIMEOUT" and statuses["never_opens"] == "TIMEOUT", f"statuses: {statuses}")
+    # dialog, hang (deadline) and never-opened each leave Excel in a state that needs a restart
+    check(recoveries.count == 3, f"expected 3 recoveries, got {recoveries.count}")
+    clean = next(c for c in body["cases"] if c["id"] == "clean")
+    check(clean["mechanical_check"]["ok"], f"fixture1 edit must be mechanically clean: {clean['mechanical_check']}")
+    doc = with_real_env({"schema_version": 1, "kind": "reopen", **body})
+    check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+    doc["environment"]["oracle"] = "simulated"
+    check(any("microsoft_excel" in e for e in runner.validate_result_document(doc)), "simulated results are not evidence")
+
+
+def test_matrix_evidence(tmp: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location("matrix_check", runner.REPO / "scripts" / "check-ooxml-feature-matrix.py")
+    matrix = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(matrix)
+    case = {"id": "c1", "status": "DONE", "verdict": "CLEAN_REOPEN", "features": ["charts"]}
+    doc = with_real_env({"schema_version": 1, "kind": "reopen", "cases": [case]})
+    (tmp / "r.json").write_text(json.dumps(doc), encoding="utf-8")
+    ref = "r.json#c1"
+
+    def errors(status, evidence):
+        row = {"excel_reopen": status}
+        if evidence is not None:
+            row["excel_reopen_evidence"] = evidence
+        return matrix.validate_reopen_evidence("f", "charts", row, tmp)
+
+    check(errors("unverified", None) == [], "unverified needs no evidence")
+    check(errors("supported", None) != [], "supported needs evidence")
+    check(errors("supported", [ref]) == [], f"clean evidence supports: {errors('supported', [ref])}")
+    check(errors("supported", ["r.json#missing"]) != [], "unknown case id is rejected")
+    check(errors("unverified", [ref]) != [], "evidence must update the status")
+    case["verdict"] = "EXCEL_REPAIR_REQUIRED"
+    doc = with_real_env({"schema_version": 1, "kind": "reopen", "cases": [case]})
+    (tmp / "r.json").write_text(json.dumps(doc), encoding="utf-8")
+    check(errors("supported", [ref]) != [], "a repair verdict cannot support")
+    check(errors("warned", [ref]) == [], "a repair verdict can back warned")
+    case["features"] = ["drawings"]
+    doc = with_real_env({"schema_version": 1, "kind": "reopen", "cases": [case]})
+    (tmp / "r.json").write_text(json.dumps(doc), encoding="utf-8")
+    check(errors("warned", [ref]) != [], "a case must list the feature it backs")
+
+
+def main() -> int:
+    require = "--require-elixcee" in sys.argv
+    try:
+        import elixcee  # noqa: F401, PLC0415
+
+        have_elixcee = True
+    except ImportError:
+        have_elixcee = False
+    if require and not have_elixcee:
+        print("test_runner: elixcee is not importable", file=sys.stderr)
+        return 1
+    test_pure_helpers()
+    test_shipped_inputs_validate()
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        test_timeout_recovers_and_continues(tmp)
+        test_matrix_evidence(tmp)
+        if have_elixcee:
+            test_formula_end_to_end(tmp)
+            test_reopen_end_to_end(tmp)
+    skipped = "" if have_elixcee else " (end-to-end skipped: elixcee not importable)"
+    print(f"test_runner: OK{skipped}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

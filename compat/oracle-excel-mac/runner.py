@@ -1,0 +1,855 @@
+#!/usr/bin/env python3
+"""Drive Microsoft Excel for Mac as an oracle for elixcee.
+
+This is the shared runner from P1-A of the 1.0.15+ plan. Every Excel call goes
+through ``Osascript.run``. That method runs ``osascript`` as a child process
+with a per-call deadline. When a call exceeds its deadline, the runner kills
+Excel, relaunches it, records the case as ``TIMEOUT`` and moves on, so one hung
+case cannot stop a run.
+
+Subcommands:
+
+* ``env``     Print the environment record (Excel version/build, macOS, locale,
+              elixcee commit) without running any case.
+* ``formula`` Evaluate the formula probes in a probe file in both Excel and
+              elixcee, then write one result file (see RESULTS.md).
+* ``reopen``  Edit each fixture in a reopen manifest with elixcee, reopen the
+              output in Excel, detect a repair prompt and read values back.
+
+Both the formula and reopen commands accept ``--osascript`` so the self-test
+(``test_runner.py``) can substitute a fake Excel. Results are only evidence
+when ``oracle`` is ``microsoft_excel`` and the run used the real ``osascript``.
+The self-test results are never written under ``results/``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import math
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+SCHEMA_VERSION = 1
+STATUSES = ("DONE", "TIMEOUT", "ERROR", "NO_OUTPUT")
+FORMULA_VERDICTS = ("MATCH", "MISMATCH", "ELIXCEE_ERROR", "ORACLE_FAILURE", "UNSUPPORTED")
+REOPEN_VERDICTS = (
+    "CLEAN_REOPEN",
+    "EXCEL_REPAIR_REQUIRED",
+    "READBACK_MISMATCH",
+    "ELIXCEE_ERROR",
+    "MECHANICAL_CHECK_FAILED",
+    "ORACLE_FAILURE",
+)
+EXCEL_APP = "Microsoft Excel"
+FIELD_SEP = "\x1f"  # unit separator: never appears in probe values
+ROW_SEP = "\x1e"  # record separator
+
+
+# ── osascript with a deadline ───────────────────────────────────────────────
+
+
+@dataclass
+class CallResult:
+    status: str  # one of STATUSES
+    stdout: str = ""
+    stderr: str = ""
+    elapsed_s: float = 0.0
+
+
+def recover_excel() -> None:
+    """Kill Excel and relaunch it in the background after a hung call."""
+    subprocess.run(["pkill", "-9", "-x", EXCEL_APP], check=False)
+    time.sleep(2.0)
+    subprocess.run(["open", "-g", "-a", EXCEL_APP], check=False)
+    time.sleep(8.0)
+
+
+class Osascript:
+    def __init__(
+        self,
+        timeout_s: float = 60.0,
+        executable: str = "osascript",
+        recover: Callable[[], None] | None = recover_excel,
+    ) -> None:
+        self.timeout_s = timeout_s
+        self.executable = executable
+        self.recover = recover
+        self.timeouts = 0
+
+    def run(self, script: str, args: list[str] | None = None, timeout_s: float | None = None) -> CallResult:
+        """Run an AppleScript; script arguments arrive as ``argv`` in ``on run``.
+
+        Passing data as arguments (never by splicing it into the source) means
+        formulas and paths need no AppleScript escaping.
+        """
+        deadline = self.timeout_s if timeout_s is None else timeout_s
+        start = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                [self.executable, "-", *(args or [])],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            return CallResult("ERROR", "", f"cannot start {self.executable}: {exc}")
+        try:
+            out, err = proc.communicate(script, timeout=deadline)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            self.timeouts += 1
+            if self.recover is not None:
+                self.recover()
+            return CallResult("TIMEOUT", "", f"no response within {deadline:g}s", time.monotonic() - start)
+        elapsed = time.monotonic() - start
+        if proc.returncode != 0:
+            return CallResult("ERROR", out, err.strip(), elapsed)
+        if not out.strip():
+            return CallResult("NO_OUTPUT", out, err.strip(), elapsed)
+        return CallResult("DONE", out, err.strip(), elapsed)
+
+
+# ── environment record ─────────────────────────────────────────────────────
+
+ENV_SCRIPT = f"""
+on run argv
+  tell application "{EXCEL_APP}"
+    set v to version as text
+    set b to ""
+    try
+      set b to (build as text)
+    end try
+  end tell
+  return v & "{FIELD_SEP}" & b
+end run
+"""
+
+
+def _cmd(args: list[str]) -> str:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def environment(osa: Osascript) -> dict[str, Any]:
+    excel_version, excel_build = "", ""
+    result = osa.run(ENV_SCRIPT, timeout_s=30)
+    if result.status == "DONE":
+        parts = result.stdout.strip().split(FIELD_SEP)
+        excel_version = parts[0]
+        excel_build = parts[1] if len(parts) > 1 else ""
+    commit = _cmd(["git", "-C", str(REPO), "rev-parse", "HEAD"])
+    dirty = bool(_cmd(["git", "-C", str(REPO), "status", "--porcelain", "--untracked-files=no"]))
+    try:
+        import elixcee  # noqa: PLC0415
+
+        elixcee_file = getattr(elixcee, "__file__", "") or ""
+    except ImportError:
+        elixcee_file = ""
+    return {
+        "oracle": "microsoft_excel" if osa.executable == "osascript" else "simulated",
+        "excel_version": excel_version,
+        "excel_build": excel_build,
+        "macos_version": _cmd(["sw_vers", "-productVersion"]) or platform.platform(),
+        "locale": _cmd(["defaults", "read", "-g", "AppleLocale"]) or os.environ.get("LANG", ""),
+        "elixcee_commit": commit,
+        "elixcee_worktree_dirty": dirty,
+        "elixcee_module": elixcee_file,
+        "python": platform.python_version(),
+        "run_at": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
+    }
+
+
+# ── value normalization shared by both sides ────────────────────────────────
+
+EXCEL_ERROR_TYPES = {1: "#NULL!", 2: "#DIV/0!", 3: "#VALUE!", 4: "#REF!", 5: "#NAME?", 6: "#NUM!", 7: "#N/A", 8: "#GETTING_DATA"}
+EPOCH_1900 = _dt.date(1899, 12, 30)
+
+
+def date_serial(value: _dt.date | _dt.datetime) -> float:
+    """Excel 1900-system serial; serials before 1900-03-01 count the phantom 1900-02-29."""
+    if isinstance(value, _dt.datetime):
+        base = _dt.datetime.combine(EPOCH_1900, _dt.time())
+        serial = (value - base).total_seconds() / 86400.0
+        day = value.date()
+    else:
+        serial = float((value - EPOCH_1900).days)
+        day = value
+    if day < _dt.date(1900, 3, 1):
+        serial -= 1
+    return serial
+
+
+def normalize_elixcee(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"type": "blank", "value": None}
+    code = getattr(value, "code", None)
+    if isinstance(code, str):
+        return {"type": "error", "value": code}
+    if isinstance(value, bool):
+        return {"type": "boolean", "value": value}
+    if isinstance(value, (int, float)):
+        return {"type": "number", "value": float(value)}
+    if isinstance(value, (_dt.date, _dt.datetime)):
+        return {"type": "number", "value": date_serial(value)}
+    if isinstance(value, str):
+        return {"type": "string", "value": value}
+    if isinstance(value, list):
+        return {"type": "array", "value": None}
+    return {"type": "unknown", "value": repr(value)}
+
+
+def parse_excel_field(field: str) -> Any:
+    """Decode one ``<tag>:<text>`` field produced by the AppleScript encoder."""
+    tag, _, text = field.partition(":")
+    if tag == "n":
+        return float(text.replace(",", "."))
+    if tag == "b":
+        return text.strip().lower() == "true"
+    if tag == "s":
+        return text
+    if tag == "e":  # empty
+        return None
+    return text
+
+
+def normalize_excel(value: Any, type_code: Any, error_type: Any) -> dict[str, Any]:
+    """Combine a cell value with its ``TYPE()`` and ``ERROR.TYPE()`` helper cells."""
+    try:
+        kind = int(float(type_code)) if type_code is not None else None
+    except (TypeError, ValueError):
+        kind = None
+    if kind == 16:
+        try:
+            return {"type": "error", "value": EXCEL_ERROR_TYPES.get(int(float(error_type)), f"#ERR{error_type}")}
+        except (TypeError, ValueError):
+            return {"type": "error", "value": "#UNKNOWN"}
+    if kind == 64:
+        return {"type": "array", "value": None}
+    if kind == 4 or isinstance(value, bool):
+        return {"type": "boolean", "value": bool(value)}
+    if kind == 1:
+        if value is None or value == "":
+            return {"type": "blank", "value": None}
+        return {"type": "number", "value": float(value)}
+    if kind == 2:
+        return {"type": "string", "value": "" if value is None else str(value)}
+    return {"type": "unknown", "value": value}
+
+
+def values_match(excel: dict[str, Any], ours: dict[str, Any], rel_tol: float = 1e-9) -> bool:
+    if excel["type"] != ours["type"]:
+        # Excel's TYPE() reports a blank reference result as number 0.
+        if excel["type"] == "number" and ours["type"] == "blank":
+            return excel["value"] == 0
+        return False
+    if excel["type"] == "number":
+        a, b = excel["value"], ours["value"]
+        return math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-12)
+    return excel["value"] == ours["value"]
+
+
+# ── formula oracle ───────────────────────────────────────────────────────────
+
+# argv: <first data row> <setup count> (<address> <input>)* (<formula>)*
+# Formulas go to column Z from the first data row down; helper columns AA/AB
+# hold TYPE() and ERROR.TYPE() so dates, errors and blanks decode exactly.
+FORMULA_SCRIPT = f"""
+on enc(v)
+  set c to class of v
+  if c is real or c is integer then return "n:" & (v as text)
+  if c is boolean then return "b:" & (v as text)
+  if c is text or c is string then
+    if v is "" then return "e:"
+    return "s:" & v
+  end if
+  if v is missing value then return "e:"
+  return "?:" & (v as text)
+end enc
+
+on run argv
+  set firstRow to (item 1 of argv) as integer
+  set setupCount to (item 2 of argv) as integer
+  tell application "{EXCEL_APP}"
+    set wb to make new workbook
+    set ws to worksheet 1 of wb
+    repeat with i from 0 to setupCount - 1
+      set formula of range (item (3 + i * 2) of argv) of ws to (item (4 + i * 2) of argv)
+    end repeat
+    set formulaStart to 3 + setupCount * 2
+    set n to (count of argv) - formulaStart + 1
+    set lastRow to firstRow + n - 1
+    set number format of range ("Z" & firstRow & ":Z" & lastRow) of ws to "General"
+    repeat with i from 0 to n - 1
+      set r to firstRow + i
+      set formula of range ("Z" & r) of ws to (item (formulaStart + i) of argv)
+      set formula of range ("AA" & r) of ws to "=TYPE(Z" & r & ")"
+      set formula of range ("AB" & r) of ws to "=IFERROR(ERROR.TYPE(Z" & r & "),0)"
+    end repeat
+    calculate
+    set rowsOut to value of range ("Z" & firstRow & ":AB" & lastRow) of ws
+    close wb saving no
+  end tell
+  set out to ""
+  repeat with rowItem in rowsOut
+    set lineOut to ""
+    repeat with v in rowItem
+      set lineOut to lineOut & my enc(contents of v) & "{FIELD_SEP}"
+    end repeat
+    set out to out & lineOut & "{ROW_SEP}"
+  end repeat
+  return out
+end run
+"""
+
+
+def excel_input_text(value: Any) -> str:
+    """Text for Excel's ``formula`` property that stores ``value`` as a constant."""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    text = str(value)
+    if text.startswith("="):
+        return text
+    try:
+        float(text)
+        return "'" + text
+    except ValueError:
+        pass
+    if text.upper() in ("TRUE", "FALSE"):
+        return "'" + text
+    return text
+
+
+def a1_to_rc(address: str) -> tuple[int, int]:
+    letters = "".join(ch for ch in address if ch.isalpha()).upper()
+    digits = "".join(ch for ch in address if ch.isdigit())
+    col = 0
+    for ch in letters:
+        col = col * 26 + (ord(ch) - 64)
+    return int(digits), col
+
+
+def load_probe_file(path: Path) -> dict[str, Any]:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    errors = validate_probe_file(doc)
+    if errors:
+        raise SystemExit("\n".join(f"{path}: {e}" for e in errors))
+    return doc
+
+
+def validate_probe_file(doc: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return ["schema_version must be 1"]
+    groups = doc.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return ["groups must be a non-empty list"]
+    seen: set[str] = set()
+    for gi, group in enumerate(groups):
+        setup = group.get("setup", {})
+        if not isinstance(setup, dict):
+            errors.append(f"groups[{gi}].setup must be an object of address -> value")
+        for address in setup:
+            row, col = a1_to_rc(address)
+            if col >= 26:
+                errors.append(f"groups[{gi}].setup {address}: columns Z and beyond are reserved for probes")
+        probes = group.get("probes")
+        if not isinstance(probes, list) or not probes:
+            errors.append(f"groups[{gi}].probes must be a non-empty list")
+            continue
+        for pi, probe in enumerate(probes):
+            pid = probe.get("id")
+            if not isinstance(pid, str) or not pid:
+                errors.append(f"groups[{gi}].probes[{pi}].id must be a non-empty string")
+            elif pid in seen:
+                errors.append(f"duplicate probe id: {pid}")
+            else:
+                seen.add(pid)
+            formula = probe.get("formula")
+            if not isinstance(formula, str) or not formula.startswith("="):
+                errors.append(f"probe {pid}: formula must start with '='")
+    return errors
+
+
+def evaluate_elixcee(group: dict[str, Any]) -> list[dict[str, Any]]:
+    import elixcee  # noqa: PLC0415
+
+    out = []
+    for index, probe in enumerate(group["probes"]):
+        row = 1 + index  # the same cell Excel uses, so ROW()/relative refs agree
+        try:
+            vm = elixcee.Vm()
+            for address, value in group.get("setup", {}).items():
+                srow, scol = a1_to_rc(address)
+                if isinstance(value, str) and value.startswith("="):
+                    vm.set_cell_formula(srow, scol, value)
+                else:
+                    vm.set_cell(srow, scol, value)
+            vm.set_cell_formula(row, 26, probe["formula"])
+            vm.recalculate()
+            out.append(normalize_elixcee(vm.get_cell(row, 26)))
+        except Exception as exc:  # noqa: BLE001 - every failure is recorded per probe
+            out.append({"type": "elixcee_error", "value": f"{type(exc).__name__}: {exc}"})
+    return out
+
+
+def evaluate_excel(osa: Osascript, group: dict[str, Any], timeout_s: float) -> tuple[CallResult, list[dict[str, Any]]]:
+    args = ["1", str(len(group.get("setup", {})))]
+    for address, value in group.get("setup", {}).items():
+        args += [address, excel_input_text(value)]
+    args += [p["formula"] for p in group["probes"]]
+    result = osa.run(FORMULA_SCRIPT, args, timeout_s=timeout_s)
+    if result.status != "DONE":
+        return result, []
+    rows = [r for r in result.stdout.rstrip("\n").split(ROW_SEP) if r != ""]
+    decoded = []
+    for row in rows:
+        fields = [parse_excel_field(f) for f in row.split(FIELD_SEP) if f != ""]
+        while len(fields) < 3:
+            fields.append(None)
+        decoded.append(normalize_excel(fields[0], fields[1], fields[2]))
+    if len(decoded) != len(group["probes"]):
+        result.status = "NO_OUTPUT"
+        result.stderr = f"expected {len(group['probes'])} rows, got {len(decoded)}"
+        return result, []
+    return result, decoded
+
+
+def run_formula(osa: Osascript, probe_path: Path, timeout_s: float) -> dict[str, Any]:
+    doc = load_probe_file(probe_path)
+    cases = []
+    for group in doc["groups"]:
+        ours = evaluate_elixcee(group)
+        call, theirs = evaluate_excel(osa, group, timeout_s)
+        for index, probe in enumerate(group["probes"]):
+            excel = theirs[index] if theirs else None
+            mine = ours[index]
+            if call.status != "DONE":
+                verdict = "ORACLE_FAILURE"
+            elif mine["type"] == "elixcee_error":
+                verdict = "ELIXCEE_ERROR"
+            elif "array" in (excel["type"], mine["type"]) or excel["type"] == "unknown":
+                verdict = "UNSUPPORTED"
+            else:
+                verdict = "MATCH" if values_match(excel, mine) else "MISMATCH"
+            cases.append({
+                "id": probe["id"],
+                "group": group.get("id", ""),
+                "formula": probe["formula"],
+                "status": call.status,
+                "excel": excel,
+                "elixcee": mine,
+                "verdict": verdict,
+                "error": None if call.status == "DONE" else call.stderr,
+            })
+    return {"kind": "formula", "probe_file": _rel(probe_path), "cases": cases}
+
+
+# ── reopen oracle ────────────────────────────────────────────────────────────
+
+# argv: <posix path> <workbook name> <seconds to wait>
+# Opens without waiting for Excel (a repair prompt would block a normal open),
+# then polls System Events for a dialog and Excel for the workbook.
+OPEN_SCRIPT = f"""
+on run argv
+  set p to item 1 of argv
+  set wbName to item 2 of argv
+  set waitSeconds to (item 3 of argv) as integer
+  tell application "{EXCEL_APP}" to activate
+  ignoring application responses
+    tell application "{EXCEL_APP}" to open (POSIX file p)
+  end ignoring
+  repeat with i from 1 to (waitSeconds * 2)
+    delay 0.5
+    try
+      tell application "System Events" to tell process "{EXCEL_APP}"
+        set dialogs to (every window whose subrole is "AXDialog" or subrole is "AXSystemDialog")
+        repeat with w in windows
+          if (count of sheets of w) > 0 then set end of dialogs to (sheet 1 of w)
+        end repeat
+        if (count of dialogs) > 0 then
+          set txt to ""
+          try
+            set txt to (value of every static text of (item 1 of dialogs)) as text
+          end try
+          return "DIALOG{FIELD_SEP}" & txt
+        end if
+      end tell
+    end try
+    try
+      tell application "{EXCEL_APP}"
+        if exists workbook wbName then
+          set title to ""
+          try
+            set title to (name of active window) as text
+          end try
+          return "OPENED{FIELD_SEP}" & title
+        end if
+      end tell
+    end try
+  end repeat
+  return "WAITING{FIELD_SEP}"
+end run
+"""
+
+# argv: <workbook name> (<sheet> <address>)*
+READBACK_SCRIPT = f"""
+on enc(v)
+  set c to class of v
+  if c is real or c is integer then return "n:" & (v as text)
+  if c is boolean then return "b:" & (v as text)
+  if c is text or c is string then
+    if v is "" then return "e:"
+    return "s:" & v
+  end if
+  if v is missing value then return "e:"
+  return "?:" & (v as text)
+end enc
+
+on run argv
+  set wbName to item 1 of argv
+  tell application "{EXCEL_APP}"
+    set wb to workbook wbName
+    set sheetNames to ""
+    repeat with s in worksheets of wb
+      set sheetNames to sheetNames & (name of s) & "{FIELD_SEP}"
+    end repeat
+    set nameCount to 0
+    try
+      set nameCount to count of names of wb
+    end try
+    set cellsOut to ""
+    repeat with i from 2 to (count of argv) by 2
+      set v to value of range (item (i + 1) of argv) of worksheet (item i of argv) of wb
+      set cellsOut to cellsOut & my enc(v) & "{FIELD_SEP}"
+    end repeat
+    close wb saving no
+  end tell
+  return sheetNames & "{ROW_SEP}" & nameCount & "{ROW_SEP}" & cellsOut
+end run
+"""
+
+
+def load_reopen_manifest(path: Path) -> dict[str, Any]:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    errors = validate_reopen_manifest(doc, REPO)
+    if errors:
+        raise SystemExit("\n".join(f"{path}: {e}" for e in errors))
+    return doc
+
+
+def validate_reopen_manifest(doc: Any, root: Path) -> list[str]:
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return ["schema_version must be 1"]
+    cases = doc.get("cases")
+    if not isinstance(cases, list) or not cases:
+        return ["cases must be a non-empty list"]
+    errors: list[str] = []
+    seen: set[str] = set()
+    for ci, case in enumerate(cases):
+        cid = case.get("id")
+        if not isinstance(cid, str) or not cid or cid in seen:
+            errors.append(f"cases[{ci}].id must be a unique non-empty string")
+        seen.add(cid)
+        fixture = case.get("fixture")
+        if not isinstance(fixture, str) or not (root / fixture).is_file():
+            errors.append(f"case {cid}: fixture does not exist: {fixture}")
+        if not isinstance(case.get("features"), list):
+            errors.append(f"case {cid}: features must be a list of matrix feature ids")
+        edits = case.get("edits")
+        if not isinstance(edits, list):
+            errors.append(f"case {cid}: edits must be a list")
+            continue
+        for edit in edits:
+            if edit.get("op") == "add_chart":
+                if not {"drawing_part", "chart_type", "categories", "values"} <= set(edit):
+                    errors.append(f"case {cid}: add_chart needs drawing_part, chart_type, categories, values")
+            elif not {"sheet", "cell"} <= set(edit) or ("value" in edit) == ("formula" in edit):
+                errors.append(f"case {cid}: each cell edit needs sheet, cell and exactly one of value/formula")
+    return errors
+
+
+def apply_edits(src: Path, dst: Path, case: dict[str, Any]) -> list[dict[str, Any]]:
+    """Edit ``src`` with elixcee, save to ``dst``; return the cells to read back."""
+    import elixcee  # noqa: PLC0415
+
+    vm = elixcee.load_workbook(str(src))
+    expected = []
+    sheets = set(vm.sheet_names())
+    cell_edits = [e for e in case["edits"] if e.get("op", "cell") == "cell"]
+    for edit in cell_edits:
+        if edit["sheet"] not in sheets:  # set_sheet would silently create it
+            raise ValueError(f"sheet {edit['sheet']!r} not in workbook (has {sorted(sheets)})")
+    for edit in case["edits"]:
+        if edit.get("op") == "add_chart":
+            vm.add_chart(
+                edit["drawing_part"],
+                edit["chart_type"],
+                edit["categories"],
+                edit["values"],
+                edit.get("title"),
+                *edit.get("anchor", [2, 2, 12, 10]),
+            )
+            continue
+        vm.set_sheet(edit["sheet"])
+        row, col = a1_to_rc(edit["cell"])
+        if "formula" in edit:
+            vm.set_cell_formula(row, col, edit["formula"])
+        else:
+            vm.set_cell(row, col, edit["value"])
+    vm.recalculate()
+    for edit in cell_edits:
+        vm.set_sheet(edit["sheet"])
+        row, col = a1_to_rc(edit["cell"])
+        expected.append({
+            "sheet": edit["sheet"],
+            "cell": edit["cell"],
+            "elixcee": normalize_elixcee(vm.get_cell(row, col)),
+        })
+    vm.save_workbook(str(dst))
+    return expected
+
+
+def expected_edited_parts(case: dict[str, Any]) -> set[str]:
+    """Parts a case's own OOXML edits are expected to rewrite, beyond the writer-owned set."""
+    parts: set[str] = set()
+    for edit in case.get("edits", []):
+        if edit.get("op") == "add_chart":
+            drawing = edit["drawing_part"]
+            folder, _, name = drawing.rpartition("/")
+            parts |= {drawing, f"{folder}/_rels/{name}.rels"}
+    return parts
+
+
+def mechanical(src: Path, dst: Path, case: dict[str, Any] | None = None) -> dict[str, Any]:
+    sys.path.insert(0, str(REPO / "compat" / "oracle-excel-com"))
+    import mechanical_check as mc  # noqa: PLC0415
+
+    extra = expected_edited_parts(case or {})
+
+    def structural(original: str, output: str) -> dict[str, Any]:
+        if not extra:
+            return mc.check_roundtrip(original, output)
+        entries = mc._read_zip_entries(original)  # noqa: SLF001 - same module family
+        return mc.check_roundtrip(original, output, edited_parts=mc.default_edited_parts(entries) | extra)
+
+    checks = {
+        "structural": ("structural_verdict", "STRUCTURALLY_CLEAN", structural),
+        "formulas": ("formula_verdict", "CLEAN", mc.check_formula_preservation),
+        "source_references": ("source_reference_verdict", "CLEAN", mc.check_source_references),
+        "inline_elements": ("inline_element_verdict", "CLEAN", mc.check_inline_worksheet_elements),
+        "workbook_elements": ("workbook_element_verdict", "CLEAN", mc.check_workbook_elements),
+        "defined_names": ("defined_names_verdict", "CLEAN", mc.check_defined_names),
+    }
+    verdicts = {}
+    for name, (key, clean, fn) in checks.items():
+        try:
+            verdicts[name] = fn(str(src), str(dst)).get(key, "MISSING")
+        except Exception as exc:  # noqa: BLE001
+            verdicts[name] = f"CHECK_ERROR: {exc}"
+    ok = all(verdicts[n] == checks[n][1] for n in checks)
+    return {"ok": ok, "verdicts": verdicts}
+
+
+def excel_cell(field: str) -> dict[str, Any]:
+    value = parse_excel_field(field)
+    if value is None:
+        return {"type": "blank", "value": None}
+    if isinstance(value, bool):
+        return {"type": "boolean", "value": value}
+    if isinstance(value, float):
+        return {"type": "number", "value": value}
+    return {"type": "string", "value": value}
+
+
+def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wait_s: int) -> dict[str, Any]:
+    src = REPO / case["fixture"]
+    suffix = Path(case.get("output_suffix") or src.suffix).suffix or src.suffix
+    dst = workdir / f"{case['id']}{suffix}"
+    record: dict[str, Any] = {"id": case["id"], "fixture": case["fixture"], "features": case["features"]}
+    try:
+        expected = apply_edits(src, dst, case)
+    except Exception as exc:  # noqa: BLE001
+        record.update(status="DONE", verdict="ELIXCEE_ERROR", error=f"{type(exc).__name__}: {exc}")
+        return record
+    record["mechanical_check"] = mechanical(src, dst, case)
+
+    opened = osa.run(OPEN_SCRIPT, [str(dst), dst.name, str(open_wait_s)], timeout_s=open_wait_s + osa.timeout_s / 2)
+    record["status"] = opened.status
+    if opened.status != "DONE":
+        record.update(verdict="ORACLE_FAILURE", error=opened.stderr)
+        return record
+    state, _, detail = opened.stdout.strip().partition(FIELD_SEP)
+    if state == "DIALOG":
+        record.update(verdict="EXCEL_REPAIR_REQUIRED", dialog_text=detail.strip())
+        if osa.recover is not None:
+            osa.recover()  # the prompt is modal; a fresh Excel is the only safe state
+        return record
+    if state != "OPENED":
+        record.update(status="TIMEOUT", verdict="ORACLE_FAILURE", error=f"workbook did not open within {open_wait_s}s")
+        if osa.recover is not None:
+            osa.recover()
+        return record
+    record["window_title"] = detail.strip()
+    repaired_title = any(word in detail for word in ("[修復済み]", "[Repaired]", "修復"))
+
+    args = [dst.name]
+    for item in expected:
+        args += [item["sheet"], item["cell"]]
+    back = osa.run(READBACK_SCRIPT, args)
+    if back.status != "DONE":
+        record.update(status=back.status, verdict="ORACLE_FAILURE", error=back.stderr)
+        return record
+    sheets_part, names_part, cells_part = (back.stdout.strip().split(ROW_SEP) + ["", "", ""])[:3]
+    record["excel_sheet_names"] = [s for s in sheets_part.split(FIELD_SEP) if s]
+    record["excel_defined_name_count"] = int(names_part or 0)
+    fields = [f for f in cells_part.split(FIELD_SEP) if f != ""]
+    mismatches = []
+    for item, field in zip(expected, fields):
+        item["excel"] = excel_cell(field)
+        if not values_match(item["excel"], item["elixcee"]):
+            mismatches.append(f"{item['sheet']}!{item['cell']}")
+    record["cells"] = expected
+    if repaired_title:
+        record["verdict"] = "EXCEL_REPAIR_REQUIRED"
+    elif len(fields) != len(expected) or mismatches:
+        record["verdict"] = "READBACK_MISMATCH"
+        record["error"] = f"mismatched cells: {', '.join(mismatches) or 'missing readback'}"
+    elif not record["mechanical_check"]["ok"]:
+        record["verdict"] = "MECHANICAL_CHECK_FAILED"
+    else:
+        record["verdict"] = "CLEAN_REOPEN"
+    return record
+
+
+def run_reopen(osa: Osascript, manifest_path: Path, open_wait_s: int, only: set[str] | None) -> dict[str, Any]:
+    manifest = load_reopen_manifest(manifest_path)
+    results = []
+    with tempfile.TemporaryDirectory(prefix="elixcee-reopen-") as tmp:
+        for case in manifest["cases"]:
+            if only and case["id"] not in only:
+                continue
+            results.append(run_reopen_case(osa, case, Path(tmp), open_wait_s))
+    return {"kind": "reopen", "manifest": _rel(manifest_path), "cases": results}
+
+
+# ── result validation (shared with scripts/check-excel-oracle-results.py) ─────
+
+ENV_FIELDS = ("oracle", "excel_version", "excel_build", "macos_version", "locale", "elixcee_commit", "run_at")
+
+
+def validate_result_document(doc: Any) -> list[str]:
+    """Shape check for a result file; evidence files must come from real Excel."""
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        return ["schema_version must be 1"]
+    errors: list[str] = []
+    env = doc.get("environment")
+    if not isinstance(env, dict):
+        return ["environment must be an object"]
+    for field in ENV_FIELDS:
+        if not isinstance(env.get(field), str):
+            errors.append(f"environment.{field} must be a string")
+    if env.get("oracle") != "microsoft_excel":
+        errors.append("environment.oracle must be microsoft_excel")
+    if not env.get("excel_version"):
+        errors.append("environment.excel_version must record the running Excel version")
+    if len(str(env.get("elixcee_commit", ""))) != 40:
+        errors.append("environment.elixcee_commit must be a full commit hash")
+    kind = doc.get("kind")
+    if kind not in ("formula", "reopen"):
+        return errors + ["kind must be formula or reopen"]
+    verdicts = FORMULA_VERDICTS if kind == "formula" else REOPEN_VERDICTS
+    cases = doc.get("cases")
+    if not isinstance(cases, list) or not cases:
+        return errors + ["cases must be a non-empty list"]
+    counts: dict[str, int] = {}
+    for index, case in enumerate(cases):
+        if not isinstance(case.get("id"), str):
+            errors.append(f"cases[{index}].id must be a string")
+        if case.get("status") not in STATUSES:
+            errors.append(f"cases[{index}].status must be one of {', '.join(STATUSES)}")
+        verdict = case.get("verdict")
+        if verdict not in verdicts:
+            errors.append(f"cases[{index}].verdict must be one of {', '.join(verdicts)}")
+        counts[str(verdict)] = counts.get(str(verdict), 0) + 1
+        if kind == "reopen" and not isinstance(case.get("features"), list):
+            errors.append(f"cases[{index}].features must be a list")
+    if doc.get("summary") != dict(sorted(counts.items())):
+        errors.append("summary does not match the case verdicts")
+    return errors
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+
+def _rel(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
+def summarize(document: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for case in document["cases"]:
+        counts[case["verdict"]] = counts.get(case["verdict"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--osascript", default="osascript", help="osascript executable (tests pass a fake)")
+    parser.add_argument("--timeout", type=float, default=60.0, help="seconds per Excel call")
+    parser.add_argument("--no-recover", action="store_true", help="do not kill/relaunch Excel after a timeout")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("env")
+    formula = sub.add_parser("formula")
+    formula.add_argument("--probes", type=Path, default=HERE / "probes" / "formula-baseline.json")
+    formula.add_argument("--out", type=Path, required=True)
+    reopen = sub.add_parser("reopen")
+    reopen.add_argument("--manifest", type=Path, default=HERE / "reopen-cases.json")
+    reopen.add_argument("--out", type=Path, required=True)
+    reopen.add_argument("--open-wait", type=int, default=45, help="seconds to wait for a workbook to open")
+    reopen.add_argument("--only", action="append", help="run only this case id (repeatable)")
+    args = parser.parse_args(argv)
+
+    if args.osascript == "osascript" and shutil.which("osascript") is None:
+        print("osascript not found: run this on macOS with Microsoft Excel installed", file=sys.stderr)
+        return 2
+    osa = Osascript(args.timeout, args.osascript, None if args.no_recover else recover_excel)
+    env = environment(osa)
+    if args.command == "env":
+        print(json.dumps(env, indent=2, ensure_ascii=False))
+        return 0 if env["excel_version"] else 1
+    if args.command == "formula":
+        body = run_formula(osa, args.probes, args.timeout)
+    else:
+        body = run_reopen(osa, args.manifest, args.open_wait, set(args.only) if args.only else None)
+    document = {"schema_version": SCHEMA_VERSION, "environment": env, **body}
+    document["summary"] = summarize(document)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps({"out": str(args.out), "summary": document["summary"], "timeouts": osa.timeouts}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
