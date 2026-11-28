@@ -61,6 +61,10 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
+Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
+`wb["Sheet"]["A1"].value` object API on top of the same engine; see the
+[migration guide](docs/openpyxl-migration.md).
+
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and
 bounded reader/execution controls. See [elixcee.pyi](elixcee.pyi) for the API.

@@ -781,8 +781,13 @@ class Vm:
         """Return the name of the currently active sheet."""
         ...
 
+    def sheet_titles(self) -> list[str]:
+        """Sheet names as the workbook shows them (original casing), in tab order."""
+        ...
+
     def sheet_names(self) -> list[str]:
-        """Return all sheet names in this workbook."""
+        """Lowercased lookup keys, sorted alphabetically. Use :meth:`sheet_titles`
+        for display names in tab order."""
         ...
 
     def get_sheet(self, name: str) -> dict[tuple[int, int], Any]:
