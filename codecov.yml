@@ -1,0 +1,10 @@
+# Coverage is informational: it feeds the README badge but never blocks a PR.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+comment: false
