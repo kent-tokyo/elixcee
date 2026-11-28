@@ -16202,4 +16202,194 @@ mod diff_reader_tests {
         let mine = rd_ods_cells(path, "sheet1");
         assert_eq!(cal, mine, "ODS diff failed");
     }
+
+    /// Every autofilter criteria kind written by `build_filter_column_xml`
+    /// must survive save -> reload unchanged; a lossy writer silently changes
+    /// which rows Excel hides on open.
+    #[test]
+    fn autofilter_criteria_of_every_kind_round_trip_through_save() {
+        use reader::{DateGroupItem, FilterCriteria};
+        use std::io::Read;
+        let mut vm = Vm::new();
+        for row in 1..=6 {
+            for col in 1..=5 {
+                vm.set_cell_value(row, col, Variant::Integer((row * 10 + col) as i64))
+                    .unwrap();
+            }
+        }
+        vm.add_autofilter_on_sheet("sheet1", ((1, 1), (6, 5)));
+        let criteria = vec![
+            FilterCriteria::Values(vec!["21".into(), "a&b".into()]),
+            FilterCriteria::Custom {
+                op1: "greaterThan".into(),
+                val1: "20".into(),
+                and: true,
+                op2: Some("lessThan".into()),
+                val2: Some("<50".into()),
+            },
+            FilterCriteria::Blank,
+            FilterCriteria::Top10 {
+                top: false,
+                percent: true,
+                val: 2.5,
+            },
+            FilterCriteria::DateGroup(vec![DateGroupItem {
+                year: Some(2026),
+                month: Some(11),
+                day: None,
+                hour: None,
+                minute: None,
+                second: None,
+                date_time_grouping: "month".into(),
+            }]),
+        ];
+        for (offset, c) in criteria.iter().enumerate() {
+            vm.set_filter_column_on_sheet("sheet1", offset as u32, c.clone())
+                .unwrap();
+        }
+        assert!(
+            vm.set_filter_column_on_sheet("sheet1", 5, FilterCriteria::Blank)
+                .is_err(),
+            "a column outside the autofilter ref must be rejected"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "elixcee-autofilter-roundtrip-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("af.xlsx");
+        save_workbook(&vm, path.to_str().unwrap()).unwrap();
+
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        for needle in [
+            r#"<autoFilter ref="A1:E6">"#,
+            r#"<filterColumn colId="0"><filters><filter val="21"/><filter val="a&amp;b"/></filters></filterColumn>"#,
+            r#"<customFilters and="1"><customFilter operator="greaterThan" val="20"/><customFilter operator="lessThan" val="&lt;50"/></customFilters>"#,
+            r#"<filterColumn colId="2"><filters blank="1"/></filterColumn>"#,
+            r#"<top10 top="0" percent="1" val="2.5"/>"#,
+            r#"<dateGroupItem year="2026" month="11" dateTimeGrouping="month"/>"#,
+        ] {
+            assert!(sheet.contains(needle), "missing {needle:?} in\n{sheet}");
+        }
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path.to_str().unwrap()).unwrap();
+        let af = reloaded
+            .autofilters
+            .get("sheet1")
+            .expect("autofilter reloaded");
+        assert_eq!(af.ref_range, ((1, 1), (6, 5)));
+        let mut columns: Vec<_> = af.columns.iter().collect();
+        columns.sort_by_key(|c| c.col_offset);
+        let got: Vec<_> = columns.iter().map(|c| c.criteria.clone()).collect();
+        assert_eq!(got, criteria);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn single_sheet_xlsx(sheet_xml: &str, tag: &str) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        use zip::write::ZipWriter;
+        let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+        for (name, body) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet_xml),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("elixcee-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.xlsx");
+        std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    fn saved_sheet1(vm: &Vm, path: &std::path::Path) -> String {
+        use std::io::Read;
+        save_workbook(vm, path.to_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        sheet
+    }
+
+    /// Removing one loaded data-validation rule and shifting another by a row
+    /// insert must keep the container's own attributes, recount it, patch only
+    /// the shifted `sqref`, and leave every other byte of the surviving rule
+    /// (including its `xr:uid`) intact. Removing the last rule must drop the
+    /// container, since `CT_DataValidations` requires at least one child.
+    #[test]
+    fn loaded_data_validations_are_recounted_shifted_and_dropped_when_empty() {
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">"#,
+            r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#,
+            r#"<dataValidations count="2" disablePrompts="1">"#,
+            r#"<dataValidation type="whole" allowBlank="1" sqref="A1:A3" xr:uid="{11111111-2222-3333-4444-555555555555}"><formula1>1</formula1><formula2>9</formula2></dataValidation>"#,
+            r#"<dataValidation type="list" sqref="B2"><formula1>"a,b"</formula1></dataValidation>"#,
+            r#"</dataValidations></worksheet>"#,
+        );
+        let source = single_sheet_xlsx(sheet, "dv-roundtrip");
+        let dir = source.parent().unwrap().to_path_buf();
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source.to_str().unwrap()).unwrap();
+        assert!(vm.remove_data_validation_on_sheet("sheet1", 5).is_err());
+        vm.remove_data_validation_on_sheet("sheet1", 1).unwrap();
+        vm.insert_rows_on_sheet("sheet1", 1, 1);
+
+        let saved = saved_sheet1(&vm, &dir.join("one.xlsx"));
+        // Attribute order may change when an attribute is upserted; XML
+        // attribute order carries no meaning, so check each one.
+        let container = &saved
+            [saved.find("<dataValidations").unwrap()..saved.find("</dataValidations>").unwrap()];
+        for needle in [
+            r#"count="1""#,
+            r#"disablePrompts="1""#,
+            r#"sqref="A2:A4""#,
+            r#"xr:uid="{11111111-2222-3333-4444-555555555555}""#,
+            r#"<formula1>1</formula1><formula2>9</formula2>"#,
+        ] {
+            assert!(
+                container.contains(needle),
+                "missing {needle:?} in {container}"
+            );
+        }
+        assert_eq!(
+            container.matches("<dataValidation ").count(),
+            1,
+            "{container}"
+        );
+        assert!(!saved.contains(r#"type="list""#), "{saved}");
+
+        vm.remove_data_validation_on_sheet("sheet1", 0).unwrap();
+        let saved = saved_sheet1(&vm, &dir.join("none.xlsx"));
+        assert!(!saved.contains("dataValidation"), "{saved}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

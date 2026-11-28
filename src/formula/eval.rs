@@ -3531,6 +3531,56 @@ fn validate_lookup_sorted(lookup: &[Variant], ascending: bool) -> Result<bool, S
     Ok(true)
 }
 
+/// Ordering class for XLOOKUP/XMATCH approximate matching: Excel only
+/// compares a key against lookup values of the same kind (numbers with
+/// numbers, text with text, booleans with booleans) and skips the rest.
+fn approximate_cmp(left: &Variant, right: &Variant) -> Option<Ordering> {
+    let number = |v: &Variant| match v {
+        Variant::Integer(n) | Variant::Date(n) => Some(*n as f64),
+        Variant::Float(f) => Some(*f),
+        _ => None,
+    };
+    match (left, right) {
+        (Variant::Str(a), Variant::Str(b)) => Some(a.to_lowercase().cmp(&b.to_lowercase())),
+        (Variant::Boolean(a), Variant::Boolean(b)) => Some(a.cmp(b)),
+        _ => number(left)?.partial_cmp(&number(right)?),
+    }
+}
+
+/// Linear "exact or next smaller/larger" match (match_mode -1 / 1) shared by
+/// XLOOKUP and XMATCH. `order` is the search order (search_mode 1 or -1): an
+/// exact match is returned as soon as it is met, and among equally close
+/// candidates the first one in search order wins, so search_mode -1 returns
+/// the last of several equal values, as Excel does.
+fn approximate_lookup_index(
+    lookup: &[Variant],
+    key: &Variant,
+    next_larger: bool,
+    order: impl Iterator<Item = usize>,
+) -> Option<usize> {
+    let wanted = if next_larger {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    let mut best: Option<usize> = None;
+    for i in order {
+        match approximate_cmp(&lookup[i], key) {
+            Some(Ordering::Equal) => return Some(i),
+            Some(side) if side == wanted => {
+                let closer = best.is_none_or(|b| {
+                    approximate_cmp(&lookup[i], &lookup[b]) == Some(wanted.reverse())
+                });
+                if closer {
+                    best = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    best
+}
+
 fn func_xlookup(
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
@@ -3595,35 +3645,8 @@ fn func_xlookup(
                 }
             }
         }
-        -1 => {
-            // exact or next smaller
-            let mut best: Option<(usize, f64)> = None;
-            let key_f = to_float(&key)?;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v <= key_f
-                    && best.is_none_or(|(_, bv)| v > bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
-                return Ok(return_arr.get(i).cloned().unwrap_or(Variant::Empty));
-            }
-        }
-        1 => {
-            // exact or next larger
-            let mut best: Option<(usize, f64)> = None;
-            let key_f = to_float(&key)?;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v >= key_f
-                    && best.is_none_or(|(_, bv)| v < bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
+        -1 | 1 => {
+            if let Some(i) = approximate_lookup_index(&lookup, &key, match_mode == 1, iter) {
                 return Ok(return_arr.get(i).cloned().unwrap_or(Variant::Empty));
             }
         }
@@ -6722,33 +6745,8 @@ fn func_xmatch(
                 }
             }
         }
-        -1 => {
-            let key_f = to_float(&key)?;
-            let mut best: Option<(usize, f64)> = None;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v <= key_f
-                    && best.is_none_or(|(_, bv)| v > bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
-                return Ok(Variant::Integer((i + 1) as i64));
-            }
-        }
-        1 => {
-            let key_f = to_float(&key)?;
-            let mut best: Option<(usize, f64)> = None;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v >= key_f
-                    && best.is_none_or(|(_, bv)| v < bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
+        -1 | 1 => {
+            if let Some(i) = approximate_lookup_index(&lookup, &key, match_mode == 1, iter) {
                 return Ok(Variant::Integer((i + 1) as i64));
             }
         }
@@ -24900,5 +24898,57 @@ mod tests {
         assert!(
             matches!(calc("=HYPGEOM.DIST(1,4,2,10,FALSE)", &cells), Variant::Float(v) if (v - (16.0 / 30.0)).abs() < 1e-12)
         );
+    }
+
+    #[test]
+    fn xlookup_and_xmatch_approximate_modes_handle_text_and_search_direction() {
+        let c = cells_from(&[
+            ((1, 1), Variant::Str("apple".into())),
+            ((1, 2), Variant::Integer(1)),
+            ((2, 1), Variant::Str("Banana".into())),
+            ((2, 2), Variant::Integer(2)),
+            ((3, 1), Variant::Str("cherry".into())),
+            ((3, 2), Variant::Integer(3)),
+            ((1, 3), Variant::Integer(10)),
+            ((2, 3), Variant::Integer(20)),
+            ((3, 3), Variant::Integer(20)),
+        ]);
+        let cases: &[(&str, Variant)] = &[
+            // Text keys compare case-insensitively against text values.
+            (
+                "=XLOOKUP(\"blueberry\",A1:A3,B1:B3,\"nf\",-1)",
+                Variant::Integer(2),
+            ),
+            (
+                "=XLOOKUP(\"blueberry\",A1:A3,B1:B3,\"nf\",1)",
+                Variant::Integer(3),
+            ),
+            (
+                "=XLOOKUP(\"zzz\",A1:A3,B1:B3,\"nf\",1)",
+                Variant::Str("nf".into()),
+            ),
+            (
+                "=XLOOKUP(\"BANANA\",A1:A3,B1:B3,\"nf\",-1)",
+                Variant::Integer(2),
+            ),
+            ("=XMATCH(\"blueberry\",A1:A3,-1)", Variant::Integer(2)),
+            ("=XMATCH(\"blueberry\",A1:A3,1)", Variant::Integer(3)),
+            // Numeric keys skip text values instead of failing.
+            ("=XMATCH(15,A1:C3,1)", Variant::Error(ExcelError::Value)),
+            ("=XMATCH(15,C1:C3,1)", Variant::Integer(2)),
+            ("=XMATCH(15,C1:C3,-1)", Variant::Integer(1)),
+            ("=XMATCH(5,C1:C3,-1)", Variant::Error(ExcelError::NA)),
+            // search_mode -1 returns the last of several equally close values.
+            ("=XMATCH(25,C1:C3,-1,-1)", Variant::Integer(3)),
+            ("=XMATCH(25,C1:C3,-1,1)", Variant::Integer(2)),
+            ("=XLOOKUP(15,C1:C3,B1:B3,,1,-1)", Variant::Integer(3)),
+            ("=XLOOKUP(15,C1:C3,B1:B3,,1)", Variant::Integer(2)),
+            ("=XLOOKUP(20,C1:C3,B1:B3,,0,-1)", Variant::Integer(3)),
+            // An exact match beats a closer-looking neighbour.
+            ("=XLOOKUP(20,C1:C3,B1:B3,,-1)", Variant::Integer(2)),
+        ];
+        for (formula, expected) in cases {
+            assert_eq!(&calc(formula, &c), expected, "{formula}");
+        }
     }
 }

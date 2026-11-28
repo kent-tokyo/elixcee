@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+- Fixed `XLOOKUP`/`XMATCH` approximate match (`match_mode` -1/1) failing
+  with "Cannot convert ... to a number" for text keys; text now compares
+  case-insensitively with text, and values of another type are skipped as in
+  Excel. With `search_mode` -1 the last of several equally close values is
+  returned, as in Excel, instead of the first.
 - Fixed dynamic-array spills over a plain range (`UNIQUE(A1:B3)`,
   `SORT`, `SORTBY`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `VSTACK`,
   `HSTACK`) being written across a single row: spill planning evaluated the
