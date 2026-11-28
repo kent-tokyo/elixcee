@@ -47,7 +47,8 @@ What you gain over openpyxl:
 | `ws.freeze_panes`, `column_dimensions[..].width/hidden`, `row_dimensions[..].height/hidden` | Yes |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
 | `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
-| Charts, images, conditional formatting, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
+| `ws.conditional_formatting.add(...)` | Use `wb.vm.add_conditional_format("A1:A10", "cellIs", operator=">", formula="50", fill_color="FFC7CE")`; also expression, text, top/bottom, average, duplicates, color scales and data bars |
+| Charts, images, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
 | File-like objects for `load_workbook`/`save` | Not yet; pass a path |
 
 The underlying `Vm` is always available as `wb.vm` for everything else in
