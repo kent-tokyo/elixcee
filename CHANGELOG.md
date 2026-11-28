@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+- Fixed VBA `Optional` parameters declared without a default
+  (`Optional x As Variant`, `Optional n As Long`, `Optional c As Collection`)
+  failing with "missing required argument" when omitted. An omitted argument
+  now binds `Missing` (so `IsMissing` is True) for Variant, the type's zero
+  value for scalar types, and `Nothing` for object types, as in VBA. This
+  applies to Subs, Functions, class methods and properties.
+- Fixed VBA `For Each` over a Variant array (a `ParamArray`, the result of
+  `Split`/`Array`, or a `Dim arr(...)` array) failing with "'x' is Nothing —
+  Set was never called". Arrays are now iterated in VBA's storage order, with
+  the first subscript varying fastest for multi-dimensional arrays.
+
 - Fixed `XLOOKUP`/`XMATCH` approximate match (`match_mode` -1/1) failing
   with "Cannot convert ... to a number" for text keys; text now compares
   case-insensitively with text, and values of another type are skipped as in

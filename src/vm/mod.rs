@@ -6322,6 +6322,23 @@ impl Vm {
         result
     }
 
+    /// The value bound to an omitted `Optional` parameter: its declared
+    /// default when it has one, otherwise the declared type's zero value
+    /// (`Nothing` for an object type, Empty for Variant) as in real VBA.
+    fn omitted_optional_arg(
+        &mut self,
+        default: Option<&Expr>,
+        type_name: Option<&str>,
+    ) -> Result<RuntimeArg, String> {
+        match default {
+            Some(default) => self.eval_runtime_arg(default, type_name),
+            None if self.is_object_type_name(type_name) => {
+                Ok(RuntimeArg::Object(ObjectRef::Nothing))
+            }
+            None => Ok(RuntimeArg::Scalar(Self::default_module_variable(type_name))),
+        }
+    }
+
     fn eval_runtime_arg(
         &mut self,
         expr: &Expr,
@@ -6830,7 +6847,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6841,7 +6858,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(function.params[index].clone());
                 continue;
@@ -6849,7 +6866,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6860,7 +6877,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(function.params[index].clone());
                 arg_index += 1;
@@ -7053,7 +7070,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7064,7 +7081,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 object_targets.push(None);
                 missing.insert(function.params[index].clone());
@@ -7073,7 +7090,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7084,7 +7101,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 object_targets.push(None);
                 missing.insert(function.params[index].clone());
@@ -7302,7 +7319,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7312,7 +7329,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -7413,7 +7430,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7425,7 +7442,7 @@ impl Vm {
                 })?;
                 missing.insert(property.params[index].clone());
                 targets.push(None);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 continue;
             }
             targets.push(if self.is_object_type_name(type_name) {
@@ -7545,7 +7562,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7555,7 +7572,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -7696,7 +7713,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7706,7 +7723,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -13908,7 +13925,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13920,7 +13937,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, sub.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        sub.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &sub.name,
                     index + 1,
@@ -13935,7 +13957,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13947,7 +13969,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, sub.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        sub.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &sub.name,
                     index + 1,
@@ -14054,7 +14081,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14067,7 +14094,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(sub.params[index].clone());
@@ -14076,7 +14103,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14089,7 +14116,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(sub.params[index].clone());
@@ -14441,7 +14468,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14454,7 +14481,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14463,7 +14490,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14476,7 +14503,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14742,7 +14769,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14754,7 +14781,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, func.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        func.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &func.name,
                     index + 1,
@@ -14769,7 +14801,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14781,7 +14813,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, func.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        func.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &func.name,
                     index + 1,
@@ -14888,7 +14925,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14901,7 +14938,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14910,7 +14947,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14923,7 +14960,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -15623,8 +15660,20 @@ impl Vm {
                     }
                 }
                 ForEachSource::ObjectVar(collection_var) => {
-                    let id = self.collection_id(collection_var)?;
-                    self.run_collection_for_each(var, id, body)?;
+                    // A name that is not an object variable may still hold a
+                    // Variant array (`For Each v In arr`, a ParamArray, the
+                    // result of `Split`/`Array`). Real VBA visits its
+                    // elements in storage order, first subscript fastest.
+                    if self.object_variable_ref(collection_var).is_none()
+                        && let Ok(value) = self.eval_expr(&Expr::Var(collection_var.clone()))
+                        && let Some(values) = for_each_array_values(&value)
+                    {
+                        let values = values.into_iter().map(CollectionValue::Scalar).collect();
+                        self.run_dictionary_for_each(var, values, body)?;
+                    } else {
+                        let id = self.collection_id(collection_var)?;
+                        self.run_collection_for_each(var, id, body)?;
+                    }
                 }
                 ForEachSource::DictionaryKeys(dictionary_var) => {
                     let id = self.dictionary_id(dictionary_var)?;
@@ -19972,6 +20021,37 @@ fn closest_match(requested: &str, candidates: &[String]) -> Option<String> {
 }
 
 // ── UDT helpers ──────────────────────────────────────────────────────────────
+
+/// Elements of a Variant array in the order `For Each` visits them. VBA
+/// stores arrays column-major, so a multi-dimensional array is walked with
+/// its first subscript varying fastest; `None` when `value` is not an array.
+fn for_each_array_values(value: &Variant) -> Option<Vec<Variant>> {
+    match value {
+        Variant::Array(items) => Some(items.clone()),
+        Variant::VbaArray(array) if array.bounds.len() <= 1 => Some(array.elements.clone()),
+        Variant::VbaArray(array) => {
+            let lens: Vec<usize> = array.bounds.iter().map(|b| b.len() as usize).collect();
+            let mut values = Vec::with_capacity(array.elements.len());
+            let mut counter = vec![0usize; lens.len()];
+            for _ in 0..array.elements.len() {
+                let flat = counter
+                    .iter()
+                    .zip(&lens)
+                    .fold(0, |acc, (i, len)| acc * len + i);
+                values.push(array.elements[flat].clone());
+                for (digit, len) in counter.iter_mut().zip(&lens) {
+                    *digit += 1;
+                    if *digit < *len {
+                        break;
+                    }
+                    *digit = 0;
+                }
+            }
+            Some(values)
+        }
+        _ => None,
+    }
+}
 
 /// Build a `Variant::Record` with type-appropriate defaults, supporting nested UDTs.
 fn make_record_default(
@@ -36759,5 +36839,161 @@ End Sub
         assert_eq!(vm.get_cell(2, 4), Variant::Integer(2));
         assert_eq!(vm.get_cell(2, 5), Variant::Str("y".into()));
         assert_eq!(vm.get_cell(3, 4), Variant::Empty);
+    }
+
+    fn run_mysub(src: &str) -> Vm {
+        let prog = parser::parse(src).expect("parse");
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "mysub").expect("run");
+        vm
+    }
+
+    #[test]
+    fn omitted_optional_without_default_binds_the_type_zero_value() {
+        // `Optional x As T` with no `= default` is legal VBA: an omitted
+        // argument is Missing (Variant) or T's zero value, never an error.
+        let vm = run_mysub(
+            "Sub Probe(row As Long, Optional extra As Variant, Optional n As Long, Optional s As String, Optional b As Boolean)\n\
+                 Cells(row, 1).Value = IsMissing(extra)\n\
+                 Cells(row, 2).Value = n + 1\n\
+                 Cells(row, 3).Value = s & \"|\"\n\
+                 Cells(row, 4).Value = b\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Call Probe(1)\n\
+                 Call Probe(2, 5, 9, \"x\", True)\n\
+                 Call Probe(3, n:=4)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("|".into()));
+        assert_eq!(vm.get_cell(1, 4), Variant::Boolean(false));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(false));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(10));
+        assert_eq!(vm.get_cell(2, 3), Variant::Str("x|".into()));
+        assert_eq!(vm.get_cell(2, 4), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(5));
+    }
+
+    #[test]
+    fn omitted_optional_without_default_works_for_functions_and_object_params() {
+        let vm = run_mysub(
+            "Function Pick(Optional fallback As Variant) As Variant\n\
+                 If IsMissing(fallback) Then\n\
+                     Pick = \"none\"\n\
+                 Else\n\
+                     Pick = fallback\n\
+                 End If\n\
+             End Function\n\
+             Function Size(Optional c As Collection) As Long\n\
+                 If c Is Nothing Then\n\
+                     Size = -1\n\
+                 Else\n\
+                     Size = c.Count\n\
+                 End If\n\
+             End Function\n\
+             Sub mysub()\n\
+                 Dim items As New Collection\n\
+                 items.Add 1\n\
+                 items.Add 2\n\
+                 Cells(1, 1).Value = Pick()\n\
+                 Cells(1, 2).Value = Pick(3)\n\
+                 Cells(1, 3).Value = Size()\n\
+                 Cells(1, 4).Value = Size(items)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("none".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(3));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(-1));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(2));
+    }
+
+    #[test]
+    fn for_each_iterates_variant_arrays_and_param_arrays() {
+        let vm = run_mysub(
+            "Sub AddAll(col As Long, ParamArray items() As Variant)\n\
+                 Dim v As Variant, total As Long\n\
+                 total = 0\n\
+                 For Each v In items\n\
+                     total = total + v\n\
+                 Next v\n\
+                 Cells(1, col).Value = total\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim parts As Variant, part As Variant, joined As String, count As Long\n\
+                 Call AddAll(1, 1, 2, 3)\n\
+                 Call AddAll(2)\n\
+                 parts = Split(\"a,b,c\", \",\")\n\
+                 For Each part In parts\n\
+                     joined = joined & part\n\
+                 Next part\n\
+                 Cells(2, 1).Value = joined\n\
+                 parts = Array(5, 6, 7, 8)\n\
+                 For Each part In parts\n\
+                     count = count + 1\n\
+                     If part = 6 Then Exit For\n\
+                 Next part\n\
+                 Cells(2, 2).Value = count\n\
+                 parts = Array()\n\
+                 count = 0\n\
+                 For Each part In parts\n\
+                     count = count + 1\n\
+                 Next part\n\
+                 Cells(2, 3).Value = count\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(6));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(0));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("abc".into()));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(2));
+        assert_eq!(vm.get_cell(2, 3), Variant::Integer(0));
+    }
+
+    #[test]
+    fn for_each_walks_a_two_dimensional_array_first_subscript_fastest() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim grid(1 To 2, 1 To 3) As Variant, r As Long, c As Long\n\
+                 Dim cell As Variant, order As String\n\
+                 For r = 1 To 2\n\
+                     For c = 1 To 3\n\
+                         grid(r, c) = r & c\n\
+                     Next c\n\
+                 Next r\n\
+                 For Each cell In grid\n\
+                     order = order & cell & \" \"\n\
+                 Next cell\n\
+                 Cells(1, 1).Value = order\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("11 21 12 22 13 23 ".into()));
+    }
+
+    #[test]
+    fn param_array_and_omitted_optional_bind_next_to_object_params() {
+        let vm = run_mysub(
+            "Sub Fill(c As Collection, Optional tag As Variant, ParamArray rest() As Variant)\n\
+                 Dim v As Variant\n\
+                 If IsMissing(tag) Then c.Add \"untagged\" Else c.Add tag\n\
+                 For Each v In rest\n\
+                     c.Add v\n\
+                 Next v\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim items As New Collection\n\
+                 Call Fill(items)\n\
+                 Call Fill(items, \"t\", 1, 2)\n\
+                 Cells(1, 1).Value = items.Count\n\
+                 Cells(1, 2).Value = items(1)\n\
+                 Cells(1, 3).Value = items(2)\n\
+                 Cells(1, 4).Value = items(4)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("untagged".into()));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("t".into()));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(2));
     }
 }
