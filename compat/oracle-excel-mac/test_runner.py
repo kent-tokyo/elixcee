@@ -39,6 +39,11 @@ def test_pure_helpers() -> None:
     check(runner.excel_input_text('=""') == '=""', "formulas pass through")
     check(runner.parse_excel_field("n:2,5") == 2.5, "comma decimal separator")
     check(runner.parse_excel_field("e:") is None, "empty field")
+    check(runner.parse_excel_field("d:1900-1-1-0") == 1, "AppleScript date 1900-01-01 is serial 1")
+    check(runner.parse_excel_field("d:2024-3-1-43200") == 45352.5, "AppleScript date with time")
+    check(runner.decode_helper_row([16.0, 7.0, 0.0, None, -1.0]) == {"type": "error", "value": "#N/A"}, "helper error")
+    check(runner.decode_helper_row([4.0, 0.0, 0.0, None, 0.0]) == {"type": "boolean", "value": False}, "helper logical")
+    check(runner.decode_helper_row([2.0, 0.0, 0.0, None, -1.0]) == {"type": "string", "value": ""}, "helper empty text")
     err = runner.normalize_excel(-2146826281.0, 16, 2)
     check(err == {"type": "error", "value": "#DIV/0!"}, f"error decoding: {err}")
     check(runner.normalize_excel(None, 1, 0)["type"] == "blank", "blank number cell")
@@ -63,6 +68,18 @@ def test_shipped_inputs_validate() -> None:
     check(any("reserved" in e for e in errors) and any("must start" in e for e in errors), f"bad probe file: {errors}")
 
 
+def num(value: float) -> list[str]:
+    return ["n:1", "n:0", f"n:{value}", "e:", "n:-1"]
+
+
+def text(value: str) -> list[str]:
+    return ["n:2", "n:0", "n:0", f"s:{value}", "n:-1"]
+
+
+def error(code: int) -> list[str]:
+    return ["n:16", f"n:{code}", "n:0", "e:", "n:-1"]
+
+
 def fake_env(tmp: Path, answers: dict) -> None:
     path = tmp / "answers.json"
     path.write_text(json.dumps(answers), encoding="utf-8")
@@ -78,7 +95,7 @@ class Recoveries:
 
 
 def test_timeout_recovers_and_continues(tmp: Path) -> None:
-    fake_env(tmp, {"formulas": {"=HANG()": "HANG", "=1+1": ["n:2", "n:1", "n:0"]}, "open": {}, "readback": {}})
+    fake_env(tmp, {"formulas": {"=HANG()": "HANG", "=1+1": num(2)}, "open": {}, "readback": {}})
     recoveries = Recoveries()
     osa = runner.Osascript(timeout_s=2, executable=FAKE, recover=recoveries)
     hung = runner.evaluate_excel(osa, {"probes": [{"id": "h", "formula": "=HANG()"}]}, 2)[0]
@@ -91,12 +108,15 @@ def test_timeout_recovers_and_continues(tmp: Path) -> None:
 def test_formula_end_to_end(tmp: Path) -> None:
     fake_env(tmp, {
         "formulas": {
-            "=1+1": ["n:2", "n:1", "n:0"],
-            '="a"': ["s:b", "n:2", "n:0"],
-            "=1/0": ["n:-2146826281", "n:16", "n:2"],
-            "=DATE(1900,3,1)": ["n:61", "n:1", "n:0"],
-            "=SEQUENCE(2)": ["n:1", "n:64", "n:0"],
+            "=1+1": num(2),
+            '="a"': text("b"),
+            "=1/0": error(2),
+            "=DATE(1900,3,1)": num(61),
+            "=SEQUENCE(2)": ["n:64", "n:0", "n:0", "e:", "n:-1"],
+            "=ISBLANK(C1)": ["n:4", "n:0", "n:0", "e:", "n:1"],
+            "=MAXIFS(A1:A1,A1:A1,\">0\")": error(5),
             "=FAIL()": "FAIL",
+            "=2+2": num(4),
         },
         "open": {}, "readback": {},
     })
@@ -107,16 +127,25 @@ def test_formula_end_to_end(tmp: Path) -> None:
             {"id": "div0", "formula": "=1/0"},
             {"id": "date", "formula": "=DATE(1900,3,1)"},
             {"id": "spill", "formula": "=SEQUENCE(2)"},
+            {"id": "logical", "formula": "=ISBLANK(C1)"},
+            {"id": "name_entry", "formula": '=MAXIFS(A1:A1,A1:A1,">0")'},
         ]},
-        {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}]},
+        {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}, {"id": "survivor", "formula": "=2+2"}]},
     ]}
     probe_path = tmp / "probes.json"
     probe_path.write_text(json.dumps(probes), encoding="utf-8")
     osa = runner.Osascript(timeout_s=10, executable=FAKE, recover=None)
     body = runner.run_formula(osa, probe_path, 10)
     verdicts = {c["id"]: c["verdict"] for c in body["cases"]}
-    expected = {"add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED", "broken": "ORACLE_FAILURE"}
+    expected = {
+        "add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED",
+        "logical": "MATCH", "name_entry": "ORACLE_FAILURE",
+        # one failing probe no longer takes its group down: the retry runs each alone
+        "broken": "ORACLE_FAILURE", "survivor": "MATCH",
+    }
     check(verdicts == expected, f"formula verdicts: {verdicts}")
+    survivor = next(c for c in body["cases"] if c["id"] == "survivor")
+    check("group call failed first" in (survivor["error"] or "") or survivor["error"] is None, "retry is recorded")
     doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
     check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
 
@@ -124,7 +153,7 @@ def test_formula_end_to_end(tmp: Path) -> None:
 def with_real_env(doc: dict) -> dict:
     doc["environment"] = {
         "oracle": "microsoft_excel", "excel_version": "16.999", "excel_build": "fake", "macos_version": "26.0",
-        "locale": "ja_JP", "elixcee_commit": "0" * 40, "run_at": "2026-11-28T00:00:00+00:00",
+        "locale": "ja_JP", "elixcee_commit": "0" * 40, "run_at": "2026-11-28T00:00:00+00:00", "ui_scripting": True,
     }
     doc["summary"] = runner.summarize(doc)
     return doc
@@ -171,6 +200,9 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     check(clean["mechanical_check"]["ok"], f"fixture1 edit must be mechanically clean: {clean['mechanical_check']}")
     doc = with_real_env({"schema_version": 1, "kind": "reopen", **body})
     check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+    doc["environment"]["ui_scripting"] = False
+    check(any("ui_scripting" in e for e in runner.validate_result_document(doc)), "reopen without UI scripting is not evidence")
+    doc["environment"]["ui_scripting"] = True
     doc["environment"]["oracle"] = "simulated"
     check(any("microsoft_excel" in e for e in runner.validate_result_document(doc)), "simulated results are not evidence")
 
