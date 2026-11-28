@@ -4043,6 +4043,14 @@ impl Vm {
         self.cell_index_dirty = false;
     }
 
+    /// Sheet names as the workbook shows them (original casing), in tab order.
+    pub fn sheet_titles(&self) -> Vec<String> {
+        self.sheet_order
+            .iter()
+            .map(|key| self.sheet_display_name(key))
+            .collect()
+    }
+
     pub fn sheet_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.sheets.keys().cloned().collect();
         names.sort();

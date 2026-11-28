@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+- Added `elixcee.openpyxl`, an openpyxl-style object API (`Workbook`,
+  `load_workbook`, `ws["A1"].value`, `ws.append`, `iter_rows(values_only=True)`,
+  `freeze_panes`, `column_dimensions`, merges, row/column insertion, dates) over
+  `Vm`, so many openpyxl scripts move over by changing one import. Formulas are
+  written from `"=..."` strings and can be recalculated with `wb.calculate()`.
+  CI checks it against real openpyxl output when openpyxl is installed. See
+  [docs/openpyxl-migration.md](docs/openpyxl-migration.md).
+- Added `Vm.sheet_titles()`: sheet names in tab order with their original
+  casing. `sheet_names()` keeps returning sorted lowercase lookup keys.
 - Added `Vm.set_freeze_panes`/`freeze_panes`, `Vm.set_row_height`, and
   `Vm.set_column_width` (number, `"B"`, or `"B:D"`), the openpyxl
   `freeze_panes`/`row_dimensions`/`column_dimensions` equivalents. Freezing a
