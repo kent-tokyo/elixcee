@@ -51,6 +51,18 @@ def open_stream(
     timeout_ms: int | None = None,
     cancellation: ReadCancellation | None = None,
 ) -> StreamReader: ...
+class ValidationFinding(TypedDict):
+    severity: str
+    part: str
+    code: str
+    message: str
+
+def validate(path: str) -> list[ValidationFinding]:
+    """Check an .xlsx/.xlsm package for the structural problems that make Excel
+    offer to repair it. An empty list means none were found. Raises ValueError
+    for a non-ZIP file and OSError if it cannot be read. See docs/validate.md."""
+    ...
+
 def create_stream(path: str, max_pending_bytes: int | None = None, max_rows: int | None = None, max_columns: int | None = None) -> StreamWriter: ...
 def create_stream_bounded(
     path: str,
