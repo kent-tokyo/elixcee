@@ -27,6 +27,12 @@ def main() -> int:
     if "build as text" in script:
         sys.stdout.write(f"16.999{FS}fake-build")
         return 0
+    if "UI elements enabled" in script:
+        sys.stdout.write("true" if answers.get("ui_scripting", True) else "false")
+        return 0
+    if "CLOSED" in script and "AXDialog" not in script:
+        sys.stdout.write("CLOSED")
+        return 0
     if "ERROR.TYPE" in script:
         setup_count = int(args[1])
         formulas = args[2 + setup_count * 2 :]
@@ -38,7 +44,8 @@ def main() -> int:
             if answer == "FAIL":
                 sys.stderr.write("execution error: fake Excel failure (-50)")
                 return 1
-            rows.append(FS.join(answer or ["s:unexpected", "n:2", "n:0"]) + FS)
+            # helper cells: TYPE, ERROR.TYPE, number, text, logical
+            rows.append(FS.join(answer or ["n:2", "n:0", "n:0", "s:unexpected", "n:-1"]) + FS)
         sys.stdout.write(RS.join(rows) + RS)
         return 0
     if "AXDialog" in script:
