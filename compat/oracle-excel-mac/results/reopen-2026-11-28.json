@@ -7,11 +7,11 @@
     "excel_build": "412",
     "macos_version": "27.0.1",
     "locale": "ja_JP",
-    "elixcee_commit": "6ccaeacf9800a8c38d2888803c250286905cf630",
+    "elixcee_commit": "e597ee328e99ad50e0313acc07c2f63023a38c0d",
     "elixcee_worktree_dirty": false,
     "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
     "python": "3.13.6",
-    "run_at": "2026-11-28T07:33:59+00:00"
+    "run_at": "2026-11-28T07:40:59+00:00"
   },
   "kind": "reopen",
   "manifest": "compat/oracle-excel-mac/reopen-cases.json",
@@ -223,9 +223,13 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture5_add_line_chart",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture5_add_bar_chart",
@@ -246,9 +250,13 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture5_add_bar_chart",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture5_add_line_and_bar_charts",
@@ -269,9 +277,13 @@
         }
       },
       "status": "DONE",
-      "verdict": "ORACLE_FAILURE",
-      "dialog_text": "",
-      "error": "unexpected dialog, not a repair prompt"
+      "window_title": "fixture5_add_line_and_bar_charts",
+      "excel_sheet_names": [
+        "Sheet1"
+      ],
+      "excel_defined_name_count": 0,
+      "cells": [],
+      "verdict": "CLEAN_REOPEN"
     },
     {
       "id": "fixture6_internal_hyperlink_edit",
@@ -353,7 +365,6 @@
     }
   ],
   "summary": {
-    "CLEAN_REOPEN": 7,
-    "ORACLE_FAILURE": 3
+    "CLEAN_REOPEN": 10
   }
 }
