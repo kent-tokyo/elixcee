@@ -102,6 +102,11 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
+Legacy `.xls` and `.xlsb` files can be read (values, formulas, dates, merges,
+sheet visibility) and saved as `.xlsx`. The Python wheel includes this; Rust
+users enable the `legacy-formats` feature. CSV import and export is in
+`elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`).
+
 See the [v1 support contract](docs/v1-support-contract.md),
 [formula list](FUNCTIONS.md), and [limits](docs/limits.md) before adoption.
 

@@ -36,6 +36,6 @@ Issues = "https://github.com/kent-tokyo/elixcee/issues"
 Changelog = "https://github.com/kent-tokyo/elixcee/blob/v1.0.15/CHANGELOG.md"
 
 [tool.maturin]
-features = ["python"]
+features = ["python", "legacy-formats"]
 # Include the type stub so IDEs see it when the package is installed.
 include = [{ path = "elixcee.pyi", format = "sdist" }, { path = "elixcee.pyi", format = "wheel" }]
