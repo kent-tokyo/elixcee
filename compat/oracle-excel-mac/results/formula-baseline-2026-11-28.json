@@ -2,15 +2,16 @@
   "schema_version": 1,
   "environment": {
     "oracle": "microsoft_excel",
+    "ui_scripting": true,
     "excel_version": "16.108",
     "excel_build": "412",
     "macos_version": "27.0.1",
     "locale": "ja_JP",
-    "elixcee_commit": "cd20ee12c92d77fcdfe895fc55dacef57b32ef89",
+    "elixcee_commit": "c514d13a7915e143c494daa9beebc24949ebfb92",
     "elixcee_worktree_dirty": false,
     "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
     "python": "3.13.6",
-    "run_at": "2026-11-28T04:09:41+00:00"
+    "run_at": "2026-11-28T05:36:59+00:00"
   },
   "kind": "formula",
   "probe_file": "compat/oracle-excel-mac/probes/formula-baseline.json",
@@ -26,7 +27,7 @@
         "value": 3.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "minifs",
@@ -39,7 +40,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "days",
@@ -52,7 +53,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "ifna",
@@ -65,7 +66,7 @@
         "value": "missing"
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "xmatch",
@@ -78,7 +79,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "textjoin",
@@ -91,7 +92,7 @@
         "value": "a,b"
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "round_positive",
@@ -104,7 +105,7 @@
         "value": 2.68
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "round_negative",
@@ -117,7 +118,7 @@
         "value": -2.68
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "date_start",
@@ -130,7 +131,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "date_leap_boundary",
@@ -143,7 +144,7 @@
         "value": 61.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "iferror",
@@ -156,7 +157,7 @@
         "value": "fallback"
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "isblank",
@@ -169,7 +170,7 @@
         "value": true
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "rows",
@@ -182,7 +183,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "columns",
@@ -195,7 +196,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "average_text_arg",
@@ -208,7 +209,7 @@
         "value": 1.5
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "min_text_logical",
@@ -221,7 +222,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "max_text_logical",
@@ -234,7 +235,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "product_text_logical",
@@ -247,7 +248,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_numeric_text",
@@ -260,7 +261,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_logical",
@@ -273,7 +274,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_text",
@@ -286,7 +287,7 @@
         "value": 0.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_empty_string_arg",
@@ -299,7 +300,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_error_arg",
@@ -312,7 +313,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_text",
@@ -325,7 +326,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_logical",
@@ -338,7 +339,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_sequence",
@@ -351,7 +352,7 @@
         "value": 21.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_sequence",
@@ -364,7 +365,7 @@
         "value": 6.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "rows_sequence",
@@ -377,7 +378,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "columns_sequence",
@@ -390,7 +391,7 @@
         "value": 3.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "index_sequence",
@@ -403,7 +404,7 @@
         "value": 4.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_sequence_plus",
@@ -416,7 +417,7 @@
         "value": 27.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_broadcast",
@@ -429,7 +430,7 @@
         "value": 12.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_incompatible_axes",
@@ -442,7 +443,7 @@
         "value": "#VALUE!"
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_negated_sequence",
@@ -455,7 +456,7 @@
         "value": -21.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_choose_error",
@@ -468,7 +469,7 @@
         "value": 1.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_choose_error",
@@ -481,7 +482,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_lazy_if",
@@ -494,7 +495,7 @@
         "value": 2.0
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "sum_choose_error",
@@ -507,155 +508,127 @@
         "value": "#DIV/0!"
       },
       "verdict": "ORACLE_FAILURE",
-      "error": "1225:1230: execution error: Microsoft Excelでエラーが起きました: 接続が無効です。 (-609)"
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "averagea_range",
       "group": "mixed_a1_b2",
       "formula": "=AVERAGEA(A1:B2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 0.75
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 0.75
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "mina_range",
       "group": "mixed_a1_b2",
       "formula": "=MINA(A1:B2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 0.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 0.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "maxa_range",
       "group": "mixed_a1_b2",
       "formula": "=MAXA(A1:B2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 1.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 1.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "count_range",
       "group": "mixed_a1_b2",
       "formula": "=COUNT(A1:B2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 2.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 2.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_range",
       "group": "mixed_a1_b2",
       "formula": "=COUNTA(A1:B2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 4.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 4.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_blank",
       "group": "blank_empty_error_c1_c3",
       "formula": "=COUNTA(C1)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 0.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 0.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_empty_string_formula",
       "group": "blank_empty_error_c1_c3",
       "formula": "=COUNTA(C2)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 1.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 1.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "counta_error_cell",
       "group": "blank_empty_error_c1_c3",
       "formula": "=COUNTA(C3)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 1.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 1.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     },
     {
       "id": "countblank_range",
       "group": "blank_empty_error_c1_c3",
       "formula": "=COUNTBLANK(C1:C3)",
-      "status": "DONE",
-      "excel": {
-        "type": "number",
-        "value": 2.0
-      },
+      "status": "ERROR",
+      "excel": null,
       "elixcee": {
         "type": "number",
         "value": 2.0
       },
-      "verdict": "MATCH",
-      "error": null
+      "verdict": "ORACLE_FAILURE",
+      "error": "1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741) (group call failed first: ERROR 1419:1420: syntax error: end of line などがあるべきところですが“\"”が見つかりました。 (-2741))"
     }
   ],
   "summary": {
-    "MATCH": 9,
-    "ORACLE_FAILURE": 38
+    "ORACLE_FAILURE": 47
   }
 }

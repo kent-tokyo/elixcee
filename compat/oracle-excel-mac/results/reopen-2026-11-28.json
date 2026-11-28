@@ -2,15 +2,16 @@
   "schema_version": 1,
   "environment": {
     "oracle": "microsoft_excel",
+    "ui_scripting": true,
     "excel_version": "16.108",
     "excel_build": "412",
     "macos_version": "27.0.1",
     "locale": "ja_JP",
-    "elixcee_commit": "cd20ee12c92d77fcdfe895fc55dacef57b32ef89",
+    "elixcee_commit": "c514d13a7915e143c494daa9beebc24949ebfb92",
     "elixcee_worktree_dirty": false,
     "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
     "python": "3.13.6",
-    "run_at": "2026-11-28T04:11:03+00:00"
+    "run_at": "2026-11-28T05:37:02+00:00"
   },
   "kind": "reopen",
   "manifest": "compat/oracle-excel-mac/reopen-cases.json",
@@ -30,10 +31,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture1_value_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture2_vba_value_edit",
@@ -50,10 +50,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture2_vba_value_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture3_table_validation_edit",
@@ -70,10 +69,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture3_table_validation_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture4_hyperlink_comment_name_edit",
@@ -90,10 +88,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture4_hyperlink_comment_name_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture5_chart_image_edit",
@@ -113,10 +110,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture5_chart_image_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture5_add_line_chart",
@@ -136,10 +132,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "missing value",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture5_add_bar_chart",
@@ -159,9 +154,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "TIMEOUT",
-      "verdict": "ORACLE_FAILURE",
-      "error": "workbook did not open within 45s"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture5_add_line_and_bar_charts",
@@ -181,10 +176,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "missing value",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture6_internal_hyperlink_edit",
@@ -201,9 +195,9 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "TIMEOUT",
-      "verdict": "ORACLE_FAILURE",
-      "error": "workbook did not open within 45s"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     },
     {
       "id": "fixture7_freeze_pane_edit",
@@ -220,13 +214,12 @@
           "defined_names": "CLEAN"
         }
       },
-      "status": "ERROR",
-      "window_title": "fixture7_freeze_pane_edit",
-      "verdict": "ORACLE_FAILURE",
-      "error": "457:560: execution error: Microsoft Excelでエラーが起きました: パラメータのエラーです。 (-50)"
+      "status": "DONE",
+      "verdict": "EXCEL_REPAIR_REQUIRED",
+      "dialog_text": ""
     }
   ],
   "summary": {
-    "ORACLE_FAILURE": 10
+    "EXCEL_REPAIR_REQUIRED": 10
   }
 }
