@@ -1451,6 +1451,58 @@ pub struct HyperlinkSpec {
     pub display: Option<String>,
 }
 
+/// What a conditional-format rule created by `add_conditional_format_on_sheet`
+/// tests. Names follow the OOXML `cfRule/@type` values.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConditionalFormatKind {
+    /// `cellIs`: compare the cell with one or two formulas (`between`).
+    CellIs {
+        operator: String,
+        formula1: String,
+        formula2: Option<String>,
+    },
+    /// `expression`: a formula written for the range's top-left cell.
+    Expression {
+        formula: String,
+    },
+    /// `containsText`, `notContainsText`, `beginsWith` or `endsWith`.
+    Text {
+        rule_type: String,
+        text: String,
+    },
+    DuplicateValues,
+    UniqueValues,
+    /// `top10`: the top (or `bottom`) `rank` items, or `rank` percent.
+    Top10 {
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+    },
+    /// `aboveAverage`; `above == false` highlights below-average values.
+    AboveAverage {
+        above: bool,
+        equal: bool,
+    },
+    /// Two (min, max) or three (min, 50th percentile, max) ARGB colors.
+    ColorScale {
+        colors: Vec<String>,
+    },
+    /// A data bar in one ARGB color.
+    DataBar {
+        color: String,
+    },
+}
+
+/// A conditional-format rule to write on save. `style` becomes a `<dxf>` in
+/// `xl/styles.xml`; color scales and data bars carry their own colors instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConditionalFormatRule {
+    pub sqref: Vec<MergeRect>,
+    pub kind: ConditionalFormatKind,
+    pub style: Option<crate::reader::ConditionalFormatStyle>,
+    pub stop_if_true: bool,
+}
+
 /// A legacy cell note ("comment" in openpyxl and the OOXML part name): the
 /// text Excel shows in the yellow box and the author shown in its status line.
 #[derive(Debug, Clone, PartialEq)]
@@ -1936,6 +1988,13 @@ pub struct Vm {
     /// `set_comment_on_sheet`. On save an edited sheet's comments part is
     /// rewritten with untouched source notes kept verbatim.
     pub(crate) comment_edits: HashMap<String, HashMap<(u32, u32), Option<CommentSpec>>>,
+    /// Per-sheet conditional-format rules created by
+    /// `add_conditional_format_on_sheet`, written after the source's own
+    /// `<conditionalFormatting>` blocks (which stay byte for byte).
+    pub(crate) new_conditional_formats: HashMap<String, Vec<ConditionalFormatRule>>,
+    /// Sheets whose source `<conditionalFormatting>` blocks are dropped on save
+    /// (`clear_conditional_formats_on_sheet`).
+    pub(crate) conditional_formats_cleared: HashSet<String>,
     /// Per-sheet, per-row default style index (0.15.0-C2), keyed the same way as
     /// `row_heights`. Populated by `populate_from_sheets` from the reader's
     /// `WorkbookSheet::row_styles`. Write API: `set_row_style` (deferred via
@@ -2268,6 +2327,8 @@ impl Vm {
             hyperlink_edits: HashMap::new(),
             source_comments: HashMap::new(),
             comment_edits: HashMap::new(),
+            new_conditional_formats: HashMap::new(),
+            conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
             tables: HashMap::new(),
@@ -3095,6 +3156,24 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
+        if let Some(rules) = self.new_conditional_formats.get(key) {
+            let shifted: Vec<ConditionalFormatRule> = rules
+                .iter()
+                .filter_map(|rule| {
+                    let sqref: Vec<_> = rule
+                        .sqref
+                        .iter()
+                        .filter_map(|&rect| shift_table_rect(rect, axis, edit))
+                        .collect();
+                    (!sqref.is_empty()).then(|| ConditionalFormatRule {
+                        sqref,
+                        ..rule.clone()
+                    })
+                })
+                .collect();
+            self.new_conditional_formats
+                .insert(key.to_string(), shifted);
+        }
         if let Some(groups) = self.conditional_format_ranges.get(key) {
             let shifted: Vec<Vec<MergeRect>> = groups
                 .iter()
@@ -5454,6 +5533,27 @@ impl Vm {
             .entry(key.to_string())
             .or_default()
             .insert((row, col), link);
+    }
+
+    /// Adds a conditional-format rule to `key`, written on save after any rules
+    /// the sheet already has.
+    pub fn add_conditional_format_on_sheet(&mut self, key: &str, rule: ConditionalFormatRule) {
+        self.conditional_format_ranges
+            .entry(key.to_string())
+            .or_default()
+            .push(rule.sqref.clone());
+        self.new_conditional_formats
+            .entry(key.to_string())
+            .or_default()
+            .push(rule);
+    }
+
+    /// Drops every conditional-format rule on `key`: the loaded file's and any
+    /// added with `add_conditional_format_on_sheet`.
+    pub fn clear_conditional_formats_on_sheet(&mut self, key: &str) {
+        self.conditional_format_ranges.remove(key);
+        self.new_conditional_formats.remove(key);
+        self.conditional_formats_cleared.insert(key.to_string());
     }
 
     /// Sets (`Some`) or removes (`None`) the note on 1-based `(row, col)` of
@@ -8799,6 +8899,8 @@ impl Vm {
             self.hyperlink_edits.remove(key);
             self.source_comments.remove(key);
             self.comment_edits.remove(key);
+            self.new_conditional_formats.remove(key);
+            self.conditional_formats_cleared.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -9023,6 +9125,12 @@ impl Vm {
         }
         if let Some(v) = self.comment_edits.remove(&old_key) {
             self.comment_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_conditional_formats.remove(&old_key) {
+            self.new_conditional_formats.insert(new_key.clone(), v);
+        }
+        if self.conditional_formats_cleared.remove(&old_key) {
+            self.conditional_formats_cleared.insert(new_key.clone());
         }
         if let Some(v) = self.row_styles.remove(&old_key) {
             self.row_styles.insert(new_key.clone(), v);
@@ -10851,6 +10959,11 @@ impl Vm {
         }
         if let Some(v) = self.hyperlink_edits.get(&source_key).cloned() {
             self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        // Only rules created through the API travel with a copy; the source
+        // sheet's own `<conditionalFormatting>` XML does not (unchanged).
+        if let Some(v) = self.new_conditional_formats.get(&source_key).cloned() {
+            self.new_conditional_formats.insert(new_key.clone(), v);
         }
         // The copy has no comments part of its own, so every visible note of
         // the source sheet becomes a pending creation on the copy.

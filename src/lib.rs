@@ -4509,6 +4509,197 @@ impl PyVm {
             .transpose()
     }
 
+    /// Adds a conditional-format rule to *sqref* (``"A1:A10"`` or several
+    /// space-separated areas), like openpyxl's ``ws.conditional_formatting.add``.
+    /// The loaded file's own rules are kept byte for byte.
+    ///
+    /// *kind* is the Excel rule type:
+    ///
+    /// * ``"cellIs"`` with *operator* (``"greaterThan"``/``">"``, ``"lessThan"``/``"<"``,
+    ///   ``"greaterThanOrEqual"``/``">="``, ``"lessThanOrEqual"``/``"<="``,
+    ///   ``"equal"``/``"=="``, ``"notEqual"``/``"!="``, ``"between"``, ``"notBetween"``)
+    ///   and *formula* (plus *formula2* for the two range operators);
+    /// * ``"expression"`` with *formula* written for the range's top-left cell,
+    ///   e.g. ``"$B2>100"``;
+    /// * ``"containsText"``, ``"notContainsText"``, ``"beginsWith"``, ``"endsWith"``
+    ///   with *text*;
+    /// * ``"duplicateValues"``, ``"uniqueValues"``;
+    /// * ``"top10"`` with *rank* (default 10), *percent*, *bottom*;
+    /// * ``"aboveAverage"`` (``above=False`` for below average);
+    /// * ``"colorScale"`` with two or three *colors* (min, [midpoint], max);
+    /// * ``"dataBar"`` with *color*.
+    ///
+    /// All but the last two take a style: *font_color*, *fill_color*
+    /// (``"FF0000"``/``"#FF0000"``/ARGB), *bold*, *italic*, *underline*.
+    /// Formulas may start with ``=``.
+    ///
+    /// Raises ``ValueError`` for an unknown *kind*/*operator*, a missing argument,
+    /// a bad color or address, or an unknown *sheet*.
+    #[pyo3(signature = (
+        sqref, kind, operator = None, formula = None, formula2 = None, text = None,
+        rank = 10, percent = false, bottom = false, above = true, colors = None,
+        color = None, font_color = None, fill_color = None, bold = false,
+        italic = false, underline = false, stop_if_true = false, sheet = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_conditional_format(
+        &mut self,
+        sqref: &str,
+        kind: &str,
+        operator: Option<&str>,
+        formula: Option<&str>,
+        formula2: Option<&str>,
+        text: Option<String>,
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+        above: bool,
+        colors: Option<Vec<String>>,
+        color: Option<&str>,
+        font_color: Option<&str>,
+        fill_color: Option<&str>,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        stop_if_true: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_error = |msg: String| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg);
+        let areas = parse_sqref_areas(sqref).map_err(value_error)?;
+        let strip = |f: &str| f.strip_prefix('=').unwrap_or(f).to_string();
+        let need_formula = || {
+            formula
+                .filter(|f| !f.trim().is_empty())
+                .map(strip)
+                .ok_or_else(|| value_error(format!("kind={kind:?} needs formula")))
+        };
+        let mut styled = true;
+        let parsed = match kind {
+            "cellIs" => {
+                let op = match operator.unwrap_or("") {
+                    ">" | "greaterThan" => "greaterThan",
+                    "<" | "lessThan" => "lessThan",
+                    ">=" | "greaterThanOrEqual" => "greaterThanOrEqual",
+                    "<=" | "lessThanOrEqual" => "lessThanOrEqual",
+                    "==" | "=" | "equal" => "equal",
+                    "!=" | "<>" | "notEqual" => "notEqual",
+                    "between" => "between",
+                    "notBetween" => "notBetween",
+                    other => {
+                        return Err(value_error(format!("unknown cellIs operator {other:?}")));
+                    }
+                };
+                let formula2 = if matches!(op, "between" | "notBetween") {
+                    Some(
+                        formula2
+                            .filter(|f| !f.trim().is_empty())
+                            .map(strip)
+                            .ok_or_else(|| {
+                                value_error(format!("operator {op:?} needs formula2"))
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                vm::ConditionalFormatKind::CellIs {
+                    operator: op.to_string(),
+                    formula1: need_formula()?,
+                    formula2,
+                }
+            }
+            "expression" => vm::ConditionalFormatKind::Expression {
+                formula: need_formula()?,
+            },
+            "containsText" | "notContainsText" | "beginsWith" | "endsWith" => {
+                vm::ConditionalFormatKind::Text {
+                    rule_type: kind.to_string(),
+                    text: text.ok_or_else(|| value_error(format!("kind={kind:?} needs text")))?,
+                }
+            }
+            "duplicateValues" => vm::ConditionalFormatKind::DuplicateValues,
+            "uniqueValues" => vm::ConditionalFormatKind::UniqueValues,
+            "top10" => {
+                if rank == 0 {
+                    return Err(value_error("rank must be at least 1".into()));
+                }
+                vm::ConditionalFormatKind::Top10 {
+                    rank,
+                    percent,
+                    bottom,
+                }
+            }
+            "aboveAverage" => vm::ConditionalFormatKind::AboveAverage {
+                above,
+                equal: false,
+            },
+            "colorScale" => {
+                styled = false;
+                let colors = colors.unwrap_or_default();
+                if !(2..=3).contains(&colors.len()) {
+                    return Err(value_error("colorScale needs 2 or 3 colors".into()));
+                }
+                vm::ConditionalFormatKind::ColorScale {
+                    colors: colors
+                        .iter()
+                        .map(|c| normalize_color_hex(c))
+                        .collect::<PyResult<_>>()?,
+                }
+            }
+            "dataBar" => {
+                styled = false;
+                vm::ConditionalFormatKind::DataBar {
+                    color: normalize_color_hex(color.unwrap_or("638EC6"))?,
+                }
+            }
+            other => {
+                return Err(value_error(format!(
+                    "unknown conditional format kind {other:?}"
+                )));
+            }
+        };
+        let style = reader::ConditionalFormatStyle {
+            bold,
+            italic,
+            underline,
+            font_color: font_color.map(normalize_color_hex).transpose()?,
+            fill_color: fill_color.map(normalize_color_hex).transpose()?,
+        };
+        let has_style =
+            bold || italic || underline || style.font_color.is_some() || style.fill_color.is_some();
+        if !styled && has_style {
+            return Err(value_error(format!(
+                "kind={kind:?} takes colors, not font/fill styles"
+            )));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.add_conditional_format_on_sheet(
+            &key,
+            vm::ConditionalFormatRule {
+                sqref: areas,
+                kind: parsed,
+                // Excel needs a dxf on every styled rule, even an empty one.
+                style: styled.then_some(style),
+                stop_if_true,
+            },
+        );
+        Ok(())
+    }
+
+    /// Removes every conditional-format rule on the sheet (the loaded file's
+    /// and any added with :meth:`add_conditional_format`) on the next save.
+    #[pyo3(signature = (sheet = None))]
+    fn clear_conditional_formats(&mut self, sheet: Option<&str>) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.clear_conditional_formats_on_sheet(&key);
+        Ok(())
+    }
+
     /// Every note on the sheet, sorted by position, as dicts with ``cell``,
     /// ``text`` and ``author``.
     #[pyo3(signature = (sheet = None))]
@@ -9266,6 +9457,8 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // rather than at that write site is what lets each sheet's own `<c s="N">` emission
     // below see the EFFECTIVE (possibly-edited) index instead of `vm.cell_style_indices`'
     // original one.
+    let mut cf_dxf_slots: Vec<(String, usize)> = Vec::new();
+    let mut cf_dxf_base = 0u32;
     let (new_styles_bytes, effective_style_indices, effective_row_styles, effective_column_styles) = {
         let styles_source = passthrough_styles
             .as_deref()
@@ -9323,6 +9516,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             }
         }
 
+        // `add_conditional_format`: each new rule with a style gets a fresh
+        // `<dxf>` appended to `<dxfs>`, so existing `dxfId`s stay valid.
+        let mut dxfs = Vec::new();
+        for plan in &worksheet_plans {
+            for (i, rule) in vm
+                .new_conditional_formats
+                .get(&plan.sheet_key)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(style) = &rule.style {
+                    cf_dxf_slots.push((plan.sheet_key.clone(), i));
+                    dxfs.push(render_dxf(style));
+                }
+            }
+        }
+        if !dxfs.is_empty() {
+            let chained_source: &[u8] = new_styles_bytes.as_deref().unwrap_or(styles_source);
+            let (new_xml, base) = append_dxfs(&String::from_utf8_lossy(chained_source), &dxfs)?;
+            new_styles_bytes = Some(new_xml.into_bytes());
+            cf_dxf_base = base;
+        }
+
         (
             new_styles_bytes,
             effective_style_indices,
@@ -9330,6 +9547,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             effective_column_styles,
         )
     };
+    let cf_dxf_ids: HashMap<(String, usize), u32> = cf_dxf_slots
+        .into_iter()
+        .enumerate()
+        .map(|(n, slot)| (slot, cf_dxf_base + n as u32))
+        .collect();
     let defer_source_styles =
         new_styles_bytes.is_none() && passthrough_source.is_some() && passthrough_styles.is_some();
     if defer_source_styles {
@@ -9369,9 +9591,27 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
         let phonetic_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "phoneticPr"));
-        let conditional_formatting = source_xml
-            .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
-            .unwrap_or_default();
+        let mut conditional_formatting = if vm.conditional_formats_cleared.contains(&plan.sheet_key)
+        {
+            Vec::new()
+        } else {
+            source_xml
+                .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
+                .unwrap_or_default()
+        };
+        if let Some(rules) = vm.new_conditional_formats.get(&plan.sheet_key) {
+            let mut priority = conditional_formatting
+                .iter()
+                .flat_map(|block| attr_values(block, "priority"))
+                .filter_map(|p| p.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0);
+            for (i, rule) in rules.iter().enumerate() {
+                priority += 1;
+                let dxf_id = cf_dxf_ids.get(&(plan.sheet_key.clone(), i)).copied();
+                conditional_formatting.push(render_conditional_formatting(rule, priority, dxf_id));
+            }
+        }
         let data_validations =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "dataValidations"));
         let page_margins =
@@ -11367,6 +11607,217 @@ fn comment_dict<'py>(
     dict.set_item("text", &note.text)?;
     dict.set_item("author", &note.author)?;
     Ok(dict)
+}
+
+/// Every value of `name="..."` attributes anywhere in `xml`.
+fn attr_values<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let needle = format!(" {name}=\"");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(needle.as_str()) {
+        let tail = &rest[i + needle.len()..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        out.push(&tail[..end]);
+        rest = &tail[end..];
+    }
+    out
+}
+
+/// A `<dxf>` (differential format) for a conditional-format rule's style.
+fn render_dxf(style: &reader::ConditionalFormatStyle) -> String {
+    let mut font = String::new();
+    if style.bold {
+        font.push_str("<b/>");
+    }
+    if style.italic {
+        font.push_str("<i/>");
+    }
+    if style.underline {
+        font.push_str("<u/>");
+    }
+    if let Some(color) = &style.font_color {
+        font.push_str(&format!("<color rgb=\"{}\"/>", xml_escape(color)));
+    }
+    let mut out = String::from("<dxf>");
+    if !font.is_empty() {
+        out.push_str(&format!("<font>{font}</font>"));
+    }
+    if let Some(color) = &style.fill_color {
+        // Excel's own dxf fills carry the color as bgColor with no patternType.
+        out.push_str(&format!(
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
+            xml_escape(color)
+        ));
+    }
+    out.push_str("</dxf>");
+    out
+}
+
+/// Appends `dxfs` to a stylesheet's `<dxfs>` (creating it at its schema
+/// position when absent) and returns the new XML plus the first new dxfId.
+fn append_dxfs(styles: &str, dxfs: &[String]) -> Result<(String, u32), String> {
+    let joined = dxfs.concat();
+    if let Some(open) = styles.find("<dxfs") {
+        let open_end = open
+            + styles[open..]
+                .find('>')
+                .ok_or("malformed <dxfs> in xl/styles.xml")?;
+        let existing = reader::extract_records(styles, "dxfs", "dxf").len() as u32;
+        let count = existing + dxfs.len() as u32;
+        let open_tag = format!("<dxfs count=\"{count}\">");
+        let out = if styles[..open_end].ends_with('/') {
+            format!(
+                "{}{open_tag}{joined}</dxfs>{}",
+                &styles[..open],
+                &styles[open_end + 1..]
+            )
+        } else {
+            let close = open_end
+                + styles[open_end..]
+                    .find("</dxfs>")
+                    .ok_or("malformed <dxfs> in xl/styles.xml")?;
+            format!(
+                "{}{open_tag}{}{joined}{}",
+                &styles[..open],
+                &styles[open_end + 1..close],
+                &styles[close..]
+            )
+        };
+        return Ok((out, existing));
+    }
+    let block = format!("<dxfs count=\"{}\">{joined}</dxfs>", dxfs.len());
+    // CT_Stylesheet: ... cellXfs, cellStyles, dxfs, tableStyles, colors, extLst.
+    let insert_at = ["</cellStyles>", "</cellXfs>"]
+        .iter()
+        .find_map(|tag| styles.find(tag).map(|i| i + tag.len()))
+        .or_else(|| {
+            ["<tableStyles", "<colors", "<extLst", "</styleSheet>"]
+                .iter()
+                .find_map(|tag| styles.find(tag))
+        })
+        .ok_or("xl/styles.xml has no <styleSheet> to add conditional formats to")?;
+    let mut out = styles.to_string();
+    out.insert_str(insert_at, &block);
+    Ok((out, 0))
+}
+
+/// One `<conditionalFormatting>` block holding a single new rule.
+fn render_conditional_formatting(
+    rule: &vm::ConditionalFormatRule,
+    priority: u32,
+    dxf_id: Option<u32>,
+) -> String {
+    use vm::ConditionalFormatKind as K;
+    let sqref = format_sqref(&rule.sqref);
+    let top_left = rule
+        .sqref
+        .iter()
+        .map(|&(start, _)| start)
+        .min()
+        .unwrap_or((1, 1));
+    let mut buffer = [0u8; 17];
+    let anchor = xlsx_cell_ref(top_left.0, top_left.1, &mut buffer).to_string();
+    let formula = |f: &str| format!("<formula>{}</formula>", xml_escape(f));
+    let mut attrs = String::new();
+    let mut body = String::new();
+    let rule_type = match &rule.kind {
+        K::CellIs {
+            operator,
+            formula1,
+            formula2,
+        } => {
+            attrs.push_str(&format!(" operator=\"{}\"", xml_escape(operator)));
+            body.push_str(&formula(formula1));
+            if let Some(f2) = formula2 {
+                body.push_str(&formula(f2));
+            }
+            "cellIs"
+        }
+        K::Expression { formula: f } => {
+            body.push_str(&formula(f));
+            "expression"
+        }
+        K::Text { rule_type, text } => {
+            let quoted = format!("\"{}\"", text.replace('"', "\"\""));
+            let (operator, test) = match rule_type.as_str() {
+                "notContainsText" => ("notContains", format!("ISERROR(SEARCH({quoted},{anchor}))")),
+                "beginsWith" => (
+                    "beginsWith",
+                    format!("LEFT({anchor},LEN({quoted}))={quoted}"),
+                ),
+                "endsWith" => (
+                    "endsWith",
+                    format!("RIGHT({anchor},LEN({quoted}))={quoted}"),
+                ),
+                _ => (
+                    "containsText",
+                    format!("NOT(ISERROR(SEARCH({quoted},{anchor})))"),
+                ),
+            };
+            attrs.push_str(&format!(
+                " operator=\"{operator}\" text=\"{}\"",
+                xml_escape(text)
+            ));
+            body.push_str(&formula(&test));
+            rule_type.as_str()
+        }
+        K::DuplicateValues => "duplicateValues",
+        K::UniqueValues => "uniqueValues",
+        K::Top10 {
+            rank,
+            percent,
+            bottom,
+        } => {
+            if *percent {
+                attrs.push_str(" percent=\"1\"");
+            }
+            if *bottom {
+                attrs.push_str(" bottom=\"1\"");
+            }
+            attrs.push_str(&format!(" rank=\"{rank}\""));
+            "top10"
+        }
+        K::AboveAverage { above, equal } => {
+            if !above {
+                attrs.push_str(" aboveAverage=\"0\"");
+            }
+            if *equal {
+                attrs.push_str(" equalAverage=\"1\"");
+            }
+            "aboveAverage"
+        }
+        K::ColorScale { colors } => {
+            body.push_str("<colorScale><cfvo type=\"min\"/>");
+            if colors.len() == 3 {
+                body.push_str("<cfvo type=\"percentile\" val=\"50\"/>");
+            }
+            body.push_str("<cfvo type=\"max\"/>");
+            for color in colors {
+                body.push_str(&format!("<color rgb=\"{}\"/>", xml_escape(color)));
+            }
+            body.push_str("</colorScale>");
+            "colorScale"
+        }
+        K::DataBar { color } => {
+            body.push_str(&format!(
+                "<dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"{}\"/></dataBar>",
+                xml_escape(color)
+            ));
+            "dataBar"
+        }
+    };
+    let dxf = dxf_id
+        .map(|id| format!(" dxfId=\"{id}\""))
+        .unwrap_or_default();
+    let stop = if rule.stop_if_true {
+        " stopIfTrue=\"1\""
+    } else {
+        ""
+    };
+    format!(
+        "<conditionalFormatting sqref=\"{}\"><cfRule type=\"{rule_type}\"{dxf} priority=\"{priority}\"{stop}{attrs}>{body}</cfRule></conditionalFormatting>",
+        xml_escape(&sqref)
+    )
 }
 
 /// Writes a brand-new `xl/commentsN.xml` for the notes in `edits` (removals are
@@ -14295,6 +14746,122 @@ mod tests {
         assert_eq!(
             cells,
             vec![((2, 2), "kent".to_string()), ((5, 1), "carol".to_string())]
+        );
+    }
+
+    #[test]
+    fn conditional_formats_added_through_the_api_get_dxfs_and_priorities() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut vm = Vm::new();
+        let style = reader::ConditionalFormatStyle {
+            bold: true,
+            italic: false,
+            underline: false,
+            font_color: None,
+            fill_color: Some("FFFFC7CE".into()),
+        };
+        vm.add_conditional_format_on_sheet(
+            "sheet1",
+            vm::ConditionalFormatRule {
+                sqref: vec![((1, 1), (10, 1))],
+                kind: vm::ConditionalFormatKind::CellIs {
+                    operator: "greaterThan".into(),
+                    formula1: "5".into(),
+                    formula2: None,
+                },
+                style: Some(style.clone()),
+                stop_if_true: false,
+            },
+        );
+        vm.add_conditional_format_on_sheet(
+            "sheet1",
+            vm::ConditionalFormatRule {
+                sqref: vec![((2, 2), (4, 2))],
+                kind: vm::ConditionalFormatKind::ColorScale {
+                    colors: vec!["FFFF0000".into(), "FF00FF00".into()],
+                },
+                style: None,
+                stop_if_true: false,
+            },
+        );
+        let path = "/tmp/elixcee_test_cf_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let styles = read_part(path, "xl/styles.xml");
+        assert!(sheet.contains("<conditionalFormatting sqref=\"A1:A10\"><cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>5</formula></cfRule>"), "{sheet}");
+        assert!(
+            sheet.contains(
+                "<conditionalFormatting sqref=\"B2:B4\"><cfRule type=\"colorScale\" priority=\"2\">"
+            ),
+            "{sheet}"
+        );
+        assert!(styles.contains("<dxfs count=\"1\"><dxf><font><b/></font><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs>"), "{styles}");
+
+        // Reload and add one more: the first rule is kept verbatim, the new
+        // one gets the next dxfId and priority.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        reloaded.add_conditional_format_on_sheet(
+            &key,
+            vm::ConditionalFormatRule {
+                sqref: vec![((1, 3), (1, 3))],
+                kind: vm::ConditionalFormatKind::Text {
+                    rule_type: "beginsWith".into(),
+                    text: "ab".into(),
+                },
+                style: Some(style),
+                stop_if_true: true,
+            },
+        );
+        let path2 = "/tmp/elixcee_test_cf_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet = read_part(path2, "xl/worksheets/sheet1.xml");
+        let styles = read_part(path2, "xl/styles.xml");
+        assert!(sheet.contains("dxfId=\"0\" priority=\"1\""), "{sheet}");
+        assert!(sheet.contains("<cfRule type=\"beginsWith\" dxfId=\"1\" priority=\"3\" stopIfTrue=\"1\" operator=\"beginsWith\" text=\"ab\"><formula>LEFT(C1,LEN(&quot;ab&quot;))=&quot;ab&quot;</formula>"), "{sheet}");
+        assert!(styles.contains("<dxfs count=\"2\">"), "{styles}");
+
+        reloaded.clear_conditional_formats_on_sheet(&key);
+        let path3 = "/tmp/elixcee_test_cf_api_3.xlsx";
+        save_workbook_impl(&reloaded, path3).expect("third save");
+        assert!(!read_part(path3, "xl/worksheets/sheet1.xml").contains("conditionalFormatting"));
+    }
+
+    #[test]
+    fn append_dxfs_handles_existing_self_closed_and_missing_blocks() {
+        let (xml, base) = append_dxfs(
+            "<styleSheet><cellXfs/><dxfs count=\"1\"><dxf/></dxfs></styleSheet>",
+            &["<dxf><font><b/></font></dxf>".to_string()],
+        )
+        .unwrap();
+        assert_eq!(base, 1);
+        assert!(
+            xml.contains("<dxfs count=\"2\"><dxf/><dxf><font><b/></font></dxf></dxfs>"),
+            "{xml}"
+        );
+        let (xml, base) = append_dxfs(
+            "<styleSheet><dxfs count=\"0\"/></styleSheet>",
+            &["<dxf/>".into()],
+        )
+        .unwrap();
+        assert_eq!(base, 0);
+        assert!(xml.contains("<dxfs count=\"1\"><dxf/></dxfs>"), "{xml}");
+        let (xml, _) = append_dxfs(
+            "<styleSheet><cellXfs><xf/></cellXfs><tableStyles/></styleSheet>",
+            &["<dxf/>".into()],
+        )
+        .unwrap();
+        assert!(
+            xml.contains("</cellXfs><dxfs count=\"1\"><dxf/></dxfs><tableStyles/>"),
+            "{xml}"
         );
     }
 

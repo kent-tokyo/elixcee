@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- Added `Vm.add_conditional_format(sqref, kind, ...)` and
+  `Vm.clear_conditional_formats()`: cell-value comparisons, formula
+  (expression) rules, text rules, duplicate/unique, top/bottom N or percent,
+  above/below average, 2- and 3-color scales and data bars, with font color,
+  fill, bold, italic and underline. Each styled rule gets a new `<dxf>`
+  appended to `xl/styles.xml`, so the loaded file's own rules and their
+  `dxfId`s are kept byte for byte. CI reads the output back with openpyxl. Not
+  yet checked with the Excel reopen oracle.
 - Added cell notes: `Vm.set_comment(cell, text, author=...)`,
   `remove_comment`, `get_comment` and `comments()`, plus `cell.comment` /
   `Comment` in `elixcee.openpyxl`. A sheet without notes gets new
