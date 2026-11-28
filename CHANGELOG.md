@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+- Charts created with `add_chart` made Excel for Mac offer to repair the file.
+  Three likely causes are fixed together: a number cache wrote an empty
+  `<c:v/>` for a blank or text cell (Excel omits that point), the chart's
+  frame had an empty `<xdr:xfrm/>`, and the chart pointed at another chart's
+  `style1.xml`/`colors1.xml` (which a workbook without an Excel-made chart
+  does not have). Edited series caches skip blank and, in number caches,
+  non-numeric cells too.
 - Fixed Excel's fictitious 1900-02-29 (serial 60). `DATE(1900,2,29)` returned
   61 instead of 60, and `DAY(60)`/`MONTH(60)` returned 1/3 instead of 29/2.
   Found by the Excel for Mac oracle. In Python, serial 60 comes back as the

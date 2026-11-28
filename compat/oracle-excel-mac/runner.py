@@ -592,6 +592,7 @@ on run argv
   -- `open -a` goes through Launch Services, which grants Excel's sandbox access
   -- to the file; an Apple Event open shows a "grant file access" panel instead
   do shell script "/usr/bin/open -a " & quoted form of "{EXCEL_APP}" & " " & quoted form of p
+  set seenDialog to 0
   repeat with i from 1 to (waitSeconds * 2)
     delay 0.5
     try
@@ -601,10 +602,12 @@ on run argv
           if (count of sheets of w) > 0 then set end of dialogs to (sheet 1 of w)
         end repeat
         if (count of dialogs) > 0 then
+          set seenDialog to seenDialog + 1
           set d to item 1 of dialogs
           set txt to ""
           try
-            set txt to (name of d) as text
+            set dName to name of d
+            if dName is not missing value then set txt to dName as text
           end try
           try
             repeat with el in (entire contents of d)
@@ -613,12 +616,15 @@ on run argv
               end try
             end repeat
           end try
-          -- dismiss it: a modal dialog also blocks quitting Excel
-          try
-            set frontmost to true
-            key code 53
-          end try
-          return "DIALOG{FIELD_SEP}" & txt
+          -- the dialog's text can lag its window; give it up to 5 s before deciding
+          if (count of words of txt) > 1 or seenDialog > 10 then
+            -- dismiss it: a modal dialog also blocks quitting Excel
+            try
+              set frontmost to true
+              key code 53
+            end try
+            return "DIALOG{FIELD_SEP}" & txt
+          end if
         end if
       end tell
     end try
