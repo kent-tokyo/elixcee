@@ -11938,6 +11938,7 @@ fn render_conditional_formatting(
 }
 
 /// `value * numerator / denominator`, rounded, at least 1.
+#[cfg(feature = "python")]
 fn scale_dimension(value: u32, numerator: u32, denominator: u32) -> u32 {
     if denominator == 0 {
         return numerator.max(1);
