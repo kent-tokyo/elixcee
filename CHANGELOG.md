@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-11-28
+
+- CLI release assets now also include `elixcee-x86_64-macos` and
+  `elixcee-aarch64-linux`, a `SHA256SUMS` file, and GitHub build-provenance
+  attestations (`gh attestation verify <file> -R kent-tokyo/elixcee`).
+- `elixcee-wasm` 0.1.2 tracks `elixcee` 1.0.15 and its upgraded `zip`
+  dependency.
+- Upgraded `zip` 7 → 9 and `calamine` 0.36 → 0.38 to clear RustSec advisories
+  published after 1.0.14 (RUSTSEC-2026-0367/0368/0369/0429/0545/0546/0547/0548
+  for `zip`, RUSTSEC-2026-0436 for calamine's CFB/OLE2 parser). zip 9 makes
+  entry-name decoding fallible; the reader now reports such a failure as an
+  error instead of continuing.
+- Prepared `@elixcee/xlsx` 0.1.2. Reading now exposes
+  `Workbook.WBProps.date1904`, and writing preserves the 1904 date system:
+  `workbook.xml` keeps `date1904="1"` and date cells are serialized with the
+  1904 epoch. Covered by an openpyxl-authored round trip now run in CI.
+- Added `scripts/check-published.py`. CI compares every README, docs, OOXML
+  matrix, and packaging version claim with the root `Cargo.toml` version, and
+  checks that `@elixcee/xlsx` agrees with its lockfile and this changelog.
+  A new `verify-published` workflow polls the GitHub Release assets, PyPI
+  files, and npm after a release tag; crates.io is checked on manual runs
+  because its publication is itself manual.
+
 ## [1.0.14] - 2026-10-03
 
 - Disabled Rust debuginfo stripping for macOS Python wheels so extension modules

@@ -7,6 +7,15 @@ allow = [
   "Zlib",
 ]
 
+# zip 9 makes zeroize's derive macro a required dependency, which brings the
+# proc-macro2/syn toolchain (and unicode-ident) into the normal build graph.
+# unicode-ident is a compile-time proc-macro dependency; its Unicode-3.0 data
+# license is OSI-approved and permissive. Scope the exception to that crate
+# instead of allowing Unicode-3.0 globally.
+exceptions = [
+  { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

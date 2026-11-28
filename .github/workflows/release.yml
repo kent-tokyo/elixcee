@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -22,10 +23,20 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin_suffix: ""
             artifact: elixcee-x86_64-linux
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin_suffix: ""
+            artifact: elixcee-aarch64-linux
           - os: macos-latest
             target: aarch64-apple-darwin
             bin_suffix: ""
             artifact: elixcee-aarch64-macos
+          # Cross-compiled on the Apple Silicon runner; Xcode ships both
+          # architectures, so no extra linker setup is needed.
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bin_suffix: ""
+            artifact: elixcee-x86_64-macos
 
     runs-on: ${{ matrix.os }}
 
@@ -43,7 +54,46 @@ jobs:
         shell: bash
         run: cp target/${{ matrix.target }}/release/elixcee${{ matrix.bin_suffix }} ${{ matrix.artifact }}
 
+      - name: Keep artifact for checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.artifact }}
+
+  # One SHA256SUMS file covering every binary, plus a GitHub build-provenance
+  # attestation so users can run `gh attestation verify <file> -R kent-tokyo/elixcee`.
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: dist
+
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum elixcee-* | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/elixcee-*
+
+      - name: Upload SHA256SUMS to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SHA256SUMS
