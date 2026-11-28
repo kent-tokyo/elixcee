@@ -31,3 +31,6 @@ node_modules/
 # fixtures beside this dir are the committed, read-only originals (see
 # compat/oracle-excel-com/fixtures/README.md).
 compat/oracle-excel-com/fixtures/work/
+
+# Excel for Mac oracle: per-run reopen copies (under the checkout so Excel's sandbox opens them)
+compat/oracle-excel-mac/.work/

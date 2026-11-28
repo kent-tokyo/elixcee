@@ -20328,6 +20328,46 @@ fn spill_rect_overlaps_range(rect: &SpillRect, r1: u32, c1: u32, r2: u32, c2: u3
 /// representation is intentionally flat. The evaluator already emits values
 /// in row-major order; this helper supplies the missing footprint metadata at
 /// the VM boundary without changing VBA `Variant::Array` semantics.
+/// Value of a dynamic-array function's source argument, for spill-shape
+/// planning. A bare range is not a scalar expression, so `evaluate` rejects
+/// it; read it row-major from the host sheet instead. Without this every
+/// range-sourced UNIQUE/SORT/TAKE/DROP/CHOOSECOLS/... fell back to the
+/// single-row shape and spilled a 2-D result across one row.
+fn spill_source_value(
+    expr: &formula::FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Option<Variant> {
+    match expr {
+        formula::FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            sheet: None,
+            ..
+        } => {
+            let (rmin, rmax) = (*r1.min(r2), *r1.max(r2));
+            let (cmin, cmax) = (*c1.min(c2), *c1.max(c2));
+            let count = (rmax - rmin + 1) as u64 * (cmax - cmin + 1) as u64;
+            if count > 1_000_000 {
+                return None;
+            }
+            let mut values = Vec::with_capacity(count as usize);
+            for row in rmin..=rmax {
+                for col in cmin..=cmax {
+                    values.push(
+                        cells
+                            .get(&(row, col))
+                            .map_or(Variant::Empty, |cell| cell.value.clone()),
+                    );
+                }
+            }
+            Some(Variant::Array(values))
+        }
+        _ => formula::evaluate(expr, cells).ok(),
+    }
+}
+
 fn formula_spill_shape(
     expr: &formula::FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
@@ -20437,7 +20477,7 @@ fn formula_spill_shape(
                     .then_some(ArrayShape::new(value_len(value) / cols, cols))
                     .or(Some(fallback));
             }
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let include = args
@@ -20498,7 +20538,7 @@ fn formula_spill_shape(
         }
         "TAKE" | "DROP" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let count = |arg: Option<&formula::FormulaExpr>, size: usize| -> Option<usize> {
@@ -20527,7 +20567,7 @@ fn formula_spill_shape(
         }
         "UNIQUE" | "SORT" | "SORTBY" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             if name == "SORTBY" {
@@ -20545,12 +20585,13 @@ fn formula_spill_shape(
                 };
             }
             if name == "UNIQUE" {
+                // UNIQUE(array, [by_col], [exactly_once]), matching the evaluator.
                 let by_col = args
-                    .get(2)
+                    .get(1)
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                     .is_some_and(|value| is_truthy(&value));
                 let exactly_once = args
-                    .get(1)
+                    .get(2)
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                     .is_some_and(|value| is_truthy(&value));
                 let outer = if by_col {
@@ -20606,7 +20647,7 @@ fn formula_spill_shape(
         }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             if source_shape.rows <= 1 || source_shape.cols <= 1 {
@@ -20642,7 +20683,7 @@ fn formula_spill_shape(
             let group_cols = match source {
                 FormulaExpr::Range { c1, c2, .. } => (c2.max(c1) - c2.min(c1) + 1) as usize,
                 _ => {
-                    let source_value = formula::evaluate(source, cells).ok()?;
+                    let source_value = spill_source_value(source, cells)?;
                     formula_spill_shape(source, cells, &source_value)
                         .or_else(|| source_value.array_shape())?
                         .cols
@@ -20942,7 +20983,7 @@ fn formula_spill_shape(
         "VSTACK" | "HSTACK" => {
             let mut shapes = Vec::with_capacity(args.len());
             for arg in args {
-                let arg_value = formula::evaluate(arg, cells).ok()?;
+                let arg_value = spill_source_value(arg, cells)?;
                 let shape = formula_spill_shape(arg, cells, &arg_value)
                     .or_else(|| arg_value.array_shape())
                     .unwrap_or(ArrayShape::new(1, 1));
@@ -36735,5 +36776,101 @@ End Sub
             error.contains("does not implement Sub 'iworker.run'"),
             "{error}"
         );
+    }
+
+    /// Spill shapes for dynamic-array functions over a 2-D source. A wrong
+    /// shape silently writes values into the wrong cells (the generic
+    /// fallback is a single row), so every reshaping function is pinned
+    /// against the rectangle Excel produces.
+    #[test]
+    fn spill_shapes_match_excel_for_two_dimensional_sources() {
+        let grid = [
+            ((1, 1), Variant::Integer(1)),
+            ((1, 2), Variant::Str("x".into())),
+            ((2, 1), Variant::Integer(2)),
+            ((2, 2), Variant::Str("y".into())),
+            ((3, 1), Variant::Integer(1)),
+            ((3, 2), Variant::Str("x".into())),
+        ];
+        let cases: &[(&str, (usize, usize))] = &[
+            ("=UNIQUE(A1:B3)", (2, 2)),
+            ("=UNIQUE(A1:B3,FALSE,TRUE)", (1, 2)),
+            ("=UNIQUE(A1:A3)", (2, 1)),
+            ("=SORT(A1:B3)", (3, 2)),
+            ("=SORTBY(A1:B3,A1:A3)", (3, 2)),
+            ("=TAKE(A1:B3,2)", (2, 2)),
+            ("=TAKE(A1:B3,-2,1)", (2, 1)),
+            ("=DROP(A1:B3,1)", (2, 2)),
+            ("=DROP(A1:B3,1,1)", (2, 1)),
+            ("=CHOOSECOLS(A1:B3,2)", (3, 1)),
+            ("=CHOOSEROWS(A1:B3,1,3)", (2, 2)),
+            ("=TRANSPOSE(A1:B3)", (2, 3)),
+            ("=FILTER(A1:B3,A1:A3=1)", (2, 2)),
+            ("=VSTACK(A1:B1,A3:B3)", (2, 2)),
+            ("=HSTACK(A1:A3,B1:B3)", (3, 2)),
+            ("=TOCOL(A1:B3)", (6, 1)),
+            ("=TOROW(A1:B3)", (1, 6)),
+            ("=WRAPROWS(SEQUENCE(5),2,0)", (3, 2)),
+            ("=INDEX(A1:B3,0,2)", (3, 1)),
+            ("=INDEX(A1:B3,2,0)", (1, 2)),
+            ("=SEQUENCE(4)", (4, 1)),
+        ];
+        let mut failures = Vec::new();
+        for (formula, (rows, cols)) in cases {
+            let mut vm = Vm::new();
+            for ((row, col), value) in &grid {
+                vm.cells_mut().insert(
+                    (*row, *col),
+                    CellContent {
+                        formula: None,
+                        value: value.clone(),
+                    },
+                );
+            }
+            if let Err(error) = vm
+                .set_cell_formula(1, 4, formula)
+                .and_then(|_| vm.recalculate_all_with_spills())
+            {
+                failures.push(format!("{formula}: {error}"));
+                continue;
+            }
+            let shape = vm
+                .spill_rects
+                .get("sheet1")
+                .and_then(|anchors| anchors.get(&(1, 4)))
+                .map(|rect| (rect.shape.rows, rect.shape.cols));
+            if shape != Some((*rows, *cols)) {
+                failures.push(format!("{formula}: expected {rows}x{cols}, got {shape:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn two_dimensional_unique_spills_rows_in_first_seen_order() {
+        let mut vm = Vm::new();
+        for ((row, col), value) in [
+            ((1, 1), Variant::Integer(1)),
+            ((1, 2), Variant::Str("x".into())),
+            ((2, 1), Variant::Integer(2)),
+            ((2, 2), Variant::Str("y".into())),
+            ((3, 1), Variant::Integer(1)),
+            ((3, 2), Variant::Str("x".into())),
+        ] {
+            vm.cells_mut().insert(
+                (row, col),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
+        vm.set_cell_formula(1, 4, "=UNIQUE(A1:B3)").unwrap();
+        vm.recalculate_all_with_spills().unwrap();
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 5), Variant::Str("x".into()));
+        assert_eq!(vm.get_cell(2, 4), Variant::Integer(2));
+        assert_eq!(vm.get_cell(2, 5), Variant::Str("y".into()));
+        assert_eq!(vm.get_cell(3, 4), Variant::Empty);
     }
 }

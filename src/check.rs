@@ -2863,4 +2863,158 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].message, compile_msg);
     }
+
+    // ---- coverage: diagnostics must see through every expression and
+    // procedure kind, not just top-level Sub bodies. ----
+
+    fn strict_message(src: &str) -> Option<String> {
+        let prog = parser::parse(src).unwrap();
+        compile_check_errors_strict(&prog, &HashSet::new()).map(|(m, _)| m)
+    }
+
+    #[test]
+    fn unknown_function_nested_inside_expressions_is_reported() {
+        // Each line hides the unknown call in a different expression shape
+        // (unary minus, Not, Cells row/col, Range.Offset, named argument).
+        for body in [
+            "    x = -Nope(1)\n",
+            "    x = Not Nope(1)\n",
+            "    x = Cells(Nope(1), 1).Value\n",
+            "    x = Cells(1, Nope(1)).Value\n",
+            "    x = Range(\"A1\").Offset(Nope(1), 0).Value\n",
+            "    x = Range(\"A1\").Offset(0, Nope(1)).Value\n",
+            "    x = Len(Nope(1))\n",
+        ] {
+            let src = format!("Sub Main()\n{body}End Sub\n");
+            let diags = run_check(&src, "f.bas", Some("Main"));
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.code == "E1002" && d.message.contains("nope")),
+                "missed nested unknown call in {body:?}: {:?}",
+                codes(&diags)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_function_in_function_and_property_bodies_is_reported() {
+        let src = "Function F()\n    F = Nope(1)\nEnd Function\nProperty Get P()\n    P = Nope2(1)\nEnd Property\nSub Main()\n    x = F()\nEnd Sub\n";
+        let diags = run_check(src, "f.bas", Some("Main"));
+        let msgs: Vec<_> = diags.iter().map(|d| d.message.clone()).collect();
+        assert!(msgs.iter().any(|m| m.contains("nope")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("nope2")), "{msgs:?}");
+    }
+
+    #[test]
+    fn argument_count_mismatch_is_reported_inside_functions_and_properties() {
+        let src = "Sub Helper(a, b)\nEnd Sub\nFunction F()\n    Call Helper(1)\n    F = 1\nEnd Function\nProperty Get P()\n    Call Helper(1, 2, 3)\n    P = 1\nEnd Property\nSub Main()\n    x = F()\nEnd Sub\n";
+        let diags = run_check(src, "f.bas", Some("Main"));
+        assert_eq!(
+            diags.iter().filter(|d| d.code == "E1008").count(),
+            2,
+            "{:?}",
+            codes(&diags)
+        );
+    }
+
+    #[test]
+    fn strict_check_is_a_no_op_without_option_explicit() {
+        assert_eq!(strict_message("Sub Main()\n    x = y + 1\nEnd Sub\n"), None);
+    }
+
+    #[test]
+    fn strict_check_covers_function_and_property_bodies() {
+        assert_eq!(
+            strict_message("Option Explicit\nFunction F()\n    F = missing\nEnd Function\n")
+                .as_deref(),
+            Some("Variable 'missing' used without declaration under Option Explicit")
+        );
+        assert_eq!(
+            strict_message("Option Explicit\nProperty Get P()\n    P = gone\nEnd Property\n")
+                .as_deref(),
+            Some("Variable 'gone' used without declaration under Option Explicit")
+        );
+    }
+
+    #[test]
+    fn strict_check_rejects_undeclared_assignment_targets_and_loop_vars() {
+        for (body, name) in [
+            ("    undeclared = 1\n", "undeclared"),
+            ("    For i = 1 To 3\n    Next i\n", "i"),
+        ] {
+            let src = format!("Option Explicit\nSub Main()\n{body}End Sub\n");
+            assert_eq!(
+                strict_message(&src),
+                Some(format!(
+                    "Variable '{name}' used without declaration under Option Explicit"
+                )),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_check_sees_declarations_in_nested_blocks_and_multi_dim() {
+        // Dims nested in If/For/Select/With blocks and `Dim a, b` lists
+        // all count as declarations for the whole procedure (VBA scoping).
+        let src = concat!(
+            "Option Explicit\n",
+            "Sub Main()\n",
+            "    Dim i As Long, total As Long\n",
+            "    If True Then\n",
+            "        Dim a As Long\n",
+            "    Else\n",
+            "        Dim b As Long\n",
+            "    End If\n",
+            "    For i = 1 To 2\n",
+            "        Dim c As Long\n",
+            "    Next i\n",
+            "    Select Case total\n",
+            "        Case 1\n",
+            "            Dim d As Long\n",
+            "        Case Else\n",
+            "            Dim e As Long\n",
+            "    End Select\n",
+            "    Do While False\n",
+            "        Dim f As Long\n",
+            "    Loop\n",
+            "    Dim arr(3) As Long\n",
+            "    total = a + b + c + d + e + f + arr(1)\n",
+            "End Sub\n",
+        );
+        assert_eq!(strict_message(src), None);
+    }
+
+    #[test]
+    fn strict_check_finds_undeclared_reads_in_every_expression_shape() {
+        for (expr, name) in [
+            ("-ghost", "ghost"),
+            ("Not ghost", "ghost"),
+            ("Cells(ghost, 1).Value", "ghost"),
+            ("Cells(1, ghost).Value", "ghost"),
+            ("Len(ghost)", "ghost"),
+            ("Range(\"A1\").Offset(ghost, 0).Value", "ghost"),
+            ("Range(\"A1\").Offset(0, ghost).Value", "ghost"),
+            ("1 + ghost", "ghost"),
+        ] {
+            let src = format!("Option Explicit\nSub Main()\n    Dim x\n    x = {expr}\nEnd Sub\n");
+            assert_eq!(
+                strict_message(&src),
+                Some(format!(
+                    "Variable '{name}' used without declaration under Option Explicit"
+                )),
+                "{expr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_check_finds_undeclared_reads_inside_nested_blocks() {
+        let src = "Option Explicit\nSub Main()\n    Dim x\n    If True Then\n        x = phantom\n    End If\nEnd Sub\n";
+        assert_eq!(
+            strict_message(src).as_deref(),
+            Some("Variable 'phantom' used without declaration under Option Explicit")
+        );
+    }
 }

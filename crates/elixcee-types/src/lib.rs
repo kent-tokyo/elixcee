@@ -415,6 +415,11 @@ pub fn days_in_month(y: i32, m: u32) -> u32 {
 }
 
 pub fn serial_to_ymd(mut s: i64) -> (i32, u32, u32) {
+    // Excel's 1900 leap-year bug: serial 60 is the fictitious 1900-02-29, and
+    // DAY/MONTH/TEXT report it as such (verified against Excel for Mac 16.108).
+    if s == 60 {
+        return (1900, 2, 29);
+    }
     // Undo the Excel leap-year bug offset for dates after serial 60
     if s > 60 {
         s -= 1;
@@ -738,16 +743,10 @@ mod tests {
 
     #[test]
     fn serial_to_ymd_reproduces_the_excel_1900_leap_year_bug() {
-        // Verified against this exact (pre-move) algorithm, not assumed:
-        // serials 60 and 61 both decode to 1900-03-01 — this
-        // implementation's `s > 60 { s -= 1 }` offset collapses the
-        // fictitious "1900-02-29" into the following real day rather than
-        // reconstructing it as a distinct date. Not this commit's concern
-        // to change (a pure move preserves it exactly); this test exists
-        // so a future change to this function trips a test, not just a
-        // silent behavior drift.
+        // Excel counts a fictitious 1900-02-29 as serial 60, so DAY(60) is 29
+        // and MONTH(60) is 2; serial 61 is the real 1900-03-01.
         assert_eq!(serial_to_ymd(59), (1900, 2, 28));
-        assert_eq!(serial_to_ymd(60), (1900, 3, 1));
+        assert_eq!(serial_to_ymd(60), (1900, 2, 29));
         assert_eq!(serial_to_ymd(61), (1900, 3, 1));
         assert_eq!(serial_to_ymd(62), (1900, 3, 2));
     }

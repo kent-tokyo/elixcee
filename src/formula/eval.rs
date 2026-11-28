@@ -3239,8 +3239,9 @@ fn date_to_serial(y: i32, m: u32, d: u32) -> i64 {
         serial += days_in_month(y, mo) as i64;
     }
     serial += d as i64 - 1;
-    // Excel pretends Feb 29 1900 exists (serial 60), so dates after Feb 28 1900 are +1
-    if y > 1900 || (y == 1900 && (m > 2 || (m == 2 && d == 29))) {
+    // Excel pretends Feb 29 1900 exists (serial 60, which the day count above
+    // already reaches), so only dates after it are +1
+    if y > 1900 || (y == 1900 && m > 2) {
         serial += 1;
     }
     serial
@@ -3531,6 +3532,56 @@ fn validate_lookup_sorted(lookup: &[Variant], ascending: bool) -> Result<bool, S
     Ok(true)
 }
 
+/// Ordering class for XLOOKUP/XMATCH approximate matching: Excel only
+/// compares a key against lookup values of the same kind (numbers with
+/// numbers, text with text, booleans with booleans) and skips the rest.
+fn approximate_cmp(left: &Variant, right: &Variant) -> Option<Ordering> {
+    let number = |v: &Variant| match v {
+        Variant::Integer(n) | Variant::Date(n) => Some(*n as f64),
+        Variant::Float(f) => Some(*f),
+        _ => None,
+    };
+    match (left, right) {
+        (Variant::Str(a), Variant::Str(b)) => Some(a.to_lowercase().cmp(&b.to_lowercase())),
+        (Variant::Boolean(a), Variant::Boolean(b)) => Some(a.cmp(b)),
+        _ => number(left)?.partial_cmp(&number(right)?),
+    }
+}
+
+/// Linear "exact or next smaller/larger" match (match_mode -1 / 1) shared by
+/// XLOOKUP and XMATCH. `order` is the search order (search_mode 1 or -1): an
+/// exact match is returned as soon as it is met, and among equally close
+/// candidates the first one in search order wins, so search_mode -1 returns
+/// the last of several equal values, as Excel does.
+fn approximate_lookup_index(
+    lookup: &[Variant],
+    key: &Variant,
+    next_larger: bool,
+    order: impl Iterator<Item = usize>,
+) -> Option<usize> {
+    let wanted = if next_larger {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    let mut best: Option<usize> = None;
+    for i in order {
+        match approximate_cmp(&lookup[i], key) {
+            Some(Ordering::Equal) => return Some(i),
+            Some(side) if side == wanted => {
+                let closer = best.is_none_or(|b| {
+                    approximate_cmp(&lookup[i], &lookup[b]) == Some(wanted.reverse())
+                });
+                if closer {
+                    best = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    best
+}
+
 fn func_xlookup(
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
@@ -3595,35 +3646,8 @@ fn func_xlookup(
                 }
             }
         }
-        -1 => {
-            // exact or next smaller
-            let mut best: Option<(usize, f64)> = None;
-            let key_f = to_float(&key)?;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v <= key_f
-                    && best.is_none_or(|(_, bv)| v > bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
-                return Ok(return_arr.get(i).cloned().unwrap_or(Variant::Empty));
-            }
-        }
-        1 => {
-            // exact or next larger
-            let mut best: Option<(usize, f64)> = None;
-            let key_f = to_float(&key)?;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v >= key_f
-                    && best.is_none_or(|(_, bv)| v < bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
+        -1 | 1 => {
+            if let Some(i) = approximate_lookup_index(&lookup, &key, match_mode == 1, iter) {
                 return Ok(return_arr.get(i).cloned().unwrap_or(Variant::Empty));
             }
         }
@@ -6722,33 +6746,8 @@ fn func_xmatch(
                 }
             }
         }
-        -1 => {
-            let key_f = to_float(&key)?;
-            let mut best: Option<(usize, f64)> = None;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v <= key_f
-                    && best.is_none_or(|(_, bv)| v > bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
-                return Ok(Variant::Integer((i + 1) as i64));
-            }
-        }
-        1 => {
-            let key_f = to_float(&key)?;
-            let mut best: Option<(usize, f64)> = None;
-            for (i, l) in lookup.iter().enumerate() {
-                if let Ok(v) = to_float(l)
-                    && v >= key_f
-                    && best.is_none_or(|(_, bv)| v < bv)
-                {
-                    best = Some((i, v));
-                }
-            }
-            if let Some((i, _)) = best {
+        -1 | 1 => {
+            if let Some(i) = approximate_lookup_index(&lookup, &key, match_mode == 1, iter) {
                 return Ok(Variant::Integer((i + 1) as i64));
             }
         }
@@ -13934,17 +13933,17 @@ fn func_unique(
     }
     let values = flatten_array_vals(collect_values(&args[0], cells)?);
     let (rows, cols) = array_shape_for_expr(&args[0], cells, values.len());
+    // UNIQUE(array, [by_col], [exactly_once]) -- by_col is the second
+    // argument, exactly_once the third (an omitted argument is FALSE).
+    let flag = |index: usize| -> Result<bool, String> {
+        match args.get(index) {
+            None | Some(FormulaExpr::Omitted) => Ok(false),
+            Some(arg) => Ok(is_truthy(&evaluate(arg, cells)?)),
+        }
+    };
+    let by_col = flag(1)?;
+    let exactly_once = flag(2)?;
     if rows > 1 && cols > 1 {
-        let exactly_once = args
-            .get(1)
-            .map(|arg| evaluate(arg, cells))
-            .transpose()?
-            .is_some_and(|value| is_truthy(&value));
-        let by_col = args
-            .get(2)
-            .map(|arg| evaluate(arg, cells))
-            .transpose()?
-            .is_some_and(|value| is_truthy(&value));
         let outer = if by_col { cols } else { rows };
         let inner = if by_col { rows } else { cols };
         let mut groups: Vec<Vec<Variant>> = Vec::new();
@@ -14003,6 +14002,23 @@ fn func_unique(
             .unwrap_or(Ordering::Equal)
             .then(ai.cmp(bi))
     });
+    if exactly_once {
+        // Keep only values whose group (equal neighbours after the sort)
+        // has a single member.
+        let mut once = Vec::with_capacity(indexed.len());
+        let mut start = 0;
+        while start < indexed.len() {
+            let mut end = start + 1;
+            while end < indexed.len() && variant_eq(&indexed[start].0, &indexed[end].0) {
+                end += 1;
+            }
+            if end - start == 1 {
+                once.push(indexed[start].clone());
+            }
+            start = end;
+        }
+        indexed = once;
+    }
     // Dedup by value — keeps first occurrence (lowest original index) of each group
     indexed.dedup_by(|(a, _), (b, _)| variant_eq(a, b));
     // Restore original insertion order
@@ -20038,6 +20054,21 @@ mod tests {
     }
 
     #[test]
+    fn test_fictitious_1900_leap_day() {
+        // Excel (checked on Excel for Mac 16.108): serial 60 is 1900-02-29.
+        let c = HashMap::new();
+        assert_eq!(calc("=DATE(1900,2,29)", &c), Variant::Date(60));
+        assert_eq!(calc("=DATE(1900,2,28)", &c), Variant::Date(59));
+        assert_eq!(calc("=DATE(1900,3,1)", &c), Variant::Date(61));
+        assert_eq!(date_to_serial(1900, 2, 29), 60);
+        assert_eq!(date_to_serial(1900, 3, 1), 61);
+        assert_eq!(calc("=DAY(60)", &c), Variant::Integer(29));
+        assert_eq!(calc("=MONTH(60)", &c), Variant::Integer(2));
+        assert_eq!(calc("=DAY(61)", &c), Variant::Integer(1));
+        assert_eq!(calc("=MONTH(61)", &c), Variant::Integer(3));
+    }
+
+    #[test]
     fn test_match_na_when_not_found() {
         let c = cells_from(&[((1, 1), Variant::Integer(1)), ((2, 1), Variant::Integer(2))]);
         assert_eq!(
@@ -24514,9 +24545,31 @@ mod tests {
                 Variant::Integer(10),
             ])
         );
+        // by_col (2nd argument): the two columns differ, so both are kept.
         assert_eq!(
-            calc("=UNIQUE(A1:B3,1)", &cells),
+            calc("=UNIQUE(A1:B3,TRUE)", &cells),
+            Variant::Array(vec![
+                Variant::Integer(2),
+                Variant::Integer(20),
+                Variant::Integer(1),
+                Variant::Integer(10),
+                Variant::Integer(2),
+                Variant::Integer(20),
+            ])
+        );
+        // exactly_once (3rd argument): only the row seen once survives.
+        assert_eq!(
+            calc("=UNIQUE(A1:B3,FALSE,TRUE)", &cells),
             Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+        );
+        assert_eq!(
+            calc("=UNIQUE(A1:B3,,TRUE)", &cells),
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+        );
+        // One-dimensional exactly_once.
+        assert_eq!(
+            calc("=UNIQUE(A1:A3,FALSE,TRUE)", &cells),
+            Variant::Integer(1)
         );
         assert_eq!(
             calc("=SORT(A1:B3,1,-1)", &cells),
@@ -24861,5 +24914,57 @@ mod tests {
         assert!(
             matches!(calc("=HYPGEOM.DIST(1,4,2,10,FALSE)", &cells), Variant::Float(v) if (v - (16.0 / 30.0)).abs() < 1e-12)
         );
+    }
+
+    #[test]
+    fn xlookup_and_xmatch_approximate_modes_handle_text_and_search_direction() {
+        let c = cells_from(&[
+            ((1, 1), Variant::Str("apple".into())),
+            ((1, 2), Variant::Integer(1)),
+            ((2, 1), Variant::Str("Banana".into())),
+            ((2, 2), Variant::Integer(2)),
+            ((3, 1), Variant::Str("cherry".into())),
+            ((3, 2), Variant::Integer(3)),
+            ((1, 3), Variant::Integer(10)),
+            ((2, 3), Variant::Integer(20)),
+            ((3, 3), Variant::Integer(20)),
+        ]);
+        let cases: &[(&str, Variant)] = &[
+            // Text keys compare case-insensitively against text values.
+            (
+                "=XLOOKUP(\"blueberry\",A1:A3,B1:B3,\"nf\",-1)",
+                Variant::Integer(2),
+            ),
+            (
+                "=XLOOKUP(\"blueberry\",A1:A3,B1:B3,\"nf\",1)",
+                Variant::Integer(3),
+            ),
+            (
+                "=XLOOKUP(\"zzz\",A1:A3,B1:B3,\"nf\",1)",
+                Variant::Str("nf".into()),
+            ),
+            (
+                "=XLOOKUP(\"BANANA\",A1:A3,B1:B3,\"nf\",-1)",
+                Variant::Integer(2),
+            ),
+            ("=XMATCH(\"blueberry\",A1:A3,-1)", Variant::Integer(2)),
+            ("=XMATCH(\"blueberry\",A1:A3,1)", Variant::Integer(3)),
+            // Numeric keys skip text values instead of failing.
+            ("=XMATCH(15,A1:C3,1)", Variant::Error(ExcelError::Value)),
+            ("=XMATCH(15,C1:C3,1)", Variant::Integer(2)),
+            ("=XMATCH(15,C1:C3,-1)", Variant::Integer(1)),
+            ("=XMATCH(5,C1:C3,-1)", Variant::Error(ExcelError::NA)),
+            // search_mode -1 returns the last of several equally close values.
+            ("=XMATCH(25,C1:C3,-1,-1)", Variant::Integer(3)),
+            ("=XMATCH(25,C1:C3,-1,1)", Variant::Integer(2)),
+            ("=XLOOKUP(15,C1:C3,B1:B3,,1,-1)", Variant::Integer(3)),
+            ("=XLOOKUP(15,C1:C3,B1:B3,,1)", Variant::Integer(2)),
+            ("=XLOOKUP(20,C1:C3,B1:B3,,0,-1)", Variant::Integer(3)),
+            // An exact match beats a closer-looking neighbour.
+            ("=XLOOKUP(20,C1:C3,B1:B3,,-1)", Variant::Integer(2)),
+        ];
+        for (formula, expected) in cases {
+            assert_eq!(&calc(formula, &c), expected, "{formula}");
+        }
     }
 }

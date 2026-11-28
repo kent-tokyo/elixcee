@@ -55,6 +55,40 @@ def test_pure_helpers() -> None:
     check(runner.values_match({"type": "number", "value": 0.0}, {"type": "blank", "value": None}), "blank reads as 0")
 
 
+def applescript_string_errors(script: str) -> list[str]:
+    """Lines whose AppleScript string literals do not close (an unescaped quote)."""
+    errors = []
+    for number, line in enumerate(script.split("\n"), 1):  # not splitlines(), which also splits at ROW_SEP
+        in_string, i = False, 0
+        while i < len(line):
+            ch = line[i]
+            if in_string and ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_string = not in_string
+            elif not in_string and line.startswith("--", i):
+                break
+            i += 1
+        if in_string:
+            errors.append(f"{number}: {line.strip()}")
+    return errors
+
+
+def test_applescript_literals() -> None:
+    # Python f-string escaping once produced `,"")` here, which osascript rejects (-2741)
+    for name in ("ENV_SCRIPT", "FORMULA_SCRIPT", "OPEN_SCRIPT", "READBACK_SCRIPT", "CLOSE_SCRIPT", "UI_SCRIPTING_SCRIPT", "FILE_FORMULA_READ_SCRIPT"):
+        errors = applescript_string_errors(getattr(runner, name))
+        check(errors == [], f"{name} has an unclosed string literal: {errors}")
+    check(applescript_string_errors('set x to "a" & ",""")"') != [], "the checker catches the old bug")
+    check(runner.is_repair_prompt("We found a problem with some content in 'a.xlsx'."), "English repair prompt")
+    check(runner.is_repair_prompt("ブック内容の一部に問題が見つかりました。可能な限り内容を回復しますか?"), "Japanese repair prompt")
+    check(not runner.is_repair_prompt("開く"), "sandbox file-access panel is not a repair prompt")
+    check(not runner.is_repair_prompt(""), "an empty dialog is not a repair prompt")
+    check(runner.function_names('=IF(A1="X(",_xlfn.XMATCH(1,A1:A3),0)') == {"IF", "XMATCH"}, "function names skip strings")
+    check(runner.normalize_elixcee("1900-02-29") == {"type": "number", "value": 60.0}, "fictitious leap day")
+
+
 def test_shipped_inputs_validate() -> None:
     probes = json.loads((HERE / "probes" / "formula-baseline.json").read_text(encoding="utf-8"))
     check(runner.validate_probe_file(probes) == [], f"probe file: {runner.validate_probe_file(probes)}")
@@ -112,11 +146,22 @@ def test_formula_end_to_end(tmp: Path) -> None:
             '="a"': text("b"),
             "=1/0": error(2),
             "=DATE(1900,3,1)": num(61),
+            "=DATE(1900,2,29)": num(60),
+            "=COUNT(SEQUENCE(3))": num(0),
             "=SEQUENCE(2)": ["n:64", "n:0", "n:0", "e:", "n:-1"],
             "=ISBLANK(C1)": ["n:4", "n:0", "n:0", "e:", "n:1"],
             "=MAXIFS(A1:A1,A1:A1,\">0\")": error(5),
+            '=TEXTJOIN(",",TRUE,"a")': error(5),
+            '=COUNTA(TEXTJOIN(",",TRUE,"a"))': num(1),
             "=FAIL()": "FAIL",
             "=2+2": num(4),
+        },
+        # the XLSX-file entry: formulas as stored in sheet XML (escaped, `_xlfn.` names)
+        "file_formulas": {
+            "_xlfn.MAXIFS(A1:A1,A1:A1,&quot;&gt;0&quot;)": num(1),
+            "COUNT(_xlfn.SEQUENCE(3))": num(3),
+            "_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;)": error(5),
+            "COUNTA(_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;))": num(1),
         },
         "open": {}, "readback": {},
     })
@@ -126,20 +171,29 @@ def test_formula_end_to_end(tmp: Path) -> None:
             {"id": "text", "formula": '="a"'},
             {"id": "div0", "formula": "=1/0"},
             {"id": "date", "formula": "=DATE(1900,3,1)"},
+            {"id": "leap_day", "formula": "=DATE(1900,2,29)"},
+            {"id": "hidden_name", "formula": "=COUNT(SEQUENCE(3))"},
             {"id": "spill", "formula": "=SEQUENCE(2)"},
             {"id": "logical", "formula": "=ISBLANK(C1)"},
             {"id": "name_entry", "formula": '=MAXIFS(A1:A1,A1:A1,">0")'},
+            {"id": "name_everywhere", "formula": '=TEXTJOIN(",",TRUE,"a")'},
+            {"id": "hidden_everywhere", "formula": '=COUNTA(TEXTJOIN(",",TRUE,"a"))'},
         ]},
         {"id": "g2", "probes": [{"id": "broken", "formula": "=FAIL()"}, {"id": "survivor", "formula": "=2+2"}]},
     ]}
     probe_path = tmp / "probes.json"
     probe_path.write_text(json.dumps(probes), encoding="utf-8")
     osa = runner.Osascript(timeout_s=10, executable=FAKE, recover=None)
-    body = runner.run_formula(osa, probe_path, 10)
+    body = runner.run_formula(osa, probe_path, 10, file_entry=False)
     verdicts = {c["id"]: c["verdict"] for c in body["cases"]}
     expected = {
         "add": "MATCH", "text": "MISMATCH", "div0": "MATCH", "date": "MATCH", "spill": "UNSUPPORTED",
-        "logical": "MATCH", "name_entry": "ORACLE_FAILURE",
+        "logical": "MATCH", "name_entry": "ORACLE_FAILURE", "name_everywhere": "ORACLE_FAILURE",
+        "hidden_everywhere": "ORACLE_FAILURE",
+        # Excel's fictitious 1900-02-29 is serial 60 on both sides
+        "leap_day": "MATCH",
+        # Excel counts SEQUENCE's #NAME? as 0; that is not its answer to the formula
+        "hidden_name": "ORACLE_FAILURE",
         # one failing probe no longer takes its group down: the retry runs each alone
         "broken": "ORACLE_FAILURE", "survivor": "MATCH",
     }
@@ -148,6 +202,72 @@ def test_formula_end_to_end(tmp: Path) -> None:
     check("group call failed first" in (survivor["error"] or "") or survivor["error"] is None, "retry is recorded")
     doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
     check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+
+    # with the XLSX-file entry, #NAME? probes get a second chance
+    body = runner.run_formula(osa, probe_path, 10)
+    by_id = {c["id"]: c for c in body["cases"]}
+    verdicts = {k: c["verdict"] for k, c in by_id.items()}
+    check(verdicts == {**expected, "name_entry": "MATCH", "hidden_name": "MATCH"}, f"file-entry verdicts: {verdicts}")
+    check(by_id["name_entry"]["entry"] == "xlsx_file" and by_id["add"]["entry"] == "applescript", "entry is recorded")
+    check("XLSX file too" in (by_id["name_everywhere"]["error"] or ""), "a #NAME? in the file stays an oracle failure")
+    # COUNTA counts the file's #NAME? as 1: still not Excel's answer
+    check(by_id["hidden_everywhere"]["entry"] == "xlsx_file"
+          and "TEXTJOIN" in (by_id["hidden_everywhere"]["error"] or ""), "hidden #NAME? in the file is caught")
+    check(not any(runner.default_workdir().glob("formula-*")), "probe workbooks are removed")
+    doc = with_real_env({"schema_version": 1, "kind": "formula", **body})
+    check(runner.validate_result_document(doc) == [], f"result shape: {runner.validate_result_document(doc)}")
+
+
+def test_file_entry_workbook(tmp: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    check(runner.file_formula_text('=SUM(SEQUENCE(2,3))') == "SUM(_xlfn.SEQUENCE(2,3))", "xlfn prefix")
+    check(runner.file_formula_text('=IF(A1="XMATCH(",xmatch(1,A1:A3),0)') == 'IF(A1="XMATCH(",_xlfn.xmatch(1,A1:A3),0)',
+          "names inside strings are left alone")
+    path = tmp / "probe.xlsx"
+    runner.build_probe_workbook({"setup": {"A1": 1, "B2": "x", "C3": True, "D4": "=A1+1"}}, [(2, '=TEXTJOIN(",",TRUE,"a")')], path)
+    with zipfile.ZipFile(path) as zf:
+        sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+        workbook = zf.read("xl/workbook.xml").decode()
+    check('fullCalcOnLoad="1"' in workbook, "Excel recalculates on open")
+    check('<f t="array" ref="Z2">_xlfn.TEXTJOIN(&quot;,&quot;,TRUE,&quot;a&quot;)</f>' in sheet, f"probe cell: {sheet}")
+    check('<c r="AB2"><f>IFERROR(ERROR.TYPE(Z2),0)</f></c>' in sheet, "helper cells")
+    check('<c r="B2" t="inlineStr"><is><t>x</t></is></c>' in sheet and '<c r="C3" t="b"><v>1</v></c>' in sheet, "setup cells")
+    # cells in a row must be in column order: B2 (col 2) before Z2 (col 26)
+    check(sheet.index('r="B2"') < sheet.index('r="Z2"') < sheet.index('r="AA2"'), "column order")
+
+
+def test_rels_superset(tmp: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    part = "xl/worksheets/_rels/sheet1.xml.rels"
+    head = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    old = '<Relationship Id="rId1" Type="t/comments" Target="../comments1.xml"/>'
+
+    def package(name: str, rels: str, extra: tuple[str, ...] = ()) -> Path:
+        path = tmp / name
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr(part, head + rels + "</Relationships>")
+            for other in ("xl/comments1.xml", *extra):
+                zf.writestr(other, "<x/>")
+        return path
+
+    src = package("a.xlsx", old)
+    added = package("b.xlsx", old + '<Relationship Id="rId2" Type="t/hyperlink" Target="https://x" TargetMode="External"/>')
+    check(runner.rels_superset_errors(src, added, part) == [], "an added external link is fine")
+    dropped = package("c.xlsx", '<Relationship Id="rId2" Type="t/hyperlink" Target="https://x" TargetMode="External"/>')
+    check(runner.rels_superset_errors(src, dropped, part) != [], "a dropped relationship is caught")
+    dangling = package("d.xlsx", old + '<Relationship Id="rId3" Type="t/vml" Target="../drawings/vmlDrawing9.vml"/>')
+    check(runner.rels_superset_errors(src, dangling, part) != [], "a new relationship to a missing part is caught")
+    present = package("e.xlsx", old + '<Relationship Id="rId3" Type="t/vml" Target="../drawings/vmlDrawing9.vml"/>',
+                      ("xl/drawings/vmlDrawing9.vml",))
+    check(runner.rels_superset_errors(src, present, part) == [], "a new relationship to an existing part is fine")
+    bad = {"schema_version": 1, "cases": [{"id": "x", "fixture": "README.md", "features": [],
+                                           "edits": [{"op": "vm_call", "method": "save_workbook"}]}]}
+    check(any("vm_call" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "vm_call is allow-listed")
+    bad["cases"][0]["edits"] = [{"op": "add_chart", "drawing_part": "d", "chart_type": "line", "categories": "c",
+                                 "values": "v", "series": [{"values": "v"}]}]
+    check(any("series" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "add_chart series are checked")
 
 
 def with_real_env(doc: dict) -> dict:
@@ -165,6 +285,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     cases = [
         {"id": "clean", "fixture": fixture, "features": [], "edits": edit},
         {"id": "repair", "fixture": fixture, "features": ["charts"], "edits": edit},
+        {"id": "sandbox", "fixture": fixture, "features": [], "edits": edit},
         {"id": "repaired_title", "fixture": fixture, "features": [], "edits": edit},
         {"id": "hang", "fixture": fixture, "features": [], "edits": edit},
         {"id": "never_opens", "fixture": fixture, "features": [], "edits": edit},
@@ -175,7 +296,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     manifest.write_text(json.dumps({"schema_version": 1, "cases": cases}), encoding="utf-8")
     fake_env(tmp, {
         "formulas": {},
-        "open": {"repair.xlsm": "DIALOG", "repaired_title.xlsm": "REPAIRED_TITLE", "hang.xlsm": "HANG", "never_opens.xlsm": "NEVER"},
+        "open": {"repair.xlsm": "DIALOG", "sandbox.xlsm": "SANDBOX", "repaired_title.xlsm": "REPAIRED_TITLE", "hang.xlsm": "HANG", "never_opens.xlsm": "NEVER"},
         "readback": {"clean.xlsm": ["n:123"], "repaired_title.xlsm": ["n:123"], "wrong_value.xlsm": ["n:124"]},
     })
     recoveries = Recoveries()
@@ -185,6 +306,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     expected = {
         "clean": "CLEAN_REOPEN",
         "repair": "EXCEL_REPAIR_REQUIRED",
+        "sandbox": "ORACLE_FAILURE",
         "repaired_title": "EXCEL_REPAIR_REQUIRED",
         "hang": "ORACLE_FAILURE",
         "never_opens": "ORACLE_FAILURE",
@@ -194,8 +316,9 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     check(verdicts == expected, f"reopen verdicts: {verdicts}")
     statuses = {c["id"]: c["status"] for c in body["cases"]}
     check(statuses["hang"] == "TIMEOUT" and statuses["never_opens"] == "TIMEOUT", f"statuses: {statuses}")
-    # dialog, hang (deadline) and never-opened each leave Excel in a state that needs a restart
-    check(recoveries.count == 3, f"expected 3 recoveries, got {recoveries.count}")
+    # each dialog, the hang (deadline) and never-opened leave Excel in a state that needs a restart
+    check(recoveries.count == 4, f"expected 4 recoveries, got {recoveries.count}")
+    check(not any(runner.default_workdir().glob("reopen-*")), "per-run reopen copies are removed")
     clean = next(c for c in body["cases"] if c["id"] == "clean")
     check(clean["mechanical_check"]["ok"], f"fixture1 edit must be mechanically clean: {clean['mechanical_check']}")
     doc = with_real_env({"schema_version": 1, "kind": "reopen", **body})
@@ -253,10 +376,13 @@ def main() -> int:
         return 1
     test_pure_helpers()
     test_shipped_inputs_validate()
+    test_applescript_literals()
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         test_timeout_recovers_and_continues(tmp)
         test_matrix_evidence(tmp)
+        test_file_entry_workbook(tmp)
+        test_rels_superset(tmp)
         if have_elixcee:
             test_formula_end_to_end(tmp)
             test_reopen_end_to_end(tmp)

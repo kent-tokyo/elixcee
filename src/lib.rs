@@ -5605,16 +5605,21 @@ fn render_chart_cache(values: &[Variant], numeric: bool) -> String {
     let points = values
         .iter()
         .enumerate()
-        .map(|(index, value)| {
+        .filter_map(|(index, value)| {
             let rendered = if numeric {
                 chart_numeric_cache_value(value)
             } else {
                 chart_cache_value(value)
             };
-            format!(
+            // Excel omits a point for a blank (or, in a number cache, non-numeric)
+            // cell; an empty `<c:v/>` in a numCache makes Excel repair the file.
+            if rendered.is_empty() {
+                return None;
+            }
+            Some(format!(
                 "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",
                 xml_escape(&rendered)
-            )
+            ))
         })
         .collect::<String>();
     let body = format!("<c:ptCount val=\"{}\"/>{points}", values.len());
@@ -5729,7 +5734,7 @@ fn append_created_chart_to_drawing(
     let to_col = chart.to_col;
     let name = format!("elixcee chart {chart_part}");
     let anchor = format!(
-        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
+        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
         10_000 + chart_index,
         xml_escape(&name),
         xml_escape(relationship_id),
@@ -5777,8 +5782,11 @@ fn append_created_chart_relationship(
     Ok(output)
 }
 
+/// A created chart uses no chart style or color parts. It used to point at
+/// `style1.xml`/`colors1.xml`, which a workbook without an Excel-authored
+/// chart does not have, and which belong to another chart when it does.
 fn render_created_chart_relationships() -> String {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartStyle\" Target=\"style1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartColorStyle\" Target=\"colors1.xml\"/></Relationships>".to_string()
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_string()
 }
 
 /// Rewrite one or more existing chart series' category/value formulas without
@@ -6145,6 +6153,12 @@ fn rewrite_chart_series_caches(
             values
                 .iter()
                 .enumerate()
+                // a blank (or, in a number cache, non-numeric) cell has no point,
+                // as in Excel's own caches
+                .filter(|(_, value)| {
+                    !value.is_empty()
+                        && (cache_name != "numCache" || value.trim().parse::<f64>().is_ok())
+                })
                 .map(|(index, value)| {
                     format!(
                         "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",
@@ -6454,58 +6468,121 @@ fn rewrite_chart_legend_overlay(xml: &str, overlay: bool) -> Result<String, Stri
     Ok(out)
 }
 
-/// Rewrites the first chart data-labels boolean attribute. Data-label creation
-/// and other label options remain outside this bounded operation.
+/// Schema order of the `Group_DLbls` children of `CT_DLbls` (ECMA-376
+/// Part 1, 21.2.2.49). Excel validates chart parts strictly, so a child
+/// inserted out of order -- or written as an attribute, which `CT_DLbls`
+/// does not define -- is either ignored or triggers repair on open.
+const DLBLS_CHILD_ORDER: [&str; 13] = [
+    "numFmt",
+    "spPr",
+    "txPr",
+    "dLblPos",
+    "showLegendKey",
+    "showVal",
+    "showCatName",
+    "showSerName",
+    "showPercent",
+    "showBubbleSize",
+    "separator",
+    "showLeaderLines",
+    "leaderLines",
+];
+
+/// Finds `<c:{name}` in `body` at or after `from`, requiring a tag boundary
+/// so `<c:dLbl` never matches `<c:dLbls` and `<c:showVal` never matches a
+/// longer name.
+fn find_chart_child(body: &str, from: usize, name: &str) -> Option<usize> {
+    let needle = format!("<c:{name}");
+    let mut cursor = from;
+    while let Some(rel) = body[cursor..].find(&needle) {
+        let open = cursor + rel;
+        if body
+            .as_bytes()
+            .get(open + needle.len())
+            .is_some_and(|byte| matches!(byte, b'>' | b'/') || byte.is_ascii_whitespace())
+        {
+            return Some(open);
+        }
+        cursor = open + needle.len();
+    }
+    None
+}
+
+/// Replaces (or inserts in schema order) one `Group_DLbls` child of the first
+/// `<c:dLbls>` element. Per-point `<c:dLbl>` overrides precede the group and
+/// carry their own copies of the same child names, so the search starts after
+/// the last of them and they are preserved untouched.
+fn set_chart_data_labels_child(xml: &str, name: &str, element: &str) -> Result<String, String> {
+    let open = find_chart_child(xml, 0, "dLbls")
+        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
+    let open_end = xml[open..]
+        .find('>')
+        .map(|offset| open + offset + 1)
+        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
+    if xml[..open_end].ends_with("/>") {
+        let mut out = xml.to_string();
+        out.replace_range(open_end - 2..open_end, &format!(">{element}</c:dLbls>"));
+        return Ok(out);
+    }
+    let close = xml[open_end..]
+        .find("</c:dLbls>")
+        .map(|offset| open_end + offset)
+        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
+    let body = &xml[open_end..close];
+    let group_start = body
+        .rfind("</c:dLbl>")
+        .map_or(0, |at| at + "</c:dLbl>".len());
+
+    let mut rewritten = body.to_string();
+    if let Some(child) = find_chart_child(body, group_start, name) {
+        let tag_end = body[child..]
+            .find('>')
+            .map(|offset| child + offset + 1)
+            .ok_or_else(|| format!("chart data-label {name} is unterminated"))?;
+        let child_end = if body[..tag_end].ends_with("/>") {
+            tag_end
+        } else {
+            let closing = format!("</c:{name}>");
+            body[tag_end..]
+                .find(&closing)
+                .map(|offset| tag_end + offset + closing.len())
+                .ok_or_else(|| format!("chart data-label {name} is unterminated"))?
+        };
+        rewritten.replace_range(child..child_end, element);
+    } else {
+        let rank = DLBLS_CHILD_ORDER
+            .iter()
+            .position(|candidate| *candidate == name)
+            .ok_or_else(|| format!("{name} is not a chart data-labels child"))?;
+        let insert_at = DLBLS_CHILD_ORDER[rank + 1..]
+            .iter()
+            .chain(std::iter::once(&"extLst"))
+            .filter_map(|later| find_chart_child(body, group_start, later))
+            .min()
+            .unwrap_or(body.len());
+        rewritten.insert_str(insert_at, element);
+    }
+    let mut out = xml.to_string();
+    out.replace_range(open_end..close, &rewritten);
+    Ok(out)
+}
+
+/// Sets one boolean `Group_DLbls` child (`showVal`, `showCatName`, ...) of
+/// the first chart data-labels element.
 fn rewrite_chart_data_labels_flag(
     xml: &str,
     attribute: &str,
     enabled: bool,
 ) -> Result<String, String> {
-    let open = xml.find("<c:dLbls").filter(|&position| {
-        xml.as_bytes()
-            .get(position + b"<c:dLbls".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-    });
-    let Some(open) = open else {
-        return Err("chart data-labels element is missing".to_string());
-    };
-    let end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let tag = &xml[open..end];
     let value = if enabled { "1" } else { "0" };
-    let mut replacement = tag.to_string();
-    let attribute_with_equals = format!("{attribute}=");
-    if let Some(attr) = tag.find(&attribute_with_equals) {
-        let value_start = attr + attribute_with_equals.len();
-        let quote = tag.as_bytes()[value_start];
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-labels showVal attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| format!("chart data-labels {attribute} attribute is unterminated"))?;
-        replacement.replace_range(value_start + 1..value_end, value);
-    } else {
-        let insert_at = tag
-            .rfind("/>")
-            .or_else(|| tag.rfind('>'))
-            .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-        replacement.insert_str(insert_at, &format!(" {attribute}=\"{value}\""));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open..end, &replacement);
-    Ok(out)
+    set_chart_data_labels_child(xml, attribute, &format!("<c:{attribute} val=\"{value}\"/>"))
 }
 
 fn rewrite_chart_data_labels_show_value(xml: &str, show_value: bool) -> Result<String, String> {
     rewrite_chart_data_labels_flag(xml, "showVal", show_value)
 }
 
-/// Rewrites or adds the first chart data-labels position element while
-/// preserving existing flags and child elements.
+/// Rewrites or adds the first chart data-labels position element.
 fn rewrite_chart_data_labels_position(xml: &str, position: &str) -> Result<String, String> {
     if !matches!(
         position,
@@ -6513,64 +6590,12 @@ fn rewrite_chart_data_labels_position(xml: &str, position: &str) -> Result<Strin
     ) {
         return Err("chart data-label position is outside the OOXML vocabulary".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(pos_open_rel) = body.find("<c:dLblPos").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:dLblPos".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let pos_open = pos_open_rel;
-        let pos_end = body[pos_open..]
-            .find('>')
-            .map(|offset| pos_open + offset + 1)
-            .ok_or_else(|| "chart data-label position is unterminated".to_string())?;
-        let tag = &body[pos_open..pos_end];
-        let attr = "val=";
-        let attr_start = tag
-            .find(attr)
-            .ok_or_else(|| "chart data-label position val attribute is missing".to_string())?;
-        let value_start = attr_start + attr.len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label position val attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label position val attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| "chart data-label position val attribute is unterminated".to_string())?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, position);
-        rewritten_body.replace_range(pos_open..pos_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!("<c:dLblPos val=\"{position}\"/>"));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+    set_chart_data_labels_child(xml, "dLblPos", &format!("<c:dLblPos val=\"{position}\"/>"))
 }
 
-/// Rewrites or adds the first chart data-label number format while preserving
-/// `sourceLinked` and all unrelated data-label content.
+/// Rewrites or adds the first chart data-label number format. The format is
+/// written with `sourceLinked="0"`, since an explicit format is by definition
+/// no longer linked to the source cells.
 fn rewrite_chart_data_labels_number_format(
     xml: &str,
     number_format: &str,
@@ -6581,124 +6606,27 @@ fn rewrite_chart_data_labels_number_format(
     {
         return Err("chart data-label number format is invalid".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(num_open) = body.find("<c:numFmt").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:numFmt".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let num_end = body[num_open..]
-            .find('>')
-            .map(|offset| num_open + offset + 1)
-            .ok_or_else(|| "chart data-label number format is unterminated".to_string())?;
-        let tag = &body[num_open..num_end];
-        let attr_start = tag
-            .find("formatCode=")
-            .ok_or_else(|| "chart data-label number format attribute is missing".to_string())?;
-        let value_start = attr_start + "formatCode=".len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label number format attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label number format attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| {
-                "chart data-label number format attribute is unterminated".to_string()
-            })?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, &xml_escape(number_format));
-        rewritten_body.replace_range(num_open..num_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!(
+    set_chart_data_labels_child(
+        xml,
+        "numFmt",
+        &format!(
             "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>",
             xml_escape(number_format)
-        ));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+        ),
+    )
 }
 
-/// Rewrites or adds the first chart data-label separator value.
+/// Rewrites or adds the first chart data-label separator. `c:separator` is an
+/// `xsd:string` element, so the text is element content, not a `val`.
 fn rewrite_chart_data_labels_separator(xml: &str, separator: &str) -> Result<String, String> {
     if separator.is_empty() || separator.len() > 1024 || separator.chars().any(|c| c.is_control()) {
         return Err("chart data-label separator is invalid".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(separator_open) = body.find("<c:separator").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:separator".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let separator_end = body[separator_open..]
-            .find('>')
-            .map(|offset| separator_open + offset + 1)
-            .ok_or_else(|| "chart data-label separator is unterminated".to_string())?;
-        let tag = &body[separator_open..separator_end];
-        let attr_start = tag
-            .find("val=")
-            .ok_or_else(|| "chart data-label separator val attribute is missing".to_string())?;
-        let value_start = attr_start + "val=".len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label separator val attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label separator val attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| {
-                "chart data-label separator val attribute is unterminated".to_string()
-            })?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, &xml_escape(separator));
-        rewritten_body.replace_range(separator_open..separator_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!("<c:separator val=\"{}\"/>", xml_escape(separator)));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+    set_chart_data_labels_child(
+        xml,
+        "separator",
+        &format!("<c:separator>{}</c:separator>", xml_escape(separator)),
+    )
 }
 
 /// Rewrites or adds the chart-space style number while preserving all other
@@ -13405,106 +13333,94 @@ mod tests {
         );
     }
 
+    fn dlbls_body(xml: &str) -> &str {
+        let open = xml.find("<c:dLbls>").unwrap() + "<c:dLbls>".len();
+        let close = xml.find("</c:dLbls>").unwrap();
+        &xml[open..close]
+    }
+
     #[test]
-    fn chart_data_labels_rewriter_updates_or_adds_show_value() {
-        let source = r#"<c:chart><c:plotArea><c:dLbls showVal="0"><c:showLegendKey val="1"/></c:dLbls></c:plotArea></c:chart>"#;
+    fn chart_data_labels_rewriter_replaces_existing_show_value_child() {
+        let source = r#"<c:chart><c:plotArea><c:dLbls><c:showLegendKey val="1"/><c:showVal val="0"/></c:dLbls></c:plotArea></c:chart>"#;
         let actual = rewrite_chart_data_labels_show_value(source, true).unwrap();
-        assert!(actual.contains("<c:dLbls showVal=\"1\"><c:showLegendKey val=\"1\"/></c:dLbls>"));
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showLegendKey val="1"/><c:showVal val="1"/>"#
+        );
         let actual = rewrite_chart_data_labels_show_value(&actual, false).unwrap();
-        assert!(
-            actual.contains("<c:dLbls showVal=\"0\">")
-                && actual.contains("<c:showLegendKey val=\"1\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showLegendKey val="1"/><c:showVal val="0"/>"#
         );
-
-        let actual = rewrite_chart_data_labels_show_value(
-            "<c:chart><c:dLbls><c:showVal val=\"0\"/></c:dLbls></c:chart>",
-            true,
-        )
-        .unwrap();
-        assert!(
-            actual.contains("<c:dLbls showVal=\"1\">") && actual.contains("<c:showVal val=\"0\"/>")
-        );
+        // CT_DLbls has no attributes; the flag must never be written as one.
+        assert!(actual.contains("<c:dLbls>"));
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_category_and_preserves_value() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1" showCatName="0"><c:txPr/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showCatName", true).unwrap();
-        assert!(actual.contains("showVal=\"1\" showCatName=\"1\"") && actual.contains("<c:txPr/>"));
-        let actual = rewrite_chart_data_labels_show_value(&actual, false).unwrap();
-        assert!(actual.contains("showVal=\"0\" showCatName=\"1\""));
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_series_name() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLegendKey val="1"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showSerName", true).unwrap();
-        assert!(
-            actual.contains("showVal=\"1\" showSerName=\"1\"")
-                && actual.contains("<c:showLegendKey val=\"1\"/>")
-        );
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_percent() {
-        let source =
-            r#"<c:chart><c:dLbls showCatName="1"><c:showLeaderLines val="1"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showPercent", true).unwrap();
-        assert!(
-            actual.contains("showCatName=\"1\" showPercent=\"1\"")
-                && actual.contains("<c:showLeaderLines val=\"1\"/>")
+    fn chart_data_labels_rewriter_inserts_missing_flags_in_schema_order() {
+        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr/><c:showVal val="1"/><c:showLeaderLines val="0"/><c:extLst/></c:dLbls></c:chart>"#;
+        let mut actual = source.to_string();
+        for flag in [
+            "showLegendKey",
+            "showPercent",
+            "showCatName",
+            "showBubbleSize",
+            "showSerName",
+        ] {
+            actual = rewrite_chart_data_labels_flag(&actual, flag, true).unwrap();
+        }
+        actual = rewrite_chart_data_labels_position(&actual, "outEnd").unwrap();
+        actual = rewrite_chart_data_labels_separator(&actual, "; ").unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            concat!(
+                r#"<c:numFmt formatCode="0" sourceLinked="0"/><c:txPr/>"#,
+                r#"<c:dLblPos val="outEnd"/>"#,
+                r#"<c:showLegendKey val="1"/><c:showVal val="1"/><c:showCatName val="1"/>"#,
+                r#"<c:showSerName val="1"/><c:showPercent val="1"/><c:showBubbleSize val="1"/>"#,
+                r#"<c:separator>; </c:separator><c:showLeaderLines val="0"/><c:extLst/>"#,
+            )
         );
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_leader_lines() {
+    fn chart_data_labels_rewriter_leaves_per_point_labels_untouched() {
+        let point =
+            r#"<c:dLbl><c:idx val="2"/><c:showVal val="0"/><c:showCatName val="0"/></c:dLbl>"#;
         let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLeaderLines val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showLeaderLines", true).unwrap();
-        assert!(actual.contains("showLeaderLines=\"1\""));
-        assert!(actual.contains("<c:showLeaderLines val=\"0\"/>"));
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_bubble_size() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showBubbleSize val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showBubbleSize", true).unwrap();
-        assert!(
-            actual.contains("showBubbleSize=\"1\"")
-                && actual.contains("<c:showBubbleSize val=\"0\"/>")
+            format!(r#"<c:chart><c:dLbls>{point}<c:showVal val="0"/></c:dLbls></c:chart>"#);
+        let actual = rewrite_chart_data_labels_show_value(&source, true).unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            format!(r#"{point}<c:showVal val="1"/>"#)
+        );
+        let actual = rewrite_chart_data_labels_flag(&actual, "showCatName", true).unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            format!(r#"{point}<c:showVal val="1"/><c:showCatName val="1"/>"#)
         );
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_legend_key() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLegendKey val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showLegendKey", true).unwrap();
-        assert!(
-            actual.contains("showLegendKey=\"1\"")
-                && actual.contains("<c:showLegendKey val=\"0\"/>")
+    fn chart_data_labels_rewriter_expands_self_closing_dlbls() {
+        let actual =
+            rewrite_chart_data_labels_show_value("<c:chart><c:dLbls/></c:chart>", true).unwrap();
+        assert_eq!(
+            actual,
+            r#"<c:chart><c:dLbls><c:showVal val="1"/></c:dLbls></c:chart>"#
         );
     }
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_position() {
         let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:dLblPos val="inEnd"/><c:tx/></c:dLbls></c:chart>"#;
+            r#"<c:chart><c:dLbls><c:dLblPos val="inEnd"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_position(source, "outEnd").unwrap();
-        assert!(
-            actual.contains("<c:dLblPos val=\"outEnd\"/>")
-                && actual.contains("showVal=\"1\"")
-                && actual.contains("<c:tx/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:dLblPos val="outEnd"/><c:showVal val="1"/>"#
         );
-
-        let source = r#"<c:chart><c:dLbls showCatName="1"></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_position(source, "ctr").unwrap();
-        assert!(
-            actual.contains("<c:dLblPos val=\"ctr\"/>") && actual.contains("showCatName=\"1\"")
-        );
+        assert!(rewrite_chart_data_labels_position(source, "middle").is_err());
     }
 
     #[test]
@@ -13516,19 +13432,18 @@ mod tests {
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_number_format() {
-        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0.0" sourceLinked="0"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0.0" sourceLinked="1"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_number_format(source, "0.00\"kg\"").unwrap();
-        assert!(
-            actual.contains("formatCode=\"0.00&quot;kg&quot;\"")
-                && actual.contains("sourceLinked=\"0\"")
-                && actual.contains("<c:showVal val=\"1\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:numFmt formatCode="0.00&quot;kg&quot;" sourceLinked="0"/><c:showVal val="1"/>"#
         );
 
-        let source = r#"<c:chart><c:dLbls showPercent="1"></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:showPercent val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_number_format(source, "0.0%").unwrap();
-        assert!(
-            actual.contains("<c:numFmt formatCode=\"0.0%\" sourceLinked=\"0\"/>")
-                && actual.contains("showPercent=\"1\"")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/><c:showPercent val="1"/>"#
         );
         assert!(rewrite_chart_data_labels_number_format(source, "").is_err());
         assert!(rewrite_chart_data_labels_number_format(source, "bad\nformat").is_err());
@@ -13536,17 +13451,16 @@ mod tests {
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_separator() {
-        let source = r#"<c:chart><c:dLbls showVal="1"><c:separator val=", "/><c:numFmt formatCode="0"/></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:showVal val="1"/><c:separator>, </c:separator><c:showLeaderLines val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_separator(source, " | ").unwrap();
-        assert!(
-            actual.contains("<c:separator val=\" | \"/>")
-                && actual.contains("showVal=\"1\"")
-                && actual.contains("<c:numFmt formatCode=\"0\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showVal val="1"/><c:separator> | </c:separator><c:showLeaderLines val="1"/>"#
         );
 
         let source = r#"<c:chart><c:dLbls></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_separator(source, "&").unwrap();
-        assert!(actual.contains("<c:separator val=\"&amp;\"/>"));
+        assert_eq!(dlbls_body(&actual), "<c:separator>&amp;</c:separator>");
         assert!(rewrite_chart_data_labels_separator(source, "").is_err());
     }
 
@@ -16868,5 +16782,195 @@ mod diff_reader_tests {
         let cal = calamine_ods_cells(path, "sheet1");
         let mine = rd_ods_cells(path, "sheet1");
         assert_eq!(cal, mine, "ODS diff failed");
+    }
+
+    /// Every autofilter criteria kind written by `build_filter_column_xml`
+    /// must survive save -> reload unchanged; a lossy writer silently changes
+    /// which rows Excel hides on open.
+    #[test]
+    fn autofilter_criteria_of_every_kind_round_trip_through_save() {
+        use reader::{DateGroupItem, FilterCriteria};
+        use std::io::Read;
+        let mut vm = Vm::new();
+        for row in 1..=6 {
+            for col in 1..=5 {
+                vm.set_cell_value(row, col, Variant::Integer((row * 10 + col) as i64))
+                    .unwrap();
+            }
+        }
+        vm.add_autofilter_on_sheet("sheet1", ((1, 1), (6, 5)));
+        let criteria = vec![
+            FilterCriteria::Values(vec!["21".into(), "a&b".into()]),
+            FilterCriteria::Custom {
+                op1: "greaterThan".into(),
+                val1: "20".into(),
+                and: true,
+                op2: Some("lessThan".into()),
+                val2: Some("<50".into()),
+            },
+            FilterCriteria::Blank,
+            FilterCriteria::Top10 {
+                top: false,
+                percent: true,
+                val: 2.5,
+            },
+            FilterCriteria::DateGroup(vec![DateGroupItem {
+                year: Some(2026),
+                month: Some(11),
+                day: None,
+                hour: None,
+                minute: None,
+                second: None,
+                date_time_grouping: "month".into(),
+            }]),
+        ];
+        for (offset, c) in criteria.iter().enumerate() {
+            vm.set_filter_column_on_sheet("sheet1", offset as u32, c.clone())
+                .unwrap();
+        }
+        assert!(
+            vm.set_filter_column_on_sheet("sheet1", 5, FilterCriteria::Blank)
+                .is_err(),
+            "a column outside the autofilter ref must be rejected"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "elixcee-autofilter-roundtrip-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("af.xlsx");
+        save_workbook(&vm, path.to_str().unwrap()).unwrap();
+
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        for needle in [
+            r#"<autoFilter ref="A1:E6">"#,
+            r#"<filterColumn colId="0"><filters><filter val="21"/><filter val="a&amp;b"/></filters></filterColumn>"#,
+            r#"<customFilters and="1"><customFilter operator="greaterThan" val="20"/><customFilter operator="lessThan" val="&lt;50"/></customFilters>"#,
+            r#"<filterColumn colId="2"><filters blank="1"/></filterColumn>"#,
+            r#"<top10 top="0" percent="1" val="2.5"/>"#,
+            r#"<dateGroupItem year="2026" month="11" dateTimeGrouping="month"/>"#,
+        ] {
+            assert!(sheet.contains(needle), "missing {needle:?} in\n{sheet}");
+        }
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path.to_str().unwrap()).unwrap();
+        let af = reloaded
+            .autofilters
+            .get("sheet1")
+            .expect("autofilter reloaded");
+        assert_eq!(af.ref_range, ((1, 1), (6, 5)));
+        let mut columns: Vec<_> = af.columns.iter().collect();
+        columns.sort_by_key(|c| c.col_offset);
+        let got: Vec<_> = columns.iter().map(|c| c.criteria.clone()).collect();
+        assert_eq!(got, criteria);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn single_sheet_xlsx(sheet_xml: &str, tag: &str) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        use zip::write::ZipWriter;
+        let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+        for (name, body) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet_xml),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("elixcee-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.xlsx");
+        std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    fn saved_sheet1(vm: &Vm, path: &std::path::Path) -> String {
+        use std::io::Read;
+        save_workbook(vm, path.to_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        sheet
+    }
+
+    /// Removing one loaded data-validation rule and shifting another by a row
+    /// insert must keep the container's own attributes, recount it, patch only
+    /// the shifted `sqref`, and leave every other byte of the surviving rule
+    /// (including its `xr:uid`) intact. Removing the last rule must drop the
+    /// container, since `CT_DataValidations` requires at least one child.
+    #[test]
+    fn loaded_data_validations_are_recounted_shifted_and_dropped_when_empty() {
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">"#,
+            r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#,
+            r#"<dataValidations count="2" disablePrompts="1">"#,
+            r#"<dataValidation type="whole" allowBlank="1" sqref="A1:A3" xr:uid="{11111111-2222-3333-4444-555555555555}"><formula1>1</formula1><formula2>9</formula2></dataValidation>"#,
+            r#"<dataValidation type="list" sqref="B2"><formula1>"a,b"</formula1></dataValidation>"#,
+            r#"</dataValidations></worksheet>"#,
+        );
+        let source = single_sheet_xlsx(sheet, "dv-roundtrip");
+        let dir = source.parent().unwrap().to_path_buf();
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source.to_str().unwrap()).unwrap();
+        assert!(vm.remove_data_validation_on_sheet("sheet1", 5).is_err());
+        vm.remove_data_validation_on_sheet("sheet1", 1).unwrap();
+        vm.insert_rows_on_sheet("sheet1", 1, 1);
+
+        let saved = saved_sheet1(&vm, &dir.join("one.xlsx"));
+        // Attribute order may change when an attribute is upserted; XML
+        // attribute order carries no meaning, so check each one.
+        let container = &saved
+            [saved.find("<dataValidations").unwrap()..saved.find("</dataValidations>").unwrap()];
+        for needle in [
+            r#"count="1""#,
+            r#"disablePrompts="1""#,
+            r#"sqref="A2:A4""#,
+            r#"xr:uid="{11111111-2222-3333-4444-555555555555}""#,
+            r#"<formula1>1</formula1><formula2>9</formula2>"#,
+        ] {
+            assert!(
+                container.contains(needle),
+                "missing {needle:?} in {container}"
+            );
+        }
+        assert_eq!(
+            container.matches("<dataValidation ").count(),
+            1,
+            "{container}"
+        );
+        assert!(!saved.contains(r#"type="list""#), "{saved}");
+
+        vm.remove_data_validation_on_sheet("sheet1", 0).unwrap();
+        let saved = saved_sheet1(&vm, &dir.join("none.xlsx"));
+        assert!(!saved.contains("dataValidation"), "{saved}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

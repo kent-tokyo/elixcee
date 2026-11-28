@@ -33,6 +33,23 @@ def main() -> int:
     if "CLOSED" in script and "AXDialog" not in script:
         sys.stdout.write("CLOSED")
         return 0
+    if "-- file-entry readback" in script:
+        import re  # noqa: PLC0415
+        import zipfile  # noqa: PLC0415
+
+        first, last, path = int(args[1]), int(args[2]), args[3]
+        sheet = zipfile.ZipFile(path).read("xl/worksheets/sheet1.xml").decode("utf-8")
+        by_row = {int(r): f for r, f in re.findall(r'<c r="Z(\d+)"><f t="array" ref="Z\d+">([^<]*)</f>', sheet)}
+        rows = []
+        for row in range(first, last + 1):
+            stored = by_row.get(row)
+            answer = answers.get("file_formulas", {}).get(stored) if stored else ["e:", "e:", "e:", "e:", "e:"]
+            if answer == "FAIL":
+                sys.stderr.write("execution error: fake Excel failure (-50)")
+                return 1
+            rows.append(FS.join(answer or ["n:16", "n:5", "n:0", "e:", "n:-1"]) + FS)
+        sys.stdout.write(RS.join(rows) + RS)
+        return 0
     if "ERROR.TYPE" in script:
         setup_count = int(args[1])
         formulas = args[2 + setup_count * 2 :]
@@ -55,6 +72,8 @@ def main() -> int:
             time.sleep(60)
         if behavior == "DIALOG":
             sys.stdout.write(f"DIALOG{FS}We found a problem with some content in '{name}'.")
+        elif behavior == "SANDBOX":
+            sys.stdout.write(f"DIALOG{FS}開く")
         elif behavior == "REPAIRED_TITLE":
             sys.stdout.write(f"OPENED{FS}{name} [Repaired]")
         elif behavior == "NEVER":

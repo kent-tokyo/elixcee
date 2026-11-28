@@ -12,6 +12,80 @@
   appended to `xl/styles.xml`, so the loaded file's own rules and their
   `dxfId`s are kept byte for byte. CI reads the output back with openpyxl. Not
   yet checked with the Excel reopen oracle.
+- Excel for Mac oracle: reopen cases for area and pie chart creation and
+  for a created chart with a second series (`add_chart_series`). Excel for
+  Mac 16.108 reopened all 18 cases without a repair prompt.
+- Fixed `XLOOKUP`/`XMATCH` approximate match (`match_mode` -1/1) failing
+  with "Cannot convert ... to a number" for text keys; text now compares
+  case-insensitively with text, and values of another type are skipped as in
+  Excel. With `search_mode` -1 the last of several equally close values is
+  returned, as in Excel, instead of the first.
+- Fixed dynamic-array spills over a plain range (`UNIQUE(A1:B3)`,
+  `SORT`, `SORTBY`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `VSTACK`,
+  `HSTACK`) being written across a single row: spill planning evaluated the
+  range as a scalar, failed, and fell back to a 1×N shape. They now spill in
+  the same rectangle as Excel.
+- Fixed `UNIQUE` reading its optional arguments in the wrong order. Excel's
+  signature is `UNIQUE(array, [by_col], [exactly_once])`; the second argument
+  was treated as `exactly_once` and the third as `by_col`. One-dimensional
+  `UNIQUE` now also honours `exactly_once`.
+- Fixed chart data-label edits (`set_chart_data_labels_show_*`, `_position`,
+  `_number_format`, `_separator`) writing schema-invalid XML: the `show*`
+  flags were written as attributes on `<c:dLbls>` (which defines none) while
+  the existing `<c:showVal val="0"/>`-style children stayed in effect, the
+  separator was written as a `val` attribute instead of element text, and new
+  `dLblPos`/`numFmt` children were appended after the flags. All edits now
+  replace or insert the child element in ECMA-376 `Group_DLbls` order and
+  leave per-point `<c:dLbl>` overrides untouched.
+- Excel for Mac oracle runner: probes that Excel's AppleScript entry leaves
+  as `#NAME?` (`MAXIFS`, `XMATCH`, `TEXTJOIN`, `SEQUENCE`, ...) are retried
+  through an XLSX file that Excel recalculates on open. Reopen cases can now
+  call the authoring APIs (`set_freeze_panes`, `set_row_height`,
+  `set_column_width`, `set_hyperlink`, `set_comment`, ...), and five new
+  cases cover layout, hyperlink and comment creation on Excel-authored
+  fixtures.
+- Excel for Mac rerun (elixcee 9e068d6): 15 of 15 edited fixtures reopen
+  without a repair prompt, including the five layout, hyperlink and comment
+  creation cases. The XLSX-file entry gave no new formula comparisons: this
+  Excel build returns `#NAME?` for `MAXIFS`, `MINIFS`, `XMATCH`, `TEXTJOIN`
+  and `SEQUENCE` in a file too. The runner now treats probes that wrap such a
+  function (`COUNT(SEQUENCE(3))`) as not comparable on that path as well.
+- First valid Excel for Mac oracle results (Excel 16.108): 30 of 30 comparable
+  formula probes match, and 10 of 10 edited fixtures reopen without a repair
+  prompt, including line, bar and line+bar charts created with `add_chart`.
+  `charts` and `drawings` now have `excel_reopen: supported` in the feature
+  matrix, citing those results. See
+  `docs/measurements/excel-mac-oracle-2026-11-28.md`.
+- Charts created with `add_chart` made Excel for Mac offer to repair the file.
+  Three likely causes are fixed together: a number cache wrote an empty
+  `<c:v/>` for a blank or text cell (Excel omits that point), the chart's
+  frame had an empty `<xdr:xfrm/>`, and the chart pointed at another chart's
+  `style1.xml`/`colors1.xml` (which a workbook without an Excel-made chart
+  does not have). Edited series caches skip blank and, in number caches,
+  non-numeric cells too.
+- Fixed Excel's fictitious 1900-02-29 (serial 60). `DATE(1900,2,29)` returned
+  61 instead of 60, and `DAY(60)`/`MONTH(60)` returned 1/3 instead of 29/2.
+  Found by the Excel for Mac oracle. In Python, serial 60 comes back as the
+  text `"1900-02-29"`, because `datetime.date` cannot hold it; it used to come
+  back as `datetime.date(1900, 3, 1)`, the same as serial 61.
+- Excel for Mac oracle runner, third round: workbooks open through
+  `open -a` so Excel's sandbox does not ask for file access, and a formula
+  probe that calls a function Excel's AppleScript entry does not register
+  (`SEQUENCE`, `XMATCH`, ...) is `ORACLE_FAILURE` even when the `#NAME?` is
+  hidden inside another function.
+- Excel for Mac oracle runner, second round of fixes from a real run: the
+  formula script had an unescaped `""` that AppleScript could not compile,
+  reopen copies now live under the checkout (Excel's sandbox prompted for
+  file access on temporary files), and only a dialog that reads as a repair
+  prompt counts as `EXCEL_REPAIR_REQUIRED`. Other dialogs are dismissed and
+  recorded as `ORACLE_FAILURE`.
+- `compat/benchmarks/equal_workbook_speed.py` can compare several elixcee
+  binaries in one run (`--binary LABEL=PATH`, repeatable), records peak RSS
+  per arm, and lists arms more than 5% slower than the first. Added the
+  v1.0.12 to v1.0.15 comparison in
+  `docs/measurements/release-speed-1.0.12-1.0.15-2026-11-28.md`: no
+  consistent slowdown on this host, and v1.0.15 uses 1.2 to 1.8 MiB less peak
+  memory on the 10000×10 fixture.
 - Added cell notes: `Vm.set_comment(cell, text, author=...)`,
   `remove_comment`, `get_comment` and `comments()`, plus `cell.comment` /
   `Comment` in `elixcee.openpyxl`. A sheet without notes gets new

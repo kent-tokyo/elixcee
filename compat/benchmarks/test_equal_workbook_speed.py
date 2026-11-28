@@ -47,6 +47,31 @@ class BenchmarkContractTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 bench.check(path, expected)
 
+    def test_binary_arms_keep_order_and_reject_bad_labels(self):
+        arms = bench.parse_binaries(None, None, ['v1.0.12=/a', 'v1.0.13=/b'])
+        self.assertEqual(list(arms), ['v1.0.12', 'v1.0.13'])
+        arms = bench.parse_binaries(Path('/x'), Path('/y'), ['v1=/z'])
+        self.assertEqual(list(arms), ['before', 'after', 'v1'])
+        for bad in (['nolabel'], ['openpyxl=/a'], ['a=/x', 'a=/y']):
+            with self.assertRaises(SystemExit):
+                bench.parse_binaries(None, None, bad)
+        with self.assertRaises(SystemExit):
+            bench.parse_binaries(None, None, [])
+
+    def test_regressions_flag_only_more_than_five_percent(self):
+        def summary(ms):
+            return {'total_ms': {'p50': ms, 'p95': ms}}
+        results = [{'fixture': 'f', 'summaries': {
+            'v1': summary(100.0), 'v2': summary(105.0), 'v3': summary(105.1), 'openpyxl': summary(900.0)}}]
+        flagged = bench.regressions(results, 'v1')
+        self.assertEqual([(r['arm'], r['p50_ratio']) for r in flagged], [('v3', 1.051)])
+
+    def test_peak_rss_units(self):
+        with patch.object(bench.sys, 'platform', 'linux'):
+            self.assertEqual(bench.peak_rss_bytes(10), 10240)
+        with patch.object(bench.sys, 'platform', 'darwin'):
+            self.assertEqual(bench.peak_rss_bytes(10), 10)
+
 
 if __name__ == '__main__':
     unittest.main()
