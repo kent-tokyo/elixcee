@@ -4526,7 +4526,7 @@ impl PyVm {
     /// * ``"duplicateValues"``, ``"uniqueValues"``;
     /// * ``"top10"`` with *rank* (default 10), *percent*, *bottom*;
     /// * ``"aboveAverage"`` (``above=False`` for below average);
-    /// * ``"colorScale"`` with two or three *colors* (min, [midpoint], max);
+    /// * ``"colorScale"`` with two or three *colors* (min, optional midpoint, max);
     /// * ``"dataBar"`` with *color*.
     ///
     /// All but the last two take a style: *font_color*, *fill_color*
