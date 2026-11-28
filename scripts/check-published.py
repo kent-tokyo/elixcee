@@ -153,6 +153,8 @@ def release_assets(root: Path) -> list[str]:
     names = re.findall(r"^\s+(?:-\s+)?artifact:\s*(\S+)\s*$", text, re.MULTILINE)
     if not names:
         raise ValueError(".github/workflows/release.yml: no matrix artifact names")
+    if "SHA256SUMS" in text:
+        names.append("SHA256SUMS")
     return names
 
 
@@ -294,6 +296,11 @@ def self_test() -> None:
             path.write_text(original, encoding="utf-8")
 
         _expect(release_assets(root) == ["elixcee-a", "elixcee-b.exe"], "release asset parsing")
+        release_yml = root / ".github/workflows/release.yml"
+        original_yml = release_yml.read_text(encoding="utf-8")
+        release_yml.write_text(original_yml + "      run: sha256sum elixcee-* > SHA256SUMS\n", encoding="utf-8")
+        _expect(release_assets(root)[-1] == "SHA256SUMS", "SHA256SUMS not expected when the workflow writes it")
+        release_yml.write_text(original_yml, encoding="utf-8")
 
         good: dict[str, dict] = {
             f"https://api.github.com/repos/{REPO}/releases/tags/v2.0.0": {
