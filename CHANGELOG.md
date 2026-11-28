@@ -12,6 +12,16 @@
   appended to `xl/styles.xml`, so the loaded file's own rules and their
   `dxfId`s are kept byte for byte. CI reads the output back with openpyxl. Not
   yet checked with the Excel reopen oracle.
+- Fixed VBA `Optional` parameters declared without a default
+  (`Optional x As Variant`, `Optional n As Long`, `Optional c As Collection`)
+  failing with "missing required argument" when omitted. An omitted argument
+  now binds `Missing` (so `IsMissing` is True) for Variant, the type's zero
+  value for scalar types, and `Nothing` for object types, as in VBA. This
+  applies to Subs, Functions, class methods and properties.
+- Fixed VBA `For Each` over a Variant array (a `ParamArray`, the result of
+  `Split`/`Array`, or a `Dim arr(...)` array) failing with "'x' is Nothing —
+  Set was never called". Arrays are now iterated in VBA's storage order, with
+  the first subscript varying fastest for multi-dimensional arrays.
 - Excel for Mac oracle: reopen cases for area and pie chart creation and
   for a created chart with a second series (`add_chart_series`). Excel for
   Mac 16.108 reopened all 18 cases without a repair prompt.
