@@ -339,7 +339,7 @@ on run argv
         set formula of range ("AA" & r) of ws to "=TYPE(Z" & r & ")"
         set formula of range ("AB" & r) of ws to "=IFERROR(ERROR.TYPE(Z" & r & "),0)"
         set formula of range ("AC" & r) of ws to "=IF(ISNUMBER(Z" & r & "),Z" & r & ",0)"
-        set formula of range ("AD" & r) of ws to "=IF(ISTEXT(Z" & r & "),Z" & r & ",\"\")"
+        set formula of range ("AD" & r) of ws to "=IF(ISTEXT(Z" & r & "),Z" & r & ",\\"\\")"
         set formula of range ("AE" & r) of ws to "=IF(ISLOGICAL(Z" & r & "),IF(Z" & r & ",1,0),-1)"
       end repeat
       set number format of range ("AA" & firstRow & ":AE" & lastRow) of ws to "General"
@@ -568,9 +568,22 @@ on run argv
           if (count of sheets of w) > 0 then set end of dialogs to (sheet 1 of w)
         end repeat
         if (count of dialogs) > 0 then
+          set d to item 1 of dialogs
           set txt to ""
           try
-            set txt to (value of every static text of (item 1 of dialogs)) as text
+            set txt to (name of d) as text
+          end try
+          try
+            repeat with el in (entire contents of d)
+              try
+                if (role of el) is "AXStaticText" then set txt to txt & " " & ((value of el) as text)
+              end try
+            end repeat
+          end try
+          -- dismiss it: a modal dialog also blocks quitting Excel
+          try
+            set frontmost to true
+            key code 53
           end try
           return "DIALOG{FIELD_SEP}" & txt
         end if
@@ -790,6 +803,22 @@ def excel_cell(field: str) -> dict[str, Any]:
     return {"type": "string", "value": value}
 
 
+REPAIR_PROMPT_WORDS = ("修復", "問題が見つかりました", "回復", "repair", "found a problem", "recover")
+
+
+def is_repair_prompt(text: str) -> bool:
+    """True when a dialog's text reads as Excel's repair prompt. An empty or other
+    dialog (a sandbox file-access panel, a sign-in sheet) says nothing about the file."""
+    lowered = text.lower()
+    return any(word in lowered for word in REPAIR_PROMPT_WORDS)
+
+
+def default_workdir() -> Path:
+    """Reopen copies live under the checkout: Excel's sandbox asks for file access
+    (a modal panel) when it opens a file from a temporary directory."""
+    return Path(__file__).resolve().parent / ".work"
+
+
 def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wait_s: int) -> dict[str, Any]:
     src = REPO / case["fixture"]
     suffix = Path(case.get("output_suffix") or src.suffix).suffix or src.suffix
@@ -809,7 +838,12 @@ def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wa
         return record
     state, _, detail = opened.stdout.strip().partition(FIELD_SEP)
     if state == "DIALOG":
-        record.update(verdict="EXCEL_REPAIR_REQUIRED", dialog_text=detail.strip())
+        text = detail.strip()
+        if is_repair_prompt(text):
+            record.update(verdict="EXCEL_REPAIR_REQUIRED", dialog_text=text)
+        else:
+            # e.g. the sandbox "grant file access" panel: Excel never judged the file
+            record.update(verdict="ORACLE_FAILURE", dialog_text=text, error="unexpected dialog, not a repair prompt")
         if osa.recover is not None:
             osa.recover()  # the prompt is modal; a fresh Excel is the only safe state
         return record
@@ -855,7 +889,9 @@ def run_reopen_case(osa: Osascript, case: dict[str, Any], workdir: Path, open_wa
 def run_reopen(osa: Osascript, manifest_path: Path, open_wait_s: int, only: set[str] | None) -> dict[str, Any]:
     manifest = load_reopen_manifest(manifest_path)
     results = []
-    with tempfile.TemporaryDirectory(prefix="elixcee-reopen-") as tmp:
+    base = default_workdir()
+    base.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="reopen-", dir=base) as tmp:
         for case in manifest["cases"]:
             if only and case["id"] not in only:
                 continue

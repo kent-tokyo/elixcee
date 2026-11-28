@@ -55,6 +55,38 @@ def test_pure_helpers() -> None:
     check(runner.values_match({"type": "number", "value": 0.0}, {"type": "blank", "value": None}), "blank reads as 0")
 
 
+def applescript_string_errors(script: str) -> list[str]:
+    """Lines whose AppleScript string literals do not close (an unescaped quote)."""
+    errors = []
+    for number, line in enumerate(script.split("\n"), 1):  # not splitlines(), which also splits at ROW_SEP
+        in_string, i = False, 0
+        while i < len(line):
+            ch = line[i]
+            if in_string and ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_string = not in_string
+            elif not in_string and line.startswith("--", i):
+                break
+            i += 1
+        if in_string:
+            errors.append(f"{number}: {line.strip()}")
+    return errors
+
+
+def test_applescript_literals() -> None:
+    # Python f-string escaping once produced `,"")` here, which osascript rejects (-2741)
+    for name in ("ENV_SCRIPT", "FORMULA_SCRIPT", "OPEN_SCRIPT", "READBACK_SCRIPT", "CLOSE_SCRIPT", "UI_SCRIPTING_SCRIPT"):
+        errors = applescript_string_errors(getattr(runner, name))
+        check(errors == [], f"{name} has an unclosed string literal: {errors}")
+    check(applescript_string_errors('set x to "a" & ",""")"') != [], "the checker catches the old bug")
+    check(runner.is_repair_prompt("We found a problem with some content in 'a.xlsx'."), "English repair prompt")
+    check(runner.is_repair_prompt("ブック内容の一部に問題が見つかりました。可能な限り内容を回復しますか?"), "Japanese repair prompt")
+    check(not runner.is_repair_prompt("開く"), "sandbox file-access panel is not a repair prompt")
+    check(not runner.is_repair_prompt(""), "an empty dialog is not a repair prompt")
+
+
 def test_shipped_inputs_validate() -> None:
     probes = json.loads((HERE / "probes" / "formula-baseline.json").read_text(encoding="utf-8"))
     check(runner.validate_probe_file(probes) == [], f"probe file: {runner.validate_probe_file(probes)}")
@@ -165,6 +197,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     cases = [
         {"id": "clean", "fixture": fixture, "features": [], "edits": edit},
         {"id": "repair", "fixture": fixture, "features": ["charts"], "edits": edit},
+        {"id": "sandbox", "fixture": fixture, "features": [], "edits": edit},
         {"id": "repaired_title", "fixture": fixture, "features": [], "edits": edit},
         {"id": "hang", "fixture": fixture, "features": [], "edits": edit},
         {"id": "never_opens", "fixture": fixture, "features": [], "edits": edit},
@@ -175,7 +208,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     manifest.write_text(json.dumps({"schema_version": 1, "cases": cases}), encoding="utf-8")
     fake_env(tmp, {
         "formulas": {},
-        "open": {"repair.xlsm": "DIALOG", "repaired_title.xlsm": "REPAIRED_TITLE", "hang.xlsm": "HANG", "never_opens.xlsm": "NEVER"},
+        "open": {"repair.xlsm": "DIALOG", "sandbox.xlsm": "SANDBOX", "repaired_title.xlsm": "REPAIRED_TITLE", "hang.xlsm": "HANG", "never_opens.xlsm": "NEVER"},
         "readback": {"clean.xlsm": ["n:123"], "repaired_title.xlsm": ["n:123"], "wrong_value.xlsm": ["n:124"]},
     })
     recoveries = Recoveries()
@@ -185,6 +218,7 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     expected = {
         "clean": "CLEAN_REOPEN",
         "repair": "EXCEL_REPAIR_REQUIRED",
+        "sandbox": "ORACLE_FAILURE",
         "repaired_title": "EXCEL_REPAIR_REQUIRED",
         "hang": "ORACLE_FAILURE",
         "never_opens": "ORACLE_FAILURE",
@@ -194,8 +228,9 @@ def test_reopen_end_to_end(tmp: Path) -> None:
     check(verdicts == expected, f"reopen verdicts: {verdicts}")
     statuses = {c["id"]: c["status"] for c in body["cases"]}
     check(statuses["hang"] == "TIMEOUT" and statuses["never_opens"] == "TIMEOUT", f"statuses: {statuses}")
-    # dialog, hang (deadline) and never-opened each leave Excel in a state that needs a restart
-    check(recoveries.count == 3, f"expected 3 recoveries, got {recoveries.count}")
+    # each dialog, the hang (deadline) and never-opened leave Excel in a state that needs a restart
+    check(recoveries.count == 4, f"expected 4 recoveries, got {recoveries.count}")
+    check(not any(runner.default_workdir().glob("reopen-*")), "per-run reopen copies are removed")
     clean = next(c for c in body["cases"] if c["id"] == "clean")
     check(clean["mechanical_check"]["ok"], f"fixture1 edit must be mechanically clean: {clean['mechanical_check']}")
     doc = with_real_env({"schema_version": 1, "kind": "reopen", **body})
@@ -253,6 +288,7 @@ def main() -> int:
         return 1
     test_pure_helpers()
     test_shipped_inputs_validate()
+    test_applescript_literals()
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         test_timeout_recovers_and_continues(tmp)

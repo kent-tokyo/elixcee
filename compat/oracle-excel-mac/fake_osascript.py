@@ -55,6 +55,8 @@ def main() -> int:
             time.sleep(60)
         if behavior == "DIALOG":
             sys.stdout.write(f"DIALOG{FS}We found a problem with some content in '{name}'.")
+        elif behavior == "SANDBOX":
+            sys.stdout.write(f"DIALOG{FS}開く")
         elif behavior == "REPAIRED_TITLE":
             sys.stdout.write(f"OPENED{FS}{name} [Repaired]")
         elif behavior == "NEVER":

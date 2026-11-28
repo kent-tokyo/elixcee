@@ -76,14 +76,20 @@ that is unsaved in it.
   for a repair prompt, and reads the edited cells back. `features` names the
   `ooxml-feature-matrix.json` rows that the case is evidence for.
 
+Reopen copies are written under `compat/oracle-excel-mac/.work/` (ignored by
+git), not a temporary directory: Excel's sandbox shows a modal "grant file
+access" panel for files under `/var/folders`, and that panel is not a repair
+prompt.
+
 ## Verdicts
 
 Formula: `MATCH`, `MISMATCH`, `ELIXCEE_ERROR`, `ORACLE_FAILURE` (Excel did
 not answer), and `UNSUPPORTED` (an array result or an undecodable value; it
 is not compared).
 
-Reopen: `CLEAN_REOPEN`, `EXCEL_REPAIR_REQUIRED` (a prompt appeared, or the
-window title says the workbook was repaired), `READBACK_MISMATCH`,
+Reopen: `CLEAN_REOPEN`, `EXCEL_REPAIR_REQUIRED` (a dialog whose text reads as
+Excel's repair prompt appeared, or the window title says the workbook was
+repaired; any other dialog is an `ORACLE_FAILURE`), `READBACK_MISMATCH`,
 `ELIXCEE_ERROR`, `MECHANICAL_CHECK_FAILED`, and `ORACLE_FAILURE`.
 
 ## Turning results into matrix evidence

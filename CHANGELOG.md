@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+- Excel for Mac oracle runner, second round of fixes from a real run: the
+  formula script had an unescaped `""` that AppleScript could not compile,
+  reopen copies now live under the checkout (Excel's sandbox prompted for
+  file access on temporary files), and only a dialog that reads as a repair
+  prompt counts as `EXCEL_REPAIR_REQUIRED`. Other dialogs are dismissed and
+  recorded as `ORACLE_FAILURE`.
 - `compat/benchmarks/equal_workbook_speed.py` can compare several elixcee
   binaries in one run (`--binary LABEL=PATH`, repeatable), records peak RSS
   per arm, and lists arms more than 5% slower than the first. Added the
