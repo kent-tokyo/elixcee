@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-11-29
+
+- `elixcee-types` 0.4.2 carries the serial-60 (fictitious 1900-02-29) date
+  fix, and `elixcee-wasm` 0.1.3 tracks `elixcee` 1.0.16. `@elixcee/xlsx` stays
+  at 0.1.2 (no package changes in this release).
 - Added `elixcee.read_values(path, sheet=None)`, a values-only reader that
   returns one worksheet as a list of row lists without building an editable
   workbook. It returns exactly what `load_workbook(...).get_range(...)` does

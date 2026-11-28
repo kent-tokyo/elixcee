@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.15/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.15-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.15)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.16/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.16-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.16)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -10,7 +10,7 @@ Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
 CLIと実験的なJavaScript/WASMパッケージも提供します。
 
-現行リリースは`1.0.15`です。ブラウザーplaygroundでは、範囲選択、セル編集、
+現行リリースは`1.0.16`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
 試せます。限定されたVBAの実行と診断も確認できます。ブラウザー版のVBAは限定された
 データ処理サブセットであり、任意のVBAや
