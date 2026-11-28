@@ -219,6 +219,14 @@ fn class_scope_names(
 /// modules of the same project (empty for a single-file check) — without
 /// it, a legitimate unqualified cross-module call would be misreported as
 /// undefined, since this function otherwise only sees `prog`'s own module.
+/// Whether a bare statement-position name (`Stmt::BareCall`) is a call to
+/// one of the program's own procedures rather than an unmodeled statement.
+fn is_user_procedure(name: &str, prog: &Program, other_module_names: &HashSet<String>) -> bool {
+    prog.subs.iter().any(|s| s.name == name)
+        || prog.funcs.iter().any(|f| f.name == name)
+        || other_module_names.contains(name)
+}
+
 fn is_resolvable(
     name: &str,
     prog: &Program,
@@ -313,7 +321,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::Label(_) => {}
             Stmt::GoTo(_) => {}
             Stmt::Resume { .. } => {}
-            Stmt::CallSub { .. } => {}
+            Stmt::CallSub { .. } | Stmt::BareCall { .. } => {}
             Stmt::ObjectMethodCall { .. } => {}
             Stmt::SetObjectMember { .. } => {}
             Stmt::ObjectPropertyLet { .. } => {}
@@ -468,6 +476,7 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::Label(_)
         | Stmt::Resume { .. }
         | Stmt::CallSub { .. }
+        | Stmt::BareCall { .. }
         | Stmt::ObjectMethodCall { .. }
         | Stmt::SetObjectMember { .. }
         | Stmt::ObjectPropertyLet { .. }
@@ -1007,6 +1016,21 @@ fn check_body_for_compile_errors(
                     s.span,
                 ));
             }
+            Stmt::BareCall { name, args } if is_user_procedure(name, prog, other_module_names) => {
+                if let Some(bounds) = resolved_user_proc_arg_bounds(name, prog, local_names)
+                    && !argument_count_matches(args.len(), bounds)
+                {
+                    return Some((
+                        format!(
+                            "'{}' expects {} argument(s), got {}",
+                            name,
+                            format_arg_bounds(bounds),
+                            args.len()
+                        ),
+                        s.span,
+                    ));
+                }
+            }
             Stmt::CallSub { name, args } => {
                 if !is_resolvable(name, prog, local_names, other_module_names) {
                     return Some((format!("Sub/Function '{}' not found", name), s.span));
@@ -1171,7 +1195,7 @@ fn collect_extra_compile_diagnostics_body(
                     location: Some(locate(source, file, s.span)),
                 });
             }
-            Stmt::CallSub { name, args } => {
+            Stmt::CallSub { name, args } | Stmt::BareCall { name, args } => {
                 if let Some(bounds) = resolved_user_proc_arg_bounds(name, prog, local_names)
                     && !argument_count_matches(args.len(), bounds)
                 {
@@ -1259,7 +1283,36 @@ fn walk_body(
             });
         }
 
-        if let Stmt::Unsupported { reason } = &s.stmt {
+        let bare_reason = match &s.stmt {
+            Stmt::BareCall { name, .. } if !is_user_procedure(name, prog, other_module_names) => {
+                Some(parser::bare_statement_reason(name))
+            }
+            _ => None,
+        };
+        // A method call on an object `check` cannot type is reported only
+        // when it is a blocked external effect (`ThisWorkbook.Save`); a
+        // class-module method call must stay silent.
+        let method_reason = match &s.stmt {
+            Stmt::ObjectMethodCall { target, method, .. } => {
+                let builtin_target = matches!(
+                    target,
+                    ObjectTarget::Variable(name)
+                        if matches!(
+                            name.as_str(),
+                            "thisworkbook" | "activeworkbook" | "activesheet" | "application"
+                        )
+                );
+                Some(vm::object_method_noop_reason(target, method)).filter(|reason| {
+                    builtin_target || unsupported_diagnostic_kind(reason).0 == "error"
+                })
+            }
+            _ => None,
+        };
+        let unsupported_reason = match &s.stmt {
+            Stmt::Unsupported { reason } => Some(reason),
+            _ => bare_reason.as_ref().or(method_reason.as_ref()),
+        };
+        if let Some(reason) = unsupported_reason {
             let (severity, code, kind) = unsupported_diagnostic_kind(reason);
             diags.push(Diagnostic {
                 severity,
@@ -1524,7 +1577,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         Stmt::Label(_) => {}
         Stmt::GoTo(_) => {}
         Stmt::Resume { .. } => {}
-        Stmt::CallSub { args, .. } => {
+        Stmt::CallSub { args, .. } | Stmt::BareCall { args, .. } => {
             for a in args {
                 out.push(a);
             }
@@ -2358,6 +2411,30 @@ mod tests {
     }
 
     // ── unsupported-construct detection (I1002) ─────────────────────────────
+
+    #[test]
+    fn bare_calls_to_user_procedures_are_checked_like_call_statements() {
+        let ok = run_check(
+            "Sub Fill(a, Optional b)\nEnd Sub\nSub Main()\n    Fill 1\n    Fill 1, 2\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert!(ok.is_empty(), "{:?}", codes(&ok));
+        let wrong = run_check(
+            "Sub Fill(a)\nEnd Sub\nSub Main()\n    Fill 1, 2\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&wrong), vec!["E1008"]);
+        let unknown = run_check("Sub Main()\n    Beep\nEnd Sub\n", "f.bas", Some("Main"));
+        assert_eq!(codes(&unknown), vec!["I1002"]);
+        let blocked = run_check(
+            "Sub Main()\n    ThisWorkbook.Save\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&blocked), vec!["I1002"]);
+    }
 
     #[test]
     fn debug_print_is_not_an_unsupported_construct_diagnostic() {
