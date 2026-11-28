@@ -1496,6 +1496,58 @@ pub struct ConditionalFormatRule {
     pub stop_if_true: bool,
 }
 
+/// A picture to embed on save (`add_image_on_sheet`), anchored at its
+/// top-left cell and sized in pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageSpec {
+    pub data: std::sync::Arc<Vec<u8>>,
+    /// `png`, `jpeg` or `gif`: the media part's extension and content type.
+    pub format: &'static str,
+    pub row: u32,
+    pub col: u32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub description: Option<String>,
+}
+
+/// Detects a PNG, JPEG or GIF and reads its pixel size from the header.
+pub fn image_format_and_size(data: &[u8]) -> Result<(&'static str, u32, u32), String> {
+    if data.len() >= 24 && data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes(data[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(data[20..24].try_into().unwrap());
+        return Ok(("png", w, h));
+    }
+    if data.len() >= 10 && (data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([data[6], data[7]]) as u32;
+        let h = u16::from_le_bytes([data[8], data[9]]) as u32;
+        return Ok(("gif", w, h));
+    }
+    if data.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 9 < data.len() {
+            if data[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = data[i + 1];
+            if marker == 0xFF {
+                i += 1;
+                continue;
+            }
+            let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+            // SOF0..SOF15 carry the frame size, except DHT (C4), JPG (C8), DAC (CC).
+            if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+                let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+                return Ok(("jpeg", w, h));
+            }
+            i += 2 + len;
+        }
+        return Err("JPEG image has no frame header".into());
+    }
+    Err("image must be PNG, JPEG or GIF".into())
+}
+
 /// A legacy cell note ("comment" in openpyxl and the OOXML part name): the
 /// text Excel shows in the yellow box and the author shown in its status line.
 #[derive(Debug, Clone, PartialEq)]
@@ -1995,6 +2047,9 @@ pub struct Vm {
     /// `add_conditional_format_on_sheet`, written after the source's own
     /// `<conditionalFormatting>` blocks (which stay byte for byte).
     pub(crate) new_conditional_formats: HashMap<String, Vec<ConditionalFormatRule>>,
+    /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
+    /// the sheet's drawing (created when the sheet has none).
+    pub(crate) new_images: HashMap<String, Vec<ImageSpec>>,
     /// Sheets whose source `<conditionalFormatting>` blocks are dropped on save
     /// (`clear_conditional_formats_on_sheet`).
     pub(crate) conditional_formats_cleared: HashSet<String>,
@@ -2343,6 +2398,7 @@ impl Vm {
             source_comments: HashMap::new(),
             comment_edits: HashMap::new(),
             new_conditional_formats: HashMap::new(),
+            new_images: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
@@ -3173,6 +3229,17 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
+        if let Some(images) = self.new_images.get_mut(key) {
+            // A picture over deleted rows/columns stays, moved to the first
+            // surviving one, as Excel does.
+            for image in images.iter_mut() {
+                let coordinate = match axis {
+                    formula::RefAxis::Row => &mut image.row,
+                    formula::RefAxis::Col => &mut image.col,
+                };
+                *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
+            }
+        }
         if let Some(rules) = self.new_conditional_formats.get(key) {
             let shifted: Vec<ConditionalFormatRule> = rules
                 .iter()
@@ -5563,6 +5630,14 @@ impl Vm {
             .entry(key.to_string())
             .or_default()
             .push(rule);
+    }
+
+    /// Queues a picture anchored at 1-based `(image.row, image.col)` of `key`.
+    pub fn add_image_on_sheet(&mut self, key: &str, image: ImageSpec) {
+        self.new_images
+            .entry(key.to_string())
+            .or_default()
+            .push(image);
     }
 
     /// Drops every conditional-format rule on `key`: the loaded file's and any
@@ -8884,6 +8959,7 @@ impl Vm {
             self.comment_edits.remove(key);
             self.new_conditional_formats.remove(key);
             self.conditional_formats_cleared.remove(key);
+            self.new_images.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -9111,6 +9187,9 @@ impl Vm {
         }
         if let Some(v) = self.new_conditional_formats.remove(&old_key) {
             self.new_conditional_formats.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_images.remove(&old_key) {
+            self.new_images.insert(new_key.clone(), v);
         }
         if self.conditional_formats_cleared.remove(&old_key) {
             self.conditional_formats_cleared.insert(new_key.clone());
@@ -10947,6 +11026,9 @@ impl Vm {
         // sheet's own `<conditionalFormatting>` XML does not (unchanged).
         if let Some(v) = self.new_conditional_formats.get(&source_key).cloned() {
             self.new_conditional_formats.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_images.get(&source_key).cloned() {
+            self.new_images.insert(new_key.clone(), v);
         }
         // The copy has no comments part of its own, so every visible note of
         // the source sheet becomes a pending creation on the copy.

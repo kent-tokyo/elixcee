@@ -4688,6 +4688,67 @@ impl PyVm {
         Ok(())
     }
 
+    /// Inserts a picture with its top-left corner on *cell*, like openpyxl's
+    /// ``ws.add_image``. *image* is a file path or the file's bytes (PNG, JPEG
+    /// or GIF). *width*/*height* are in pixels and default to the image's own
+    /// size; giving only one keeps the aspect ratio. *description* is the
+    /// alt text. The sheet's existing charts and pictures are kept.
+    ///
+    /// Raises ``ValueError`` for an unsupported image, a bad *cell* or an
+    /// unknown *sheet*, and ``OSError`` if the file cannot be read.
+    #[pyo3(signature = (image, cell = "A1", width = None, height = None, description = None, sheet = None))]
+    fn add_image(
+        &mut self,
+        image: &Bound<'_, PyAny>,
+        cell: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        description: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let data: Vec<u8> = if image.is_instance_of::<pyo3::types::PyBytes>()
+            || image.is_instance_of::<pyo3::types::PyByteArray>()
+        {
+            image.extract()?
+        } else {
+            let path: std::path::PathBuf = image.extract()?;
+            std::fs::read(&path).map_err(|e| {
+                PyErr::new::<pyo3::exceptions::PyOSError, _>(format!("{}: {e}", path.display()))
+            })?
+        };
+        let (format, natural_w, natural_h) = vm::image_format_and_size(&data)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let (width_px, height_px) = match (width, height) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, scale_dimension(natural_h, w, natural_w)),
+            (None, Some(h)) => (scale_dimension(natural_w, h, natural_h), h),
+            (None, None) => (natural_w, natural_h),
+        };
+        if width_px == 0 || height_px == 0 {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "image width and height must be positive",
+            ));
+        }
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.add_image_on_sheet(
+            &key,
+            vm::ImageSpec {
+                data: std::sync::Arc::new(data),
+                format,
+                row,
+                col,
+                width_px,
+                height_px,
+                description,
+            },
+        );
+        Ok(())
+    }
+
     /// Removes every conditional-format rule on the sheet (the loaded file's
     /// and any added with :meth:`add_conditional_format`) on the next save.
     #[pyo3(signature = (sheet = None))]
@@ -9195,6 +9256,122 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             }
         }
     }
+    // Pictures (`add_image`). Each image becomes `xl/media/imageN.<ext>`. A sheet
+    // without a drawing gets a new `xl/drawings/drawingN.xml` (+ rels) and a
+    // `<drawing>` element; a sheet that has one gets the anchors appended to
+    // it, keeping its charts and shapes as they are.
+    let mut new_drawing_by_sheet: HashMap<String, String> = HashMap::new();
+    let mut image_sheets_merged: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for plan in &worksheet_plans {
+        let Some(images) = vm.new_images.get(&plan.sheet_key) else {
+            continue;
+        };
+        if images.is_empty() {
+            continue;
+        }
+        let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
+        let source_has_drawing = sheet_source_xml
+            .get(&plan.sheet_key)
+            .is_some_and(|xml| reader::extract_raw_element(xml, "drawing").is_some());
+        let existing_drawing = rels_xml
+            .and_then(|rels| reader::xlsx_rels(rels, "/drawing").into_values().next())
+            .map(|target| {
+                reader::resolve_part_target(rels_target_dir(&plan.output_rels_name), &target)
+            })
+            .filter(|_| plan.is_existing && source_has_drawing);
+        let (drawing_part, drawing_xml) = match &existing_drawing {
+            Some(part) => {
+                let xml = match passthrough.iter().find(|(n, _)| n == part) {
+                    Some((_, bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+                    None => {
+                        let source = passthrough_source
+                            .ok_or_else(|| format!("cannot add images: {part} is unavailable"))?;
+                        let bytes = reader::read_raw_zip_entry_if_present(source, part)?
+                            .ok_or_else(|| format!("cannot add images: {part} is missing"))?;
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    }
+                };
+                (part.clone(), xml)
+            }
+            None => {
+                let n = fresh_part_number("xl/drawings/drawing", ".xml", &passthrough);
+                (
+                    format!("xl/drawings/drawing{n}.xml"),
+                    concat!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+                        "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
+                        "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"></xdr:wsDr>\n"
+                    )
+                    .to_string(),
+                )
+            }
+        };
+        let drawing_rels_name = part_rels_name(&drawing_part);
+        let mut anchors = String::new();
+        for (shape_id, image) in (drawing_shape_max_id(&drawing_xml) + 1..).zip(images) {
+            let ext = image.format;
+            // One number across extensions, like Excel (image1.png, image2.gif).
+            let media_n = (1u32..)
+                .find(|n| {
+                    let stem = format!("xl/media/image{n}.");
+                    !source_part_names.iter().any(|name| name.starts_with(&stem))
+                        && !passthrough.iter().any(|(name, _)| name.starts_with(&stem))
+                })
+                .expect("unbounded range");
+            let media_part = format!("xl/media/image{media_n}.{ext}");
+            passthrough.push((media_part.clone(), image.data.as_ref().clone()));
+            surviving_source_parts.insert(media_part.clone());
+            carried_overrides.push((format!("/{media_part}"), format!("image/{}", image.format)));
+            let rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &drawing_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+                &format!("../media/image{media_n}.{ext}"),
+                false,
+            );
+            anchors.push_str(&image_anchor_xml(image, shape_id, rid));
+        }
+        let drawing_xml = insert_before_root_close(&drawing_xml, &anchors)
+            .ok_or_else(|| format!("cannot add images: {drawing_part} has no wsDr root"))?;
+        passthrough_source_names.retain(|n| *n != drawing_part);
+        match passthrough.iter_mut().find(|(n, _)| *n == drawing_part) {
+            Some(entry) => entry.1 = drawing_xml.into_bytes(),
+            None => passthrough.push((drawing_part.clone(), drawing_xml.into_bytes())),
+        }
+        if existing_drawing.is_some() {
+            image_sheets_merged.insert(plan.sheet_key.clone());
+        } else if source_has_drawing {
+            return Err(format!(
+                "cannot add images to sheet '{}': its existing drawing could not be found",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        } else {
+            surviving_source_parts.insert(drawing_part.clone());
+            carried_overrides.push((
+                format!("/{drawing_part}"),
+                "application/vnd.openxmlformats-officedocument.drawing+xml".to_string(),
+            ));
+            let rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &plan.output_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+                &format!("../{}", drawing_part.trim_start_matches("xl/")),
+                false,
+            );
+            new_drawing_by_sheet.insert(
+                plan.sheet_key.clone(),
+                format!(
+                    "<drawing xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/\
+                     2006/relationships\" r:id=\"rId{rid}\"/>"
+                ),
+            );
+        }
+    }
     // A new table only patches the rels of its owning sheet. Once those rels are
     // known, defer every other worksheet rels payload even when the workbook has
     // a new table elsewhere.
@@ -9203,6 +9380,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .filter(|plan| {
             new_table_parts_by_sheet.contains_key(&plan.sheet_key)
                 || new_legacy_drawing_by_sheet.contains_key(&plan.sheet_key)
+                || new_drawing_by_sheet.contains_key(&plan.sheet_key)
                 || vm
                     .hyperlink_edits
                     .get(&plan.sheet_key)
@@ -9634,6 +9812,17 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 vm.sheet_display_name(&plan.sheet_key)
             ));
         }
+        if image_sheets_merged.contains(&plan.sheet_key) && drawing.is_none() {
+            return Err(format!(
+                "cannot save images on sheet '{}': its existing drawing cannot be kept \
+                 after this workbook's structural edits",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        }
+        let drawing = match new_drawing_by_sheet.remove(&plan.sheet_key) {
+            Some(created) => Some(created),
+            None => drawing,
+        };
         let legacy_drawing = match new_legacy_drawing_by_sheet.remove(&plan.sheet_key) {
             Some(created) => Some(created),
             None => legacy_drawing,
@@ -11745,6 +11934,79 @@ fn render_conditional_formatting(
     format!(
         "<conditionalFormatting sqref=\"{}\"><cfRule type=\"{rule_type}\"{dxf} priority=\"{priority}\"{stop}{attrs}>{body}</cfRule></conditionalFormatting>",
         xml_escape(&sqref)
+    )
+}
+
+/// `value * numerator / denominator`, rounded, at least 1.
+#[cfg(feature = "python")]
+fn scale_dimension(value: u32, numerator: u32, denominator: u32) -> u32 {
+    if denominator == 0 {
+        return numerator.max(1);
+    }
+    ((value as u64 * numerator as u64 + denominator as u64 / 2) / denominator as u64).max(1) as u32
+}
+
+/// The largest `id` on a drawing's `cNvPr` elements (shape ids must be unique
+/// within a drawing), or 1 so new ids start at 2 like Excel's.
+fn drawing_shape_max_id(xml: &str) -> u32 {
+    let mut max = 1;
+    let mut rest = xml;
+    while let Some(i) = rest.find("cNvPr ") {
+        rest = &rest[i + "cNvPr ".len()..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        if let Some(id) = attr_values(&format!(" {tag}"), "id")
+            .first()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            max = max.max(id);
+        }
+    }
+    max
+}
+
+/// Inserts `content` before the root element's closing tag, whatever its prefix.
+fn insert_before_root_close(xml: &str, content: &str) -> Option<String> {
+    let close = xml.trim_end().rfind("</")?;
+    let mut out = String::with_capacity(xml.len() + content.len());
+    out.push_str(&xml[..close]);
+    out.push_str(content);
+    out.push_str(&xml[close..]);
+    Some(out)
+}
+
+/// A `oneCellAnchor` picture. Namespaces are declared on the anchor itself so it
+/// is valid inside a drawing that binds other prefixes.
+fn image_anchor_xml(image: &vm::ImageSpec, shape_id: u32, rid: u32) -> String {
+    const EMU_PER_PIXEL: u64 = 9_525;
+    let cx = image.width_px as u64 * EMU_PER_PIXEL;
+    let cy = image.height_px as u64 * EMU_PER_PIXEL;
+    let descr = image
+        .description
+        .as_deref()
+        .map(|d| format!(" descr=\"{}\"", xml_escape(d)))
+        .unwrap_or_default();
+    format!(
+        concat!(
+            "<xdr:oneCellAnchor xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
+            "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" ",
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+            "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>",
+            "<xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>",
+            "<xdr:ext cx=\"{cx}\" cy=\"{cy}\"/>",
+            "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {id}\"{descr}/>",
+            "<xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr>",
+            "<xdr:blipFill><a:blip r:embed=\"rId{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>",
+            "<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>",
+            "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
+            "<xdr:clientData/></xdr:oneCellAnchor>"
+        ),
+        col = image.col - 1,
+        row = image.row - 1,
+        cx = cx,
+        cy = cy,
+        id = shape_id,
+        descr = descr,
+        rid = rid,
     )
 }
 
