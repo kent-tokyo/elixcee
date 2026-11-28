@@ -15,6 +15,23 @@ All notable changes to this project are documented in this file, following the [
   First run on Excel for Mac 16.108: 345 of 386 semantics cases match elixcee.
   The mismatches and the missing built-ins are listed in
   docs/measurements/excel-mac-vba-oracle-2026-11-28.md.
+- VBA fixes found by the Excel for Mac oracle:
+  - `Left`/`Right` with a negative length, `Mid` with a start below 1, and
+    `InStr` with a start below 1 now raise error 5 instead of returning a value.
+  - `0 / 0` raises Overflow (error 6), as Excel does; other divisions by zero
+    still raise error 11.
+  - `Abs(Null)` returns Null instead of raising error 94, and writing Null to a
+    cell clears it.
+  - `"34" + "6"` concatenates two strings (`"346"`) instead of adding them.
+  - `Replace` honours its start, count and compare arguments.
+  - `Format` with `#,##0.00` no longer prints `1,234.0.50`, and a trailing `%`
+    multiplies by 100 (`Format(0.125, "0.0%")` is `12.5%`).
+  - Date literals (`#2020-01-02#`) are dates, not arithmetic.
+- New VBA built-ins: the `Like` operator, `DateSerial`, `TimeSerial`,
+  `DateAdd`, `DateDiff`, `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`,
+  `Weekday`, `CDate`, `IsDate`, `InStrRev`, `StrComp`, `StrConv`, `Space`,
+  `String`, `Hex`, `Oct`, `Exp`, `Log` and `CVErr`, plus the
+  `vbTextCompare`, `vbProperCase`, `vbSunday` and `xlErr*` constants.
 
 ## [1.0.16] - 2026-11-29
 

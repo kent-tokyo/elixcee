@@ -65,6 +65,11 @@ not a claim of Excel-equivalent results.
 | Named ranges | `Range("A1:B3").Name = "MyData"` | Done |
 | Debug.Print | `Debug.Print x` | Done (no-op) |
 | Option Explicit | `Option Explicit` | Done (ignored) |
+| Like operator | `s Like "a[!0-9]*"` — `?`, `*`, `#`, `[...]`, `[!...]` | Done |
+| Date literals | `#2020-01-02#`, `#3/15/2021 10:30#` (US month/day order) | Done |
+| Date built-ins | `DateSerial`, `TimeSerial`, `DateAdd`, `DateDiff`, `Year`/`Month`/`Day`, `Hour`/`Minute`/`Second`, `Weekday`, `CDate`, `IsDate` | Done |
+| String built-ins | `InStrRev`, `StrComp`, `StrConv` (1/2/3), `Space`, `String`, `Replace` with start/count/compare, `InStr` with compare | Done |
+| Number built-ins | `Hex`, `Oct`, `Exp`, `Log`, `CVErr` | Done |
 
 ### Collection Object
 

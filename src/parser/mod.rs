@@ -12,7 +12,8 @@ enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
-    Ident(String), // always lowercase
+    DateLit(String), // `#1/2/2020#`, evaluated through CDate
+    Ident(String),   // always lowercase
     // Comparison operators
     Eq,
     Ne,
@@ -153,6 +154,12 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 pos += 1;
                 toks.push(Tok::Caret);
             }
+            '#' if date_literal_end(&chars, pos).is_some() => {
+                let end = date_literal_end(&chars, pos).unwrap_or(pos);
+                let text: String = chars[pos + 1..end].iter().collect();
+                pos = end + 1;
+                toks.push(Tok::DateLit(text.trim().to_string()));
+            }
             '(' => {
                 pos += 1;
                 toks.push(Tok::LParen);
@@ -253,6 +260,31 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
     toks.push(Tok::Eof);
     spans.push((pos as u32, pos as u32));
     Ok((toks, spans))
+}
+
+/// For a `#` at `start`, the index of the `#` that closes a date literal
+/// (`#2020-01-02#`, `#1/2/2020 6:00 PM#`, `#18:30#`) on the same line. The
+/// body must look like a date or time; anything else (`#1` file numbers) is
+/// not a date literal.
+fn date_literal_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while i < chars.len() && i - start <= 40 {
+        match chars[i] {
+            '#' => {
+                let body = &chars[start + 1..i];
+                let has_digit = body.iter().any(|c| c.is_ascii_digit());
+                let has_sep = body.iter().any(|c| matches!(c, '/' | '-' | ':'));
+                let allowed = body.iter().all(|c| {
+                    c.is_ascii_digit()
+                        || matches!(c, '/' | '-' | ':' | ' ' | 'a' | 'A' | 'p' | 'P' | 'm' | 'M')
+                });
+                return (has_digit && has_sep && allowed).then_some(i);
+            }
+            '\n' | '\r' => return None,
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 // Only push Newline if last token isn't already one (collapse runs)
@@ -3467,6 +3499,7 @@ impl Parser {
                 Tok::Le => VbaBinOp::Le,
                 Tok::Gt => VbaBinOp::Gt,
                 Tok::Ge => VbaBinOp::Ge,
+                Tok::Ident(name) if name == "like" => VbaBinOp::Like,
                 _ => break,
             };
             self.advance();
@@ -3631,6 +3664,13 @@ impl Parser {
             Tok::Str(s) => {
                 self.advance();
                 Ok(Expr::Str(s))
+            }
+            Tok::DateLit(s) => {
+                self.advance();
+                Ok(Expr::FuncCall {
+                    name: "cdate".to_string(),
+                    args: vec![Expr::Str(s)],
+                })
             }
             Tok::Ident(ref s) => {
                 let s = s.clone();
