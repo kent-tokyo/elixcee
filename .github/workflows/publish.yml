@@ -4,6 +4,15 @@ on:
   push:
     tags:
       - "v*"
+  # Build every wheel (without publishing) when this workflow changes.
+  pull_request:
+    paths:
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag to build and publish (for example v1.0.15)"
+        required: true
 
 permissions:
   contents: read
@@ -16,10 +25,17 @@ jobs:
         target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          # An explicit list instead of --find-interpreter: the manylinux image
+          # now also ships PyPy 3.12, which pyo3-ffi 0.29 cannot build for.
+          args: >-
+            --release --out dist
+            -i python3.9 python3.10 python3.11 python3.12 python3.13
+            python3.14 python3.14t python3.15 python3.15t pypy3.11
           manylinux: auto
       - uses: actions/upload-artifact@v4
         with:
@@ -30,6 +46,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - uses: PyO3/maturin-action@v1
         with:
           args: --release --out dist --find-interpreter
@@ -42,6 +60,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - uses: PyO3/maturin-action@v1
         env:
           # Rust 1.97 debuginfo stripping can emit a misaligned Mach-O string
@@ -58,6 +78,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
@@ -68,6 +90,7 @@ jobs:
           path: dist
 
   publish:
+    if: github.event_name != 'pull_request'
     needs: [linux, windows, macos, sdist]
     runs-on: ubuntu-latest
     environment:
