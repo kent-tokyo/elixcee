@@ -1025,13 +1025,6 @@ fn coerce_declared_argument(value: Variant, type_name: Option<&str>) -> Result<V
     }
 }
 
-struct SavedRuntimeBinding {
-    name: String,
-    scalar: Option<Variant>,
-    object: Option<ObjectRef>,
-    object_type: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 struct VbaCollection {
     items: Vec<CollectionEntry>,
@@ -1509,6 +1502,16 @@ pub struct ConditionalFormatRule {
 pub struct CommentSpec {
     pub text: String,
     pub author: String,
+}
+
+/// One procedure's local variables, parked while a callee runs. See
+/// `Vm::suspended_frames`.
+#[derive(Clone, Default)]
+struct LocalFrame {
+    variables: HashMap<String, Variant>,
+    object_variables: HashMap<String, ObjectRef>,
+    object_variable_types: HashMap<String, String>,
+    object_arrays: HashMap<String, ObjectArray>,
 }
 
 #[derive(Clone)]
@@ -2101,6 +2104,18 @@ pub struct Vm {
     class_instances: HashMap<u64, ClassInstance>,
     next_class_instance_id: u64,
     object_arrays: HashMap<String, ObjectArray>,
+    /// Local-variable frames of the procedures that are suspended while a
+    /// callee runs, outermost first. VBA locals are procedure-scoped: each
+    /// call starts with empty `variables`/`object_variables`/
+    /// `object_variable_types`/`object_arrays` maps, and the caller's maps
+    /// are parked here until the callee returns. The entry procedure of a
+    /// run executes in the top-level maps, so its locals stay readable
+    /// through the public `variables` field afterwards.
+    suspended_frames: Vec<LocalFrame>,
+    /// `Public` standard-module variables by lowercase name, mapped to the
+    /// module scope that declared them (first declaration wins). They are
+    /// visible from every module, as in VBA, after the caller's own module.
+    public_module_variable_scopes: HashMap<String, Option<String>>,
     terminating_classes: HashSet<u64>,
     gc_running: bool,
     /// Pending object-graph mutations are collected in bounded batches.
@@ -2348,6 +2363,8 @@ impl Vm {
             class_instances: HashMap::new(),
             next_class_instance_id: 1,
             object_arrays: HashMap::new(),
+            suspended_frames: Vec::new(),
+            public_module_variable_scopes: HashMap::new(),
             terminating_classes: HashSet::new(),
             gc_running: false,
             gc_pending_mutations: 0,
@@ -6278,26 +6295,40 @@ impl Vm {
 
     fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
         let name = name.to_lowercase();
-        let scoped = (self.current_module_scope.clone(), name.clone());
+        let scoped = (
+            self.current_module_scope.as_deref().map(str::to_lowercase),
+            name.clone(),
+        );
         if self.module_variables.contains_key(&scoped) {
             return Some(scoped);
         }
-        let global = (None, name);
+        let global = (None, name.clone());
+        if self.module_variables.contains_key(&global) {
+            return Some(global);
+        }
+        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
         self.module_variables
-            .contains_key(&global)
-            .then_some(global)
+            .contains_key(&public)
+            .then_some(public)
     }
 
     fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
         let name = name.to_lowercase();
-        let scoped = (self.current_module_scope.clone(), name.clone());
+        let scoped = (
+            self.current_module_scope.as_deref().map(str::to_lowercase),
+            name.clone(),
+        );
         if self.module_object_variables.contains_key(&scoped) {
             return Some(scoped);
         }
-        let global = (None, name);
+        let global = (None, name.clone());
+        if self.module_object_variables.contains_key(&global) {
+            return Some(global);
+        }
+        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
         self.module_object_variables
-            .contains_key(&global)
-            .then_some(global)
+            .contains_key(&public)
+            .then_some(public)
     }
 
     fn default_module_variable(type_name: Option<&str>) -> Variant {
@@ -6328,6 +6359,11 @@ impl Vm {
         let scope = program.module_name.as_ref().map(|name| name.to_lowercase());
         for variable in &program.module_variables {
             let key = (scope.clone(), variable.name.clone());
+            if variable.access == AccessModifier::Public {
+                self.public_module_variable_scopes
+                    .entry(variable.name.to_lowercase())
+                    .or_insert_with(|| scope.clone());
+            }
             if self.module_variables.contains_key(&key) {
                 continue;
             }
@@ -6490,47 +6526,18 @@ impl Vm {
         names: &[String],
         types: &[Option<String>],
         values: Vec<RuntimeArg>,
-    ) -> Vec<SavedRuntimeBinding> {
-        names
-            .iter()
-            .zip(values)
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let saved = SavedRuntimeBinding {
-                    name: name.clone(),
-                    scalar: self.variables.remove(name),
-                    object: self.object_variables.remove(name),
-                    object_type: self.object_variable_types.remove(name),
-                };
-                match value {
-                    RuntimeArg::Scalar(value) => {
-                        self.variables.insert(name.clone(), value);
-                    }
-                    RuntimeArg::Object(value) => {
-                        self.object_variables.insert(name.clone(), value);
-                        if let Some(type_name) = types.get(index).and_then(Clone::clone) {
-                            self.object_variable_types.insert(name.clone(), type_name);
-                        }
+    ) {
+        for (index, (name, value)) in names.iter().zip(values).enumerate() {
+            match value {
+                RuntimeArg::Scalar(value) => {
+                    self.variables.insert(name.clone(), value);
+                }
+                RuntimeArg::Object(value) => {
+                    self.object_variables.insert(name.clone(), value);
+                    if let Some(type_name) = types.get(index).and_then(Clone::clone) {
+                        self.object_variable_types.insert(name.clone(), type_name);
                     }
                 }
-                saved
-            })
-            .collect()
-    }
-
-    fn restore_runtime_args(&mut self, saved: Vec<SavedRuntimeBinding>) {
-        for binding in saved {
-            self.variables.remove(&binding.name);
-            self.object_variables.remove(&binding.name);
-            self.object_variable_types.remove(&binding.name);
-            if let Some(value) = binding.scalar {
-                self.variables.insert(binding.name.clone(), value);
-            }
-            if let Some(value) = binding.object {
-                self.object_variables.insert(binding.name.clone(), value);
-            }
-            if let Some(value) = binding.object_type {
-                self.object_variable_types.insert(binding.name, value);
             }
         }
     }
@@ -6782,13 +6789,8 @@ impl Vm {
             targets.push(target);
             object_targets.push(object_target);
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in sub.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -6846,27 +6848,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7014,13 +6996,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
             arg_index += 1;
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in function.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -7034,7 +7011,6 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
-        let old_return = self.variables.remove(&return_name);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -7063,35 +7039,12 @@ impl Vm {
             .variables
             .remove(&return_name)
             .unwrap_or(Variant::Empty);
-        if let Some(old) = old_return {
-            self.variables.insert(return_name, old);
-        }
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
         let updated: Vec<Option<Variant>> = function
             .params
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7254,13 +7207,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
             arg_index += 1;
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in function.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -7274,10 +7222,7 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
-        let old_return_scalar = self.variables.remove(&return_name);
-        let old_return_object = self.object_variables.remove(&return_name);
-        let old_return_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type.clone());
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
@@ -7325,41 +7270,12 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        if let Some(old) = old_return_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_type {
-            self.object_variable_types.insert(return_name, old);
-        }
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
         let updated: Vec<Option<Variant>> = function
             .params
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7441,7 +7357,8 @@ impl Vm {
             });
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
         let old = self.variables.remove(&return_name);
         self.current_class_instances.push(id);
@@ -7481,7 +7398,7 @@ impl Vm {
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7552,12 +7469,10 @@ impl Vm {
             });
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
-        let old_scalar = self.variables.remove(&return_name);
-        let old_object = self.object_variables.remove(&return_name);
-        let old_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type.clone());
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
@@ -7589,21 +7504,12 @@ impl Vm {
             .remove(&return_name)
             .unwrap_or(ObjectRef::Nothing);
         self.object_variable_types.remove(&return_name);
-        if let Some(old) = old_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_type {
-            self.object_variable_types.insert(return_name, old);
-        }
         let updated: Vec<Option<Variant>> = property
             .params
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7685,7 +7591,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
         values.push(RuntimeArg::Scalar(value));
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
@@ -7716,7 +7623,7 @@ impl Vm {
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7836,7 +7743,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
         values.push(RuntimeArg::Object(value));
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
@@ -7871,7 +7779,7 @@ impl Vm {
             .object_variables
             .get(&property.params[value_index])
             .cloned();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -8304,6 +8212,58 @@ impl Vm {
         Ok(())
     }
 
+    /// Starts a fresh local scope for a procedure call. A call made while no
+    /// procedure is running (the entry point of a run, or an event fired
+    /// from the host API) keeps using the top-level maps. Returns whether a
+    /// frame was entered, to be handed back to `leave_local_frame`.
+    fn enter_local_frame(&mut self) -> bool {
+        if self.call_stack.is_empty() {
+            return false;
+        }
+        let caller = self.replace_local_frame(LocalFrame::default());
+        self.suspended_frames.push(caller);
+        true
+    }
+
+    /// Ends the scope opened by `enter_local_frame`, dropping the callee's
+    /// locals and restoring the caller's.
+    fn leave_local_frame(&mut self, entered: bool) {
+        if entered && let Some(caller) = self.suspended_frames.pop() {
+            self.replace_local_frame(caller);
+        }
+    }
+
+    fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
+        LocalFrame {
+            variables: std::mem::replace(&mut self.variables, frame.variables),
+            object_variables: std::mem::replace(&mut self.object_variables, frame.object_variables),
+            object_variable_types: std::mem::replace(
+                &mut self.object_variable_types,
+                frame.object_variable_types,
+            ),
+            object_arrays: std::mem::replace(&mut self.object_arrays, frame.object_arrays),
+        }
+    }
+
+    /// Runs `f` against the calling procedure's locals. ByRef parameters
+    /// name lvalues in the caller's scope, so alias reads and write-through
+    /// during a call resolve there rather than in the callee's own frame.
+    fn with_caller_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(caller) = self.suspended_frames.pop() else {
+            return f(self);
+        };
+        let callee = self.replace_local_frame(caller);
+        self.suspended_frames.push(callee);
+        let result = f(self);
+        let callee = self
+            .suspended_frames
+            .pop()
+            .expect("callee frame parked by with_caller_frame");
+        let caller = self.replace_local_frame(callee);
+        self.suspended_frames.push(caller);
+        result
+    }
+
     fn reclaim_unreachable_collections(&mut self) {
         if self.gc_running {
             return;
@@ -8313,6 +8273,12 @@ impl Vm {
         pending.extend(self.module_object_variables.values().cloned());
         for array in self.object_arrays.values() {
             pending.extend(array.elements.iter().cloned());
+        }
+        for frame in &self.suspended_frames {
+            pending.extend(frame.object_variables.values().cloned());
+            for array in frame.object_arrays.values() {
+                pending.extend(array.elements.iter().cloned());
+            }
         }
         for value in &self.with_stack {
             match value {
@@ -13339,9 +13305,6 @@ impl Vm {
         self.active_static_names.clear();
         self.module_constants.clear();
         for (module_name, program) in &modules {
-            self.current_module_scope = Some(module_name.clone());
-            self.load_module_variables(program)?;
-            self.load_module_constants(program)?;
             if program.is_class_module {
                 self.class_defs.insert(
                     module_name.clone(),
@@ -13386,6 +13349,14 @@ impl Vm {
                     td.fields.clone(),
                 );
             }
+        }
+        // Module variables load once every class is registered, so a
+        // `Public current As SomeClass` in a module listed before the class
+        // module is still typed as an object variable.
+        for (module_name, program) in &modules {
+            self.current_module_scope = Some(module_name.clone());
+            self.load_module_variables(program)?;
+            self.load_module_constants(program)?;
         }
         self.current_module_scope = None;
         self.validate_and_bind_implements()?;
@@ -14294,13 +14265,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(sub.params.len());
-        let mut saved_object = Vec::with_capacity(sub.params.len());
-        let mut saved_types = Vec::with_capacity(sub.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in sub.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -14373,27 +14339,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -14426,18 +14372,10 @@ impl Vm {
         for value in args {
             self.check_variant_budget(value)?;
         }
-        let saved: Vec<(String, Option<Variant>)> = sub
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let old = self.variables.get(p).cloned();
-                if let Some(v) = args.get(i) {
-                    self.variables.insert(p.clone(), v.clone());
-                }
-                (p.clone(), old)
-            })
-            .collect();
+        let entered_frame = self.enter_local_frame();
+        for (p, v) in sub.params.iter().zip(args) {
+            self.variables.insert(p.clone(), v.clone());
+        }
         // A fresh frame per call — real VBA's `On Error` scope is the
         // procedure, not the call site, so this callee starts with no
         // active handler regardless of what the caller's own frame has set
@@ -14493,16 +14431,7 @@ impl Vm {
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
-        for (p, old) in saved {
-            match old {
-                Some(v) => {
-                    self.variables.insert(p, v);
-                }
-                None => {
-                    self.variables.remove(&p);
-                }
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -14680,13 +14609,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(func.params.len());
-        let mut saved_object = Vec::with_capacity(func.params.len());
-        let mut saved_types = Vec::with_capacity(func.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -14700,10 +14624,7 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
-        let old_return_scalar = self.variables.remove(&return_name);
-        let old_return_object = self.object_variables.remove(&return_name);
-        let old_return_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type);
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
@@ -14770,38 +14691,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
-        if let Some(old) = old_return_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_type {
-            self.object_variable_types.insert(return_name, old);
-        } else {
-            self.object_variable_types.remove(&return_name);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -15138,13 +15028,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(func.params.len());
-        let mut saved_object = Vec::with_capacity(func.params.len());
-        let mut saved_types = Vec::with_capacity(func.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -15158,7 +15043,6 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
-        let old_return = self.variables.remove(&return_name);
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = func.module_name.clone();
@@ -15224,30 +15108,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
-        if let Some(old) = old_return {
-            self.variables.insert(return_name, old);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -15280,20 +15141,11 @@ impl Vm {
         for value in args {
             self.check_variant_budget(value)?;
         }
-        let saved: Vec<(String, Option<Variant>)> = func
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let old = self.variables.get(p).cloned();
-                if let Some(v) = args.get(i) {
-                    self.variables.insert(p.clone(), v.clone());
-                }
-                (p.clone(), old)
-            })
-            .collect();
+        let entered_frame = self.enter_local_frame();
+        for (p, v) in func.params.iter().zip(args) {
+            self.variables.insert(p.clone(), v.clone());
+        }
         let ret_name = func.name.clone();
-        let old_ret = self.variables.remove(&ret_name);
         self.call_stack.push(CallFrame {
             procedure_name: func.name.clone(),
             error_mode: ErrorMode::Disabled,
@@ -15346,19 +15198,7 @@ impl Vm {
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
-        for (p, old) in saved {
-            match old {
-                Some(v) => {
-                    self.variables.insert(p, v);
-                }
-                None => {
-                    self.variables.remove(&p);
-                }
-            }
-        }
-        if let Some(v) = old_ret {
-            self.variables.insert(ret_name, v);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -15467,8 +15307,17 @@ impl Vm {
                     .map(|(parameter, target)| (parameter.clone(), target.clone()))
             })
             .collect();
-        for (parameter, target) in aliases {
-            if let Some(value) = self.object_variable_ref(&target) {
+        let values: Vec<(String, Option<ObjectRef>)> = self.with_caller_frame(|vm| {
+            aliases
+                .into_iter()
+                .map(|(parameter, target)| {
+                    let value = vm.object_variable_ref(&target);
+                    (parameter, value)
+                })
+                .collect()
+        });
+        for (parameter, value) in values {
+            if let Some(value) = value {
                 self.object_variables.insert(parameter, value);
             }
         }
@@ -15497,9 +15346,12 @@ impl Vm {
                 writes.push((target, value));
             }
         }
-        for (target, value) in writes {
-            self.assign_object_variable(target, value)?;
-        }
+        self.with_caller_frame(|vm| {
+            for (target, value) in writes {
+                vm.assign_object_variable(target, value)?;
+            }
+            Ok::<(), String>(())
+        })?;
         self.sync_object_byref_aliases_from_targets();
         Ok(())
     }
@@ -15515,8 +15367,17 @@ impl Vm {
                     .map(|(parameter, target)| (parameter.clone(), target.clone()))
             })
             .collect();
-        for (parameter, target) in aliases {
-            if let Some(value) = self.byref_target_value(&target) {
+        let values: Vec<(String, Option<Variant>)> = self.with_caller_frame(|vm| {
+            aliases
+                .into_iter()
+                .map(|(parameter, target)| {
+                    let value = vm.byref_target_value(&target);
+                    (parameter, value)
+                })
+                .collect()
+        });
+        for (parameter, value) in values {
+            if let Some(value) = value {
                 self.variables.insert(parameter, value);
             }
         }
@@ -15542,9 +15403,12 @@ impl Vm {
                 writes.push((target, value));
             }
         }
-        for (target, value) in writes {
-            self.assign_byref_target(&target, value)?;
-        }
+        self.with_caller_frame(|vm| {
+            for (target, value) in writes {
+                vm.assign_byref_target(&target, value)?;
+            }
+            Ok::<(), String>(())
+        })?;
         self.sync_byref_aliases_from_targets();
         Ok(())
     }
@@ -15718,6 +15582,7 @@ impl Vm {
                 if step_f == 0.0 {
                     return Err("For loop: step cannot be zero".into());
                 }
+                let mut exited = false;
                 'for_loop: while (step_f > 0.0 && i <= to_f) || (step_f < 0.0 && i >= to_f) {
                     self.check_deadline()?;
                     self.variables.insert(var.clone(), as_int_if_whole(i));
@@ -15725,13 +15590,25 @@ impl Vm {
                         self.exec_stmt(s)?;
                         if matches!(self.exit_flag, Some(ExitKind::For)) {
                             self.exit_flag = None;
+                            exited = true;
                             break 'for_loop;
                         }
                         if self.exit_flag.is_some() {
                             return Ok(());
                         }
                     }
+                    // VBA re-reads the counter each pass, so an assignment
+                    // to it inside the body moves the loop.
+                    if let Some(value) = self.variables.get(var) {
+                        i = to_f64(value)?;
+                    }
                     i += step_f;
+                }
+                // On normal completion the counter is left one step past
+                // the end (`For i = 1 To 3` leaves i = 4), or at the start
+                // value when the body never ran.
+                if !exited {
+                    self.variables.insert(var.clone(), as_int_if_whole(i));
                 }
             }
             Stmt::ForEach { var, source, body } => match source {
@@ -17326,7 +17203,10 @@ impl Vm {
                 }
                 if let Some(v) = self
                     .module_constants
-                    .get(&(self.current_module_scope.clone(), name.clone()))
+                    .get(&(
+                        self.current_module_scope.as_deref().map(str::to_lowercase),
+                        name.clone(),
+                    ))
                     .or_else(|| self.module_constants.get(&(None, name.clone())))
                 {
                     return Ok(v.clone());
@@ -23258,7 +23138,7 @@ mod tests {
             "    y = 1 / 0\n",
             "    Exit Sub\n",
             "ChildHandler:\n",
-            "    childcaught = Err.Number\n",
+            "    Cells(1, 1).Value = Err.Number\n",
             "End Sub\n",
             "Sub MySub()\n",
             "    On Error GoTo Handler\n",
@@ -23269,7 +23149,7 @@ mod tests {
             "    parentcaught = True\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["childcaught"], Variant::Integer(11));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
         assert_eq!(vm.variables["parentreached"], Variant::Boolean(true));
         assert!(!vm.variables.contains_key("parentcaught"));
     }
@@ -23567,7 +23447,7 @@ mod tests {
     #[test]
     fn static_local_value_survives_repeated_procedure_calls() {
         let vm = run(
-            "Sub Counter()\n    Static count As Long\n    count = count + 1\n    latest = count\nEnd Sub\nSub MySub()\n    Call Counter()\n    Call Counter()\n    result = latest\nEnd Sub\n",
+            "Sub Counter()\n    Static count As Long\n    count = count + 1\n    Cells(1, 1).Value = count\nEnd Sub\nSub MySub()\n    Call Counter()\n    Call Counter()\n    result = Cells(1, 1).Value\nEnd Sub\n",
         );
         assert_eq!(vm.variables["result"], Variant::Integer(2));
     }
@@ -23660,7 +23540,7 @@ mod tests {
     #[test]
     fn optional_sub_argument_uses_its_default_when_omitted() {
         let prog = parser::parse(
-            "Sub Capture(Optional amount As Integer = 3)\n    result = amount\n    missing = IsMissing(amount)\nEnd Sub\nSub MySub()\n    Call Capture()\nEnd Sub\n",
+            "Sub Capture(Optional amount As Integer = 3)\n    Cells(1, 1).Value = amount\n    Cells(2, 1).Value = IsMissing(amount)\nEnd Sub\nSub MySub()\n    Call Capture()\nEnd Sub\n",
         )
         .unwrap();
         assert!(matches!(
@@ -23673,8 +23553,8 @@ mod tests {
         ));
         let mut vm = Vm::new();
         vm.run_sub(&prog, "mysub").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(3));
-        assert_eq!(vm.variables["missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(3));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23696,20 +23576,20 @@ mod tests {
     #[test]
     fn named_calls_preserve_missing_optional_parameters_in_the_middle() {
         let vm = run(
-            "Sub Capture(Optional first As Integer = 3, Optional second As Integer = 4)\n    result = first + second\n    first_missing = IsMissing(first)\n    second_missing = IsMissing(second)\nEnd Sub\nSub MySub()\n    Call Capture(second:=9)\nEnd Sub\n",
+            "Sub Capture(Optional first As Integer = 3, Optional second As Integer = 4)\n    Cells(1, 1).Value = first + second\n    Cells(2, 1).Value = IsMissing(first)\n    Cells(3, 1).Value = IsMissing(second)\nEnd Sub\nSub MySub()\n    Call Capture(second:=9)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
-        assert_eq!(vm.variables["second_missing"], Variant::Boolean(false));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(12));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(false));
     }
 
     #[test]
     fn named_function_calls_are_case_insensitive_and_preserve_optional_state() {
         let vm = run(
-            "Function Capture(Optional first As Integer = 3, Optional second As Integer = 4) As Integer\n    first_missing = IsMissing(first)\n    Capture = first + second\nEnd Function\nSub MySub()\n    result = Capture(SECOND:=9)\nEnd Sub\n",
+            "Function Capture(Optional first As Integer = 3, Optional second As Integer = 4) As Integer\n    Cells(1, 1).Value = IsMissing(first)\n    Capture = first + second\nEnd Function\nSub MySub()\n    result = Capture(SECOND:=9)\nEnd Sub\n",
         );
         assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23783,11 +23663,11 @@ mod tests {
     #[test]
     fn declared_scalar_parameter_types_coerce_at_the_call_boundary() {
         let vm = run(
-            "Sub Capture(number As Integer, text As String, flag As Boolean)\n    n = number\n    s = text\n    b = flag\nEnd Sub\nSub MySub()\n    Call Capture(3.8, 42, 1)\nEnd Sub\n",
+            "Sub Capture(number As Integer, text As String, flag As Boolean)\n    Cells(1, 1).Value = number\n    Cells(2, 1).Value = text\n    Cells(3, 1).Value = flag\nEnd Sub\nSub MySub()\n    Call Capture(3.8, 42, 1)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["n"], Variant::Integer(4));
-        assert_eq!(vm.variables["s"], Variant::Str("42".to_string()));
-        assert_eq!(vm.variables["b"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("42".to_string()));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23856,9 +23736,9 @@ mod tests {
     #[test]
     fn declared_currency_coercion_keeps_four_decimal_places() {
         let vm = run(
-            "Sub Capture(value As Currency)\n    result = value\nEnd Sub\nSub MySub()\n    Call Capture(1.23456)\nEnd Sub\n",
+            "Sub Capture(value As Currency)\n    Cells(1, 1).Value = value\nEnd Sub\nSub MySub()\n    Call Capture(1.23456)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["result"], Variant::Float(1.2346));
+        assert_eq!(vm.get_cell(1, 1), Variant::Float(1.2346));
     }
 
     #[test]
@@ -30320,7 +30200,10 @@ End Sub
     #[test]
     fn run_sub_multi_resolves_unique_bare_name_across_modules() {
         let modules = vec![
-            module("module1", "Sub Helper()\n    y = 1\nEnd Sub\n"),
+            module(
+                "module1",
+                "Sub Helper()\n    Cells(1, 1).Value = 1\nEnd Sub\n",
+            ),
             module(
                 "module2",
                 "Sub Main()\n    Call Helper()\n    x = 42\nEnd Sub\n",
@@ -30329,7 +30212,7 @@ End Sub
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
         assert_eq!(vm.variables["x"], Variant::Integer(42));
-        assert_eq!(vm.variables["y"], Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
     }
 
     #[test]
@@ -32925,6 +32808,7 @@ End Sub
     fn class_instance_methods_with_and_collection_preserve_identity() {
         let main = parser::parse(concat!(
             "Attribute VB_Name = \"MainModule\"\n",
+            "Public exported As Counter\n",
             "Sub Main()\n",
             "    Dim item As New Counter\n",
             "    Call item.Add(2)\n",
@@ -32987,7 +32871,7 @@ End Sub
     fn class_methods_do_not_collide_with_standard_module_procedures() {
         let main = parser::parse(concat!(
             "Sub Add(value)\n",
-            "    globalValue = value\n",
+            "    Cells(1, 1).Value = value\n",
             "End Sub\n",
             "Sub Main()\n",
             "    Set item = New Counter\n",
@@ -33004,7 +32888,7 @@ End Sub
         assert!(parser::find_cross_module_sub_collisions(&modules).is_empty());
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["globalvalue"], Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(7));
         assert_eq!(vm.variables["classvalue"], Variant::Integer(15));
     }
 
@@ -33152,13 +33036,13 @@ End Sub
              Sub AddViaAlias()\n\
                  Set aliasItems = items\n\
                  aliasItems.Add 2\n\
-                 result = items.Count\n\
+                 Cells(1, 1).Value = items.Count\n\
              End Sub\n",
         )
         .unwrap();
         let mut vm = Vm::new();
         vm.run_sub(&program, "Main").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
     }
 
     #[test]
@@ -33211,13 +33095,13 @@ End Sub
              Sub AddViaAlias()\n\
                  Set aliasD = d\n\
                  aliasD.Add \"second\", 2\n\
-                 result = d.Count\n\
+                 Cells(1, 1).Value = d.Count\n\
              End Sub\n",
         )
         .unwrap();
         let mut vm = Vm::new();
         vm.run_sub(&program, "Main").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
     }
 
     #[test]
@@ -33849,7 +33733,10 @@ End Sub
         // main.rs's own multi-module `elixcee check` path) or this would
         // wrongly reject Main's call to Helper as undefined.
         let modules = vec![
-            module("module1", "Sub Helper()\n    y = 1\nEnd Sub\n"),
+            module(
+                "module1",
+                "Sub Helper()\n    Cells(1, 1).Value = 1\nEnd Sub\n",
+            ),
             module(
                 "module2",
                 "Sub Main()\n    Call Helper()\n    x = 42\nEnd Sub\n",
@@ -33858,7 +33745,7 @@ End Sub
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
         assert_eq!(vm.variables["x"], Variant::Integer(42));
-        assert_eq!(vm.variables["y"], Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
     }
 
     // ── R1: bulk worksheet range/row API core (resolve_sheet_key,
@@ -36132,7 +36019,7 @@ End Sub
             "VERSION 1.0 CLASS\n",
             "Attribute VB_Name = \"Worker\"\n",
             "Public Function Total(Optional first As Long = 3, Optional second As Long = 4) As Long\n",
-            "    first_missing = IsMissing(first)\n",
+            "    Cells(1, 1).Value = IsMissing(first)\n",
             "    Total = first + second\n",
             "End Function\n",
         ))
@@ -36150,7 +36037,7 @@ End Sub
             "Main.Main",
         )
         .unwrap();
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
         assert_eq!(vm.variables["result"], Variant::Integer(12));
     }
 
@@ -36228,7 +36115,7 @@ End Sub
             "VERSION 1.0 CLASS\n",
             "Attribute VB_Name = \"Worker\"\n",
             "Public Property Get Bump(Optional first As Long = 3, Optional second As Long = 4) As Long\n",
-            "    first_missing = IsMissing(first)\n",
+            "    Cells(1, 1).Value = IsMissing(first)\n",
             "    Bump = first + second\n",
             "End Property\n",
         ))
@@ -36247,7 +36134,7 @@ End Sub
         )
         .unwrap();
         assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -36264,7 +36151,7 @@ End Sub
             "Attribute VB_Name = \"Worker\"\n",
             "Implements IWorker\n",
             "Private Sub IWorker_Run(ByVal value As Long)\n",
-            "    observed = value\n",
+            "    Cells(1, 1).Value = value\n",
             "End Sub\n",
         ))
         .unwrap();
@@ -36283,7 +36170,7 @@ End Sub
         ];
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["observed"], Variant::Integer(9));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(9));
     }
 
     #[test]
@@ -36619,10 +36506,10 @@ End Sub
             "Attribute VB_Name = \"Worker\"\n",
             "Implements IRouter\n",
             "Public Sub Run(ByVal value As Long)\n",
-            "    concreteRun = 100 + value\n",
+            "    Cells(1, 1).Value = 100 + value\n",
             "End Sub\n",
             "Private Sub IRouter_Run(ByVal value As Long)\n",
-            "    interfaceRun = 200 + value\n",
+            "    Cells(2, 1).Value = 200 + value\n",
             "End Sub\n",
             "Public Function Label(ByVal value As Long) As Long\n",
             "    Label = 300 + value\n",
@@ -36665,12 +36552,12 @@ End Sub
         ];
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["interfacerun"], Variant::Integer(207));
+        assert_eq!(vm.get_cell(2, 1), Variant::Integer(207));
         assert_eq!(vm.variables["interfacefunction"], Variant::Integer(402));
         assert_eq!(vm.variables["interfaceproperty"], Variant::Integer(603));
         assert_eq!(vm.variables["withfunction"], Variant::Integer(408));
         assert_eq!(vm.variables["withproperty"], Variant::Integer(609));
-        assert_eq!(vm.variables["concreterun"], Variant::Integer(104));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(104));
         assert_eq!(vm.variables["concretefunction"], Variant::Integer(305));
         assert_eq!(vm.variables["concreteproperty"], Variant::Integer(506));
     }
@@ -37108,5 +36995,245 @@ End Sub
         assert_eq!(vm.get_cell(1, 2), Variant::Str("untagged".into()));
         assert_eq!(vm.get_cell(1, 3), Variant::Str("t".into()));
         assert_eq!(vm.get_cell(1, 4), Variant::Integer(2));
+    }
+
+    #[test]
+    fn procedure_locals_are_scoped_to_each_call() {
+        let vm = run_mysub(
+            "Sub Acc(n As Long)\n\
+                 Dim s As Long\n\
+                 s = s + n\n\
+                 leaked = 7\n\
+                 Cells(1, n).Value = s\n\
+             End Sub\n\
+             Sub Inner()\n\
+                 Dim i As Long\n\
+                 For i = 1 To 10\n\
+                 Next i\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim i As Long, n As Long, secret As Long\n\
+                 secret = 42\n\
+                 Call Acc(1)\n\
+                 Call Acc(2)\n\
+                 For i = 1 To 3\n\
+                     n = n + 1\n\
+                     Call Inner\n\
+                 Next i\n\
+                 Cells(3, 2).Value = n\n\
+                 Cells(3, 3).Value = i\n\
+             End Sub\n",
+        );
+        // `Dim s` starts at zero on every call instead of carrying 1 over.
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
+        // The callee's own loop counter does not clobber the caller's.
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(3));
+        assert_eq!(vm.get_cell(3, 3), Variant::Integer(4));
+        assert!(!vm.variables.contains_key("leaked"));
+        assert_eq!(vm.variables["secret"], Variant::Integer(42));
+        // Neither side can read the other's locals.
+        for src in [
+            "Sub Peek()\n    Cells(1, 1).Value = secret\nEnd Sub\nSub mysub()\n    secret = 42\n    Call Peek\nEnd Sub\n",
+            "Sub Hide()\n    leaked = 7\nEnd Sub\nSub mysub()\n    Call Hide\n    Cells(1, 1).Value = leaked\nEnd Sub\n",
+        ] {
+            let prog = parser::parse(src).unwrap();
+            let mut vm = Vm::new();
+            let error = vm.run_sub(&prog, "mysub").unwrap_err();
+            assert!(error.contains("Undefined variable"), "{error}");
+        }
+    }
+
+    #[test]
+    fn recursive_calls_keep_a_separate_local_frame_per_activation() {
+        let vm = run_mysub(
+            "Function Fact(n As Long) As Long\n\
+                 Dim below As Long\n\
+                 If n <= 1 Then\n\
+                     Fact = 1\n\
+                 Else\n\
+                     below = Fact(n - 1)\n\
+                     Fact = n * below\n\
+                 End If\n\
+             End Function\n\
+             Sub Walk(depth As Long)\n\
+                 Dim mine As Long\n\
+                 mine = depth * 10\n\
+                 If depth < 3 Then Call Walk(depth + 1)\n\
+                 Cells(depth, 2).Value = mine\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Cells(1, 1).Value = Fact(6)\n\
+                 Call Walk(1)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(720));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(10));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(20));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(30));
+    }
+
+    #[test]
+    fn byref_arguments_still_reach_the_callers_locals_through_two_levels() {
+        let vm = run_mysub(
+            "Sub Bump(ByRef v As Long)\n\
+                 v = v + 1\n\
+                 Cells(1, 2).Value = v\n\
+             End Sub\n\
+             Sub Twice(ByRef v As Long)\n\
+                 Call Bump(v)\n\
+                 Call Bump(v)\n\
+             End Sub\n\
+             Sub Fill(c As Collection)\n\
+                 Dim local As New Collection\n\
+                 c.Add \"x\"\n\
+                 Set c = local\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim total As Long, items As Collection, original As Collection\n\
+                 total = 5\n\
+                 Call Twice(total)\n\
+                 Cells(1, 1).Value = total\n\
+                 Set items = New Collection\n\
+                 Set original = items\n\
+                 Call Fill(items)\n\
+                 Cells(1, 3).Value = original.Count\n\
+                 Cells(1, 4).Value = items.Count\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(0));
+    }
+
+    #[test]
+    fn caller_objects_survive_collection_in_a_callee_that_allocates() {
+        // The callee allocates enough objects to trigger reclamation while
+        // the caller's only reference to its Collection is parked in a
+        // suspended frame.
+        let vm = run_mysub(
+            "Sub Churn()\n\
+                 Dim i As Long, tmp As Collection\n\
+                 For i = 1 To 100\n\
+                     Set tmp = New Collection\n\
+                     tmp.Add i\n\
+                 Next i\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim keep As New Collection\n\
+                 keep.Add \"kept\"\n\
+                 Call Churn\n\
+                 Cells(1, 1).Value = keep.Count\n\
+                 Cells(1, 2).Value = keep(1)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("kept".into()));
+    }
+
+    #[test]
+    fn module_variables_are_shared_and_public_ones_cross_modules() {
+        let helper = parser::parse(
+            "Attribute VB_Name = \"Helper\"\n\
+             Public counter As Long\n\
+             Public shared As Collection\n\
+             Private hidden As Long\n\
+             Sub Tick()\n\
+                 counter = counter + 1\n\
+                 hidden = hidden + 1\n\
+                 shared.Add counter\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let main = parser::parse(
+            "Attribute VB_Name = \"Main\"\n\
+             Sub Run(d As Scripting.Dictionary)\n\
+                 d.Add \"k\", 1\n\
+             End Sub\n\
+             Sub Main()\n\
+                 Dim d As New Scripting.Dictionary\n\
+                 Set shared = New Collection\n\
+                 Call Tick\n\
+                 Call Tick\n\
+                 Call Run(d)\n\
+                 Cells(1, 1).Value = counter\n\
+                 Cells(1, 2).Value = shared.Count\n\
+                 Cells(1, 4).Value = d.Count\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub_multi(
+            &[("Main".to_string(), main), ("Helper".to_string(), helper)],
+            "Main.Main",
+        )
+        .unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+        assert!(
+            vm.module_variables
+                .contains_key(&(Some("helper".to_string()), "hidden".to_string()))
+        );
+    }
+
+    #[test]
+    fn for_counter_ends_one_step_past_and_honours_body_assignments() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim i As Long, n As Long\n\
+                 For i = 1 To 3\n\
+                 Next i\n\
+                 Cells(1, 1).Value = i\n\
+                 For i = 10 To 1 Step -4\n\
+                 Next i\n\
+                 Cells(1, 2).Value = i\n\
+                 For i = 5 To 1\n\
+                 Next i\n\
+                 Cells(1, 3).Value = i\n\
+                 For i = 1 To 10\n\
+                     n = n + 1\n\
+                     i = i + 1\n\
+                 Next i\n\
+                 Cells(1, 4).Value = n\n\
+                 For i = 1 To 10\n\
+                     If i = 4 Then Exit For\n\
+                 Next i\n\
+                 Cells(1, 5).Value = i\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(-2));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(5));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(5));
+        assert_eq!(vm.get_cell(1, 5), Variant::Integer(4));
+    }
+
+    #[test]
+    fn named_module_private_state_is_visible_from_every_procedure() {
+        // `Attribute VB_Name` keeps its source casing on each procedure;
+        // module-level lookups must still find the lowercase-keyed state.
+        let vm = run_mysub(
+            "Attribute VB_Name = \"MixedCase\"\n\
+             Private items As Collection\n\
+             Private Const BASE As Long = 100\n\
+             Private total As Long\n\
+             Sub AddOne()\n\
+                 Dim alias As Collection\n\
+                 Set alias = items\n\
+                 alias.Add BASE\n\
+                 total = total + BASE\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Set items = New Collection\n\
+                 Call AddOne\n\
+                 Call AddOne\n\
+                 Cells(1, 1).Value = items.Count\n\
+                 Cells(1, 2).Value = total\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(200));
     }
 }

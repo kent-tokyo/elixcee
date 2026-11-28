@@ -692,9 +692,8 @@ impl Parser {
             while !matches!(self.peek(), Tok::Comma | Tok::Newline | Tok::Eof) {
                 if self.is_ident("as") {
                     self.advance();
-                    if let Tok::Ident(value) = self.peek().clone() {
-                        self.advance();
-                        type_name = Some(value);
+                    if matches!(self.peek(), Tok::Ident(_)) {
+                        type_name = Some(self.consume_qualified_type_name()?);
                     }
                 } else {
                     self.advance();
@@ -800,7 +799,7 @@ impl Parser {
         // with "expected newline, got Ident(\"as\")" right here.
         let return_type = if self.is_ident("as") {
             self.advance();
-            Some(self.consume_ident()?)
+            Some(self.consume_qualified_type_name()?)
         } else {
             None
         };
@@ -840,7 +839,7 @@ impl Parser {
         self.expect_tok(Tok::RParen)?;
         let return_type = if self.is_ident("as") {
             self.advance();
-            Some(self.consume_ident()?)
+            Some(self.consume_qualified_type_name()?)
         } else {
             None
         };
@@ -897,7 +896,7 @@ impl Parser {
             // optional: As <type>
             let type_name = if self.is_ident("as") {
                 self.advance();
-                Some(self.consume_ident()?)
+                Some(self.consume_qualified_type_name()?)
             } else {
                 None
             };
