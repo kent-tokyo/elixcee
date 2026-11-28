@@ -1,0 +1,922 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "oracle": "microsoft_excel",
+    "ui_scripting": true,
+    "excel_version": "16.108",
+    "excel_build": "412",
+    "macos_version": "27.0.1",
+    "locale": "ja_JP",
+    "elixcee_commit": "d0e77dbf60db3b8bf468c26c5051da43a93312bf",
+    "elixcee_worktree_dirty": false,
+    "elixcee_module": "/Users/k_tanabe/Documents/Projects/elixcee/.venv-oracle/lib/python3.13/site-packages/elixcee/__init__.py",
+    "python": "3.13.6",
+    "run_at": "2026-11-28T22:28:56+00:00"
+  },
+  "kind": "vba",
+  "cases_file": "compat/oracle-excel-mac/probes/vba-extra.json",
+  "expected_file": "/dev/null",
+  "host_workbook": "compat/oracle-excel-mac/vba/oracle-host.xlsm",
+  "cases": [
+    {
+      "id": "date_literal_iso",
+      "category": "date_literals",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 2017.0
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "date_literal_us",
+      "category": "date_literals",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 0.00024752475247524753
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "date_literal_typename",
+      "category": "date_literals",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "Double"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "Date"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "date_literal_time",
+      "category": "date_literals",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "expected RParen, got Int(6)",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.75
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "dateserial",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'dateserial'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "dateserial_overflow_month",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'dateserial'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 44197.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "dateadd_month_end",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'dateadd'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43890.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "datediff_days",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'datediff'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 60.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "year_month_day",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'year'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 2021.0
+          },
+          "B1": {
+            "type": "number",
+            "value": 7.0
+          },
+          "C1": {
+            "type": "number",
+            "value": 9.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "weekday_default",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'weekday'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "cdate_serial",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'cdate'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43831.5
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "date_write_read",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'dateserial'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.0
+          },
+          "B1": {
+            "type": "string",
+            "value": "Date"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "format_number",
+      "category": "format",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "1234.50"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1234.5
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "format_percent",
+      "category": "format",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "0.1"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 0.125
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "format_thousands",
+      "category": "format",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "1,234,567"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1234567.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "format_date_iso",
+      "category": "format",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'dateserial'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 43832.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "worksheetfunction_sum",
+      "category": "worksheet_function",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1.0
+          },
+          "B1": {
+            "type": "number",
+            "value": 3.0
+          },
+          "A2": {
+            "type": "number",
+            "value": 2.0
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1.0
+          },
+          "B1": {
+            "type": "number",
+            "value": 3.0
+          },
+          "A2": {
+            "type": "number",
+            "value": 2.0
+          }
+        }
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "formula_then_value",
+      "category": "worksheet_function",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 2.0
+          },
+          "B1": {
+            "type": "number",
+            "value": 6.0
+          },
+          "C1": {
+            "type": "number",
+            "value": 6.0
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 2.0
+          },
+          "B1": {
+            "type": "number",
+            "value": 6.0
+          },
+          "C1": {
+            "type": "number",
+            "value": 6.0
+          }
+        }
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "string_compare_default",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'strcomp'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "boolean",
+            "value": false
+          },
+          "B1": {
+            "type": "number",
+            "value": 1.0
+          },
+          "C1": {
+            "type": "number",
+            "value": 0.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "instr_textcompare",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Undefined variable: 'vbtextcompare'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 3.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "replace_count",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "bbbb"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "bbaa"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "split_join",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 3.0
+          },
+          "B1": {
+            "type": "string",
+            "value": "a|b||c"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 3.0
+          },
+          "B1": {
+            "type": "string",
+            "value": "a|b||c"
+          }
+        }
+      },
+      "verdict": "MATCH",
+      "error": null,
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "instrrev",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'instrrev'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 4.0
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "space_string",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'space'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "[   ]"
+          },
+          "B1": {
+            "type": "string",
+            "value": "xxx"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "hex_oct",
+      "category": "numeric",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'hex'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "FF"
+          },
+          "B1": {
+            "type": "number",
+            "value": 10.0
+          },
+          "C1": {
+            "type": "string",
+            "value": "FFFF"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "exp_log",
+      "category": "numeric",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'exp'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 2.71828182845905
+          },
+          "B1": {
+            "type": "number",
+            "value": 2.30258509299405
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "isdate",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'isdate'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "boolean",
+            "value": true
+          },
+          "B1": {
+            "type": "boolean",
+            "value": false
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "timeserial",
+      "category": "date_functions",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'timeserial'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 0.770833333333333
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "cverr_cell",
+      "category": "errors",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'cverr'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "error",
+            "value": "#N/A"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "strconv_proper",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "Unknown VBA function: 'strconv'",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "string",
+            "value": "Hello World"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "lset_like",
+      "category": "strings",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "error",
+        "error_number": null,
+        "message": "expected RParen, got Ident(\"like\")",
+        "cells": {}
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "boolean",
+            "value": true
+          },
+          "B1": {
+            "type": "boolean",
+            "value": false
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "Excel cells, elixcee error",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    },
+    {
+      "id": "currency_type",
+      "category": "numeric",
+      "status": "DONE",
+      "elixcee": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1.23456
+          },
+          "B1": {
+            "type": "string",
+            "value": "Double"
+          }
+        }
+      },
+      "excel": {
+        "kind": "cells",
+        "cells": {
+          "A1": {
+            "type": "number",
+            "value": 1.23
+          },
+          "B1": {
+            "type": "string",
+            "value": "Currency"
+          }
+        }
+      },
+      "verdict": "MISMATCH",
+      "error": "different values at A1, B1",
+      "excel_vs_expected": "NOT_COMPARED",
+      "expected_note": "no documented expectation"
+    }
+  ],
+  "summary": {
+    "MATCH": 3,
+    "MISMATCH": 29
+  },
+  "expected_summary": {
+    "NOT_COMPARED": 32
+  }
+}
