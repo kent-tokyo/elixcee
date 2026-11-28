@@ -5414,16 +5414,21 @@ fn render_chart_cache(values: &[Variant], numeric: bool) -> String {
     let points = values
         .iter()
         .enumerate()
-        .map(|(index, value)| {
+        .filter_map(|(index, value)| {
             let rendered = if numeric {
                 chart_numeric_cache_value(value)
             } else {
                 chart_cache_value(value)
             };
-            format!(
+            // Excel omits a point for a blank (or, in a number cache, non-numeric)
+            // cell; an empty `<c:v/>` in a numCache makes Excel repair the file.
+            if rendered.is_empty() {
+                return None;
+            }
+            Some(format!(
                 "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",
                 xml_escape(&rendered)
-            )
+            ))
         })
         .collect::<String>();
     let body = format!("<c:ptCount val=\"{}\"/>{points}", values.len());
@@ -5538,7 +5543,7 @@ fn append_created_chart_to_drawing(
     let to_col = chart.to_col;
     let name = format!("elixcee chart {chart_part}");
     let anchor = format!(
-        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
+        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
         10_000 + chart_index,
         xml_escape(&name),
         xml_escape(relationship_id),
@@ -5586,8 +5591,11 @@ fn append_created_chart_relationship(
     Ok(output)
 }
 
+/// A created chart uses no chart style or color parts. It used to point at
+/// `style1.xml`/`colors1.xml`, which a workbook without an Excel-authored
+/// chart does not have, and which belong to another chart when it does.
 fn render_created_chart_relationships() -> String {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartStyle\" Target=\"style1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartColorStyle\" Target=\"colors1.xml\"/></Relationships>".to_string()
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_string()
 }
 
 /// Rewrite one or more existing chart series' category/value formulas without
@@ -5954,6 +5962,12 @@ fn rewrite_chart_series_caches(
             values
                 .iter()
                 .enumerate()
+                // a blank (or, in a number cache, non-numeric) cell has no point,
+                // as in Excel's own caches
+                .filter(|(_, value)| {
+                    !value.is_empty()
+                        && (cache_name != "numCache" || value.trim().parse::<f64>().is_ok())
+                })
                 .map(|(index, value)| {
                     format!(
                         "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",

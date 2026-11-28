@@ -1459,9 +1459,17 @@ fn create_bar_chart_connects_new_part_to_existing_drawing() {
     assert!(chart.contains("<c:f>Sheet1!$C$1:$C$5</c:f>"));
     assert!(chart.contains("<c:f>Sheet1!$B$1:$B$5</c:f>"));
     assert!(chart.contains("<c:strCache><c:ptCount val=\"5\"/><c:pt idx=\"0\"><c:v>Status</c:v>"));
+    // the header cell B1 is text: Excel omits its point from a number cache, and
+    // an empty `<c:v/>` there made Excel for Mac repair the file
     assert!(chart.contains(
-        "<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"5\"/><c:pt idx=\"0\"><c:v></c:v>"
+        "<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"5\"/><c:pt idx=\"1\">"
     ));
+    assert!(!chart.contains("<c:v></c:v>"));
+    let drawing = String::from_utf8(output_entries["xl/drawings/drawing1.xml"].clone()).unwrap();
+    assert!(!drawing.contains("<xdr:xfrm/>"));
+    let chart_rels =
+        String::from_utf8(output_entries["xl/charts/_rels/chart-new-1.xml.rels"].clone()).unwrap();
+    assert!(!chart_rels.contains("style1.xml") && !chart_rels.contains("colors1.xml"));
 }
 
 /// G2 measurement helper: use data rows only so a generated bar chart does not
