@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+- VBA procedure calls written without `Call` (`Fill 5`, `Fill 1, "x"`,
+  `Fill row:=2`) now run the Sub or Function. They were parsed as an
+  unsupported statement and silently skipped, reported only as info I1002.
+  A bare name that is not a procedure of the program (`Beep`, `DoEvents`)
+  is still skipped and reported as before, and `Shell ...` is still blocked.
+  `obj.Method` with no arguments now calls a class method the same way as
+  `obj.Method()`; on a non-object it stays a no-op, and `ThisWorkbook.Save`
+  / `.Close` stay blocked.
+- VBA calls may now leave positional arguments empty (`Call F(1, , 3)`,
+  `x = F(, 2)`): the empty slot binds the parameter's Optional default, as
+  with a named-argument call.
+- `For Each` now accepts any array expression as its source, such as
+  `For Each v In Array(1, 2, 3)`, `In Split(s, ",")` or `In arr(0)`.
 - Raised the reader's per-part XML limits from 1,000,000 elements / 2,000,000
   attributes to 16,000,000 / 32,000,000. The old element limit stopped loads at
   roughly 450,000 cells per sheet, below the documented 5,000,000-cell sheet
