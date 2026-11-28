@@ -1480,6 +1480,7 @@ mod tests {
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
             formulas: HashMap::new(),
