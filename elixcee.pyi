@@ -1118,28 +1118,76 @@ class Vm:
 
     def row_height(self, row: int, sheet: str | None = None) -> float | None:
         """A row's explicit height in points, or ``None`` if it was never
-        explicitly set (it uses the sheet's default row height, which this
-        VM doesn't track as a queryable value).
-
-        Read-only: there's no ``set_row_height`` yet, and a loaded file's
-        row heights are dropped on EVERY save regardless of what this
-        reports (the writer unconditionally regenerates ``<row>`` from
-        hidden-row state alone) — no real fixture has a custom row height
-        to validate a writer shape against.
+        explicitly set (it uses the sheet's default row height). Set it with
+        :meth:`set_row_height`.
 
         Raises ``ValueError`` if *sheet* is unknown.
         """
         ...
 
     def column_width(self, col: int, sheet: str | None = None) -> float | None:
-        """Column-axis mirror of :meth:`row_height` — a column's explicit
-        width in "characters" (the XLSX unit, font-relative), or ``None``
-        if never explicitly set. Same read-only caveat: no
-        ``set_column_width`` yet, and a loaded file's column widths are
-        dropped on every save today.
+        """A column's explicit width in characters (the XLSX unit), or
+        ``None`` if never explicitly set. Set it with :meth:`set_column_width`.
 
         Raises ``ValueError`` if *sheet* is unknown.
         """
+        ...
+
+    def set_row_height(self, row: int, height: float | None, sheet: str | None = None) -> None:
+        """Set 1-based *row*'s height in points (openpyxl's
+        ``row_dimensions[row].height``); ``None`` restores the default.
+
+        Raises ``ValueError`` if *row* is outside 1..=1,048,576, *height* is
+        outside 0..=409, or *sheet* is unknown.
+        """
+        ...
+
+    def set_column_width(self, col: int | str, width: float | None, sheet: str | None = None) -> None:
+        """Set a column's width in characters (openpyxl's
+        ``column_dimensions["B"].width``); ``None`` restores the default.
+        *col* is a 1-based number, a letter (``"B"``), or a letter range
+        (``"B:D"``).
+
+        Raises ``ValueError`` on a bad column, a *width* outside 0..=255, or an
+        unknown *sheet*.
+        """
+        ...
+
+    def set_freeze_panes(self, cell: str | None, sheet: str | None = None) -> None:
+        """Freeze the rows above and columns left of *cell* (openpyxl's
+        ``ws.freeze_panes = "B2"``). ``"A2"`` freezes row 1, ``"B1"`` column A;
+        ``None`` or ``"A1"`` unfreezes. Other view settings are kept.
+
+        Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+        """
+        ...
+
+    def set_hyperlink(
+        self,
+        cell: str,
+        url: str | None = None,
+        location: str | None = None,
+        tooltip: str | None = None,
+        display: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Add a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing
+        any link covering it. Give exactly one of *url* (external address,
+        e.g. ``"https://..."`` or ``"mailto:..."``) or *location* (inside the
+        workbook, e.g. ``"Sheet2!A1"``). The cell value is not changed.
+
+        Raises ``ValueError`` on a non-single-cell address, both/neither of
+        *url* and *location*, or an unknown *sheet*.
+        """
+        ...
+
+    def remove_hyperlink(self, cell: str, sheet: str | None = None) -> None:
+        """Remove any hyperlink covering *cell* on the next save."""
+        ...
+
+    def freeze_panes(self, sheet: str | None = None) -> str | None:
+        """The first scrollable cell of the frozen panes (e.g. ``"B2"``), or
+        ``None``. Reflects :meth:`set_freeze_panes`, else the loaded file."""
         ...
 
     def sort_range(

@@ -987,7 +987,7 @@ fn format_merge_ref(rect: &MergeRect) -> String {
     format!("{}{}:{}{}", col_letters(c1), r1, col_letters(c2), r2)
 }
 
-fn span_attr_str(span: &str, attr_name: &str) -> Option<String> {
+pub(crate) fn span_attr_str(span: &str, attr_name: &str) -> Option<String> {
     let (tag_start, tag_close_rel, full_name) = find_next_open_tag(span, 0)?;
     let name_end = tag_start + 1 + full_name.len();
     let raw_attrs = &span[name_end..name_end + tag_close_rel];

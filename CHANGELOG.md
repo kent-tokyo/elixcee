@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+- Added `Vm.set_freeze_panes`/`freeze_panes`, `Vm.set_row_height`, and
+  `Vm.set_column_width` (number, `"B"`, or `"B:D"`), the openpyxl
+  `freeze_panes`/`row_dimensions`/`column_dimensions` equivalents. Freezing a
+  loaded sheet keeps its zoom and tab selection.
+- Added `Vm.set_hyperlink(cell, url=... | location=..., tooltip=...)` and
+  `Vm.remove_hyperlink`. External URLs are written as `TargetMode="External"`
+  worksheet relationships with fresh ids; existing links in a loaded file are
+  kept unless their range covers an edited cell. These new layout and hyperlink
+  outputs have not yet been run through the Excel reopen oracle.
+- The writer no longer emits overlapping `<col>` ranges when a hidden or styled
+  column sits inside a wider width range; Excel treats overlapping ranges as
+  corruption. Overlaps are split into disjoint ranges.
 - `elixcee.pyi` now declares 30 methods that were implemented but invisible to
   IDEs and type checkers: `set_style`, `set_number_format`, row/column styles,
   `copy_style`, `create_table`/`edit_table`, data validation, autofilter and

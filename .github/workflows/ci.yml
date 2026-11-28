@@ -121,6 +121,7 @@ jobs:
           python -I tests/python/test_stream_reader_termination.py
           python -I tests/python/test_multibyte_inline_strings.py
           python -I tests/python/test_stub_parity.py
+          python -I tests/python/test_sheet_authoring.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 
       # elixcee-types only, matching the standing policy that root crate's
