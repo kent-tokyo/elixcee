@@ -618,6 +618,14 @@ pub enum Stmt {
         name: String,
         args: Vec<Expr>,
     },
+    /// `Name [args]` in statement position, without `Call`. It runs as a
+    /// procedure call when `Name` is a user Sub/Function (or a method of the
+    /// current class), and is otherwise skipped and reported exactly like
+    /// the `Unsupported` statement it used to parse to.
+    BareCall {
+        name: String,
+        args: Vec<Expr>,
+    },
     /// A Sub-like method invocation on a class-module instance. The VM
     /// resolves the target dynamically; non-class With targets retain the
     /// historical no-op behavior for unknown dotted methods.
@@ -764,6 +772,8 @@ pub enum ForEachSource {
     ObjectVar(String),
     DictionaryKeys(String),
     DictionaryItems(String),
+    /// Any other source expression, evaluated once to a Variant array.
+    Expr(Expr),
 }
 
 /// A Collection member receiver. `CurrentWith` is resolved against the

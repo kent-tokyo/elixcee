@@ -15614,6 +15614,38 @@ impl Vm {
         }
     }
 
+    /// Runs `name args` as a statement-position call to a user procedure
+    /// (a method of the current class first, then a standard-module
+    /// Function or Sub). Returns `Ok(false)` when no such procedure exists.
+    fn call_procedure_statement(&mut self, name: &str, args: &[Expr]) -> Result<bool, String> {
+        let class_id = self.current_class_instance_id();
+        let class_has_sub = class_id.is_some_and(|id| {
+            self.class_instances
+                .get(&id)
+                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .is_some_and(|definition| definition.methods.contains_key(name))
+        });
+        let class_has_func = class_id.is_some_and(|id| {
+            self.class_instances
+                .get(&id)
+                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .is_some_and(|definition| definition.functions.contains_key(name))
+        });
+        if class_has_sub {
+            self.call_class_sub_expr(class_id.expect("checked above"), name, args, None)?;
+        } else if class_has_func {
+            let _ =
+                self.call_class_func_expr(class_id.expect("checked above"), name, args, None)?;
+        } else if let Some(func) = self.user_funcs.get(name).cloned() {
+            let _ = self.call_func_def_exprs(&func, args)?;
+        } else if let Some(sub) = self.user_subs.get(name).cloned() {
+            self.call_sub_def_exprs(&sub, args)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::DebugPrint { values } => {
@@ -15746,6 +15778,14 @@ impl Vm {
                         let id = self.collection_id(collection_var)?;
                         self.run_collection_for_each(var, id, body)?;
                     }
+                }
+                ForEachSource::Expr(source) => {
+                    let value = self.eval_expr(source)?;
+                    let values = for_each_array_values(&value).ok_or_else(|| {
+                        "For Each may only iterate over a collection object or an array".to_string()
+                    })?;
+                    let values = values.into_iter().map(CollectionValue::Scalar).collect();
+                    self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::DictionaryKeys(dictionary_var) => {
                     let id = self.dictionary_id(dictionary_var)?;
@@ -15962,34 +16002,20 @@ impl Vm {
                 self.set_current_error_mode(ErrorMode::Disabled);
             }
             Stmt::CallSub { name, args } => {
-                let class_id = self.current_class_instance_id();
-                let class_has_sub = class_id.is_some_and(|id| {
-                    self.class_instances
-                        .get(&id)
-                        .and_then(|instance| self.class_defs.get(&instance.class_name))
-                        .is_some_and(|definition| definition.methods.contains_key(name))
-                });
-                let class_has_func = class_id.is_some_and(|id| {
-                    self.class_instances
-                        .get(&id)
-                        .and_then(|instance| self.class_defs.get(&instance.class_name))
-                        .is_some_and(|definition| definition.functions.contains_key(name))
-                });
-                if class_has_sub {
-                    self.call_class_sub_expr(class_id.expect("checked above"), name, args, None)?;
-                } else if class_has_func {
-                    let _ = self.call_class_func_expr(
-                        class_id.expect("checked above"),
-                        name,
-                        args,
-                        None,
-                    )?;
-                } else if let Some(func) = self.user_funcs.get(name).cloned() {
-                    let _ = self.call_func_def_exprs(&func, args)?;
-                } else if let Some(sub) = self.user_subs.get(name).cloned() {
-                    self.call_sub_def_exprs(&sub, args)?;
-                } else {
+                if !self.call_procedure_statement(name, args)? {
                     return Err(format!("Sub/Function '{}' not found", name));
+                }
+            }
+            Stmt::BareCall { name, args } => {
+                if !self.call_procedure_statement(name, args)? {
+                    // Not a procedure: an unmodeled built-in statement such
+                    // as `Beep` or `Shell "..."`, skipped as before.
+                    let reason = parser::bare_statement_reason(name);
+                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
+                        self.last_runtime_failure =
+                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
+                    }
                 }
             }
             Stmt::ObjectMethodCall {
@@ -16069,6 +16095,16 @@ impl Vm {
                         )?;
                     }
                     self.reclaim_unreachable_collections();
+                } else {
+                    // Not a modeled object: the call has no effect, except
+                    // that an external effect (`wb.Save`, `wb.Close`) is
+                    // still refused when blocking is on.
+                    let reason = object_method_noop_reason(target, method);
+                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
+                        self.last_runtime_failure =
+                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
+                    }
                 }
             }
             Stmt::SetAppProp { prop, value } => {
@@ -20096,6 +20132,16 @@ fn closest_match(requested: &str, candidates: &[String]) -> Option<String> {
 }
 
 // ── UDT helpers ──────────────────────────────────────────────────────────────
+
+/// The reason text for a method call on something that is not a modeled
+/// object, matching the `Unsupported` text the parser used to produce for it.
+pub(crate) fn object_method_noop_reason(target: &ObjectTarget, method: &str) -> String {
+    let name = match target {
+        ObjectTarget::Variable(name) => name.as_str(),
+        ObjectTarget::CurrentWith => "",
+    };
+    format!("'{name}.{method}' read without assignment has no effect")
+}
 
 /// Elements of a Variant array in the order `For Each` visits them. VBA
 /// stores arrays column-major, so a multi-dimensional array is walked with
@@ -37317,5 +37363,149 @@ End Sub
         );
         assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
         assert_eq!(vm.get_cell(1, 2), Variant::Integer(200));
+    }
+
+    #[test]
+    fn bare_procedure_calls_without_call_run_the_procedure() {
+        let vm = run_mysub(
+            "Sub Fill(row As Long, Optional text As String = \"d\", Optional n As Long = 1)\n\
+                 Cells(row, 1).Value = text\n\
+                 Cells(row, 2).Value = n\n\
+             End Sub\n\
+             Function Bump(ByRef v As Long) As Long\n\
+                 v = v + 1\n\
+                 Bump = v\n\
+             End Function\n\
+             Sub Ping()\n\
+                 Cells(9, 9).Value = \"pinged\"\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim counter As Long\n\
+                 Ping\n\
+                 Fill 1\n\
+                 Fill 2, \"x\", 5\n\
+                 Fill 3, , 7\n\
+                 Fill row:=4, n:=8\n\
+                 Bump counter\n\
+                 If counter = 1 Then Fill 5, \"if\"\n\
+                 Beep\n\
+                 Cells(6, 1).Value = counter\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(9, 9), Variant::Str("pinged".into()));
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("d".into()));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("x".into()));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(5));
+        assert_eq!(vm.get_cell(3, 1), Variant::Str("d".into()));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(7));
+        assert_eq!(vm.get_cell(4, 2), Variant::Integer(8));
+        assert_eq!(vm.get_cell(5, 1), Variant::Str("if".into()));
+        // `Bump counter` passes ByRef, as a bare call does in VBA.
+        assert_eq!(vm.get_cell(6, 1), Variant::Integer(1));
+    }
+
+    #[test]
+    fn bare_calls_reach_class_methods_and_other_modules() {
+        let helper = parser::parse(
+            "Attribute VB_Name = \"Helper\"\n\
+             Sub Mark(col As Long)\n\
+                 Cells(1, col).Value = \"helper\"\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let worker = parser::parse(concat!(
+            "VERSION 1.0 CLASS\n",
+            "Attribute VB_Name = \"Worker\"\n",
+            "Public Sub Run()\n",
+            "    Step 2\n",
+            "End Sub\n",
+            "Private Sub Step(col As Long)\n",
+            "    Cells(1, col).Value = \"class\"\n",
+            "End Sub\n",
+        ))
+        .unwrap();
+        let main = parser::parse(
+            "Attribute VB_Name = \"Main\"\n\
+             Sub Main()\n\
+                 Dim w As New Worker\n\
+                 Mark 1\n\
+                 w.Run\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub_multi(
+            &[
+                ("Main".to_string(), main),
+                ("Helper".to_string(), helper),
+                ("Worker".to_string(), worker),
+            ],
+            "Main.Main",
+        )
+        .unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("helper".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("class".into()));
+    }
+
+    #[test]
+    fn unknown_bare_statements_are_still_skipped_and_external_effects_blocked() {
+        let prog =
+            parser::parse("Sub mysub()\n    DoEvents\n    Shell \"calc\"\nEnd Sub\n").unwrap();
+        let mut vm = Vm::new();
+        vm.reject_blocked_external_effects = false;
+        vm.run_sub(&prog, "mysub").unwrap();
+        let mut vm = Vm::new();
+        let error = vm.run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.starts_with("SECURITY:"), "{error}");
+    }
+
+    #[test]
+    fn positional_omitted_arguments_bind_optional_defaults() {
+        let vm = run_mysub(
+            "Function Join3(Optional a As String = \"A\", Optional b As String = \"B\", Optional c As String = \"C\") As String\n\
+                 Join3 = a & b & c & IsMissing(b)\n\
+             End Function\n\
+             Sub mysub()\n\
+                 Cells(1, 1).Value = Join3(\"x\", , \"z\")\n\
+                 Cells(1, 2).Value = Join3(, \"y\")\n\
+                 Cells(1, 3).Value = Join3(\"x\", )\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("xBzTrue".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("AyCFalse".into()));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("xBCTrue".into()));
+        let prog = parser::parse(
+            "Sub Need(a As Long, b As Long)\nEnd Sub\nSub mysub()\n    Call Need(1, )\nEnd Sub\n",
+        )
+        .unwrap();
+        let error = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.contains("missing required argument 2"), "{error}");
+    }
+
+    #[test]
+    fn for_each_over_an_inline_array_expression() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim v As Variant, total As Long, joined As String, groups As Variant\n\
+                 For Each v In Array(1, 2, 3)\n\
+                     total = total + v\n\
+                 Next v\n\
+                 For Each v In Split(\"a-b-c\", \"-\")\n\
+                     joined = joined & v\n\
+                 Next\n\
+                 groups = Array(Array(1, 2), Array(3))\n\
+                 For Each v In groups(0)\n\
+                     total = total + v\n\
+                 Next v\n\
+                 Cells(1, 1).Value = total\n\
+                 Cells(1, 2).Value = joined\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(9));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("abc".into()));
+        let prog =
+            parser::parse("Sub mysub()\n    For Each v In 5\n    Next v\nEnd Sub\n").unwrap();
+        let error = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.contains("For Each"), "{error}");
     }
 }
