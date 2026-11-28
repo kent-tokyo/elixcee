@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- Excel for Mac oracle: `runner.py vba` runs VBA scenarios in real Excel
+  and in elixcee and compares their outcomes (cells written, and the VBA error
+  number). A host workbook holding `vba/OracleBootstrap.bas` injects each
+  case into its own project and traps runtime errors in the injected module,
+  so a failing case no longer stops in the VBE debugger. The default cases are
+  the 386 in `compat/vba-semantics`. Each one is also checked against that
+  suite's documented answer. `probes/vba-extra.json` adds 32 cases for date,
+  `Format`, `StrComp` and other built-ins that the suite does not cover yet.
 - VBA procedure calls written without `Call` (`Fill 5`, `Fill 1, "x"`,
   `Fill row:=2`) now run the Sub or Function. They were parsed as an
   unsupported statement and silently skipped, reported only as info I1002.

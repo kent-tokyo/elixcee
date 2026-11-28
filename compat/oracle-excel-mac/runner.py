@@ -15,6 +15,8 @@ Subcommands:
               elixcee, then write one result file (see RESULTS.md).
 * ``reopen``  Edit each fixture in a reopen manifest with elixcee, reopen the
               output in Excel, detect a repair prompt and read values back.
+* ``vba``     Run VBA scenarios in Excel (through a host workbook that injects
+              them, see vba_oracle.py) and in elixcee, and compare outcomes.
 
 Both the formula and reopen commands accept ``--osascript`` so the self-test
 (``test_runner.py``) can substitute a fake Excel. Results are only evidence
@@ -42,6 +44,8 @@ from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+if str(HERE) not in sys.path:  # vba_oracle.py sits beside this file, also under `python -I`
+    sys.path.insert(0, str(HERE))
 SCHEMA_VERSION = 1
 STATUSES = ("DONE", "TIMEOUT", "ERROR", "NO_OUTPUT")
 FORMULA_VERDICTS = ("MATCH", "MISMATCH", "ELIXCEE_ERROR", "ORACLE_FAILURE", "UNSUPPORTED")
@@ -1266,9 +1270,10 @@ def validate_result_document(doc: Any) -> list[str]:
     if len(str(env.get("elixcee_commit", ""))) != 40:
         errors.append("environment.elixcee_commit must be a full commit hash")
     kind = doc.get("kind")
-    if kind not in ("formula", "reopen"):
-        return errors + ["kind must be formula or reopen"]
-    verdicts = FORMULA_VERDICTS if kind == "formula" else REOPEN_VERDICTS
+    if kind not in ("formula", "reopen", "vba"):
+        return errors + ["kind must be formula, reopen or vba"]
+    import vba_oracle  # noqa: PLC0415 - imports this module
+    verdicts = {"formula": FORMULA_VERDICTS, "reopen": REOPEN_VERDICTS, "vba": vba_oracle.VBA_VERDICTS}[kind]
     if kind == "reopen" and env.get("ui_scripting") is not True:
         errors.append("environment.ui_scripting must be true for reopen results (repair prompts are invisible otherwise)")
     cases = doc.get("cases")
@@ -1286,8 +1291,12 @@ def validate_result_document(doc: Any) -> list[str]:
         counts[str(verdict)] = counts.get(str(verdict), 0) + 1
         if kind == "reopen" and not isinstance(case.get("features"), list):
             errors.append(f"cases[{index}].features must be a list")
+        if kind == "vba" and case.get("excel_vs_expected") not in vba_oracle.EXPECTED_VERDICTS:
+            errors.append(f"cases[{index}].excel_vs_expected must be one of {', '.join(vba_oracle.EXPECTED_VERDICTS)}")
     if doc.get("summary") != dict(sorted(counts.items())):
         errors.append("summary does not match the case verdicts")
+    if kind == "vba" and doc.get("expected_summary") != vba_oracle.summarize_expected(cases):
+        errors.append("expected_summary does not match the cases")
     return errors
 
 
@@ -1325,6 +1334,14 @@ def main(argv: list[str] | None = None) -> int:
     reopen.add_argument("--out", type=Path, required=True)
     reopen.add_argument("--open-wait", type=int, default=45, help="seconds to wait for a workbook to open")
     reopen.add_argument("--only", action="append", help="run only this case id (repeatable)")
+    vba = sub.add_parser("vba")
+    vba.add_argument("--host", type=Path, default=HERE / "vba" / "oracle-host.xlsm",
+                     help="host workbook holding vba/OracleBootstrap.bas (README: VBA oracle)")
+    vba.add_argument("--cases", type=Path, default=REPO / "compat" / "vba-semantics" / "cases.json")
+    vba.add_argument("--expected", type=Path, default=REPO / "compat" / "vba-semantics" / "expected-results.json")
+    vba.add_argument("--out", type=Path, required=True)
+    vba.add_argument("--open-wait", type=int, default=45, help="seconds to wait for the host workbook to open")
+    vba.add_argument("--only", action="append", help="run only this case id (repeatable)")
     args = parser.parse_args(argv)
 
     if args.osascript == "osascript" and shutil.which("osascript") is None:
@@ -1342,12 +1359,23 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.command == "vba" and not args.host.is_file():
+        print(f"host workbook not found: {args.host}. Build it once as described in README.md (VBA oracle).",
+              file=sys.stderr)
+        return 2
     if args.command == "formula":
         body = run_formula(osa, args.probes, args.timeout, file_entry=not args.no_file_entry)
+    elif args.command == "vba":
+        import vba_oracle  # noqa: PLC0415
+        body = vba_oracle.run_vba(osa, args.host, args.cases, args.expected, args.open_wait, args.timeout,
+                                  set(args.only) if args.only else None)
     else:
         body = run_reopen(osa, args.manifest, args.open_wait, set(args.only) if args.only else None)
     document = {"schema_version": SCHEMA_VERSION, "environment": env, **body}
     document["summary"] = summarize(document)
+    if args.command == "vba":
+        import vba_oracle  # noqa: PLC0415
+        document["expected_summary"] = vba_oracle.summarize_expected(document["cases"])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({"out": str(args.out), "summary": document["summary"], "timeouts": osa.timeouts}))

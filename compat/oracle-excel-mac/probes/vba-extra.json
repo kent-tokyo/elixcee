@@ -1,0 +1,194 @@
+[
+  {
+    "id": "date_literal_iso",
+    "category": "date_literals",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = #2020-01-02#\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "date_literal_us",
+    "category": "date_literals",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = #1/2/2020#\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "date_literal_typename",
+    "category": "date_literals",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = TypeName(#1/2/2020#)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "date_literal_time",
+    "category": "date_literals",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(#1/2/2020 6:00:00 PM#)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "dateserial",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(DateSerial(2020, 1, 2))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "dateserial_overflow_month",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(DateSerial(2020, 13, 1))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "dateadd_month_end",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(DateAdd(\"m\", 1, DateSerial(2020, 1, 31)))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "datediff_days",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = DateDiff(\"d\", DateSerial(2020, 1, 1), DateSerial(2020, 3, 1))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "year_month_day",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Year(DateSerial(2021, 7, 9))\n  Range(\"B1\").Value = Month(DateSerial(2021, 7, 9))\n  Range(\"C1\").Value = Day(DateSerial(2021, 7, 9))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "weekday_default",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Weekday(DateSerial(2020, 1, 5))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "cdate_serial",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(CDate(43831.5))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "date_write_read",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = DateSerial(2020, 1, 2)\n  Range(\"B1\").Value = TypeName(Range(\"A1\").Value)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "format_number",
+    "category": "format",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Format(1234.5, \"0.00\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "format_percent",
+    "category": "format",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Format(0.125, \"0.0%\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "format_thousands",
+    "category": "format",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Format(1234567, \"#,##0\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "format_date_iso",
+    "category": "format",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Format(DateSerial(2020, 1, 2), \"yyyy-mm-dd\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "worksheetfunction_sum",
+    "category": "worksheet_function",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = 1\n  Range(\"A2\").Value = 2\n  Range(\"B1\").Value = Application.WorksheetFunction.Sum(Range(\"A1:A2\"))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "formula_then_value",
+    "category": "worksheet_function",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = 2\n  Range(\"B1\").Formula = \"=A1*3\"\n  Range(\"C1\").Value = Range(\"B1\").Value\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "string_compare_default",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = (\"a\" = \"A\")\n  Range(\"B1\").Value = StrComp(\"a\", \"A\")\n  Range(\"C1\").Value = StrComp(\"a\", \"A\", vbTextCompare)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "instr_textcompare",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = InStr(1, \"Hello\", \"LL\", vbTextCompare)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "replace_count",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Replace(\"aaaa\", \"a\", \"b\", 1, 2)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "split_join",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Dim parts As Variant\n  parts = Split(\"a,b,,c\", \",\")\n  Range(\"A1\").Value = UBound(parts)\n  Range(\"B1\").Value = Join(parts, \"|\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "instrrev",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = InStrRev(\"a.b.c\", \".\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "space_string",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = \"[\" & Space(3) & \"]\"\n  Range(\"B1\").Value = String(3, \"x\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "hex_oct",
+    "category": "numeric",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Hex(255)\n  Range(\"B1\").Value = Oct(8)\n  Range(\"C1\").Value = Hex(-1)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "exp_log",
+    "category": "numeric",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = Exp(1)\n  Range(\"B1\").Value = Log(10)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "isdate",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = IsDate(\"2020-01-02\")\n  Range(\"B1\").Value = IsDate(\"hello\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "timeserial",
+    "category": "date_functions",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CDbl(TimeSerial(18, 30, 0))\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "cverr_cell",
+    "category": "errors",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = CVErr(xlErrNA)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "strconv_proper",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = StrConv(\"hello world\", vbProperCase)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "lset_like",
+    "category": "strings",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = (\"abc\" Like \"a*\")\n  Range(\"B1\").Value = (\"abc\" Like \"[!a]*\")\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "currency_type",
+    "category": "numeric",
+    "vbaSource": "Sub Scenario()\n  Dim c As Currency\n  c = 1.23456\n  Range(\"A1\").Value = c\n  Range(\"B1\").Value = TypeName(c)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  }
+]

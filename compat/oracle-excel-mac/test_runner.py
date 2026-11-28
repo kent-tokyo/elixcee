@@ -80,6 +80,16 @@ def test_applescript_literals() -> None:
     for name in ("ENV_SCRIPT", "FORMULA_SCRIPT", "OPEN_SCRIPT", "READBACK_SCRIPT", "CLOSE_SCRIPT", "UI_SCRIPTING_SCRIPT", "FILE_FORMULA_READ_SCRIPT"):
         errors = applescript_string_errors(getattr(runner, name))
         check(errors == [], f"{name} has an unclosed string literal: {errors}")
+    import vba_oracle  # noqa: PLC0415
+    for name in ("VBA_RUN_SCRIPT", "VBA_PING_SCRIPT", "VBA_OPEN_SCRIPT"):
+        errors = applescript_string_errors(getattr(vba_oracle, name))
+        check(errors == [], f"{name} has an unclosed string literal: {errors}")
+    packed = vba_oracle.decode_packed("RAN\x1fERROR\x1f11\x1fdiv\x1eA1\x1fDouble\x1f.5\x1eB2\x1fBoolean\x1fTRUE")
+    check(packed["error_number"] == 11 and packed["cells"] == {
+        "A1": {"type": "number", "value": 0.5}, "B2": {"type": "boolean", "value": True}}, f"packed decode: {packed}")
+    check(vba_oracle.error_number("Division by zero") == 11 and vba_oracle.error_number("nope") is None, "error numbers")
+    check(vba_oracle.unattended_blocker("Sub Scenario()\n  End\nEnd Sub") is not None, "End is a blocker")
+    check(vba_oracle.unattended_blocker("Sub Scenario()\n  Exit Sub\nEnd Sub") is None, "End Sub is not")
     check(applescript_string_errors('set x to "a" & ",""")"') != [], "the checker catches the old bug")
     check(runner.is_repair_prompt("We found a problem with some content in 'a.xlsx'."), "English repair prompt")
     check(runner.is_repair_prompt("ブック内容の一部に問題が見つかりました。可能な限り内容を回復しますか?"), "Japanese repair prompt")
@@ -90,6 +100,15 @@ def test_applescript_literals() -> None:
 
 
 def test_shipped_inputs_validate() -> None:
+    import vba_oracle  # noqa: PLC0415
+
+    for path in (HERE / "probes" / "vba-extra.json", vba_oracle.SEMANTICS / "cases.json"):
+        cases = vba_oracle.load_cases(path)
+        ids = [c["id"] for c in cases]
+        check(len(ids) == len(set(ids)), f"{path.name}: case ids are unique")
+        check(all(c["vbaSource"].strip() and c["entrypoint"] for c in cases), f"{path.name}: every case has source")
+    check((HERE / "vba" / "OracleBootstrap.bas").read_text(encoding="utf-8").count("Public Sub Bootstrap(") == 1,
+          "the host module defines Bootstrap")
     probes = json.loads((HERE / "probes" / "formula-baseline.json").read_text(encoding="utf-8"))
     check(runner.validate_probe_file(probes) == [], f"probe file: {runner.validate_probe_file(probes)}")
     count = sum(len(g["probes"]) for g in probes["groups"])
@@ -270,6 +289,60 @@ def test_rels_superset(tmp: Path) -> None:
     check(any("series" in e for e in runner.validate_reopen_manifest(bad, runner.HERE)), "add_chart series are checked")
 
 
+def test_vba_end_to_end(tmp: Path) -> None:
+    import vba_oracle  # noqa: PLC0415
+
+    src = {
+        "ok": 'Sub Scenario()\n  Range("A1").Value = Int(-3.5)\n  Range("B1").Value = "x"\nEnd Sub\n',
+        "err": 'Sub Scenario()\n  Range("A1").Value = 1 / 0\nEnd Sub\n',
+        "wrong": 'Sub Scenario()\n  Range("A1").Value = CInt(2.5)\nEnd Sub\n',
+        "msgbox": 'Sub Scenario()\n  MsgBox "hi"\nEnd Sub\n',
+        "hang": 'Sub Scenario()\n  Range("A1").Value = 2\nEnd Sub\n',
+        "after": 'Sub Scenario()\n  Range("A1").Value = True\nEnd Sub\n',
+        "inject": 'Sub Scenario()\n  Range("A1").Value = 3\nEnd Sub\n',
+    }
+    fake_env(tmp, {"open": {}, "readback": {}, "vba": {
+        src["ok"]: ["OK", "", "", [["A1", "Double", "-4"], ["B1", "String", "x"]]],
+        src["err"]: ["ERROR", 11, "0 で除算しました。", []],
+        src["wrong"]: ["OK", "", "", [["A1", "Double", "3"]]],  # a canned wrong answer
+        src["hang"]: "HANG",
+        src["after"]: ["OK", "", "", [["A1", "Boolean", "TRUE"]]],
+        src["inject"]: "INJECT_FAILED\x1f\x1f1004\x1fアクセスが拒否されました",
+    }})
+    cases = [{"id": k, "category": "t", "vbaSource": v, "entrypoint": "Scenario"} for k, v in src.items()]
+    cases_path = tmp / "vba-cases.json"
+    cases_path.write_text(json.dumps(cases), encoding="utf-8")
+    expected_path = tmp / "vba-expected.json"
+    expected_path.write_text(json.dumps({
+        "ok": {"kind": "value", "address": "A1", "value": -4},
+        "err": {"kind": "error", "errorMessage": "Division by zero"},
+        "wrong": {"kind": "value", "address": "A1", "value": 2},
+    }), encoding="utf-8")
+    host = tmp / "host.xlsm"
+    host.write_bytes(b"not a real workbook: the fake Excel never reads it")
+    recoveries = Recoveries()
+    osa = runner.Osascript(timeout_s=3, executable=FAKE, recover=recoveries)
+    body = vba_oracle.run_vba(osa, host, cases_path, expected_path, 5, 3, None)
+    by_id = {c["id"]: c for c in body["cases"]}
+    verdicts = {k: c["verdict"] for k, c in by_id.items()}
+    check(verdicts == {"ok": "MATCH", "err": "MATCH", "wrong": "MISMATCH", "msgbox": "UNSUPPORTED",
+                       "hang": "ORACLE_FAILURE", "after": "MATCH", "inject": "ORACLE_FAILURE"}, f"vba verdicts: {verdicts}")
+    check(by_id["ok"]["excel_vs_expected"] == "AGREES" and by_id["err"]["excel_vs_expected"] == "AGREES",
+          "Excel is checked against the documented answer")
+    check(by_id["wrong"]["excel_vs_expected"] == "DISAGREES", "a disagreement with the documented answer is kept")
+    check(recoveries.count == 1 and by_id["after"]["verdict"] == "MATCH", "a hung case recovers and the run continues")
+    check("1004" in by_id["inject"]["error"], "an injection failure is reported")
+    doc = with_real_env({"schema_version": 1, "kind": "vba", **body})
+    doc["expected_summary"] = vba_oracle.summarize_expected(doc["cases"])
+    check(runner.validate_result_document(doc) == [], f"vba result shape: {runner.validate_result_document(doc)}")
+
+    # a host workbook whose macros do not run fails every case clearly
+    fake_env(tmp, {"open": {}, "readback": {}, "vba_ping": "", "vba": {}})
+    body = vba_oracle.run_vba(osa, host, cases_path, expected_path, 5, 3, {"ok"})
+    check(body["cases"][0]["verdict"] == "ORACLE_FAILURE" and "README" in body["cases"][0]["error"],
+          "a host without working macros is reported")
+
+
 def with_real_env(doc: dict) -> dict:
     doc["environment"] = {
         "oracle": "microsoft_excel", "excel_version": "16.999", "excel_build": "fake", "macos_version": "26.0",
@@ -386,6 +459,7 @@ def main() -> int:
         if have_elixcee:
             test_formula_end_to_end(tmp)
             test_reopen_end_to_end(tmp)
+            test_vba_end_to_end(tmp)
     skipped = "" if have_elixcee else " (end-to-end skipped: elixcee not importable)"
     print(f"test_runner: OK{skipped}")
     return 0

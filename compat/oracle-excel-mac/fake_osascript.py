@@ -33,6 +33,26 @@ def main() -> int:
     if "CLOSED" in script and "AXDialog" not in script:
         sys.stdout.write("CLOSED")
         return 0
+    if 'run VB macro "PingOracle"' in script:
+        sys.stdout.write("R:" + answers.get("vba_ping", "PONG"))
+        return 0
+    if 'run VB macro "Bootstrap"' in script:
+        answer = answers.get("vba", {}).get(args[1])
+        if answer == "HANG":
+            time.sleep(60)
+        if answer is None:
+            sys.stderr.write("execution error: no canned VBA answer (-50)")
+            return 1
+        # [status, error number, description, [[address, TypeName, text], ...]] or a raw phase string
+        if isinstance(answer, str):
+            sys.stdout.write("R:" + answer)
+            return 0
+        status, number, description, cells = answer
+        packed = FS.join(["RAN", status, str(number), description])
+        for cell in cells:
+            packed += RS + FS.join(cell)
+        sys.stdout.write("R:" + packed + "\n")
+        return 0
     if "-- file-entry readback" in script:
         import re  # noqa: PLC0415
         import zipfile  # noqa: PLC0415
