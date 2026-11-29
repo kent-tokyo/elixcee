@@ -6,6 +6,7 @@ Row and column numbers are always 1-based (VBA / Excel convention).
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional, TypedDict
 
 class TableColumnInfo(TypedDict):
@@ -50,6 +51,18 @@ def open_stream(
     timeout_ms: int | None = None,
     cancellation: ReadCancellation | None = None,
 ) -> StreamReader: ...
+class ValidationFinding(TypedDict):
+    severity: str
+    part: str
+    code: str
+    message: str
+
+def validate(path: str) -> list[ValidationFinding]:
+    """Check an .xlsx/.xlsm package for the structural problems that make Excel
+    offer to repair it. An empty list means none were found. Raises ValueError
+    for a non-ZIP file and OSError if it cannot be read. See docs/validate.md."""
+    ...
+
 def create_stream(path: str, max_pending_bytes: int | None = None, max_rows: int | None = None, max_columns: int | None = None) -> StreamWriter: ...
 def create_stream_bounded(
     path: str,
@@ -127,6 +140,9 @@ class StreamWriter:
     def max_columns(self) -> int | None: ...
     def append(self, values: Any) -> None: ...
     def close(self) -> None: ...
+    def abort(self) -> None:
+        """Discard temporary output without publishing; safe after close or failure."""
+        ...
 
 class InternalError(RuntimeError):
     """An internal Rust panic contained as a normal Python exception."""
@@ -398,11 +414,11 @@ class Vm:
         chart_type: str,
         categories: str,
         values: str,
-        title: str | None = ...,
-        from_row: int = ...,
-        from_col: int = ...,
-        to_row: int = ...,
-        to_col: int = ...,
+        title: str | None = None,
+        from_row: int = 1,
+        from_col: int = 1,
+        to_row: int = 15,
+        to_col: int = 8,
     ) -> str:
         """Create a bounded chart in an existing worksheet Drawing.
 
@@ -778,8 +794,13 @@ class Vm:
         """Return the name of the currently active sheet."""
         ...
 
+    def sheet_titles(self) -> list[str]:
+        """Sheet names as the workbook shows them (original casing), in tab order."""
+        ...
+
     def sheet_names(self) -> list[str]:
-        """Return all sheet names in this workbook."""
+        """Lowercased lookup keys, sorted alphabetically. Use :meth:`sheet_titles`
+        for display names in tab order."""
         ...
 
     def get_sheet(self, name: str) -> dict[tuple[int, int], Any]:
@@ -1115,28 +1136,142 @@ class Vm:
 
     def row_height(self, row: int, sheet: str | None = None) -> float | None:
         """A row's explicit height in points, or ``None`` if it was never
-        explicitly set (it uses the sheet's default row height, which this
-        VM doesn't track as a queryable value).
-
-        Read-only: there's no ``set_row_height`` yet, and a loaded file's
-        row heights are dropped on EVERY save regardless of what this
-        reports (the writer unconditionally regenerates ``<row>`` from
-        hidden-row state alone) — no real fixture has a custom row height
-        to validate a writer shape against.
+        explicitly set (it uses the sheet's default row height). Set it with
+        :meth:`set_row_height`.
 
         Raises ``ValueError`` if *sheet* is unknown.
         """
         ...
 
     def column_width(self, col: int, sheet: str | None = None) -> float | None:
-        """Column-axis mirror of :meth:`row_height` — a column's explicit
-        width in "characters" (the XLSX unit, font-relative), or ``None``
-        if never explicitly set. Same read-only caveat: no
-        ``set_column_width`` yet, and a loaded file's column widths are
-        dropped on every save today.
+        """A column's explicit width in characters (the XLSX unit), or
+        ``None`` if never explicitly set. Set it with :meth:`set_column_width`.
 
         Raises ``ValueError`` if *sheet* is unknown.
         """
+        ...
+
+    def set_row_height(self, row: int, height: float | None, sheet: str | None = None) -> None:
+        """Set 1-based *row*'s height in points (openpyxl's
+        ``row_dimensions[row].height``); ``None`` restores the default.
+
+        Raises ``ValueError`` if *row* is outside 1..=1,048,576, *height* is
+        outside 0..=409, or *sheet* is unknown.
+        """
+        ...
+
+    def set_column_width(self, col: int | str, width: float | None, sheet: str | None = None) -> None:
+        """Set a column's width in characters (openpyxl's
+        ``column_dimensions["B"].width``); ``None`` restores the default.
+        *col* is a 1-based number, a letter (``"B"``), or a letter range
+        (``"B:D"``).
+
+        Raises ``ValueError`` on a bad column, a *width* outside 0..=255, or an
+        unknown *sheet*.
+        """
+        ...
+
+    def set_freeze_panes(self, cell: str | None, sheet: str | None = None) -> None:
+        """Freeze the rows above and columns left of *cell* (openpyxl's
+        ``ws.freeze_panes = "B2"``). ``"A2"`` freezes row 1, ``"B1"`` column A;
+        ``None`` or ``"A1"`` unfreezes. Other view settings are kept.
+
+        Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+        """
+        ...
+
+    def set_hyperlink(
+        self,
+        cell: str,
+        url: str | None = None,
+        location: str | None = None,
+        tooltip: str | None = None,
+        display: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Add a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing
+        any link covering it. Give exactly one of *url* (external address,
+        e.g. ``"https://..."`` or ``"mailto:..."``) or *location* (inside the
+        workbook, e.g. ``"Sheet2!A1"``). The cell value is not changed.
+
+        Raises ``ValueError`` on a non-single-cell address, both/neither of
+        *url* and *location*, or an unknown *sheet*.
+        """
+        ...
+
+    def remove_hyperlink(self, cell: str, sheet: str | None = None) -> None:
+        """Remove any hyperlink covering *cell* on the next save."""
+        ...
+
+    def set_comment(
+        self, cell: str, text: str, author: str | None = None, sheet: str | None = None
+    ) -> None:
+        """Add or replace the note (openpyxl's ``cell.comment``) on *cell*.
+        Other notes on the sheet are kept unchanged on save."""
+        ...
+
+    def remove_comment(self, cell: str, sheet: str | None = None) -> None:
+        """Remove the note on *cell* on the next save, if there is one."""
+        ...
+
+    def get_comment(self, cell: str, sheet: str | None = None) -> dict[str, str] | None:
+        """The note on *cell* as ``{"text", "author"}``, including unsaved edits."""
+        ...
+
+    def add_conditional_format(
+        self,
+        sqref: str,
+        kind: str,
+        operator: str | None = None,
+        formula: str | None = None,
+        formula2: str | None = None,
+        text: str | None = None,
+        rank: int = 10,
+        percent: bool = False,
+        bottom: bool = False,
+        above: bool = True,
+        colors: list[str] | None = None,
+        color: str | None = None,
+        font_color: str | None = None,
+        fill_color: str | None = None,
+        bold: bool = False,
+        italic: bool = False,
+        underline: bool = False,
+        stop_if_true: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Add a conditional-format rule. *kind* is ``"cellIs"``, ``"expression"``,
+        ``"containsText"``, ``"notContainsText"``, ``"beginsWith"``, ``"endsWith"``,
+        ``"duplicateValues"``, ``"uniqueValues"``, ``"top10"``, ``"aboveAverage"``,
+        ``"colorScale"`` or ``"dataBar"``. Existing rules are kept unchanged."""
+        ...
+
+    def add_image(
+        self,
+        image: str | os.PathLike[str] | bytes | bytearray,
+        cell: str = "A1",
+        width: int | None = None,
+        height: int | None = None,
+        description: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Insert a PNG, JPEG or GIF (path or bytes) with its top-left corner on
+        *cell*. *width*/*height* are pixels; giving one keeps the aspect ratio.
+        The sheet's existing charts and pictures are kept."""
+        ...
+
+    def clear_conditional_formats(self, sheet: str | None = None) -> None:
+        """Remove every conditional-format rule on the sheet on the next save."""
+        ...
+
+    def comments(self, sheet: str | None = None) -> list[dict[str, str]]:
+        """Every note on the sheet, sorted by position, as dicts with
+        ``cell``, ``text`` and ``author``."""
+        ...
+
+    def freeze_panes(self, sheet: str | None = None) -> str | None:
+        """The first scrollable cell of the frozen panes (e.g. ``"B2"``), or
+        ``None``. Reflects :meth:`set_freeze_panes`, else the loaded file."""
         ...
 
     def sort_range(
@@ -1162,16 +1297,313 @@ class Vm:
         """
         ...
 
+    # ── Styles and number formats ──────────────────────────────────────────────
+
+    def set_number_format(self, addr: str, format_code: str, sheet: str | None = None) -> None:
+        """Set every cell in *addr* (e.g. ``"B2:B100"``) to *format_code*
+        (e.g. ``"#,##0.00"``). Other style attributes are preserved; cells that
+        share a style with cells outside *addr* get their own style index.
+        The ``styles.xml`` write is deferred to :meth:`save_workbook`.
+
+        Raises ``ValueError`` on a bad/oversized address or an unknown *sheet*.
+        """
+        ...
+
+    def set_style(
+        self,
+        addr: str,
+        font: dict[str, Any] | None = None,
+        fill: dict[str, Any] | None = None,
+        border: dict[str, Any] | None = None,
+        alignment: dict[str, Any] | None = None,
+        protection: dict[str, Any] | None = None,
+        named_style: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Merge font/fill/border/alignment/protection properties, and/or apply an
+        existing named style, onto every cell in *addr*. At least one argument is
+        required; keys a dict omits keep the cell's current value.
+
+        - ``font``: ``bold``, ``italic``, ``underline``, ``strike`` (bool),
+          ``size`` (number), ``color`` (hex), ``name`` (str).
+        - ``fill``: ``type`` (only ``"solid"``), ``color`` (hex, required).
+          Replaces the whole fill.
+        - ``border``: ``left``/``right``/``top``/``bottom``/``diagonal``, each a
+          dict with ``style`` (e.g. ``"thin"``) and/or ``color``.
+        - ``alignment``: ``horizontal``, ``vertical`` (str), ``wrap_text``
+          (bool), ``indent`` (int >= 0).
+        - ``protection``: ``locked``, ``hidden`` (bool).
+        - ``named_style``: a name already in the loaded file's ``<cellStyles>``;
+          an unknown name surfaces as ``OSError`` from :meth:`save_workbook`.
+
+        Colors are ``"RRGGBB"`` or ``"AARRGGBB"`` (optional ``#``); theme colors
+        cannot be set. Raises ``ValueError``/``TypeError`` on malformed input.
+        """
+        ...
+
+    def set_row_style(
+        self,
+        row: int,
+        font: dict[str, Any] | None = None,
+        fill: dict[str, Any] | None = None,
+        border: dict[str, Any] | None = None,
+        alignment: dict[str, Any] | None = None,
+        protection: dict[str, Any] | None = None,
+        named_style: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set 1-based *row*'s default style (used by cells with no style of their
+        own). Arguments as in :meth:`set_style`."""
+        ...
+
+    def set_column_style(
+        self,
+        col: int,
+        font: dict[str, Any] | None = None,
+        fill: dict[str, Any] | None = None,
+        border: dict[str, Any] | None = None,
+        alignment: dict[str, Any] | None = None,
+        protection: dict[str, Any] | None = None,
+        named_style: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set 1-based *col*'s default style. Arguments as in :meth:`set_style`."""
+        ...
+
+    def copy_style(self, source: str, dest: str, sheet: str | None = None) -> None:
+        """Copy single cell *source*'s complete style onto every cell in *dest*
+        (Excel's Format Painter). Resolved at save time, after other style edits.
+
+        Raises ``ValueError`` if *source* is not exactly one cell, *dest* is a
+        bad address, or *sheet* is unknown.
+        """
+        ...
+
+    # ── Tables ─────────────────────────────────────────────────────────────────
+
+    def create_table(
+        self,
+        ref: str,
+        sheet: str | None = None,
+        name: str | None = None,
+        display_name: str | None = None,
+        style_name: str | None = None,
+    ) -> None:
+        """Create a table over *ref* (header row included). Header text is read
+        from the sheet's first row of *ref*, which must not contain blanks. At
+        least one of *name*/*display_name* is required; the other defaults to it.
+
+        Raises ``ValueError`` on an unknown sheet, bad address, missing name,
+        overlap with an existing table, or a blank header cell.
+        """
+        ...
+
+    def edit_table(
+        self,
+        name: str,
+        sheet: str | None = None,
+        display_name: str | None = None,
+        ref: str | None = None,
+        style_name: str | None = None,
+        totals_row_shown: bool | None = None,
+        add_columns: list[str] | None = None,
+        remove_columns: list[str] | None = None,
+    ) -> None:
+        """Rename, resize, restyle, show/hide totals, or add/remove columns of an
+        existing table. ``None`` leaves a property unchanged. *add_columns*
+        appends empty columns at the right edge; *remove_columns* deletes the
+        column's cell values and shifts later columns left.
+
+        Raises ``ValueError`` on an unknown sheet/table/column or a bad address.
+        """
+        ...
+
+    # ── Data validation ────────────────────────────────────────────────────────
+
+    def add_data_validation(
+        self,
+        sqref: str,
+        validation_type: str,
+        operator: str | None = None,
+        formula1: str | None = None,
+        formula2: str | None = None,
+        allow_blank: bool = True,
+        prompt_title: str | None = None,
+        prompt: str | None = None,
+        error_style: str | None = None,
+        error_title: str | None = None,
+        error: str | None = None,
+        sheet: str | None = None,
+    ) -> int:
+        """Add a data-validation rule over *sqref* (space-separated A1 ranges) and
+        return its index in :meth:`data_validations`.
+
+        Raises ``ValueError`` if *sqref* is empty or malformed, or *sheet* is unknown.
+        """
+        ...
+
+    def remove_data_validation(self, index: int, sheet: str | None = None) -> None:
+        """Remove the data-validation rule at *index*.
+
+        Raises ``ValueError`` if *index* is out of range or *sheet* is unknown.
+        """
+        ...
+
+    # ── AutoFilter ─────────────────────────────────────────────────────────────
+    #
+    # ``col_offset`` is 0-based relative to the filter range's left edge (VBA's
+    # ``Field`` is 1-based). Every ``set_*_filter`` call re-evaluates row
+    # visibility once, from all active columns; it is not live.
+
+    def add_autofilter(self, ref: str, sheet: str | None = None) -> None:
+        """Turn on a criteria-free autofilter over *ref* (header row included),
+        replacing any existing sheet autofilter."""
+        ...
+
+    def remove_autofilter(self, sheet: str | None = None) -> None:
+        """Remove the sheet's autofilter and unhide rows inside its range."""
+        ...
+
+    def autofilter(self, sheet: str | None = None) -> dict[str, Any] | None:
+        """The sheet's autofilter as ``{"ref": ..., "columns": [...]}``, or ``None``.
+        Each column dict has a ``"type"`` of ``"values"``, ``"custom"``,
+        ``"blank"``, ``"top10"``, or ``"date_group"``."""
+        ...
+
+    def set_equality_filter(self, col_offset: int, values: list[str], sheet: str | None = None) -> None:
+        """Keep only rows whose display text in *col_offset* is one of *values*."""
+        ...
+
+    def set_custom_filter(
+        self,
+        col_offset: int,
+        operator: str,
+        value: str,
+        and_: bool = True,
+        operator2: str | None = None,
+        value2: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Apply a one- or two-condition custom filter to *col_offset*."""
+        ...
+
+    def set_blank_filter(self, col_offset: int, sheet: str | None = None) -> None:
+        """Keep only rows whose *col_offset* cell is blank."""
+        ...
+
+    def set_top10_filter(
+        self,
+        col_offset: int,
+        val: float,
+        top: bool = True,
+        percent: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Keep the top (or bottom) *val* items, or *val* percent, of *col_offset*."""
+        ...
+
+    def set_date_group_filter(
+        self,
+        col_offset: int,
+        year: int | None = None,
+        month: int | None = None,
+        day: int | None = None,
+        hour: int | None = None,
+        minute: int | None = None,
+        second: int | None = None,
+        grouping: str = "day",
+        sheet: str | None = None,
+    ) -> None:
+        """Keep rows whose date in *col_offset* falls in one date bucket."""
+        ...
+
+    def clear_filter_column(self, col_offset: int, sheet: str | None = None) -> None:
+        """Remove *col_offset*'s criteria, keeping the autofilter itself."""
+        ...
+
+    def set_table_equality_filter(
+        self, table_name: str, col_offset: int, values: list[str], sheet: str | None = None
+    ) -> None:
+        """Table-embedded version of :meth:`set_equality_filter`."""
+        ...
+
+    def set_table_custom_filter(
+        self,
+        table_name: str,
+        col_offset: int,
+        operator: str,
+        value: str,
+        and_: bool = True,
+        operator2: str | None = None,
+        value2: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Table-embedded version of :meth:`set_custom_filter`."""
+        ...
+
+    def set_table_blank_filter(self, table_name: str, col_offset: int, sheet: str | None = None) -> None:
+        """Table-embedded version of :meth:`set_blank_filter`."""
+        ...
+
+    def set_table_top10_filter(
+        self,
+        table_name: str,
+        col_offset: int,
+        val: float,
+        top: bool = True,
+        percent: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Table-embedded version of :meth:`set_top10_filter`."""
+        ...
+
+    def set_table_date_group_filter(
+        self,
+        table_name: str,
+        col_offset: int,
+        year: int | None = None,
+        month: int | None = None,
+        day: int | None = None,
+        hour: int | None = None,
+        minute: int | None = None,
+        second: int | None = None,
+        grouping: str = "day",
+        sheet: str | None = None,
+    ) -> None:
+        """Table-embedded version of :meth:`set_date_group_filter`."""
+        ...
+
+    def clear_table_filter_column(self, table_name: str, col_offset: int, sheet: str | None = None) -> None:
+        """Table-embedded version of :meth:`clear_filter_column`."""
+        ...
+
+    # ── Names and budgets ──────────────────────────────────────────────────────
+
+    def set_sheet_named_range(self, sheet: str, name: str, address: str) -> None:
+        """Register a simple sheet-local A1 named range for formula evaluation."""
+        ...
+
+    def set_budgets(
+        self,
+        max_instructions: int | None = 10000000,
+        max_call_depth: int | None = 256,
+        max_string_bytes: int | None = 16777216,
+        max_array_elements: int | None = 10000000,
+        max_cells: int | None = 5000000,
+    ) -> None:
+        """Configure deterministic VBA execution budgets. An explicit ``None``
+        disables that budget; omitted ones keep their safe defaults."""
+        ...
+
     # ── Variables ──────────────────────────────────────────────────────────────
 
     def variables(self) -> dict[str, Any]:
         """Return all VBA module-level variables as ``{name: value}``."""
         ...
 
-    # Named ranges are registered via ``Range("A1:B3").Name = "MyData"`` in VBA
-    # and are then usable anywhere a range address is expected.
-    named_ranges: dict[str, str]
-    """Workbook-level named ranges: ``{lowercase_name: address_string}``."""
+    # Named ranges registered via ``Range("A1:B3").Name = "MyData"`` in VBA are
+    # usable anywhere a range address is expected; read them back from
+    # ``snapshot()["defined_names"]``.
 
     # ── I/O ───────────────────────────────────────────────────────────────────
 
@@ -1260,6 +1692,39 @@ def load_workbook(
     external_links:
         ``"preserve"`` (default) keeps external-link parts for round-trip only;
         ``"reject"`` fails closed; ``"drop"`` removes external-link parts on save.
+    """
+    ...
+
+def read_values(
+    path: str,
+    sheet: Optional[str] = None,
+    max_work_units: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+    cancellation: Optional[ReadCancellation] = None,
+) -> list[list[Any]]:
+    """Read one worksheet's cell values without building an editable workbook.
+
+    Returns the same values as ``load_workbook(path, sheet).get_range(...)``
+    over the sheet's used range starting at ``A1``: one list per row (row 1
+    to the last used row), each as long as the last used column, ``None`` for
+    empty cells. Formula cells give their cached value. Styles, formulas,
+    merges and other workbook features are skipped, so this is the fastest
+    way to get bulk data out of a file. Use :func:`load_workbook` to edit,
+    recalculate or save.
+
+    Parameters
+    ----------
+    path:
+        Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+    sheet:
+        Sheet name (case-insensitive). Defaults to the first sheet. An unknown
+        name raises :exc:`ValueError`.
+    max_work_units:
+        Optional conservative total read-work budget.
+    timeout_ms:
+        Optional maximum read time in milliseconds.
+    cancellation:
+        Optional :class:`ReadCancellation` handle.
     """
     ...
 

@@ -2562,10 +2562,17 @@
     "entrypoint": "Scenario"
   },
   {
-    "id": "null_passed_to_a_numeric_function_raises_invalid_use_of_null",
+    "id": "abs_null_returns_null",
     "category": "null_propagation",
-    "description": "Abs(Null) raises \"Invalid use of Null\"",
+    "description": "Abs(Null) returns Null, so writing it leaves the cell empty",
     "vbaSource": "Sub Scenario()\n  Dim n\n  n = Null\n  Range(\"A1\").Value = Abs(n)\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "null_in_a_numeric_conversion_raises_invalid_use_of_null",
+    "category": "null_propagation",
+    "description": "CLng(Null) raises \"Invalid use of Null\"",
+    "vbaSource": "Sub Scenario()\n  Dim n\n  n = Null\n  Range(\"A1\").Value = CLng(n)\nEnd Sub\n",
     "entrypoint": "Scenario"
   },
   {

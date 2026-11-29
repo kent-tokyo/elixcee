@@ -1,6 +1,6 @@
 # elixcee — Function & VBA Coverage Reference
 
-Coverage reference for **elixcee 1.0.15**. See [CHANGELOG](CHANGELOG.md) for versioned changes.
+Coverage reference for **elixcee 1.0.16**. See [CHANGELOG](CHANGELOG.md) for versioned changes.
 “Done”/“Active” describes the documented subset, not complete Excel equivalence or release status.
 Each worksheet function shows the minimum Excel version in which it was introduced as a built-in.
 
@@ -65,6 +65,11 @@ not a claim of Excel-equivalent results.
 | Named ranges | `Range("A1:B3").Name = "MyData"` | Done |
 | Debug.Print | `Debug.Print x` | Done (no-op) |
 | Option Explicit | `Option Explicit` | Done (ignored) |
+| Like operator | `s Like "a[!0-9]*"` — `?`, `*`, `#`, `[...]`, `[!...]` | Done |
+| Date literals | `#2020-01-02#`, `#3/15/2021 10:30#` (US month/day order) | Done |
+| Date built-ins | `DateSerial`, `TimeSerial`, `DateAdd`, `DateDiff`, `Year`/`Month`/`Day`, `Hour`/`Minute`/`Second`, `Weekday`, `CDate`, `IsDate` | Done |
+| String built-ins | `InStrRev`, `StrComp`, `StrConv` (1/2/3), `Space`, `String`, `Replace` with start/count/compare, `InStr` with compare | Done |
+| Number built-ins | `Hex`, `Oct`, `Exp`, `Log`, `CVErr` | Done |
 
 ### Collection Object
 

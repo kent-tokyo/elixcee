@@ -567,6 +567,50 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
+/// The order in which to insert a loaded sheet's cell list (unique keys)
+/// into a freshly sized map: grouped by each key's home bucket, via a
+/// two-pass counting sort on the bucket's high bits. Inserting a million
+/// cells in document order writes the table at random and is dominated by
+/// cache misses; in bucket order the writes walk the table almost
+/// sequentially. Only the insertion order changes, never the contents.
+fn bucket_order<V>(
+    list: &[((u32, u32), V)],
+    hasher: &std::collections::hash_map::RandomState,
+) -> Vec<u32> {
+    use std::hash::BuildHasher;
+    let len = list.len();
+    if len < 4096 {
+        return (0..len as u32).collect();
+    }
+    // hashbrown sizes the table to the next power of two above 8/7 of the
+    // capacity and takes the home bucket from the hash's low bits. (Only
+    // speed depends on this matching.)
+    let buckets = (len * 8 / 7).next_power_of_two() as u64;
+    const GROUP_BITS: u32 = 12;
+    let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
+    let groups: Vec<u16> = list
+        .iter()
+        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u16)
+        .collect();
+    let mut starts = vec![0u32; 1 << GROUP_BITS];
+    for &group in &groups {
+        starts[group as usize] += 1;
+    }
+    let mut total = 0u32;
+    for start in starts.iter_mut() {
+        let count = *start;
+        *start = total;
+        total += count;
+    }
+    let mut order = vec![0u32; len];
+    for (index, &group) in groups.iter().enumerate() {
+        let slot = &mut starts[group as usize];
+        order[*slot as usize] = index as u32;
+        *slot += 1;
+    }
+    order
+}
+
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
 /// runs are formed first, then identical runs on adjacent rows are merged.
 fn coalesce_cells_to_rects(cells: BTreeSet<(u32, u32)>) -> Vec<Rect> {
@@ -1025,13 +1069,6 @@ fn coerce_declared_argument(value: Variant, type_name: Option<&str>) -> Result<V
     }
 }
 
-struct SavedRuntimeBinding {
-    name: String,
-    scalar: Option<Variant>,
-    object: Option<ObjectRef>,
-    object_type: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 struct VbaCollection {
     items: Vec<CollectionEntry>,
@@ -1238,6 +1275,8 @@ fn classify_vba_error_number(msg: &str) -> (i64, String) {
         Some(424)
     } else if msg == COLLECTION_DUPLICATE_KEY {
         Some(457)
+    } else if msg == "Overflow" {
+        Some(6)
     } else if msg == "Integer division overflow" {
         // elixcee's own wording (i64-based overflow, not real VBA's native
         // 32-bit Long overflow) — the *number* still matches VBA's own
@@ -1431,6 +1470,146 @@ struct EditHistoryState {
 struct EditTransaction {
     state: EditHistoryState,
     undo_len: usize,
+}
+
+/// Where a hyperlink created by `set_hyperlink_on_sheet` points.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HyperlinkTarget {
+    /// An external address (`https://...`, `mailto:...`, a file path), stored
+    /// as a `TargetMode="External"` worksheet relationship.
+    Url(String),
+    /// A place in this workbook, e.g. `Sheet2!A1` or a defined name.
+    Location(String),
+}
+
+/// A hyperlink to write on save: target plus optional tooltip and display text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HyperlinkSpec {
+    pub target: HyperlinkTarget,
+    pub tooltip: Option<String>,
+    pub display: Option<String>,
+}
+
+/// What a conditional-format rule created by `add_conditional_format_on_sheet`
+/// tests. Names follow the OOXML `cfRule/@type` values.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConditionalFormatKind {
+    /// `cellIs`: compare the cell with one or two formulas (`between`).
+    CellIs {
+        operator: String,
+        formula1: String,
+        formula2: Option<String>,
+    },
+    /// `expression`: a formula written for the range's top-left cell.
+    Expression {
+        formula: String,
+    },
+    /// `containsText`, `notContainsText`, `beginsWith` or `endsWith`.
+    Text {
+        rule_type: String,
+        text: String,
+    },
+    DuplicateValues,
+    UniqueValues,
+    /// `top10`: the top (or `bottom`) `rank` items, or `rank` percent.
+    Top10 {
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+    },
+    /// `aboveAverage`; `above == false` highlights below-average values.
+    AboveAverage {
+        above: bool,
+        equal: bool,
+    },
+    /// Two (min, max) or three (min, 50th percentile, max) ARGB colors.
+    ColorScale {
+        colors: Vec<String>,
+    },
+    /// A data bar in one ARGB color.
+    DataBar {
+        color: String,
+    },
+}
+
+/// A conditional-format rule to write on save. `style` becomes a `<dxf>` in
+/// `xl/styles.xml`; color scales and data bars carry their own colors instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConditionalFormatRule {
+    pub sqref: Vec<MergeRect>,
+    pub kind: ConditionalFormatKind,
+    pub style: Option<crate::reader::ConditionalFormatStyle>,
+    pub stop_if_true: bool,
+}
+
+/// A picture to embed on save (`add_image_on_sheet`), anchored at its
+/// top-left cell and sized in pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageSpec {
+    pub data: std::sync::Arc<Vec<u8>>,
+    /// `png`, `jpeg` or `gif`: the media part's extension and content type.
+    pub format: &'static str,
+    pub row: u32,
+    pub col: u32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub description: Option<String>,
+}
+
+/// Detects a PNG, JPEG or GIF and reads its pixel size from the header.
+pub fn image_format_and_size(data: &[u8]) -> Result<(&'static str, u32, u32), String> {
+    if data.len() >= 24 && data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes(data[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(data[20..24].try_into().unwrap());
+        return Ok(("png", w, h));
+    }
+    if data.len() >= 10 && (data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([data[6], data[7]]) as u32;
+        let h = u16::from_le_bytes([data[8], data[9]]) as u32;
+        return Ok(("gif", w, h));
+    }
+    if data.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 9 < data.len() {
+            if data[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = data[i + 1];
+            if marker == 0xFF {
+                i += 1;
+                continue;
+            }
+            let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+            // SOF0..SOF15 carry the frame size, except DHT (C4), JPG (C8), DAC (CC).
+            if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+                let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+                return Ok(("jpeg", w, h));
+            }
+            i += 2 + len;
+        }
+        return Err("JPEG image has no frame header".into());
+    }
+    Err("image must be PNG, JPEG or GIF".into())
+}
+
+/// A legacy cell note ("comment" in openpyxl and the OOXML part name): the
+/// text Excel shows in the yellow box and the author shown in its status line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentSpec {
+    pub text: String,
+    pub author: String,
+}
+
+/// One procedure's local variables, parked while a callee runs. See
+/// `Vm::suspended_frames`.
+#[derive(Clone, Default)]
+struct LocalFrame {
+    variables: HashMap<String, Variant>,
+    object_variables: HashMap<String, ObjectRef>,
+    object_variable_types: HashMap<String, String>,
+    object_arrays: HashMap<String, ObjectArray>,
 }
 
 #[derive(Clone)]
@@ -1894,6 +2073,32 @@ pub struct Vm {
     /// status as `row_heights` above, on the column axis instead
     /// (`shift_column_widths_for_structural_edit`).
     pub(crate) column_widths: HashMap<String, Vec<(u32, u32, f64)>>,
+    /// Per-sheet freeze-pane override set by `set_freeze_panes_on_sheet`, keyed
+    /// the same way as `row_heights`. `Some((row, col))` freezes everything above
+    /// `row` and left of `col` (the pane's top-left cell); `None` unfreezes. A
+    /// sheet with no entry keeps its source `<sheetViews>` unchanged on save.
+    pub(crate) freeze_panes: HashMap<String, Option<(u32, u32)>>,
+    /// Per-sheet hyperlinks created or removed by `set_hyperlink_on_sheet`,
+    /// keyed by 1-based `(row, col)`. `None` removes the cell's link. On save a
+    /// touched cell drops every source `<hyperlink>` whose range contains it.
+    pub(crate) hyperlink_edits: HashMap<String, HashMap<(u32, u32), Option<HyperlinkSpec>>>,
+    /// Per-sheet notes loaded from the source, keyed by 1-based `(row, col)`.
+    /// Read-only view for `comment_on_sheet`; the source XML is what's saved.
+    pub(crate) source_comments: HashMap<String, HashMap<(u32, u32), CommentSpec>>,
+    /// Per-sheet notes created (`Some`) or removed (`None`) by
+    /// `set_comment_on_sheet`. On save an edited sheet's comments part is
+    /// rewritten with untouched source notes kept verbatim.
+    pub(crate) comment_edits: HashMap<String, HashMap<(u32, u32), Option<CommentSpec>>>,
+    /// Per-sheet conditional-format rules created by
+    /// `add_conditional_format_on_sheet`, written after the source's own
+    /// `<conditionalFormatting>` blocks (which stay byte for byte).
+    pub(crate) new_conditional_formats: HashMap<String, Vec<ConditionalFormatRule>>,
+    /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
+    /// the sheet's drawing (created when the sheet has none).
+    pub(crate) new_images: HashMap<String, Vec<ImageSpec>>,
+    /// Sheets whose source `<conditionalFormatting>` blocks are dropped on save
+    /// (`clear_conditional_formats_on_sheet`).
+    pub(crate) conditional_formats_cleared: HashSet<String>,
     /// Per-sheet, per-row default style index (0.15.0-C2), keyed the same way as
     /// `row_heights`. Populated by `populate_from_sheets` from the reader's
     /// `WorkbookSheet::row_styles`. Write API: `set_row_style` (deferred via
@@ -2000,6 +2205,18 @@ pub struct Vm {
     class_instances: HashMap<u64, ClassInstance>,
     next_class_instance_id: u64,
     object_arrays: HashMap<String, ObjectArray>,
+    /// Local-variable frames of the procedures that are suspended while a
+    /// callee runs, outermost first. VBA locals are procedure-scoped: each
+    /// call starts with empty `variables`/`object_variables`/
+    /// `object_variable_types`/`object_arrays` maps, and the caller's maps
+    /// are parked here until the callee returns. The entry procedure of a
+    /// run executes in the top-level maps, so its locals stay readable
+    /// through the public `variables` field afterwards.
+    suspended_frames: Vec<LocalFrame>,
+    /// `Public` standard-module variables by lowercase name, mapped to the
+    /// module scope that declared them (first declaration wins). They are
+    /// visible from every module, as in VBA, after the caller's own module.
+    public_module_variable_scopes: HashMap<String, Option<String>>,
     terminating_classes: HashSet<u64>,
     gc_running: bool,
     /// Pending object-graph mutations are collected in bounded batches.
@@ -2222,6 +2439,13 @@ impl Vm {
             sheet_states: HashMap::new(),
             row_heights: HashMap::new(),
             column_widths: HashMap::new(),
+            freeze_panes: HashMap::new(),
+            hyperlink_edits: HashMap::new(),
+            source_comments: HashMap::new(),
+            comment_edits: HashMap::new(),
+            new_conditional_formats: HashMap::new(),
+            new_images: HashMap::new(),
+            conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
             tables: HashMap::new(),
@@ -2241,6 +2465,8 @@ impl Vm {
             class_instances: HashMap::new(),
             next_class_instance_id: 1,
             object_arrays: HashMap::new(),
+            suspended_frames: Vec::new(),
+            public_module_variable_scopes: HashMap::new(),
             terminating_classes: HashSet::new(),
             gc_running: false,
             gc_pending_mutations: 0,
@@ -3049,6 +3275,35 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
+        if let Some(images) = self.new_images.get_mut(key) {
+            // A picture over deleted rows/columns stays, moved to the first
+            // surviving one, as Excel does.
+            for image in images.iter_mut() {
+                let coordinate = match axis {
+                    formula::RefAxis::Row => &mut image.row,
+                    formula::RefAxis::Col => &mut image.col,
+                };
+                *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
+            }
+        }
+        if let Some(rules) = self.new_conditional_formats.get(key) {
+            let shifted: Vec<ConditionalFormatRule> = rules
+                .iter()
+                .filter_map(|rule| {
+                    let sqref: Vec<_> = rule
+                        .sqref
+                        .iter()
+                        .filter_map(|&rect| shift_table_rect(rect, axis, edit))
+                        .collect();
+                    (!sqref.is_empty()).then(|| ConditionalFormatRule {
+                        sqref,
+                        ..rule.clone()
+                    })
+                })
+                .collect();
+            self.new_conditional_formats
+                .insert(key.to_string(), shifted);
+        }
         if let Some(groups) = self.conditional_format_ranges.get(key) {
             let shifted: Vec<Vec<MergeRect>> = groups
                 .iter()
@@ -3285,6 +3540,18 @@ impl Vm {
         if let Some(formats) = self.cell_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(formats, axis, edit);
             self.cell_number_formats.insert(key.to_string(), shifted);
+        }
+        if let Some(links) = self.hyperlink_edits.get(key) {
+            let shifted = shift_keyed_cell_map(links, axis, edit);
+            self.hyperlink_edits.insert(key.to_string(), shifted);
+        }
+        if let Some(notes) = self.source_comments.get(key) {
+            let shifted = shift_keyed_cell_map(notes, axis, edit);
+            self.source_comments.insert(key.to_string(), shifted);
+        }
+        if let Some(notes) = self.comment_edits.get(key) {
+            let shifted = shift_keyed_cell_map(notes, axis, edit);
+            self.comment_edits.insert(key.to_string(), shifted);
         }
         if let Some(pending) = self.pending_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(pending, axis, edit);
@@ -4008,6 +4275,14 @@ impl Vm {
             self.row_cols.entry(r).or_default().insert(c);
         }
         self.cell_index_dirty = false;
+    }
+
+    /// Sheet names as the workbook shows them (original casing), in tab order.
+    pub fn sheet_titles(&self) -> Vec<String> {
+        self.sheet_order
+            .iter()
+            .map(|key| self.sheet_display_name(key))
+            .collect()
     }
 
     pub fn sheet_names(&self) -> Vec<String> {
@@ -4910,6 +5185,18 @@ impl Vm {
         }
     }
 
+    /// After loading a `.xls`/`.xlsb` file, queues its cells' number formats (dates)
+    /// for the next save: such a source has no `xl/styles.xml` whose cell formats the
+    /// writer could carry over.
+    pub(crate) fn queue_loaded_number_formats_for_save(&mut self) {
+        for (key, formats) in &self.cell_number_formats {
+            let pending = self.pending_number_formats.entry(key.clone()).or_default();
+            for (pos, code) in formats {
+                pending.entry(*pos).or_insert_with(|| code.clone());
+            }
+        }
+    }
+
     /// Records a `set_style` request over `(r1,c1)..(r2,c2)` on `key` (0.15.0-B). Purely
     /// a pending-edit log, same deferred-to-save-time reasoning as
     /// `set_number_format_on_sheet` (the starting `xl/styles.xml` document `edit` would
@@ -5314,6 +5601,225 @@ impl Vm {
             .iter()
             .find(|&&(min, max, _)| min <= col && col <= max)
             .map(|&(_, _, width)| width)
+    }
+
+    /// Sets 1-based `row`'s explicit height in points on `key`, or clears it
+    /// back to the default height with `None`.
+    pub fn set_row_height_on_sheet(&mut self, key: &str, row: u32, height: Option<f64>) {
+        match height {
+            Some(h) => {
+                self.row_heights
+                    .entry(key.to_string())
+                    .or_default()
+                    .insert(row, h);
+            }
+            None => {
+                if let Some(heights) = self.row_heights.get_mut(key) {
+                    heights.remove(&row);
+                }
+            }
+        }
+    }
+
+    /// Sets the explicit width (in characters) of columns `first..=last` on
+    /// `key`, or clears it with `None`. Existing `(min, max, width)` ranges that
+    /// overlap are split so the remaining columns keep their widths, and
+    /// adjacent ranges with the same width are merged again.
+    pub fn set_column_width_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        last: u32,
+        width: Option<f64>,
+    ) {
+        let existing = self.column_widths.remove(key).unwrap_or_default();
+        let mut ranges: Vec<(u32, u32, f64)> = Vec::with_capacity(existing.len() + 2);
+        for (min, max, w) in existing {
+            if max < first || min > last {
+                ranges.push((min, max, w));
+                continue;
+            }
+            if min < first {
+                ranges.push((min, first - 1, w));
+            }
+            if max > last {
+                ranges.push((last + 1, max, w));
+            }
+        }
+        if let Some(w) = width {
+            ranges.push((first, last, w));
+        }
+        ranges.sort_by_key(|&(min, _, _)| min);
+        let mut merged: Vec<(u32, u32, f64)> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                Some(prev) if prev.1 + 1 == range.0 && prev.2 == range.2 => prev.1 = range.1,
+                _ => merged.push(range),
+            }
+        }
+        if !merged.is_empty() {
+            self.column_widths.insert(key.to_string(), merged);
+        }
+    }
+
+    /// Sets (`Some`) or removes (`None`) the hyperlink on 1-based `(row, col)`
+    /// of `key`. Written on save; see `hyperlink_edits`.
+    pub fn set_hyperlink_on_sheet(
+        &mut self,
+        key: &str,
+        row: u32,
+        col: u32,
+        link: Option<HyperlinkSpec>,
+    ) {
+        self.hyperlink_edits
+            .entry(key.to_string())
+            .or_default()
+            .insert((row, col), link);
+    }
+
+    /// Adds a conditional-format rule to `key`, written on save after any rules
+    /// the sheet already has.
+    pub fn add_conditional_format_on_sheet(&mut self, key: &str, rule: ConditionalFormatRule) {
+        self.conditional_format_ranges
+            .entry(key.to_string())
+            .or_default()
+            .push(rule.sqref.clone());
+        self.new_conditional_formats
+            .entry(key.to_string())
+            .or_default()
+            .push(rule);
+    }
+
+    /// Queues a picture anchored at 1-based `(image.row, image.col)` of `key`.
+    pub fn add_image_on_sheet(&mut self, key: &str, image: ImageSpec) {
+        self.new_images
+            .entry(key.to_string())
+            .or_default()
+            .push(image);
+    }
+
+    /// Drops every conditional-format rule on `key`: the loaded file's and any
+    /// added with `add_conditional_format_on_sheet`.
+    pub fn clear_conditional_formats_on_sheet(&mut self, key: &str) {
+        self.conditional_format_ranges.remove(key);
+        self.new_conditional_formats.remove(key);
+        self.conditional_formats_cleared.insert(key.to_string());
+    }
+
+    /// Sets (`Some`) or removes (`None`) the note on 1-based `(row, col)` of
+    /// `key`. Written on save; see `comment_edits`.
+    pub fn set_comment_on_sheet(
+        &mut self,
+        key: &str,
+        row: u32,
+        col: u32,
+        note: Option<CommentSpec>,
+    ) {
+        let cells = self.comment_cells.entry(key.to_string()).or_default();
+        if note.is_some() {
+            cells.insert((row, col));
+        } else {
+            cells.remove(&(row, col));
+        }
+        self.comment_edits
+            .entry(key.to_string())
+            .or_default()
+            .insert((row, col), note);
+    }
+
+    /// The note currently on 1-based `(row, col)` of `key`, including unsaved
+    /// edits.
+    pub fn comment_on_sheet(&self, key: &str, row: u32, col: u32) -> Option<CommentSpec> {
+        match self.comment_edits.get(key).and_then(|m| m.get(&(row, col))) {
+            Some(edit) => edit.clone(),
+            None => self
+                .source_comments
+                .get(key)
+                .and_then(|m| m.get(&(row, col)))
+                .cloned(),
+        }
+    }
+
+    /// Every note currently on `key`, sorted by `(row, col)`.
+    pub fn comments_on_sheet(&self, key: &str) -> Vec<((u32, u32), CommentSpec)> {
+        let mut out: std::collections::BTreeMap<(u32, u32), CommentSpec> = self
+            .source_comments
+            .get(key)
+            .map(|m| m.iter().map(|(k, v)| (*k, v.clone())).collect())
+            .unwrap_or_default();
+        if let Some(edits) = self.comment_edits.get(key) {
+            for (pos, edit) in edits {
+                match edit {
+                    Some(note) => {
+                        out.insert(*pos, note.clone());
+                    }
+                    None => {
+                        out.remove(pos);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Freezes the rows above `row` and the columns left of `col` on `key`
+    /// (`(row, col)` is the first scrollable cell, as in Excel's "Freeze
+    /// Panes" at that cell). `None`, or `Some((1, 1))`, removes the freeze.
+    pub fn set_freeze_panes_on_sheet(&mut self, key: &str, top_left: Option<(u32, u32)>) {
+        let top_left = top_left.filter(|&(row, col)| row > 1 || col > 1);
+        self.freeze_panes.insert(key.to_string(), top_left);
+    }
+
+    /// The effective freeze-pane top-left cell on `key`: the value set by
+    /// `set_freeze_panes_on_sheet` in this session if any, otherwise the frozen
+    /// `<pane>` of the loaded `.xlsx`/`.xlsm` worksheet, otherwise `None`.
+    pub fn freeze_panes_on_sheet(&self, key: &str) -> Result<Option<(u32, u32)>, String> {
+        if let Some(&value) = self.freeze_panes.get(key) {
+            return Ok(value);
+        }
+        let Some(path) = self.loaded_workbook_path.as_deref() else {
+            return Ok(None);
+        };
+        let Some(part) = self
+            .worksheet_origins
+            .get(key)
+            .and_then(|origin| origin.original_part_name.as_deref())
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = reader::read_raw_zip_entry_if_present(path, part)? else {
+            return Ok(None);
+        };
+        let Ok(xml) = std::str::from_utf8(&bytes) else {
+            return Ok(None);
+        };
+        let Some(pane) = reader::extract_raw_element(xml, "sheetViews")
+            .and_then(|views| reader::extract_raw_element(&views, "pane"))
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            xml_attr_value(&pane, "state").as_deref(),
+            Some("frozen") | Some("frozenSplit")
+        ) {
+            return Ok(None);
+        }
+        let split = |name: &str| -> u32 {
+            xml_attr_value(&pane, name)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v as u32)
+                .unwrap_or(0)
+        };
+        let (rows, cols) = (split("ySplit"), split("xSplit"));
+        Ok((rows > 0 || cols > 0).then_some((rows + 1, cols + 1)))
+    }
+
+    /// The freeze-pane top-left cell set by `set_freeze_panes_on_sheet` in
+    /// this session: `Some(Some((row, col)))` frozen, `Some(None)` explicitly
+    /// unfrozen, `None` when not set here (the loaded file's own view is kept).
+    pub fn freeze_panes_override(&self, key: &str) -> Option<Option<(u32, u32)>> {
+        self.freeze_panes.get(key).copied()
     }
 
     /// Hides or unhides a single row on `key`. Hiding an already-hidden row
@@ -5922,26 +6428,40 @@ impl Vm {
 
     fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
         let name = name.to_lowercase();
-        let scoped = (self.current_module_scope.clone(), name.clone());
+        let scoped = (
+            self.current_module_scope.as_deref().map(str::to_lowercase),
+            name.clone(),
+        );
         if self.module_variables.contains_key(&scoped) {
             return Some(scoped);
         }
-        let global = (None, name);
+        let global = (None, name.clone());
+        if self.module_variables.contains_key(&global) {
+            return Some(global);
+        }
+        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
         self.module_variables
-            .contains_key(&global)
-            .then_some(global)
+            .contains_key(&public)
+            .then_some(public)
     }
 
     fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
         let name = name.to_lowercase();
-        let scoped = (self.current_module_scope.clone(), name.clone());
+        let scoped = (
+            self.current_module_scope.as_deref().map(str::to_lowercase),
+            name.clone(),
+        );
         if self.module_object_variables.contains_key(&scoped) {
             return Some(scoped);
         }
-        let global = (None, name);
+        let global = (None, name.clone());
+        if self.module_object_variables.contains_key(&global) {
+            return Some(global);
+        }
+        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
         self.module_object_variables
-            .contains_key(&global)
-            .then_some(global)
+            .contains_key(&public)
+            .then_some(public)
     }
 
     fn default_module_variable(type_name: Option<&str>) -> Variant {
@@ -5972,6 +6492,11 @@ impl Vm {
         let scope = program.module_name.as_ref().map(|name| name.to_lowercase());
         for variable in &program.module_variables {
             let key = (scope.clone(), variable.name.clone());
+            if variable.access == AccessModifier::Public {
+                self.public_module_variable_scopes
+                    .entry(variable.name.to_lowercase())
+                    .or_insert_with(|| scope.clone());
+            }
             if self.module_variables.contains_key(&key) {
                 continue;
             }
@@ -6066,6 +6591,23 @@ impl Vm {
         result
     }
 
+    /// The value bound to an omitted `Optional` parameter: its declared
+    /// default when it has one, otherwise the declared type's zero value
+    /// (`Nothing` for an object type, Empty for Variant) as in real VBA.
+    fn omitted_optional_arg(
+        &mut self,
+        default: Option<&Expr>,
+        type_name: Option<&str>,
+    ) -> Result<RuntimeArg, String> {
+        match default {
+            Some(default) => self.eval_runtime_arg(default, type_name),
+            None if self.is_object_type_name(type_name) => {
+                Ok(RuntimeArg::Object(ObjectRef::Nothing))
+            }
+            None => Ok(RuntimeArg::Scalar(Self::default_module_variable(type_name))),
+        }
+    }
+
     fn eval_runtime_arg(
         &mut self,
         expr: &Expr,
@@ -6117,47 +6659,18 @@ impl Vm {
         names: &[String],
         types: &[Option<String>],
         values: Vec<RuntimeArg>,
-    ) -> Vec<SavedRuntimeBinding> {
-        names
-            .iter()
-            .zip(values)
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let saved = SavedRuntimeBinding {
-                    name: name.clone(),
-                    scalar: self.variables.remove(name),
-                    object: self.object_variables.remove(name),
-                    object_type: self.object_variable_types.remove(name),
-                };
-                match value {
-                    RuntimeArg::Scalar(value) => {
-                        self.variables.insert(name.clone(), value);
-                    }
-                    RuntimeArg::Object(value) => {
-                        self.object_variables.insert(name.clone(), value);
-                        if let Some(type_name) = types.get(index).and_then(Clone::clone) {
-                            self.object_variable_types.insert(name.clone(), type_name);
-                        }
+    ) {
+        for (index, (name, value)) in names.iter().zip(values).enumerate() {
+            match value {
+                RuntimeArg::Scalar(value) => {
+                    self.variables.insert(name.clone(), value);
+                }
+                RuntimeArg::Object(value) => {
+                    self.object_variables.insert(name.clone(), value);
+                    if let Some(type_name) = types.get(index).and_then(Clone::clone) {
+                        self.object_variable_types.insert(name.clone(), type_name);
                     }
                 }
-                saved
-            })
-            .collect()
-    }
-
-    fn restore_runtime_args(&mut self, saved: Vec<SavedRuntimeBinding>) {
-        for binding in saved {
-            self.variables.remove(&binding.name);
-            self.object_variables.remove(&binding.name);
-            self.object_variable_types.remove(&binding.name);
-            if let Some(value) = binding.scalar {
-                self.variables.insert(binding.name.clone(), value);
-            }
-            if let Some(value) = binding.object {
-                self.object_variables.insert(binding.name.clone(), value);
-            }
-            if let Some(value) = binding.object_type {
-                self.object_variable_types.insert(binding.name, value);
             }
         }
     }
@@ -6409,13 +6922,8 @@ impl Vm {
             targets.push(target);
             object_targets.push(object_target);
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in sub.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -6473,27 +6981,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -6574,7 +7062,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6585,7 +7073,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(function.params[index].clone());
                 continue;
@@ -6593,7 +7081,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6604,7 +7092,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(function.params[index].clone());
                 arg_index += 1;
@@ -6641,13 +7129,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
             arg_index += 1;
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in function.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -6661,7 +7144,6 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
-        let old_return = self.variables.remove(&return_name);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -6690,35 +7172,12 @@ impl Vm {
             .variables
             .remove(&return_name)
             .unwrap_or(Variant::Empty);
-        if let Some(old) = old_return {
-            self.variables.insert(return_name, old);
-        }
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
         let updated: Vec<Option<Variant>> = function
             .params
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -6797,7 +7256,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6808,7 +7267,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 object_targets.push(None);
                 missing.insert(function.params[index].clone());
@@ -6817,7 +7276,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -6828,7 +7287,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = function.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 object_targets.push(None);
                 missing.insert(function.params[index].clone());
@@ -6881,13 +7340,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
             arg_index += 1;
         }
-        let mut saved_scalar = Vec::new();
-        let mut saved_object = Vec::new();
-        let mut saved_types = Vec::new();
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in function.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -6901,10 +7355,7 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
-        let old_return_scalar = self.variables.remove(&return_name);
-        let old_return_object = self.object_variables.remove(&return_name);
-        let old_return_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type.clone());
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
@@ -6952,41 +7403,12 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        if let Some(old) = old_return_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_type {
-            self.object_variable_types.insert(return_name, old);
-        }
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
         let updated: Vec<Option<Variant>> = function
             .params
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7046,7 +7468,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7056,7 +7478,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -7068,7 +7490,8 @@ impl Vm {
             });
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
         let old = self.variables.remove(&return_name);
         self.current_class_instances.push(id);
@@ -7108,7 +7531,7 @@ impl Vm {
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7157,7 +7580,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7169,7 +7592,7 @@ impl Vm {
                 })?;
                 missing.insert(property.params[index].clone());
                 targets.push(None);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 continue;
             }
             targets.push(if self.is_object_type_name(type_name) {
@@ -7179,12 +7602,10 @@ impl Vm {
             });
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
-        let old_scalar = self.variables.remove(&return_name);
-        let old_object = self.object_variables.remove(&return_name);
-        let old_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type.clone());
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
@@ -7216,21 +7637,12 @@ impl Vm {
             .remove(&return_name)
             .unwrap_or(ObjectRef::Nothing);
         self.object_variable_types.remove(&return_name);
-        if let Some(old) = old_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_type {
-            self.object_variable_types.insert(return_name, old);
-        }
         let updated: Vec<Option<Variant>> = property
             .params
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7289,7 +7701,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7299,7 +7711,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -7312,7 +7724,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
         values.push(RuntimeArg::Scalar(value));
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
@@ -7343,7 +7756,7 @@ impl Vm {
             .iter()
             .map(|param| self.variables.get(param).cloned())
             .collect();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7440,7 +7853,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match &mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -7450,7 +7863,7 @@ impl Vm {
                         name, property.params[index]
                     )
                 })?;
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 targets.push(None);
                 missing.insert(property.params[index].clone());
                 continue;
@@ -7463,7 +7876,8 @@ impl Vm {
             values.push(self.eval_runtime_arg(expr, type_name)?);
         }
         values.push(RuntimeArg::Object(value));
-        let saved = self.bind_runtime_args(&property.params, &property.param_types, values);
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(&property.params, &property.param_types, values);
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
@@ -7498,7 +7912,7 @@ impl Vm {
             .object_variables
             .get(&property.params[value_index])
             .cloned();
-        self.restore_runtime_args(saved);
+        self.leave_local_frame(entered_frame);
         for (index, target) in targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -7931,6 +8345,58 @@ impl Vm {
         Ok(())
     }
 
+    /// Starts a fresh local scope for a procedure call. A call made while no
+    /// procedure is running (the entry point of a run, or an event fired
+    /// from the host API) keeps using the top-level maps. Returns whether a
+    /// frame was entered, to be handed back to `leave_local_frame`.
+    fn enter_local_frame(&mut self) -> bool {
+        if self.call_stack.is_empty() {
+            return false;
+        }
+        let caller = self.replace_local_frame(LocalFrame::default());
+        self.suspended_frames.push(caller);
+        true
+    }
+
+    /// Ends the scope opened by `enter_local_frame`, dropping the callee's
+    /// locals and restoring the caller's.
+    fn leave_local_frame(&mut self, entered: bool) {
+        if entered && let Some(caller) = self.suspended_frames.pop() {
+            self.replace_local_frame(caller);
+        }
+    }
+
+    fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
+        LocalFrame {
+            variables: std::mem::replace(&mut self.variables, frame.variables),
+            object_variables: std::mem::replace(&mut self.object_variables, frame.object_variables),
+            object_variable_types: std::mem::replace(
+                &mut self.object_variable_types,
+                frame.object_variable_types,
+            ),
+            object_arrays: std::mem::replace(&mut self.object_arrays, frame.object_arrays),
+        }
+    }
+
+    /// Runs `f` against the calling procedure's locals. ByRef parameters
+    /// name lvalues in the caller's scope, so alias reads and write-through
+    /// during a call resolve there rather than in the callee's own frame.
+    fn with_caller_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(caller) = self.suspended_frames.pop() else {
+            return f(self);
+        };
+        let callee = self.replace_local_frame(caller);
+        self.suspended_frames.push(callee);
+        let result = f(self);
+        let callee = self
+            .suspended_frames
+            .pop()
+            .expect("callee frame parked by with_caller_frame");
+        let caller = self.replace_local_frame(callee);
+        self.suspended_frames.push(caller);
+        result
+    }
+
     fn reclaim_unreachable_collections(&mut self) {
         if self.gc_running {
             return;
@@ -7940,6 +8406,12 @@ impl Vm {
         pending.extend(self.module_object_variables.values().cloned());
         for array in self.object_arrays.values() {
             pending.extend(array.elements.iter().cloned());
+        }
+        for frame in &self.suspended_frames {
+            pending.extend(frame.object_variables.values().cloned());
+            for array in frame.object_arrays.values() {
+                pending.extend(array.elements.iter().cloned());
+            }
         }
         for value in &self.with_stack {
             match value {
@@ -8240,7 +8712,7 @@ impl Vm {
         }
     }
 
-    fn sheet_display_name(&self, key: &str) -> String {
+    pub(crate) fn sheet_display_name(&self, key: &str) -> String {
         self.worksheet_origins
             .get(key)
             .and_then(|origin| origin.original_display_name.clone())
@@ -8539,6 +9011,13 @@ impl Vm {
             self.sheet_states.remove(key);
             self.row_heights.remove(key);
             self.column_widths.remove(key);
+            self.freeze_panes.remove(key);
+            self.hyperlink_edits.remove(key);
+            self.source_comments.remove(key);
+            self.comment_edits.remove(key);
+            self.new_conditional_formats.remove(key);
+            self.conditional_formats_cleared.remove(key);
+            self.new_images.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -8751,6 +9230,27 @@ impl Vm {
         }
         if let Some(v) = self.column_widths.remove(&old_key) {
             self.column_widths.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.freeze_panes.remove(&old_key) {
+            self.freeze_panes.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.hyperlink_edits.remove(&old_key) {
+            self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.source_comments.remove(&old_key) {
+            self.source_comments.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.comment_edits.remove(&old_key) {
+            self.comment_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_conditional_formats.remove(&old_key) {
+            self.new_conditional_formats.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_images.remove(&old_key) {
+            self.new_images.insert(new_key.clone(), v);
+        }
+        if self.conditional_formats_cleared.remove(&old_key) {
+            self.conditional_formats_cleared.insert(new_key.clone());
         }
         if let Some(v) = self.row_styles.remove(&old_key) {
             self.row_styles.insert(new_key.clone(), v);
@@ -10574,6 +11074,32 @@ impl Vm {
         if let Some(v) = self.column_widths.get(&source_key).cloned() {
             self.column_widths.insert(new_key.clone(), v);
         }
+        if let Some(&v) = self.freeze_panes.get(&source_key) {
+            self.freeze_panes.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.hyperlink_edits.get(&source_key).cloned() {
+            self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        // Only rules created through the API travel with a copy; the source
+        // sheet's own `<conditionalFormatting>` XML does not (unchanged).
+        if let Some(v) = self.new_conditional_formats.get(&source_key).cloned() {
+            self.new_conditional_formats.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_images.get(&source_key).cloned() {
+            self.new_images.insert(new_key.clone(), v);
+        }
+        // The copy has no comments part of its own, so every visible note of
+        // the source sheet becomes a pending creation on the copy.
+        let copied_notes = self.comments_on_sheet(&source_key);
+        if !copied_notes.is_empty() {
+            self.comment_edits.insert(
+                new_key.clone(),
+                copied_notes
+                    .into_iter()
+                    .map(|(pos, note)| (pos, Some(note)))
+                    .collect(),
+            );
+        }
         if let Some(v) = self.row_styles.get(&source_key).cloned() {
             self.row_styles.insert(new_key.clone(), v);
         }
@@ -11784,40 +12310,23 @@ impl Vm {
             .map(|n| n.to_string_lossy().to_string());
         self.loaded_workbook_path = Some(path.to_string());
         self.external_links_policy = options.external_links;
-        let is_ods = std::path::Path::new(path)
-            .extension()
-            .is_some_and(|value| value.eq_ignore_ascii_case("ods"));
-        let (sheets, date1904, defined_names) = if is_ods {
-            (
-                reader::read_workbook_with_options(path, options)
-                    .map_err(|error| format!("cannot read '{}': {}", path, error))?,
-                false,
-                Vec::new(),
-            )
-        } else {
-            let workbook =
-                reader::read_workbook_buffer_with_options(path, options).map_err(|error| {
-                    if error == "unsupported input extension; use .xlsx, .xlsm, or .ods" {
-                        error
-                    } else {
-                        format!("cannot read '{}': {}", path, error)
-                    }
-                })?;
-            (
-                workbook
-                    .sheets
-                    .into_iter()
-                    .map(|sheet| sheet.sheet)
-                    .collect(),
-                workbook.date1904,
-                workbook.defined_names,
-            )
-        };
+        let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
+            if error.starts_with("unsupported input extension") {
+                error
+            } else {
+                format!("cannot read '{}': {}", path, error)
+            }
+        })?;
+        let (sheets, date1904, defined_names) =
+            (workbook.sheets, workbook.date1904, workbook.defined_names);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
         self.workbook_date1904 = date1904;
-        let names = self.populate_from_sheets(sheets);
+        let names = self.populate_from_loaded(sheets);
+        if reader::is_legacy_path(path) {
+            self.queue_loaded_number_formats_for_save();
+        }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
     }
@@ -11841,6 +12350,9 @@ impl Vm {
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
+        if reader::is_legacy_path(path) {
+            return Ok(());
+        }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
             .map_err(|e| format!("cannot read '{}': {}", path, e))?
         else {
@@ -11963,7 +12475,17 @@ impl Vm {
     /// only ever called once per `Vm` (right after `Vm::new()`, before any
     /// macro runs — see `load_workbook_file` and `lib.rs`'s `load_workbook`
     /// PyO3 binding), so this is a full replace, not a data-losing merge.
+    #[cfg(test)]
     pub(crate) fn populate_from_sheets(&mut self, sheets: Vec<WorkbookSheet>) -> Vec<String> {
+        self.populate_from_loaded(sheets.into_iter().map(|sheet| (sheet, None)).collect())
+    }
+
+    /// `populate_from_sheets` for `reader::read_workbook_for_vm`'s output: a
+    /// sheet whose cells came as a list (unique keys) is copied from it.
+    pub(crate) fn populate_from_loaded(
+        &mut self,
+        sheets: Vec<(WorkbookSheet, Option<reader::CellList>)>,
+    ) -> Vec<String> {
         self.sheets.clear();
         self.sheet_order.clear();
         self.next_append_rows.clear();
@@ -11971,7 +12493,7 @@ impl Vm {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
         let mut names = Vec::with_capacity(sheets.len());
-        for mut sheet_data in sheets {
+        for (mut sheet_data, cell_list) in sheets {
             self.ensure_sheet(&sheet_data.name);
             let prev = self.active_sheet.clone();
             // Lowercased, matching `active_sheet`'s documented invariant —
@@ -11989,9 +12511,33 @@ impl Vm {
                 .sheets
                 .get_mut(&key)
                 .expect("just-inserted sheet must exist");
-            target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
+            let cell_count = cell_list.as_ref().map_or(source_cells.len(), Vec::len);
+            if cell_list.is_some() {
+                if target_cells.is_empty() {
+                    *target_cells =
+                        HashMap::with_capacity(cell_count.saturating_add(formulas.len()));
+                } else {
+                    target_cells.reserve(cell_count.saturating_add(formulas.len()));
+                }
+            } else if target_cells.is_empty() {
+                // Build the sheet's map with the reader map's own hasher keys
+                // and capacity: draining the source then visits keys in
+                // roughly the target's bucket order, so a million-cell load
+                // writes the new table almost sequentially instead of at
+                // random. (Same `HashMap<_, _, RandomState>` type, same
+                // contents; only the per-map random seed is shared.)
+                *target_cells = HashMap::with_capacity_and_hasher(
+                    source_cells.len().saturating_add(formulas.len()),
+                    source_cells.hasher().clone(),
+                );
+            } else {
+                target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
+            }
             let formulas_present = !formulas.is_empty();
-            for ((row, col), cell) in source_cells {
+            let list_order = cell_list
+                .as_ref()
+                .map(|list| bucket_order(list, target_cells.hasher()));
+            let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
                     SheetCell::Float(f) => Variant::Float(f),
@@ -12014,6 +12560,19 @@ impl Vm {
                         value,
                     },
                 );
+            };
+            match cell_list {
+                Some(mut list) => {
+                    for index in list_order.unwrap_or_default() {
+                        let (position, cell) = &mut list[index as usize];
+                        insert_cell(*position, std::mem::replace(cell, SheetCell::Bool(false)));
+                    }
+                }
+                None => {
+                    for (position, cell) in source_cells {
+                        insert_cell(position, cell);
+                    }
+                }
             }
             // A formula cell with no cached value at all -- `<c r="A1"><f>1+1</f></c>`,
             // no `<v>` sibling (a freshly-typed/not-yet-recalculated cell, or one
@@ -12096,6 +12655,24 @@ impl Vm {
             if !sheet_data.comment_cells.is_empty() {
                 self.comment_cells
                     .insert(key.clone(), sheet_data.comment_cells.into_iter().collect());
+            }
+            if !sheet_data.comment_notes.is_empty() {
+                self.source_comments.insert(
+                    key.clone(),
+                    sheet_data
+                        .comment_notes
+                        .into_iter()
+                        .map(|note| {
+                            (
+                                note.cell,
+                                CommentSpec {
+                                    text: note.text,
+                                    author: note.author,
+                                },
+                            )
+                        })
+                        .collect(),
+                );
             }
             if let Some(af) = sheet_data.autofilter {
                 self.autofilters.insert(key.clone(), af);
@@ -12901,9 +13478,6 @@ impl Vm {
         self.active_static_names.clear();
         self.module_constants.clear();
         for (module_name, program) in &modules {
-            self.current_module_scope = Some(module_name.clone());
-            self.load_module_variables(program)?;
-            self.load_module_constants(program)?;
             if program.is_class_module {
                 self.class_defs.insert(
                     module_name.clone(),
@@ -12948,6 +13522,14 @@ impl Vm {
                     td.fields.clone(),
                 );
             }
+        }
+        // Module variables load once every class is registered, so a
+        // `Public current As SomeClass` in a module listed before the class
+        // module is still typed as an object variable.
+        for (module_name, program) in &modules {
+            self.current_module_scope = Some(module_name.clone());
+            self.load_module_variables(program)?;
+            self.load_module_constants(program)?;
         }
         self.current_module_scope = None;
         self.validate_and_bind_implements()?;
@@ -13600,7 +14182,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13612,7 +14194,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, sub.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        sub.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &sub.name,
                     index + 1,
@@ -13627,7 +14214,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13639,7 +14226,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, sub.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        sub.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &sub.name,
                     index + 1,
@@ -13746,7 +14338,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13759,7 +14351,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(sub.params[index].clone());
@@ -13768,7 +14360,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -13781,7 +14373,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(sub.params[index].clone());
@@ -13846,13 +14438,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(sub.params.len());
-        let mut saved_object = Vec::with_capacity(sub.params.len());
-        let mut saved_types = Vec::with_capacity(sub.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in sub.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -13925,27 +14512,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -13978,18 +14545,10 @@ impl Vm {
         for value in args {
             self.check_variant_budget(value)?;
         }
-        let saved: Vec<(String, Option<Variant>)> = sub
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let old = self.variables.get(p).cloned();
-                if let Some(v) = args.get(i) {
-                    self.variables.insert(p.clone(), v.clone());
-                }
-                (p.clone(), old)
-            })
-            .collect();
+        let entered_frame = self.enter_local_frame();
+        for (p, v) in sub.params.iter().zip(args) {
+            self.variables.insert(p.clone(), v.clone());
+        }
         // A fresh frame per call — real VBA's `On Error` scope is the
         // procedure, not the call site, so this callee starts with no
         // active handler regardless of what the caller's own frame has set
@@ -14045,16 +14604,7 @@ impl Vm {
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
-        for (p, old) in saved {
-            match old {
-                Some(v) => {
-                    self.variables.insert(p, v);
-                }
-                None => {
-                    self.variables.remove(&p);
-                }
-            }
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -14133,7 +14683,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14146,7 +14696,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14155,7 +14705,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14168,7 +14718,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14232,13 +14782,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(func.params.len());
-        let mut saved_object = Vec::with_capacity(func.params.len());
-        let mut saved_types = Vec::with_capacity(func.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -14252,10 +14797,7 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
-        let old_return_scalar = self.variables.remove(&return_name);
-        let old_return_object = self.object_variables.remove(&return_name);
-        let old_return_type = self
-            .object_variable_types
+        self.object_variable_types
             .insert(return_name.clone(), return_type);
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
@@ -14322,38 +14864,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
-        if let Some(old) = old_return_scalar {
-            self.variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_object {
-            self.object_variables.insert(return_name.clone(), old);
-        }
-        if let Some(old) = old_return_type {
-            self.object_variable_types.insert(return_name, old);
-        } else {
-            self.object_variable_types.remove(&return_name);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -14434,7 +14945,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14446,7 +14957,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, func.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        func.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &func.name,
                     index + 1,
@@ -14461,7 +14977,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14473,7 +14989,12 @@ impl Vm {
                         format!("missing required argument {} of '{}'", index + 1, func.name),
                     )
                 })?;
-                let value = self.eval_expr(default)?;
+                let value = match default {
+                    Some(default) => self.eval_expr(default)?,
+                    None => Self::default_module_variable(
+                        func.param_types.get(index).and_then(Option::as_deref),
+                    ),
+                };
                 values.push(self.coerce_call_argument(
                     &func.name,
                     index + 1,
@@ -14580,7 +15101,7 @@ impl Vm {
             let Some(expr) = args.get(arg_index) else {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14593,7 +15114,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14602,7 +15123,7 @@ impl Vm {
             if matches!(expr, Expr::OmittedArg) {
                 let default = match mode {
                     ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        default.as_ref()
+                        Some(default.as_ref())
                     }
                     _ => None,
                 }
@@ -14615,7 +15136,7 @@ impl Vm {
                     )
                 })?;
                 let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.eval_runtime_arg(default, type_name)?);
+                values.push(self.omitted_optional_arg(default, type_name)?);
                 scalar_targets.push(None);
                 object_targets.push(None);
                 missing.insert(func.params[index].clone());
@@ -14680,13 +15201,8 @@ impl Vm {
             arg_index += 1;
         }
 
-        let mut saved_scalar = Vec::with_capacity(func.params.len());
-        let mut saved_object = Vec::with_capacity(func.params.len());
-        let mut saved_types = Vec::with_capacity(func.params.len());
+        let entered_frame = self.enter_local_frame();
         for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            saved_scalar.push((name.clone(), self.variables.remove(name)));
-            saved_object.push((name.clone(), self.object_variables.remove(name)));
-            saved_types.push((name.clone(), self.object_variable_types.remove(name)));
             match value {
                 RuntimeArg::Scalar(value) => {
                     self.variables.insert(name.clone(), value);
@@ -14700,7 +15216,6 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
-        let old_return = self.variables.remove(&return_name);
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = func.module_name.clone();
@@ -14766,30 +15281,7 @@ impl Vm {
             .iter()
             .map(|name| self.object_variables.get(name).cloned())
             .collect();
-        for (name, old) in saved_scalar {
-            if let Some(value) = old {
-                self.variables.insert(name, value);
-            } else {
-                self.variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_object {
-            if let Some(value) = old {
-                self.object_variables.insert(name, value);
-            } else {
-                self.object_variables.remove(&name);
-            }
-        }
-        for (name, old) in saved_types {
-            if let Some(value) = old {
-                self.object_variable_types.insert(name, value);
-            } else {
-                self.object_variable_types.remove(&name);
-            }
-        }
-        if let Some(old) = old_return {
-            self.variables.insert(return_name, old);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in scalar_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
@@ -14822,20 +15314,11 @@ impl Vm {
         for value in args {
             self.check_variant_budget(value)?;
         }
-        let saved: Vec<(String, Option<Variant>)> = func
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let old = self.variables.get(p).cloned();
-                if let Some(v) = args.get(i) {
-                    self.variables.insert(p.clone(), v.clone());
-                }
-                (p.clone(), old)
-            })
-            .collect();
+        let entered_frame = self.enter_local_frame();
+        for (p, v) in func.params.iter().zip(args) {
+            self.variables.insert(p.clone(), v.clone());
+        }
         let ret_name = func.name.clone();
-        let old_ret = self.variables.remove(&ret_name);
         self.call_stack.push(CallFrame {
             procedure_name: func.name.clone(),
             error_mode: ErrorMode::Disabled,
@@ -14888,19 +15371,7 @@ impl Vm {
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect();
-        for (p, old) in saved {
-            match old {
-                Some(v) => {
-                    self.variables.insert(p, v);
-                }
-                None => {
-                    self.variables.remove(&p);
-                }
-            }
-        }
-        if let Some(v) = old_ret {
-            self.variables.insert(ret_name, v);
-        }
+        self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
                 && let Some(value) = updated.get(index).and_then(Option::clone)
@@ -15009,8 +15480,17 @@ impl Vm {
                     .map(|(parameter, target)| (parameter.clone(), target.clone()))
             })
             .collect();
-        for (parameter, target) in aliases {
-            if let Some(value) = self.object_variable_ref(&target) {
+        let values: Vec<(String, Option<ObjectRef>)> = self.with_caller_frame(|vm| {
+            aliases
+                .into_iter()
+                .map(|(parameter, target)| {
+                    let value = vm.object_variable_ref(&target);
+                    (parameter, value)
+                })
+                .collect()
+        });
+        for (parameter, value) in values {
+            if let Some(value) = value {
                 self.object_variables.insert(parameter, value);
             }
         }
@@ -15039,9 +15519,12 @@ impl Vm {
                 writes.push((target, value));
             }
         }
-        for (target, value) in writes {
-            self.assign_object_variable(target, value)?;
-        }
+        self.with_caller_frame(|vm| {
+            for (target, value) in writes {
+                vm.assign_object_variable(target, value)?;
+            }
+            Ok::<(), String>(())
+        })?;
         self.sync_object_byref_aliases_from_targets();
         Ok(())
     }
@@ -15057,8 +15540,17 @@ impl Vm {
                     .map(|(parameter, target)| (parameter.clone(), target.clone()))
             })
             .collect();
-        for (parameter, target) in aliases {
-            if let Some(value) = self.byref_target_value(&target) {
+        let values: Vec<(String, Option<Variant>)> = self.with_caller_frame(|vm| {
+            aliases
+                .into_iter()
+                .map(|(parameter, target)| {
+                    let value = vm.byref_target_value(&target);
+                    (parameter, value)
+                })
+                .collect()
+        });
+        for (parameter, value) in values {
+            if let Some(value) = value {
                 self.variables.insert(parameter, value);
             }
         }
@@ -15084,9 +15576,12 @@ impl Vm {
                 writes.push((target, value));
             }
         }
-        for (target, value) in writes {
-            self.assign_byref_target(&target, value)?;
-        }
+        self.with_caller_frame(|vm| {
+            for (target, value) in writes {
+                vm.assign_byref_target(&target, value)?;
+            }
+            Ok::<(), String>(())
+        })?;
         self.sync_byref_aliases_from_targets();
         Ok(())
     }
@@ -15210,6 +15705,38 @@ impl Vm {
         }
     }
 
+    /// Runs `name args` as a statement-position call to a user procedure
+    /// (a method of the current class first, then a standard-module
+    /// Function or Sub). Returns `Ok(false)` when no such procedure exists.
+    fn call_procedure_statement(&mut self, name: &str, args: &[Expr]) -> Result<bool, String> {
+        let class_id = self.current_class_instance_id();
+        let class_has_sub = class_id.is_some_and(|id| {
+            self.class_instances
+                .get(&id)
+                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .is_some_and(|definition| definition.methods.contains_key(name))
+        });
+        let class_has_func = class_id.is_some_and(|id| {
+            self.class_instances
+                .get(&id)
+                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .is_some_and(|definition| definition.functions.contains_key(name))
+        });
+        if class_has_sub {
+            self.call_class_sub_expr(class_id.expect("checked above"), name, args, None)?;
+        } else if class_has_func {
+            let _ =
+                self.call_class_func_expr(class_id.expect("checked above"), name, args, None)?;
+        } else if let Some(func) = self.user_funcs.get(name).cloned() {
+            let _ = self.call_func_def_exprs(&func, args)?;
+        } else if let Some(sub) = self.user_subs.get(name).cloned() {
+            self.call_sub_def_exprs(&sub, args)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::DebugPrint { values } => {
@@ -15260,6 +15787,7 @@ impl Vm {
                 if step_f == 0.0 {
                     return Err("For loop: step cannot be zero".into());
                 }
+                let mut exited = false;
                 'for_loop: while (step_f > 0.0 && i <= to_f) || (step_f < 0.0 && i >= to_f) {
                     self.check_deadline()?;
                     self.variables.insert(var.clone(), as_int_if_whole(i));
@@ -15267,13 +15795,25 @@ impl Vm {
                         self.exec_stmt(s)?;
                         if matches!(self.exit_flag, Some(ExitKind::For)) {
                             self.exit_flag = None;
+                            exited = true;
                             break 'for_loop;
                         }
                         if self.exit_flag.is_some() {
                             return Ok(());
                         }
                     }
+                    // VBA re-reads the counter each pass, so an assignment
+                    // to it inside the body moves the loop.
+                    if let Some(value) = self.variables.get(var) {
+                        i = to_f64(value)?;
+                    }
                     i += step_f;
+                }
+                // On normal completion the counter is left one step past
+                // the end (`For i = 1 To 3` leaves i = 4), or at the start
+                // value when the body never ran.
+                if !exited {
+                    self.variables.insert(var.clone(), as_int_if_whole(i));
                 }
             }
             Stmt::ForEach { var, source, body } => match source {
@@ -15315,8 +15855,28 @@ impl Vm {
                     }
                 }
                 ForEachSource::ObjectVar(collection_var) => {
-                    let id = self.collection_id(collection_var)?;
-                    self.run_collection_for_each(var, id, body)?;
+                    // A name that is not an object variable may still hold a
+                    // Variant array (`For Each v In arr`, a ParamArray, the
+                    // result of `Split`/`Array`). Real VBA visits its
+                    // elements in storage order, first subscript fastest.
+                    if self.object_variable_ref(collection_var).is_none()
+                        && let Ok(value) = self.eval_expr(&Expr::Var(collection_var.clone()))
+                        && let Some(values) = for_each_array_values(&value)
+                    {
+                        let values = values.into_iter().map(CollectionValue::Scalar).collect();
+                        self.run_dictionary_for_each(var, values, body)?;
+                    } else {
+                        let id = self.collection_id(collection_var)?;
+                        self.run_collection_for_each(var, id, body)?;
+                    }
+                }
+                ForEachSource::Expr(source) => {
+                    let value = self.eval_expr(source)?;
+                    let values = for_each_array_values(&value).ok_or_else(|| {
+                        "For Each may only iterate over a collection object or an array".to_string()
+                    })?;
+                    let values = values.into_iter().map(CollectionValue::Scalar).collect();
+                    self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::DictionaryKeys(dictionary_var) => {
                     let id = self.dictionary_id(dictionary_var)?;
@@ -15533,34 +16093,20 @@ impl Vm {
                 self.set_current_error_mode(ErrorMode::Disabled);
             }
             Stmt::CallSub { name, args } => {
-                let class_id = self.current_class_instance_id();
-                let class_has_sub = class_id.is_some_and(|id| {
-                    self.class_instances
-                        .get(&id)
-                        .and_then(|instance| self.class_defs.get(&instance.class_name))
-                        .is_some_and(|definition| definition.methods.contains_key(name))
-                });
-                let class_has_func = class_id.is_some_and(|id| {
-                    self.class_instances
-                        .get(&id)
-                        .and_then(|instance| self.class_defs.get(&instance.class_name))
-                        .is_some_and(|definition| definition.functions.contains_key(name))
-                });
-                if class_has_sub {
-                    self.call_class_sub_expr(class_id.expect("checked above"), name, args, None)?;
-                } else if class_has_func {
-                    let _ = self.call_class_func_expr(
-                        class_id.expect("checked above"),
-                        name,
-                        args,
-                        None,
-                    )?;
-                } else if let Some(func) = self.user_funcs.get(name).cloned() {
-                    let _ = self.call_func_def_exprs(&func, args)?;
-                } else if let Some(sub) = self.user_subs.get(name).cloned() {
-                    self.call_sub_def_exprs(&sub, args)?;
-                } else {
+                if !self.call_procedure_statement(name, args)? {
                     return Err(format!("Sub/Function '{}' not found", name));
+                }
+            }
+            Stmt::BareCall { name, args } => {
+                if !self.call_procedure_statement(name, args)? {
+                    // Not a procedure: an unmodeled built-in statement such
+                    // as `Beep` or `Shell "..."`, skipped as before.
+                    let reason = parser::bare_statement_reason(name);
+                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
+                        self.last_runtime_failure =
+                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
+                    }
                 }
             }
             Stmt::ObjectMethodCall {
@@ -15640,6 +16186,16 @@ impl Vm {
                         )?;
                     }
                     self.reclaim_unreachable_collections();
+                } else {
+                    // Not a modeled object: the call has no effect, except
+                    // that an external effect (`wb.Save`, `wb.Close`) is
+                    // still refused when blocking is on.
+                    let reason = object_method_noop_reason(target, method);
+                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
+                        self.last_runtime_failure =
+                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
+                    }
                 }
             }
             Stmt::SetAppProp { prop, value } => {
@@ -16856,7 +17412,10 @@ impl Vm {
                 }
                 if let Some(v) = self
                     .module_constants
-                    .get(&(self.current_module_scope.clone(), name.clone()))
+                    .get(&(
+                        self.current_module_scope.as_deref().map(str::to_lowercase),
+                        name.clone(),
+                    ))
                     .or_else(|| self.module_constants.get(&(None, name.clone())))
                 {
                     return Ok(v.clone());
@@ -16912,6 +17471,31 @@ impl Vm {
                     "vbtab" => Variant::Str("\t".into()),
                     "vbnullstring" => Variant::Str(String::new()),
                     "vbnullchar" => Variant::Str("\0".into()),
+                    // Compare modes
+                    "vbbinarycompare" => Variant::Integer(0),
+                    "vbtextcompare" => Variant::Integer(1),
+                    "vbdatabasecompare" => Variant::Integer(2),
+                    // StrConv
+                    "vbuppercase" => Variant::Integer(1),
+                    "vblowercase" => Variant::Integer(2),
+                    "vbpropercase" => Variant::Integer(3),
+                    // Days of the week
+                    "vbusesystemdayofweek" => Variant::Integer(0),
+                    "vbsunday" => Variant::Integer(1),
+                    "vbmonday" => Variant::Integer(2),
+                    "vbtuesday" => Variant::Integer(3),
+                    "vbwednesday" => Variant::Integer(4),
+                    "vbthursday" => Variant::Integer(5),
+                    "vbfriday" => Variant::Integer(6),
+                    "vbsaturday" => Variant::Integer(7),
+                    // CVErr codes
+                    "xlerrnull" => Variant::Integer(2000),
+                    "xlerrdiv0" => Variant::Integer(2007),
+                    "xlerrvalue" => Variant::Integer(2015),
+                    "xlerrref" => Variant::Integer(2023),
+                    "xlerrname" => Variant::Integer(2029),
+                    "xlerrnum" => Variant::Integer(2036),
+                    "xlerrna" => Variant::Integer(2042),
                     // VB boolean constants (in addition to True/False literals)
                     "vbtrue" => Variant::Boolean(true),
                     "vbfalse" => Variant::Boolean(false),
@@ -17800,12 +18384,12 @@ impl Vm {
             }
             "left" => {
                 let s = vba_to_str(vals.first().ok_or("Left requires 2 arguments")?);
-                let n = to_f64(vals.get(1).ok_or("Left requires 2 arguments")?)? as usize;
+                let n = vba_length_arg(vals.get(1).ok_or("Left requires 2 arguments")?)?;
                 Ok(Variant::Str(s.chars().take(n).collect()))
             }
             "right" => {
                 let s = vba_to_str(vals.first().ok_or("Right requires 2 arguments")?);
-                let n = to_f64(vals.get(1).ok_or("Right requires 2 arguments")?)? as usize;
+                let n = vba_length_arg(vals.get(1).ok_or("Right requires 2 arguments")?)?;
                 let chars: Vec<char> = s.chars().collect();
                 Ok(Variant::Str(
                     chars[chars.len().saturating_sub(n)..].iter().collect(),
@@ -17816,9 +18400,10 @@ impl Vm {
                     return Err("Mid requires at least 2 arguments".into());
                 }
                 let s = vba_to_str(&vals[0]);
-                let start = (to_f64(&vals[1])? as usize).saturating_sub(1);
+                // Excel: a start below 1 or a negative length is error 5
+                let start = vba_start_arg(&vals[1])? - 1;
                 let len = if vals.len() >= 3 {
-                    to_f64(&vals[2])? as usize
+                    vba_length_arg(&vals[2])?
                 } else {
                     usize::MAX
                 };
@@ -17843,6 +18428,10 @@ impl Vm {
                 Ok(Variant::Str(s.trim_end().to_string()))
             }
             "abs" => {
+                // Abs(Null) is Null in VBA (checked in Excel for Mac 16.108)
+                if matches!(vals.first(), Some(Variant::Null)) {
+                    return Ok(Variant::Null);
+                }
                 let f = to_f64(vals.first().ok_or("Abs requires 1 argument")?)?;
                 Ok(as_int_if_whole(f.abs()))
             }
@@ -17911,9 +18500,13 @@ impl Vm {
             }
             "instr" => {
                 // InStr([start,] string1, string2 [, compare])
+                let compare = match vals.get(3) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
                 let (start, s1, s2) = if vals.len() >= 3 {
                     (
-                        to_f64(&vals[0])? as usize,
+                        vba_start_arg(&vals[0])?,
                         vba_to_str(&vals[1]),
                         vba_to_str(&vals[2]),
                     )
@@ -17936,27 +18529,91 @@ impl Vm {
                 }
                 let pos = h[begin..]
                     .windows(n.len())
-                    .position(|w| {
-                        w.iter()
-                            .map(|c| c.to_uppercase().next().unwrap_or(*c))
-                            .eq(n.iter().map(|c| c.to_uppercase().next().unwrap_or(*c)))
-                    })
+                    .position(|w| chars_equal(w, &n, compare))
                     .map(|p| p + start)
                     .unwrap_or(0);
                 Ok(Variant::Integer(pos as i64))
+            }
+            "instrrev" => {
+                // InStrRev(string1, string2 [, start [, compare]])
+                if vals.len() < 2 {
+                    return Err("InStrRev requires at least 2 arguments".into());
+                }
+                let h: Vec<char> = vba_to_str(&vals[0]).chars().collect();
+                let n: Vec<char> = vba_to_str(&vals[1]).chars().collect();
+                let start = match vals.get(2) {
+                    Some(v) => {
+                        let f = to_f64(v)?.round();
+                        if f == -1.0 {
+                            h.len()
+                        } else if f < 1.0 {
+                            return Err("Invalid procedure call or argument".into());
+                        } else {
+                            f as usize
+                        }
+                    }
+                    None => h.len(),
+                };
+                let compare = match vals.get(3) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                if n.is_empty() {
+                    return Ok(Variant::Integer(if start > h.len() {
+                        0
+                    } else {
+                        start as i64
+                    }));
+                }
+                if start > h.len() || n.len() > start {
+                    return Ok(Variant::Integer(0));
+                }
+                let pos = (0..=start - n.len())
+                    .rev()
+                    .find(|&i| chars_equal(&h[i..i + n.len()], &n, compare))
+                    .map(|i| i as i64 + 1)
+                    .unwrap_or(0);
+                Ok(Variant::Integer(pos))
             }
             "replace" => {
                 if vals.len() < 3 {
                     return Err("Replace requires at least 3 arguments".into());
                 }
+                // Replace(expression, find, replace [, start [, count [, compare]]]).
+                // VBA returns the string from `start` on, with at most `count`
+                // replacements (-1 = all).
                 let s = vba_to_str(&vals[0]);
                 let old = vba_to_str(&vals[1]);
                 let new = vba_to_str(&vals[2]);
-                Ok(Variant::Str(if old.is_empty() {
-                    s
-                } else {
-                    s.replace(&old as &str, &new as &str)
-                }))
+                let start = match vals.get(3) {
+                    Some(v) => vba_start_arg(v)?,
+                    None => 1,
+                };
+                let count = match vals.get(4) {
+                    Some(v) => {
+                        let f = to_f64(v)?.round();
+                        if f < -1.0 {
+                            return Err("Invalid procedure call or argument".into());
+                        }
+                        f as i64
+                    }
+                    None => -1,
+                };
+                let compare = match vals.get(5) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                let chars: Vec<char> = s.chars().collect();
+                if start > chars.len() {
+                    return Ok(Variant::Str(String::new()));
+                }
+                Ok(Variant::Str(vba_replace(
+                    &chars[start - 1..],
+                    &old,
+                    &new,
+                    count,
+                    compare,
+                )))
             }
             // Real VBA's `Now`/`Date`/`Time` all return a Date-typed value —
             // Excel's own epoch-serial number, split into a whole-day part
@@ -18042,6 +18699,254 @@ impl Vm {
                     Variant::Record(_) => 0,                          // vbEmpty as fallback
                 };
                 Ok(Variant::Integer(n))
+            }
+            // ── Date built-ins ───────────────────────────────────────────────
+            // VBA dates count days from 1899-12-30, so they agree with Excel's
+            // serials from 1900-03-01 on. A whole-day result is a Date; a
+            // value with a time part stays a Double (`Variant::Date` holds
+            // whole days only). Answers checked in Excel for Mac 16.108.
+            "dateserial" => {
+                if vals.len() < 3 {
+                    return Err("DateSerial requires 3 arguments".into());
+                }
+                let y = vba_round_arg(&vals[0])?;
+                let m = vba_round_arg(&vals[1])?;
+                let d = vba_round_arg(&vals[2])?;
+                // VBA maps two-digit years 0-29 to 2000-2029 and 30-99 to 1930-1999
+                let y = match y {
+                    0..=29 => y + 2000,
+                    30..=99 => y + 1900,
+                    _ => y,
+                };
+                vba_date_variant(vba_days_from_ymd(y, m, d) as f64)
+            }
+            "timeserial" => {
+                if vals.len() < 3 {
+                    return Err("TimeSerial requires 3 arguments".into());
+                }
+                let secs = vba_round_arg(&vals[0])? * 3600
+                    + vba_round_arg(&vals[1])? * 60
+                    + vba_round_arg(&vals[2])?;
+                Ok(Variant::Float(secs as f64 / 86400.0))
+            }
+            "year" | "month" | "day" | "weekday" | "hour" | "minute" | "second" => {
+                let v = vals
+                    .first()
+                    .ok_or_else(|| format!("{name} requires 1 argument"))?;
+                if matches!(v, Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let serial = vba_date_value(v)?;
+                let days = serial.floor() as i64;
+                let (y, m, d) = vba_ymd_from_days(days);
+                let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+                Ok(Variant::Integer(match name {
+                    "year" => y,
+                    "month" => m,
+                    "day" => d,
+                    "hour" => secs / 3600 % 24,
+                    "minute" => secs / 60 % 60,
+                    "second" => secs % 60,
+                    _ => {
+                        // Weekday(date [, firstdayofweek]); vbSunday = 1 is the default
+                        let first = match vals.get(1) {
+                            Some(v) => vba_round_arg(v)?,
+                            None => 1,
+                        };
+                        if !(0..=7).contains(&first) {
+                            return Err("Invalid procedure call or argument".into());
+                        }
+                        let first = if first == 0 { 1 } else { first };
+                        // 1899-12-30 (day 0) was a Saturday: day 0 -> vbSaturday (7)
+                        let sunday_based = (days + 6).rem_euclid(7) + 1;
+                        (sunday_based - first).rem_euclid(7) + 1
+                    }
+                }))
+            }
+            "dateadd" => {
+                if vals.len() < 3 {
+                    return Err("DateAdd requires 3 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                let n = to_f64(&vals[1])?.trunc() as i64;
+                let serial = vba_date_value(&vals[2])?;
+                let days = serial.floor() as i64;
+                let frac = serial - serial.floor();
+                let result = match interval.as_str() {
+                    "yyyy" | "q" | "m" => {
+                        let months = match interval.as_str() {
+                            "yyyy" => n * 12,
+                            "q" => n * 3,
+                            _ => n,
+                        };
+                        let (y, m, d) = vba_ymd_from_days(days);
+                        let total = y * 12 + (m - 1) + months;
+                        let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+                        // the day is clamped to the end of the target month
+                        let nd = d.min(days_in_vba_month(ny, nm));
+                        vba_days_from_ymd(ny, nm, nd) as f64 + frac
+                    }
+                    "y" | "d" | "w" => serial + n as f64,
+                    "ww" => serial + (n * 7) as f64,
+                    "h" => serial + n as f64 / 24.0,
+                    "n" => serial + n as f64 / 1440.0,
+                    "s" => serial + n as f64 / 86400.0,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                vba_date_variant(result)
+            }
+            "datediff" => {
+                if vals.len() < 3 {
+                    return Err("DateDiff requires 3 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                let a = vba_date_value(&vals[1])?;
+                let b = vba_date_value(&vals[2])?;
+                let (ad, bd) = (a.floor() as i64, b.floor() as i64);
+                let (ay, am, _) = vba_ymd_from_days(ad);
+                let (by, bm, _) = vba_ymd_from_days(bd);
+                let secs = |x: f64| (x * 86400.0).round() as i64;
+                let diff = match interval.as_str() {
+                    "yyyy" => by - ay,
+                    "q" => (by * 4 + (bm - 1) / 3) - (ay * 4 + (am - 1) / 3),
+                    "m" => (by * 12 + bm) - (ay * 12 + am),
+                    "y" | "d" => bd - ad,
+                    "w" => (bd - ad) / 7,
+                    "ww" => {
+                        // calendar weeks: Sundays crossed (vbSunday default)
+                        let week = |d: i64| (d + 6).div_euclid(7);
+                        week(bd) - week(ad)
+                    }
+                    "h" => secs(b).div_euclid(3600) - secs(a).div_euclid(3600),
+                    "n" => secs(b).div_euclid(60) - secs(a).div_euclid(60),
+                    "s" => secs(b) - secs(a),
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                Ok(Variant::Integer(diff))
+            }
+            "cdate" => {
+                let v = vals.first().ok_or("CDate requires 1 argument")?;
+                vba_date_variant(vba_date_value(v)?)
+            }
+            "isdate" => {
+                let v = vals.first().ok_or("IsDate requires 1 argument")?;
+                Ok(Variant::Boolean(match v {
+                    Variant::Date(_) => true,
+                    Variant::Str(s) => parse_vba_date_string(s).is_some(),
+                    _ => false,
+                }))
+            }
+            // ── More string and number built-ins ─────────────────────────────
+            "strcomp" => {
+                if vals.len() < 2 {
+                    return Err("StrComp requires at least 2 arguments".into());
+                }
+                if matches!(vals[0], Variant::Null) || matches!(vals[1], Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let compare = match vals.get(2) {
+                    Some(v) => compare_mode_arg(v)?,
+                    None => self.option_compare,
+                };
+                let (a, b) = (vba_to_str(&vals[0]), vba_to_str(&vals[1]));
+                let ord = match compare {
+                    OptionCompare::Binary => a.cmp(&b),
+                    OptionCompare::Text | OptionCompare::Legacy => {
+                        a.to_uppercase().cmp(&b.to_uppercase())
+                    }
+                };
+                Ok(Variant::Integer(match ord {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }))
+            }
+            "space" => {
+                let n = vba_length_arg(vals.first().ok_or("Space requires 1 argument")?)?;
+                Ok(Variant::Str(" ".repeat(n)))
+            }
+            "string" => {
+                if vals.len() < 2 {
+                    return Err("String requires 2 arguments".into());
+                }
+                let n = vba_length_arg(&vals[0])?;
+                let c = match &vals[1] {
+                    Variant::Str(s) => s
+                        .chars()
+                        .next()
+                        .ok_or("Invalid procedure call or argument")?,
+                    v => {
+                        let code = vba_round_arg(v)?.rem_euclid(256) as u32;
+                        char::from_u32(code).ok_or("Invalid procedure call or argument")?
+                    }
+                };
+                Ok(Variant::Str(std::iter::repeat_n(c, n).collect()))
+            }
+            "hex" | "oct" => {
+                let v = vals
+                    .first()
+                    .ok_or_else(|| format!("{name} requires 1 argument"))?;
+                if matches!(v, Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let n = vba_round_arg(v)?;
+                // a negative value prints in two's complement: 16 bits when it
+                // fits an Integer (Hex(-1) = "FFFF"), 32 bits otherwise
+                let bits = if n < 0 {
+                    if n >= i16::MIN as i64 {
+                        (n as i16 as u16) as u64
+                    } else {
+                        (n as i32 as u32) as u64
+                    }
+                } else {
+                    n as u64
+                };
+                Ok(Variant::Str(if name == "hex" {
+                    format!("{bits:X}")
+                } else {
+                    format!("{bits:o}")
+                }))
+            }
+            "exp" => {
+                let f = to_f64(vals.first().ok_or("Exp requires 1 argument")?)?;
+                let r = f.exp();
+                if r.is_infinite() {
+                    return Err("Overflow".into());
+                }
+                Ok(Variant::Float(r))
+            }
+            "log" => {
+                let f = to_f64(vals.first().ok_or("Log requires 1 argument")?)?;
+                if f <= 0.0 {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                Ok(Variant::Float(f.ln()))
+            }
+            "strconv" => {
+                if vals.len() < 2 {
+                    return Err("StrConv requires 2 arguments".into());
+                }
+                let s = vba_to_str(&vals[0]);
+                Ok(Variant::Str(match vba_round_arg(&vals[1])? {
+                    1 => s.to_uppercase(),
+                    2 => s.to_lowercase(),
+                    3 => proper_case(&s),
+                    _ => return Err("Invalid procedure call or argument".into()),
+                }))
+            }
+            "cverr" => {
+                let code = vba_round_arg(vals.first().ok_or("CVErr requires 1 argument")?)?;
+                let err = match code {
+                    2000 => ExcelError::Null,
+                    2007 => ExcelError::DivZero,
+                    2015 => ExcelError::Value,
+                    2023 => ExcelError::Ref,
+                    2029 => ExcelError::Name,
+                    2036 => ExcelError::Num,
+                    2042 => ExcelError::NA,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                };
+                Ok(Variant::Error(err))
             }
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
@@ -18154,6 +19059,12 @@ impl Vm {
         validate_cell_coordinates(row, col)?;
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            Variant::Empty
+        } else {
+            value
+        };
         self.record_edit_history();
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
@@ -18206,6 +19117,12 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            &Variant::Empty
+        } else {
+            value
+        };
         let incoming = match value {
             Variant::Array(values) => {
                 let expected = area.rows() as usize * area.cols() as usize;
@@ -18342,6 +19259,16 @@ impl Vm {
             }
             if let Some(comments) = self.comment_cells.get_mut(sheet) {
                 comments.retain(|&(row, col)| !rect_has_cell(area, row, col));
+            }
+            // `Range.Clear` also deletes the notes, so the saved file must too.
+            let cleared: Vec<(u32, u32)> = self
+                .comments_on_sheet(sheet)
+                .into_iter()
+                .map(|(pos, _)| pos)
+                .filter(|&(row, col)| rect_has_cell(area, row, col))
+                .collect();
+            for (row, col) in cleared {
+                self.set_comment_on_sheet(sheet, row, col, None);
             }
         }
         self.dispatch_worksheet_change_after_range_write(sheet, area)
@@ -19655,6 +20582,47 @@ fn closest_match(requested: &str, candidates: &[String]) -> Option<String> {
 
 // ── UDT helpers ──────────────────────────────────────────────────────────────
 
+/// The reason text for a method call on something that is not a modeled
+/// object, matching the `Unsupported` text the parser used to produce for it.
+pub(crate) fn object_method_noop_reason(target: &ObjectTarget, method: &str) -> String {
+    let name = match target {
+        ObjectTarget::Variable(name) => name.as_str(),
+        ObjectTarget::CurrentWith => "",
+    };
+    format!("'{name}.{method}' read without assignment has no effect")
+}
+
+/// Elements of a Variant array in the order `For Each` visits them. VBA
+/// stores arrays column-major, so a multi-dimensional array is walked with
+/// its first subscript varying fastest; `None` when `value` is not an array.
+fn for_each_array_values(value: &Variant) -> Option<Vec<Variant>> {
+    match value {
+        Variant::Array(items) => Some(items.clone()),
+        Variant::VbaArray(array) if array.bounds.len() <= 1 => Some(array.elements.clone()),
+        Variant::VbaArray(array) => {
+            let lens: Vec<usize> = array.bounds.iter().map(|b| b.len() as usize).collect();
+            let mut values = Vec::with_capacity(array.elements.len());
+            let mut counter = vec![0usize; lens.len()];
+            for _ in 0..array.elements.len() {
+                let flat = counter
+                    .iter()
+                    .zip(&lens)
+                    .fold(0, |acc, (i, len)| acc * len + i);
+                values.push(array.elements[flat].clone());
+                for (digit, len) in counter.iter_mut().zip(&lens) {
+                    *digit += 1;
+                    if *digit < *len {
+                        break;
+                    }
+                    *digit = 0;
+                }
+            }
+            Some(values)
+        }
+        _ => None,
+    }
+}
+
 /// Build a `Variant::Record` with type-appropriate defaults, supporting nested UDTs.
 fn make_record_default(
     fields: &[(String, String)],
@@ -19897,6 +20865,46 @@ fn spill_rect_overlaps_range(rect: &SpillRect, r1: u32, c1: u32, r2: u32, c2: u3
 /// representation is intentionally flat. The evaluator already emits values
 /// in row-major order; this helper supplies the missing footprint metadata at
 /// the VM boundary without changing VBA `Variant::Array` semantics.
+/// Value of a dynamic-array function's source argument, for spill-shape
+/// planning. A bare range is not a scalar expression, so `evaluate` rejects
+/// it; read it row-major from the host sheet instead. Without this every
+/// range-sourced UNIQUE/SORT/TAKE/DROP/CHOOSECOLS/... fell back to the
+/// single-row shape and spilled a 2-D result across one row.
+fn spill_source_value(
+    expr: &formula::FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Option<Variant> {
+    match expr {
+        formula::FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            sheet: None,
+            ..
+        } => {
+            let (rmin, rmax) = (*r1.min(r2), *r1.max(r2));
+            let (cmin, cmax) = (*c1.min(c2), *c1.max(c2));
+            let count = (rmax - rmin + 1) as u64 * (cmax - cmin + 1) as u64;
+            if count > 1_000_000 {
+                return None;
+            }
+            let mut values = Vec::with_capacity(count as usize);
+            for row in rmin..=rmax {
+                for col in cmin..=cmax {
+                    values.push(
+                        cells
+                            .get(&(row, col))
+                            .map_or(Variant::Empty, |cell| cell.value.clone()),
+                    );
+                }
+            }
+            Some(Variant::Array(values))
+        }
+        _ => formula::evaluate(expr, cells).ok(),
+    }
+}
+
 fn formula_spill_shape(
     expr: &formula::FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
@@ -20006,7 +21014,7 @@ fn formula_spill_shape(
                     .then_some(ArrayShape::new(value_len(value) / cols, cols))
                     .or(Some(fallback));
             }
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let include = args
@@ -20067,7 +21075,7 @@ fn formula_spill_shape(
         }
         "TAKE" | "DROP" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let count = |arg: Option<&formula::FormulaExpr>, size: usize| -> Option<usize> {
@@ -20096,7 +21104,7 @@ fn formula_spill_shape(
         }
         "UNIQUE" | "SORT" | "SORTBY" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             if name == "SORTBY" {
@@ -20114,12 +21122,13 @@ fn formula_spill_shape(
                 };
             }
             if name == "UNIQUE" {
+                // UNIQUE(array, [by_col], [exactly_once]), matching the evaluator.
                 let by_col = args
-                    .get(2)
+                    .get(1)
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                     .is_some_and(|value| is_truthy(&value));
                 let exactly_once = args
-                    .get(1)
+                    .get(2)
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                     .is_some_and(|value| is_truthy(&value));
                 let outer = if by_col {
@@ -20175,7 +21184,7 @@ fn formula_spill_shape(
         }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
-            let source_value = formula::evaluate(source, cells).ok()?;
+            let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             if source_shape.rows <= 1 || source_shape.cols <= 1 {
@@ -20211,7 +21220,7 @@ fn formula_spill_shape(
             let group_cols = match source {
                 FormulaExpr::Range { c1, c2, .. } => (c2.max(c1) - c2.min(c1) + 1) as usize,
                 _ => {
-                    let source_value = formula::evaluate(source, cells).ok()?;
+                    let source_value = spill_source_value(source, cells)?;
                     formula_spill_shape(source, cells, &source_value)
                         .or_else(|| source_value.array_shape())?
                         .cols
@@ -20511,7 +21520,7 @@ fn formula_spill_shape(
         "VSTACK" | "HSTACK" => {
             let mut shapes = Vec::with_capacity(args.len());
             for arg in args {
-                let arg_value = formula::evaluate(arg, cells).ok()?;
+                let arg_value = spill_source_value(arg, cells)?;
                 let shape = formula_spill_shape(arg, cells, &arg_value)
                     .or_else(|| arg_value.array_shape())
                     .unwrap_or(ArrayShape::new(1, 1));
@@ -21049,88 +22058,59 @@ fn format_vba(v: &Variant, fmt: &str) -> String {
     if fmt_l == "general number" || fmt_l == "general" || fmt.is_empty() {
         return vba_to_str(v);
     }
-    // Numeric formatting: count decimal places from pattern like "0.00" or "#,##0.00"
-    let thousands = fmt.contains(',');
-    let dec_places = fmt
+    // Numeric formatting for patterns like "0.00", "#,##0.00" and "0.0%".
+    let num = match v {
+        Variant::Integer(n) => *n as f64,
+        Variant::Float(f) => *f,
+        _ => return vba_to_str(v),
+    };
+    let percent = fmt.contains('%');
+    let num_part: &str = fmt.split('%').next().unwrap_or("");
+    let thousands = num_part.contains(',');
+    let dec_places = num_part
         .find('.')
         .map(|i| {
-            fmt[i + 1..]
+            num_part[i + 1..]
                 .chars()
                 .filter(|c| *c == '0' || *c == '#')
                 .count()
         })
         .unwrap_or(0);
-    match v {
-        Variant::Integer(n) => {
-            let f = *n as f64;
-            if thousands {
-                // Simple thousands separator
-                let int_part = format!("{}", n.abs());
-                let grouped: String = int_part
-                    .chars()
-                    .rev()
-                    .enumerate()
-                    .flat_map(|(i, c)| {
-                        if i > 0 && i % 3 == 0 {
-                            vec![',', c]
-                        } else {
-                            vec![c]
-                        }
-                    })
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                let signed = if *n < 0 {
-                    format!("-{}", grouped)
-                } else {
-                    grouped
-                };
-                if dec_places > 0 {
-                    format!("{}.{}", signed, "0".repeat(dec_places))
-                } else {
-                    signed
-                }
-            } else if dec_places > 0 {
-                format!("{:.prec$}", f, prec = dec_places)
-            } else {
-                format!("{}", n)
+    let scaled = if percent { num * 100.0 } else { num };
+    // Round first, so the carry from the decimals reaches the integer part
+    // before the thousands separators are inserted.
+    let rounded = format!("{:.prec$}", scaled.abs(), prec = dec_places);
+    let (int_part, frac_part) = match rounded.split_once('.') {
+        Some((i, f)) => (i.to_string(), Some(f.to_string())),
+        None => (rounded.clone(), None),
+    };
+    let int_text = if thousands {
+        let digits: Vec<char> = int_part.chars().collect();
+        let mut out = String::new();
+        for (i, c) in digits.iter().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
             }
+            out.push(*c);
         }
-        Variant::Float(f) => {
-            if thousands {
-                let int_part = format!("{}", (*f as i64).abs());
-                let grouped: String = int_part
-                    .chars()
-                    .rev()
-                    .enumerate()
-                    .flat_map(|(i, c)| {
-                        if i > 0 && i % 3 == 0 {
-                            vec![',', c]
-                        } else {
-                            vec![c]
-                        }
-                    })
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                let signed = if *f < 0.0 {
-                    format!("-{}", grouped)
-                } else {
-                    grouped
-                };
-                if dec_places > 0 {
-                    format!("{}.{:.prec$}", signed, f.fract().abs(), prec = dec_places)
-                } else {
-                    signed
-                }
-            } else {
-                format!("{:.prec$}", f, prec = dec_places)
-            }
-        }
-        _ => vba_to_str(v),
+        out
+    } else {
+        int_part
+    };
+    let is_zero = rounded.chars().all(|c| c == '0' || c == '.');
+    let mut out = String::new();
+    if scaled < 0.0 && !is_zero {
+        out.push('-');
     }
+    out.push_str(&int_text);
+    if let Some(f) = frac_part {
+        out.push('.');
+        out.push_str(&f);
+    }
+    if percent {
+        out.push('%');
+    }
+    out
 }
 
 fn to_f64(v: &Variant) -> Result<f64, String> {
@@ -21261,6 +22241,236 @@ fn vba_cmp_with_compare(
             })
         }
     }
+}
+
+/// A length argument (`Left`, `Right`, `Mid`, `Space`, `String`): VBA rounds
+/// it and rejects a negative value with error 5.
+fn vba_length_arg(v: &Variant) -> Result<usize, String> {
+    let f = to_f64(v)?.round_ties_even();
+    if f < 0.0 {
+        return Err("Invalid procedure call or argument".into());
+    }
+    Ok(f as usize)
+}
+
+/// A 1-based start position (`Mid`, `InStr`, `Replace`): below 1 is error 5.
+fn vba_start_arg(v: &Variant) -> Result<usize, String> {
+    let f = to_f64(v)?.round_ties_even();
+    if f < 1.0 {
+        return Err("Invalid procedure call or argument".into());
+    }
+    Ok(f as usize)
+}
+
+fn vba_round_arg(v: &Variant) -> Result<i64, String> {
+    Ok(to_f64(v)?.round_ties_even() as i64)
+}
+
+/// The `compare` argument of InStr/InStrRev/Replace/StrComp.
+fn compare_mode_arg(v: &Variant) -> Result<OptionCompare, String> {
+    match vba_round_arg(v)? {
+        0 => Ok(OptionCompare::Binary),
+        1 | 2 => Ok(OptionCompare::Text),
+        -1 => Ok(OptionCompare::Legacy),
+        _ => Err("Invalid procedure call or argument".into()),
+    }
+}
+
+fn chars_equal(a: &[char], b: &[char], compare: OptionCompare) -> bool {
+    a.len() == b.len()
+        && match compare {
+            OptionCompare::Binary => a == b,
+            OptionCompare::Text | OptionCompare::Legacy => a
+                .iter()
+                .zip(b)
+                .all(|(x, y)| x == y || x.to_uppercase().eq(y.to_uppercase())),
+        }
+}
+
+fn vba_replace(hay: &[char], find: &str, with: &str, count: i64, compare: OptionCompare) -> String {
+    let needle: Vec<char> = find.chars().collect();
+    if needle.is_empty() || count == 0 {
+        return hay.iter().collect();
+    }
+    let mut out = String::new();
+    let (mut i, mut done) = (0usize, 0i64);
+    while i < hay.len() {
+        if (count < 0 || done < count)
+            && i + needle.len() <= hay.len()
+            && chars_equal(&hay[i..i + needle.len()], &needle, compare)
+        {
+            out.push_str(with);
+            i += needle.len();
+            done += 1;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn proper_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut at_word_start = true;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if at_word_start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            at_word_start = false;
+        } else {
+            out.push(c);
+            at_word_start = true;
+        }
+    }
+    out
+}
+
+/// Days since VBA's day 0 (1899-12-30) for a proleptic Gregorian date. Month
+/// and day overflow roll over the way DateSerial does (month 13 is January of
+/// the next year, day 0 is the last day of the previous month).
+fn vba_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
+    let total = y * 12 + (m - 1);
+    let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+    // Howard Hinnant's days_from_civil, shifted to 1899-12-30
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let unix = era * 146097 + doe - 719468;
+    unix + 25569 + (d - 1)
+}
+
+fn vba_ymd_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days - 25569 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
+fn days_in_vba_month(y: i64, m: i64) -> i64 {
+    vba_days_from_ymd(y, m + 1, 1) - vba_days_from_ymd(y, m, 1)
+}
+
+/// VBA's date range is 100-01-01 to 9999-12-31.
+fn vba_date_variant(serial: f64) -> Result<Variant, String> {
+    if !(-657434.0..2958466.0).contains(&serial) {
+        return Err("Overflow".into());
+    }
+    Ok(if serial.fract() == 0.0 {
+        Variant::Date(serial as i64)
+    } else {
+        Variant::Float(serial)
+    })
+}
+
+/// The date serial a date function reads from its argument: a number is used
+/// as is, a string must parse as a date or time.
+fn vba_date_value(v: &Variant) -> Result<f64, String> {
+    match v {
+        Variant::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) => Ok(f),
+            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string()),
+        },
+        Variant::Null => Err("Invalid use of Null".into()),
+        other => to_f64(other),
+    }
+}
+
+/// Parses the date and time strings that `CDate`/`IsDate` accept, in
+/// locale-independent forms: ISO `yyyy-mm-dd`, `yyyy/mm/dd`, US `m/d/yyyy`,
+/// each optionally followed by a time `h:mm[:ss] [AM|PM]`, or a time alone.
+fn parse_vba_date_string(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (date_part, time_part) = match s.find(' ') {
+        Some(i) if s[..i].contains(['-', '/']) => (Some(&s[..i]), Some(s[i + 1..].trim())),
+        _ if s.contains(['-', '/']) => (Some(s), None),
+        _ => (None, Some(s)),
+    };
+    let mut serial = 0.0;
+    if let Some(d) = date_part {
+        let parts: Vec<&str> = d.split(['-', '/']).collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let nums: Vec<i64> = parts
+            .iter()
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
+        let (y, m, day) = if parts[0].len() == 4 {
+            (nums[0], nums[1], nums[2])
+        } else if parts[2].len() == 4 || parts[2].len() <= 2 {
+            let y = if parts[2].len() <= 2 {
+                if nums[2] < 30 {
+                    nums[2] + 2000
+                } else {
+                    nums[2] + 1900
+                }
+            } else {
+                nums[2]
+            };
+            (y, nums[0], nums[1])
+        } else {
+            return None;
+        };
+        if !(1..=12).contains(&m)
+            || day < 1
+            || day > days_in_vba_month(y, m)
+            || !(100..=9999).contains(&y)
+        {
+            return None;
+        }
+        serial = vba_days_from_ymd(y, m, day) as f64;
+    }
+    if let Some(t) = time_part {
+        serial += parse_vba_time_string(t)?;
+    }
+    Some(serial)
+}
+
+fn parse_vba_time_string(t: &str) -> Option<f64> {
+    let upper = t.trim().to_uppercase();
+    let (clock, pm) = if let Some(c) = upper.strip_suffix("PM") {
+        (c.trim(), Some(true))
+    } else if let Some(c) = upper.strip_suffix("AM") {
+        (c.trim(), Some(false))
+    } else {
+        (upper.as_str(), None)
+    };
+    let parts: Vec<&str> = clock.split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let nums: Vec<i64> = parts
+        .iter()
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let mut h = nums[0];
+    let (mi, se) = (nums[1], nums.get(2).copied().unwrap_or(0));
+    match pm {
+        Some(true) if (1..=12).contains(&h) => h = h % 12 + 12,
+        Some(false) if (1..=12).contains(&h) => h %= 12,
+        Some(_) => return None,
+        None => {}
+    }
+    if !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&se) {
+        return None;
+    }
+    Some((h * 3600 + mi * 60 + se) as f64 / 86400.0)
 }
 
 fn as_int_if_whole(f: f64) -> Variant {
@@ -21404,7 +22614,8 @@ fn null_rule(op: &VbaBinOp, l: &Variant, r: &Variant) -> Option<Variant> {
         | VbaBinOp::Lt
         | VbaBinOp::Le
         | VbaBinOp::Gt
-        | VbaBinOp::Ge => Some(Variant::Null),
+        | VbaBinOp::Ge
+        | VbaBinOp::Like => Some(Variant::Null),
         // Only both-Null concatenates to Null; a single Null is "".
         VbaBinOp::Concat => {
             if l_null && r_null {
@@ -21465,6 +22676,10 @@ fn eval_binop_with_compare(
     }
     match op {
         VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul | VbaBinOp::Div | VbaBinOp::Pow => {
+            // `+` on two strings concatenates in VBA ("34" + "6" is "346")
+            if let (VbaBinOp::Add, Variant::Str(a), Variant::Str(b)) = (op, &l, &r) {
+                return Ok(Variant::Str(format!("{a}{b}")));
+            }
             let lf = arith_to_f64(&l)?;
             let rf = arith_to_f64(&r)?;
             let result = match op {
@@ -21473,7 +22688,13 @@ fn eval_binop_with_compare(
                 VbaBinOp::Mul => lf * rf,
                 VbaBinOp::Div => {
                     if rf == 0.0 {
-                        return Err("Division by zero".into());
+                        // VBA reports 0 / 0 as Overflow (error 6), not error 11
+                        return Err(if lf == 0.0 {
+                            "Overflow"
+                        } else {
+                            "Division by zero"
+                        }
+                        .into());
                     }
                     lf / rf
                 }
@@ -21550,7 +22771,98 @@ fn eval_binop_with_compare(
         VbaBinOp::Ge => Ok(Variant::Boolean(
             vba_cmp_with_compare(&l, &r, compare)? != std::cmp::Ordering::Less,
         )),
+        VbaBinOp::Like => {
+            let text: Vec<char> = vba_to_str(&l).chars().collect();
+            let pattern: Vec<char> = vba_to_str(&r).chars().collect();
+            Ok(Variant::Boolean(vba_like(&text, &pattern, compare)?))
+        }
     }
+}
+
+/// VBA's `Like`: `?` one character, `*` any run, `#` one digit, `[abc]`,
+/// `[a-z]` and `[!abc]` character lists. Text compare ignores case.
+fn vba_like(text: &[char], pattern: &[char], compare: OptionCompare) -> Result<bool, String> {
+    let fold = |c: char| -> char {
+        match compare {
+            OptionCompare::Binary => c,
+            _ => c.to_uppercase().next().unwrap_or(c),
+        }
+    };
+    // parse the pattern into items once
+    enum Item {
+        Any,
+        Run,
+        Digit,
+        Lit(char),
+        Set(bool, Vec<(char, char)>),
+    }
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < pattern.len() {
+        match pattern[i] {
+            '?' => items.push(Item::Any),
+            '*' => items.push(Item::Run),
+            '#' => items.push(Item::Digit),
+            '[' => {
+                let close = pattern[i + 1..]
+                    .iter()
+                    .position(|&c| c == ']')
+                    .map(|p| p + i + 1)
+                    .ok_or("Invalid pattern string")?;
+                let mut body = &pattern[i + 1..close];
+                let negate = body.first() == Some(&'!');
+                if negate {
+                    body = &body[1..];
+                }
+                let mut ranges = Vec::new();
+                let mut j = 0;
+                while j < body.len() {
+                    if j + 2 < body.len() && body[j + 1] == '-' {
+                        ranges.push((fold(body[j]), fold(body[j + 2])));
+                        j += 3;
+                    } else {
+                        ranges.push((fold(body[j]), fold(body[j])));
+                        j += 1;
+                    }
+                }
+                items.push(Item::Set(negate, ranges));
+                i = close;
+            }
+            c => items.push(Item::Lit(fold(c))),
+        }
+        i += 1;
+    }
+    let text: Vec<char> = text.iter().map(|&c| fold(c)).collect();
+    // dp[j] = pattern prefix of length j matches the text prefix seen so far
+    let mut dp = vec![false; items.len() + 1];
+    dp[0] = true;
+    for j in 0..items.len() {
+        if matches!(items[j], Item::Run) && dp[j] {
+            dp[j + 1] = true;
+        }
+    }
+    for &c in &text {
+        let mut next = vec![false; items.len() + 1];
+        for j in 0..items.len() {
+            let hit = match &items[j] {
+                Item::Run => dp[j] || dp[j + 1] || next[j],
+                _ if !dp[j] => false,
+                Item::Any => true,
+                Item::Digit => c.is_ascii_digit(),
+                Item::Lit(l) => *l == c,
+                Item::Set(negate, ranges) => {
+                    ranges.iter().any(|&(a, b)| a <= c && c <= b) != *negate
+                }
+            };
+            if matches!(items[j], Item::Run) {
+                next[j + 1] = dp[j + 1] || next[j];
+            } else {
+                next[j + 1] = hit;
+            }
+        }
+        dp = next;
+    }
+    Ok(dp[items.len()])
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -22706,7 +24018,7 @@ mod tests {
             "    y = 1 / 0\n",
             "    Exit Sub\n",
             "ChildHandler:\n",
-            "    childcaught = Err.Number\n",
+            "    Cells(1, 1).Value = Err.Number\n",
             "End Sub\n",
             "Sub MySub()\n",
             "    On Error GoTo Handler\n",
@@ -22717,7 +24029,7 @@ mod tests {
             "    parentcaught = True\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["childcaught"], Variant::Integer(11));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
         assert_eq!(vm.variables["parentreached"], Variant::Boolean(true));
         assert!(!vm.variables.contains_key("parentcaught"));
     }
@@ -23015,7 +24327,7 @@ mod tests {
     #[test]
     fn static_local_value_survives_repeated_procedure_calls() {
         let vm = run(
-            "Sub Counter()\n    Static count As Long\n    count = count + 1\n    latest = count\nEnd Sub\nSub MySub()\n    Call Counter()\n    Call Counter()\n    result = latest\nEnd Sub\n",
+            "Sub Counter()\n    Static count As Long\n    count = count + 1\n    Cells(1, 1).Value = count\nEnd Sub\nSub MySub()\n    Call Counter()\n    Call Counter()\n    result = Cells(1, 1).Value\nEnd Sub\n",
         );
         assert_eq!(vm.variables["result"], Variant::Integer(2));
     }
@@ -23108,7 +24420,7 @@ mod tests {
     #[test]
     fn optional_sub_argument_uses_its_default_when_omitted() {
         let prog = parser::parse(
-            "Sub Capture(Optional amount As Integer = 3)\n    result = amount\n    missing = IsMissing(amount)\nEnd Sub\nSub MySub()\n    Call Capture()\nEnd Sub\n",
+            "Sub Capture(Optional amount As Integer = 3)\n    Cells(1, 1).Value = amount\n    Cells(2, 1).Value = IsMissing(amount)\nEnd Sub\nSub MySub()\n    Call Capture()\nEnd Sub\n",
         )
         .unwrap();
         assert!(matches!(
@@ -23121,8 +24433,8 @@ mod tests {
         ));
         let mut vm = Vm::new();
         vm.run_sub(&prog, "mysub").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(3));
-        assert_eq!(vm.variables["missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(3));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23144,20 +24456,20 @@ mod tests {
     #[test]
     fn named_calls_preserve_missing_optional_parameters_in_the_middle() {
         let vm = run(
-            "Sub Capture(Optional first As Integer = 3, Optional second As Integer = 4)\n    result = first + second\n    first_missing = IsMissing(first)\n    second_missing = IsMissing(second)\nEnd Sub\nSub MySub()\n    Call Capture(second:=9)\nEnd Sub\n",
+            "Sub Capture(Optional first As Integer = 3, Optional second As Integer = 4)\n    Cells(1, 1).Value = first + second\n    Cells(2, 1).Value = IsMissing(first)\n    Cells(3, 1).Value = IsMissing(second)\nEnd Sub\nSub MySub()\n    Call Capture(second:=9)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
-        assert_eq!(vm.variables["second_missing"], Variant::Boolean(false));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(12));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(false));
     }
 
     #[test]
     fn named_function_calls_are_case_insensitive_and_preserve_optional_state() {
         let vm = run(
-            "Function Capture(Optional first As Integer = 3, Optional second As Integer = 4) As Integer\n    first_missing = IsMissing(first)\n    Capture = first + second\nEnd Function\nSub MySub()\n    result = Capture(SECOND:=9)\nEnd Sub\n",
+            "Function Capture(Optional first As Integer = 3, Optional second As Integer = 4) As Integer\n    Cells(1, 1).Value = IsMissing(first)\n    Capture = first + second\nEnd Function\nSub MySub()\n    result = Capture(SECOND:=9)\nEnd Sub\n",
         );
         assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23231,11 +24543,11 @@ mod tests {
     #[test]
     fn declared_scalar_parameter_types_coerce_at_the_call_boundary() {
         let vm = run(
-            "Sub Capture(number As Integer, text As String, flag As Boolean)\n    n = number\n    s = text\n    b = flag\nEnd Sub\nSub MySub()\n    Call Capture(3.8, 42, 1)\nEnd Sub\n",
+            "Sub Capture(number As Integer, text As String, flag As Boolean)\n    Cells(1, 1).Value = number\n    Cells(2, 1).Value = text\n    Cells(3, 1).Value = flag\nEnd Sub\nSub MySub()\n    Call Capture(3.8, 42, 1)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["n"], Variant::Integer(4));
-        assert_eq!(vm.variables["s"], Variant::Str("42".to_string()));
-        assert_eq!(vm.variables["b"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("42".to_string()));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -23304,9 +24616,9 @@ mod tests {
     #[test]
     fn declared_currency_coercion_keeps_four_decimal_places() {
         let vm = run(
-            "Sub Capture(value As Currency)\n    result = value\nEnd Sub\nSub MySub()\n    Call Capture(1.23456)\nEnd Sub\n",
+            "Sub Capture(value As Currency)\n    Cells(1, 1).Value = value\nEnd Sub\nSub MySub()\n    Call Capture(1.23456)\nEnd Sub\n",
         );
-        assert_eq!(vm.variables["result"], Variant::Float(1.2346));
+        assert_eq!(vm.get_cell(1, 1), Variant::Float(1.2346));
     }
 
     #[test]
@@ -23432,6 +24744,126 @@ mod tests {
     fn test_format_integer_no_dec() {
         let vm = run("Sub MySub()\n    s = Format(42, \"0\")\nEnd Sub\n");
         assert_eq!(vm.variables["s"], Variant::Str("42".into()));
+    }
+
+    #[test]
+    fn test_format_thousands_with_decimals_and_percent() {
+        let vm = run(
+            "Sub MySub()\n    a = Format(1234.5, \"#,##0.00\")\n    b = Format(0.125, \"0.0%\")\n    c = Format(-999.995, \"#,##0.00\")\n    d = Format(1234567, \"#,##0\")\nEnd Sub\n",
+        );
+        assert_eq!(vm.variables["a"], Variant::Str("1,234.50".into()));
+        assert_eq!(vm.variables["b"], Variant::Str("12.5%".into()));
+        assert_eq!(vm.variables["c"], Variant::Str("-1,000.00".into()));
+        assert_eq!(vm.variables["d"], Variant::Str("1,234,567".into()));
+    }
+
+    // ── Builtins checked against Excel for Mac (compat/oracle-excel-mac) ────
+
+    #[test]
+    fn invalid_string_arguments_raise_error_5() {
+        for call in [
+            "Left(\"hello\", -1)",
+            "Right(\"hello\", -1)",
+            "Mid(\"hello\", 0)",
+            "Mid(\"hello\", -1)",
+            "InStr(0, \"hello\", \"l\")",
+        ] {
+            let err = run_err(&format!("Sub MySub()\n    x = {}\nEnd Sub\n", call));
+            assert!(err.contains("Invalid procedure call"), "{call}: {err}");
+        }
+    }
+
+    #[test]
+    fn zero_divided_by_zero_is_overflow() {
+        let err = run_err("Sub MySub()\n    x = 0 / 0\nEnd Sub\n");
+        assert!(err.contains("Overflow"), "{err}");
+        let err = run_err("Sub MySub()\n    x = 5 / 0\nEnd Sub\n");
+        assert!(err.contains("Division by zero"), "{err}");
+    }
+
+    #[test]
+    fn abs_of_null_is_null_and_string_plus_string_concatenates() {
+        let vm =
+            run("Sub MySub()\n    n = Null\n    a = Abs(n)\n    b = \"34\" + \"6\"\nEnd Sub\n");
+        assert_eq!(vm.variables["a"], Variant::Null);
+        assert_eq!(vm.variables["b"], Variant::Str("346".into()));
+    }
+
+    #[test]
+    fn string_builtins_match_excel() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = InStrRev(\"hello\", \"l\")\n",
+            "    b = Replace(\"aaaa\", \"a\", \"b\", 1, 2)\n",
+            "    c = Replace(\"abcabc\", \"b\", \"X\", 3)\n",
+            "    d = StrComp(\"a\", \"B\", vbTextCompare)\n",
+            "    e = StrComp(\"a\", \"B\", vbBinaryCompare)\n",
+            "    f = Space(3) & String(2, \"z\")\n",
+            "    g = Hex(255) & \"/\" & Oct(8) & \"/\" & Hex(-1)\n",
+            "    h = StrConv(\"hello world\", vbProperCase)\n",
+            "    i = InStr(1, \"ABC\", \"b\", vbTextCompare)\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Integer(4));
+        assert_eq!(vm.variables["b"], Variant::Str("bbaa".into()));
+        assert_eq!(vm.variables["c"], Variant::Str("caXc".into()));
+        assert_eq!(vm.variables["d"], Variant::Integer(-1));
+        assert_eq!(vm.variables["e"], Variant::Integer(1));
+        assert_eq!(vm.variables["f"], Variant::Str("   zz".into()));
+        assert_eq!(vm.variables["g"], Variant::Str("FF/10/FFFF".into()));
+        assert_eq!(vm.variables["h"], Variant::Str("Hello World".into()));
+        assert_eq!(vm.variables["i"], Variant::Integer(2));
+    }
+
+    #[test]
+    fn like_operator_patterns() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = \"abc\" Like \"a*\"\n",
+            "    b = \"a1c\" Like \"a#c\"\n",
+            "    c = \"abc\" Like \"a[!b]c\"\n",
+            "    d = \"F\" Like \"[A-Z]\"\n",
+            "    e = \"ab\" Like \"a?\"\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Boolean(true));
+        assert_eq!(vm.variables["b"], Variant::Boolean(true));
+        assert_eq!(vm.variables["c"], Variant::Boolean(false));
+        assert_eq!(vm.variables["d"], Variant::Boolean(true));
+        assert_eq!(vm.variables["e"], Variant::Boolean(true));
+    }
+
+    #[test]
+    fn date_builtins_and_literals() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = DateSerial(2020, 1, 2)\n",
+            "    b = #2020-01-02#\n",
+            "    c = Year(#3/15/2021#) * 10000 + Month(#3/15/2021#) * 100 + Day(#3/15/2021#)\n",
+            "    d = Weekday(DateSerial(2020, 1, 2))\n",
+            "    e = DateDiff(\"d\", #1/1/2020#, #3/1/2020#)\n",
+            "    f = DateAdd(\"m\", 1, #1/31/2020#)\n",
+            "    g = Hour(TimeSerial(10, 30, 0)) * 100 + Minute(TimeSerial(10, 30, 0))\n",
+            "    h = IsDate(\"2020-02-30\")\n",
+            "    i = IsDate(\"2020-02-29\")\n",
+            "End Sub\n"
+        ));
+        assert_eq!(vm.variables["a"], Variant::Date(43832));
+        assert_eq!(vm.variables["b"], Variant::Date(43832));
+        assert_eq!(vm.variables["c"], Variant::Integer(20210315));
+        assert_eq!(vm.variables["d"], Variant::Integer(5));
+        assert_eq!(vm.variables["e"], Variant::Integer(60));
+        assert_eq!(vm.variables["f"], Variant::Date(43890));
+        assert_eq!(vm.variables["g"], Variant::Integer(1030));
+        assert_eq!(vm.variables["h"], Variant::Boolean(false));
+        assert_eq!(vm.variables["i"], Variant::Boolean(true));
+    }
+
+    #[test]
+    fn cverr_maps_excel_error_numbers() {
+        let vm = run("Sub MySub()\n    a = CVErr(2007)\n    b = CVErr(xlErrNA)\nEnd Sub\n");
+        assert_eq!(vm.variables["a"], Variant::Error(ExcelError::DivZero));
+        assert_eq!(vm.variables["b"], Variant::Error(ExcelError::NA));
     }
 
     // ── TypeName / VarType ───────────────────────────────────────────────────
@@ -25775,6 +27207,7 @@ mod tests {
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
             WorkbookSheet {
@@ -25798,6 +27231,7 @@ mod tests {
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
         ];
@@ -25868,6 +27302,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -25899,6 +27334,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -25930,6 +27366,7 @@ mod tests {
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -29763,7 +31200,10 @@ End Sub
     #[test]
     fn run_sub_multi_resolves_unique_bare_name_across_modules() {
         let modules = vec![
-            module("module1", "Sub Helper()\n    y = 1\nEnd Sub\n"),
+            module(
+                "module1",
+                "Sub Helper()\n    Cells(1, 1).Value = 1\nEnd Sub\n",
+            ),
             module(
                 "module2",
                 "Sub Main()\n    Call Helper()\n    x = 42\nEnd Sub\n",
@@ -29772,7 +31212,7 @@ End Sub
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
         assert_eq!(vm.variables["x"], Variant::Integer(42));
-        assert_eq!(vm.variables["y"], Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
     }
 
     #[test]
@@ -29870,6 +31310,51 @@ End Sub
     #[test]
     fn parse_sheet_range_addr_rejects_invalid_range() {
         assert!(parse_sheet_range_addr("Input!not_a_range", "sheet1").is_none());
+    }
+
+    #[test]
+    fn list_based_load_matches_map_based_populate_on_repository_workbooks() {
+        // `load_workbook_file` takes the reader's cell lists; the older path
+        // populated from `WorkbookSheet::cells` maps. Both must give the same
+        // cells, formulas and sheet order.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for dir in [
+            "compat/corpus/workbooks",
+            "tests/fixtures/e2e",
+            "compat/oracle-excel-com/fixtures/pristine",
+        ] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if !path
+                    .extension()
+                    .is_some_and(|e| e == "xlsx" || e == "xlsm" || e == "ods")
+                {
+                    continue;
+                }
+                let path = path.to_str().unwrap();
+                let mut listed = Vm::new();
+                listed.load_workbook_file(path).unwrap();
+                let mut mapped = Vm::new();
+                mapped.populate_from_sheets(reader::read_workbook(path).unwrap());
+                assert_eq!(listed.sheet_names(), mapped.sheet_names(), "{path}");
+                for name in listed.sheet_names() {
+                    let dump = |vm: &Vm| {
+                        let mut cells: Vec<_> = vm
+                            .get_sheet_cells(&name)
+                            .unwrap()
+                            .iter()
+                            .map(|(k, v)| format!("{k:?} {v:?}"))
+                            .collect();
+                        cells.sort();
+                        cells
+                    };
+                    assert_eq!(dump(&listed), dump(&mapped), "{path} {name}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]
@@ -29994,6 +31479,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
 
@@ -30040,6 +31526,7 @@ End Sub
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
             WorkbookSheet {
@@ -30063,6 +31550,7 @@ End Sub
                 data_validations: Vec::new(),
                 conditional_format_ranges: Vec::new(),
                 comment_cells: Vec::new(),
+                comment_notes: Vec::new(),
                 autofilter: None,
             },
         ];
@@ -30108,6 +31596,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
 
@@ -30131,12 +31620,9 @@ End Sub
     fn load_workbook_file_preserves_the_safe_unsupported_extension_error() {
         let mut vm = Vm::new();
         let err = vm
-            .load_workbook_file("/sensitive/input/location/workbook.xlsb")
+            .load_workbook_file("/sensitive/input/location/workbook.numbers")
             .unwrap_err();
-        assert_eq!(
-            err,
-            "unsupported input extension; use .xlsx, .xlsm, or .ods"
-        );
+        assert_eq!(err, crate::reader::unsupported_input_extension());
         assert!(!err.contains("sensitive/input/location"));
     }
 
@@ -31265,6 +32751,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31375,6 +32862,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31422,6 +32910,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -31458,6 +32947,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -32360,6 +33850,7 @@ End Sub
     fn class_instance_methods_with_and_collection_preserve_identity() {
         let main = parser::parse(concat!(
             "Attribute VB_Name = \"MainModule\"\n",
+            "Public exported As Counter\n",
             "Sub Main()\n",
             "    Dim item As New Counter\n",
             "    Call item.Add(2)\n",
@@ -32422,7 +33913,7 @@ End Sub
     fn class_methods_do_not_collide_with_standard_module_procedures() {
         let main = parser::parse(concat!(
             "Sub Add(value)\n",
-            "    globalValue = value\n",
+            "    Cells(1, 1).Value = value\n",
             "End Sub\n",
             "Sub Main()\n",
             "    Set item = New Counter\n",
@@ -32439,7 +33930,7 @@ End Sub
         assert!(parser::find_cross_module_sub_collisions(&modules).is_empty());
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["globalvalue"], Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(7));
         assert_eq!(vm.variables["classvalue"], Variant::Integer(15));
     }
 
@@ -32587,13 +34078,13 @@ End Sub
              Sub AddViaAlias()\n\
                  Set aliasItems = items\n\
                  aliasItems.Add 2\n\
-                 result = items.Count\n\
+                 Cells(1, 1).Value = items.Count\n\
              End Sub\n",
         )
         .unwrap();
         let mut vm = Vm::new();
         vm.run_sub(&program, "Main").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
     }
 
     #[test]
@@ -32646,13 +34137,13 @@ End Sub
              Sub AddViaAlias()\n\
                  Set aliasD = d\n\
                  aliasD.Add \"second\", 2\n\
-                 result = d.Count\n\
+                 Cells(1, 1).Value = d.Count\n\
              End Sub\n",
         )
         .unwrap();
         let mut vm = Vm::new();
         vm.run_sub(&program, "Main").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
     }
 
     #[test]
@@ -33130,7 +34621,7 @@ End Sub
     #[test]
     fn a_null_reaching_a_genuinely_numeric_context_raises_error_94() {
         assert_eq!(
-            run_err("Sub MySub()\n    n = Null\n    x = Abs(n)\nEnd Sub\n"),
+            run_err("Sub MySub()\n    n = Null\n    x = CLng(n)\nEnd Sub\n"),
             "Invalid use of Null"
         );
     }
@@ -33284,7 +34775,10 @@ End Sub
         // main.rs's own multi-module `elixcee check` path) or this would
         // wrongly reject Main's call to Helper as undefined.
         let modules = vec![
-            module("module1", "Sub Helper()\n    y = 1\nEnd Sub\n"),
+            module(
+                "module1",
+                "Sub Helper()\n    Cells(1, 1).Value = 1\nEnd Sub\n",
+            ),
             module(
                 "module2",
                 "Sub Main()\n    Call Helper()\n    x = 42\nEnd Sub\n",
@@ -33293,7 +34787,7 @@ End Sub
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
         assert_eq!(vm.variables["x"], Variant::Integer(42));
-        assert_eq!(vm.variables["y"], Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
     }
 
     // ── R1: bulk worksheet range/row API core (resolve_sheet_key,
@@ -34353,6 +35847,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -34385,6 +35880,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         }];
         let mut vm = Vm::new();
@@ -35247,6 +36743,7 @@ End Sub
             data_validations: Vec::new(),
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: Some(bare_autofilter(((1, 1), (5, 1)))),
         };
         sheet.autofilter.as_mut().unwrap().ref_range = ((1, 1), (5, 1));
@@ -35284,6 +36781,7 @@ End Sub
             data_validations: vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
             conditional_format_ranges: Vec::new(),
             comment_cells: Vec::new(),
+            comment_notes: Vec::new(),
             autofilter: None,
         };
         sheet.data_validations[0].dirty = false;
@@ -35563,7 +37061,7 @@ End Sub
             "VERSION 1.0 CLASS\n",
             "Attribute VB_Name = \"Worker\"\n",
             "Public Function Total(Optional first As Long = 3, Optional second As Long = 4) As Long\n",
-            "    first_missing = IsMissing(first)\n",
+            "    Cells(1, 1).Value = IsMissing(first)\n",
             "    Total = first + second\n",
             "End Function\n",
         ))
@@ -35581,7 +37079,7 @@ End Sub
             "Main.Main",
         )
         .unwrap();
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
         assert_eq!(vm.variables["result"], Variant::Integer(12));
     }
 
@@ -35659,7 +37157,7 @@ End Sub
             "VERSION 1.0 CLASS\n",
             "Attribute VB_Name = \"Worker\"\n",
             "Public Property Get Bump(Optional first As Long = 3, Optional second As Long = 4) As Long\n",
-            "    first_missing = IsMissing(first)\n",
+            "    Cells(1, 1).Value = IsMissing(first)\n",
             "    Bump = first + second\n",
             "End Property\n",
         ))
@@ -35678,7 +37176,7 @@ End Sub
         )
         .unwrap();
         assert_eq!(vm.variables["result"], Variant::Integer(12));
-        assert_eq!(vm.variables["first_missing"], Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
     }
 
     #[test]
@@ -35695,7 +37193,7 @@ End Sub
             "Attribute VB_Name = \"Worker\"\n",
             "Implements IWorker\n",
             "Private Sub IWorker_Run(ByVal value As Long)\n",
-            "    observed = value\n",
+            "    Cells(1, 1).Value = value\n",
             "End Sub\n",
         ))
         .unwrap();
@@ -35714,7 +37212,7 @@ End Sub
         ];
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["observed"], Variant::Integer(9));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(9));
     }
 
     #[test]
@@ -36050,10 +37548,10 @@ End Sub
             "Attribute VB_Name = \"Worker\"\n",
             "Implements IRouter\n",
             "Public Sub Run(ByVal value As Long)\n",
-            "    concreteRun = 100 + value\n",
+            "    Cells(1, 1).Value = 100 + value\n",
             "End Sub\n",
             "Private Sub IRouter_Run(ByVal value As Long)\n",
-            "    interfaceRun = 200 + value\n",
+            "    Cells(2, 1).Value = 200 + value\n",
             "End Sub\n",
             "Public Function Label(ByVal value As Long) As Long\n",
             "    Label = 300 + value\n",
@@ -36096,12 +37594,12 @@ End Sub
         ];
         let mut vm = Vm::new();
         vm.run_sub_multi(&modules, "Main").unwrap();
-        assert_eq!(vm.variables["interfacerun"], Variant::Integer(207));
+        assert_eq!(vm.get_cell(2, 1), Variant::Integer(207));
         assert_eq!(vm.variables["interfacefunction"], Variant::Integer(402));
         assert_eq!(vm.variables["interfaceproperty"], Variant::Integer(603));
         assert_eq!(vm.variables["withfunction"], Variant::Integer(408));
         assert_eq!(vm.variables["withproperty"], Variant::Integer(609));
-        assert_eq!(vm.variables["concreterun"], Variant::Integer(104));
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(104));
         assert_eq!(vm.variables["concretefunction"], Variant::Integer(305));
         assert_eq!(vm.variables["concreteproperty"], Variant::Integer(506));
     }
@@ -36287,5 +37785,641 @@ End Sub
             error.contains("does not implement Sub 'iworker.run'"),
             "{error}"
         );
+    }
+
+    /// Spill shapes for dynamic-array functions over a 2-D source. A wrong
+    /// shape silently writes values into the wrong cells (the generic
+    /// fallback is a single row), so every reshaping function is pinned
+    /// against the rectangle Excel produces.
+    #[test]
+    fn spill_shapes_match_excel_for_two_dimensional_sources() {
+        let grid = [
+            ((1, 1), Variant::Integer(1)),
+            ((1, 2), Variant::Str("x".into())),
+            ((2, 1), Variant::Integer(2)),
+            ((2, 2), Variant::Str("y".into())),
+            ((3, 1), Variant::Integer(1)),
+            ((3, 2), Variant::Str("x".into())),
+        ];
+        let cases: &[(&str, (usize, usize))] = &[
+            ("=UNIQUE(A1:B3)", (2, 2)),
+            ("=UNIQUE(A1:B3,FALSE,TRUE)", (1, 2)),
+            ("=UNIQUE(A1:A3)", (2, 1)),
+            ("=SORT(A1:B3)", (3, 2)),
+            ("=SORTBY(A1:B3,A1:A3)", (3, 2)),
+            ("=TAKE(A1:B3,2)", (2, 2)),
+            ("=TAKE(A1:B3,-2,1)", (2, 1)),
+            ("=DROP(A1:B3,1)", (2, 2)),
+            ("=DROP(A1:B3,1,1)", (2, 1)),
+            ("=CHOOSECOLS(A1:B3,2)", (3, 1)),
+            ("=CHOOSEROWS(A1:B3,1,3)", (2, 2)),
+            ("=TRANSPOSE(A1:B3)", (2, 3)),
+            ("=FILTER(A1:B3,A1:A3=1)", (2, 2)),
+            ("=VSTACK(A1:B1,A3:B3)", (2, 2)),
+            ("=HSTACK(A1:A3,B1:B3)", (3, 2)),
+            ("=TOCOL(A1:B3)", (6, 1)),
+            ("=TOROW(A1:B3)", (1, 6)),
+            ("=WRAPROWS(SEQUENCE(5),2,0)", (3, 2)),
+            ("=INDEX(A1:B3,0,2)", (3, 1)),
+            ("=INDEX(A1:B3,2,0)", (1, 2)),
+            ("=SEQUENCE(4)", (4, 1)),
+        ];
+        let mut failures = Vec::new();
+        for (formula, (rows, cols)) in cases {
+            let mut vm = Vm::new();
+            for ((row, col), value) in &grid {
+                vm.cells_mut().insert(
+                    (*row, *col),
+                    CellContent {
+                        formula: None,
+                        value: value.clone(),
+                    },
+                );
+            }
+            if let Err(error) = vm
+                .set_cell_formula(1, 4, formula)
+                .and_then(|_| vm.recalculate_all_with_spills())
+            {
+                failures.push(format!("{formula}: {error}"));
+                continue;
+            }
+            let shape = vm
+                .spill_rects
+                .get("sheet1")
+                .and_then(|anchors| anchors.get(&(1, 4)))
+                .map(|rect| (rect.shape.rows, rect.shape.cols));
+            if shape != Some((*rows, *cols)) {
+                failures.push(format!("{formula}: expected {rows}x{cols}, got {shape:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn two_dimensional_unique_spills_rows_in_first_seen_order() {
+        let mut vm = Vm::new();
+        for ((row, col), value) in [
+            ((1, 1), Variant::Integer(1)),
+            ((1, 2), Variant::Str("x".into())),
+            ((2, 1), Variant::Integer(2)),
+            ((2, 2), Variant::Str("y".into())),
+            ((3, 1), Variant::Integer(1)),
+            ((3, 2), Variant::Str("x".into())),
+        ] {
+            vm.cells_mut().insert(
+                (row, col),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
+        vm.set_cell_formula(1, 4, "=UNIQUE(A1:B3)").unwrap();
+        vm.recalculate_all_with_spills().unwrap();
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 5), Variant::Str("x".into()));
+        assert_eq!(vm.get_cell(2, 4), Variant::Integer(2));
+        assert_eq!(vm.get_cell(2, 5), Variant::Str("y".into()));
+        assert_eq!(vm.get_cell(3, 4), Variant::Empty);
+    }
+
+    fn run_mysub(src: &str) -> Vm {
+        let prog = parser::parse(src).expect("parse");
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "mysub").expect("run");
+        vm
+    }
+
+    #[test]
+    fn omitted_optional_without_default_binds_the_type_zero_value() {
+        // `Optional x As T` with no `= default` is legal VBA: an omitted
+        // argument is Missing (Variant) or T's zero value, never an error.
+        let vm = run_mysub(
+            "Sub Probe(row As Long, Optional extra As Variant, Optional n As Long, Optional s As String, Optional b As Boolean)\n\
+                 Cells(row, 1).Value = IsMissing(extra)\n\
+                 Cells(row, 2).Value = n + 1\n\
+                 Cells(row, 3).Value = s & \"|\"\n\
+                 Cells(row, 4).Value = b\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Call Probe(1)\n\
+                 Call Probe(2, 5, 9, \"x\", True)\n\
+                 Call Probe(3, n:=4)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("|".into()));
+        assert_eq!(vm.get_cell(1, 4), Variant::Boolean(false));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(false));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(10));
+        assert_eq!(vm.get_cell(2, 3), Variant::Str("x|".into()));
+        assert_eq!(vm.get_cell(2, 4), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 1), Variant::Boolean(true));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(5));
+    }
+
+    #[test]
+    fn omitted_optional_without_default_works_for_functions_and_object_params() {
+        let vm = run_mysub(
+            "Function Pick(Optional fallback As Variant) As Variant\n\
+                 If IsMissing(fallback) Then\n\
+                     Pick = \"none\"\n\
+                 Else\n\
+                     Pick = fallback\n\
+                 End If\n\
+             End Function\n\
+             Function Size(Optional c As Collection) As Long\n\
+                 If c Is Nothing Then\n\
+                     Size = -1\n\
+                 Else\n\
+                     Size = c.Count\n\
+                 End If\n\
+             End Function\n\
+             Sub mysub()\n\
+                 Dim items As New Collection\n\
+                 items.Add 1\n\
+                 items.Add 2\n\
+                 Cells(1, 1).Value = Pick()\n\
+                 Cells(1, 2).Value = Pick(3)\n\
+                 Cells(1, 3).Value = Size()\n\
+                 Cells(1, 4).Value = Size(items)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("none".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(3));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(-1));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(2));
+    }
+
+    #[test]
+    fn for_each_iterates_variant_arrays_and_param_arrays() {
+        let vm = run_mysub(
+            "Sub AddAll(col As Long, ParamArray items() As Variant)\n\
+                 Dim v As Variant, total As Long\n\
+                 total = 0\n\
+                 For Each v In items\n\
+                     total = total + v\n\
+                 Next v\n\
+                 Cells(1, col).Value = total\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim parts As Variant, part As Variant, joined As String, count As Long\n\
+                 Call AddAll(1, 1, 2, 3)\n\
+                 Call AddAll(2)\n\
+                 parts = Split(\"a,b,c\", \",\")\n\
+                 For Each part In parts\n\
+                     joined = joined & part\n\
+                 Next part\n\
+                 Cells(2, 1).Value = joined\n\
+                 parts = Array(5, 6, 7, 8)\n\
+                 For Each part In parts\n\
+                     count = count + 1\n\
+                     If part = 6 Then Exit For\n\
+                 Next part\n\
+                 Cells(2, 2).Value = count\n\
+                 parts = Array()\n\
+                 count = 0\n\
+                 For Each part In parts\n\
+                     count = count + 1\n\
+                 Next part\n\
+                 Cells(2, 3).Value = count\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(6));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(0));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("abc".into()));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(2));
+        assert_eq!(vm.get_cell(2, 3), Variant::Integer(0));
+    }
+
+    #[test]
+    fn for_each_walks_a_two_dimensional_array_first_subscript_fastest() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim grid(1 To 2, 1 To 3) As Variant, r As Long, c As Long\n\
+                 Dim cell As Variant, order As String\n\
+                 For r = 1 To 2\n\
+                     For c = 1 To 3\n\
+                         grid(r, c) = r & c\n\
+                     Next c\n\
+                 Next r\n\
+                 For Each cell In grid\n\
+                     order = order & cell & \" \"\n\
+                 Next cell\n\
+                 Cells(1, 1).Value = order\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("11 21 12 22 13 23 ".into()));
+    }
+
+    #[test]
+    fn param_array_and_omitted_optional_bind_next_to_object_params() {
+        let vm = run_mysub(
+            "Sub Fill(c As Collection, Optional tag As Variant, ParamArray rest() As Variant)\n\
+                 Dim v As Variant\n\
+                 If IsMissing(tag) Then c.Add \"untagged\" Else c.Add tag\n\
+                 For Each v In rest\n\
+                     c.Add v\n\
+                 Next v\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim items As New Collection\n\
+                 Call Fill(items)\n\
+                 Call Fill(items, \"t\", 1, 2)\n\
+                 Cells(1, 1).Value = items.Count\n\
+                 Cells(1, 2).Value = items(1)\n\
+                 Cells(1, 3).Value = items(2)\n\
+                 Cells(1, 4).Value = items(4)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("untagged".into()));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("t".into()));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(2));
+    }
+
+    #[test]
+    fn procedure_locals_are_scoped_to_each_call() {
+        let vm = run_mysub(
+            "Sub Acc(n As Long)\n\
+                 Dim s As Long\n\
+                 s = s + n\n\
+                 leaked = 7\n\
+                 Cells(1, n).Value = s\n\
+             End Sub\n\
+             Sub Inner()\n\
+                 Dim i As Long\n\
+                 For i = 1 To 10\n\
+                 Next i\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim i As Long, n As Long, secret As Long\n\
+                 secret = 42\n\
+                 Call Acc(1)\n\
+                 Call Acc(2)\n\
+                 For i = 1 To 3\n\
+                     n = n + 1\n\
+                     Call Inner\n\
+                 Next i\n\
+                 Cells(3, 2).Value = n\n\
+                 Cells(3, 3).Value = i\n\
+             End Sub\n",
+        );
+        // `Dim s` starts at zero on every call instead of carrying 1 over.
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
+        // The callee's own loop counter does not clobber the caller's.
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(3));
+        assert_eq!(vm.get_cell(3, 3), Variant::Integer(4));
+        assert!(!vm.variables.contains_key("leaked"));
+        assert_eq!(vm.variables["secret"], Variant::Integer(42));
+        // Neither side can read the other's locals.
+        for src in [
+            "Sub Peek()\n    Cells(1, 1).Value = secret\nEnd Sub\nSub mysub()\n    secret = 42\n    Call Peek\nEnd Sub\n",
+            "Sub Hide()\n    leaked = 7\nEnd Sub\nSub mysub()\n    Call Hide\n    Cells(1, 1).Value = leaked\nEnd Sub\n",
+        ] {
+            let prog = parser::parse(src).unwrap();
+            let mut vm = Vm::new();
+            let error = vm.run_sub(&prog, "mysub").unwrap_err();
+            assert!(error.contains("Undefined variable"), "{error}");
+        }
+    }
+
+    #[test]
+    fn recursive_calls_keep_a_separate_local_frame_per_activation() {
+        let vm = run_mysub(
+            "Function Fact(n As Long) As Long\n\
+                 Dim below As Long\n\
+                 If n <= 1 Then\n\
+                     Fact = 1\n\
+                 Else\n\
+                     below = Fact(n - 1)\n\
+                     Fact = n * below\n\
+                 End If\n\
+             End Function\n\
+             Sub Walk(depth As Long)\n\
+                 Dim mine As Long\n\
+                 mine = depth * 10\n\
+                 If depth < 3 Then Call Walk(depth + 1)\n\
+                 Cells(depth, 2).Value = mine\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Cells(1, 1).Value = Fact(6)\n\
+                 Call Walk(1)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(720));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(10));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(20));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(30));
+    }
+
+    #[test]
+    fn byref_arguments_still_reach_the_callers_locals_through_two_levels() {
+        let vm = run_mysub(
+            "Sub Bump(ByRef v As Long)\n\
+                 v = v + 1\n\
+                 Cells(1, 2).Value = v\n\
+             End Sub\n\
+             Sub Twice(ByRef v As Long)\n\
+                 Call Bump(v)\n\
+                 Call Bump(v)\n\
+             End Sub\n\
+             Sub Fill(c As Collection)\n\
+                 Dim local As New Collection\n\
+                 c.Add \"x\"\n\
+                 Set c = local\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim total As Long, items As Collection, original As Collection\n\
+                 total = 5\n\
+                 Call Twice(total)\n\
+                 Cells(1, 1).Value = total\n\
+                 Set items = New Collection\n\
+                 Set original = items\n\
+                 Call Fill(items)\n\
+                 Cells(1, 3).Value = original.Count\n\
+                 Cells(1, 4).Value = items.Count\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(7));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(0));
+    }
+
+    #[test]
+    fn caller_objects_survive_collection_in_a_callee_that_allocates() {
+        // The callee allocates enough objects to trigger reclamation while
+        // the caller's only reference to its Collection is parked in a
+        // suspended frame.
+        let vm = run_mysub(
+            "Sub Churn()\n\
+                 Dim i As Long, tmp As Collection\n\
+                 For i = 1 To 100\n\
+                     Set tmp = New Collection\n\
+                     tmp.Add i\n\
+                 Next i\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim keep As New Collection\n\
+                 keep.Add \"kept\"\n\
+                 Call Churn\n\
+                 Cells(1, 1).Value = keep.Count\n\
+                 Cells(1, 2).Value = keep(1)\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("kept".into()));
+    }
+
+    #[test]
+    fn module_variables_are_shared_and_public_ones_cross_modules() {
+        let helper = parser::parse(
+            "Attribute VB_Name = \"Helper\"\n\
+             Public counter As Long\n\
+             Public shared As Collection\n\
+             Private hidden As Long\n\
+             Sub Tick()\n\
+                 counter = counter + 1\n\
+                 hidden = hidden + 1\n\
+                 shared.Add counter\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let main = parser::parse(
+            "Attribute VB_Name = \"Main\"\n\
+             Sub Run(d As Scripting.Dictionary)\n\
+                 d.Add \"k\", 1\n\
+             End Sub\n\
+             Sub Main()\n\
+                 Dim d As New Scripting.Dictionary\n\
+                 Set shared = New Collection\n\
+                 Call Tick\n\
+                 Call Tick\n\
+                 Call Run(d)\n\
+                 Cells(1, 1).Value = counter\n\
+                 Cells(1, 2).Value = shared.Count\n\
+                 Cells(1, 4).Value = d.Count\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub_multi(
+            &[("Main".to_string(), main), ("Helper".to_string(), helper)],
+            "Main.Main",
+        )
+        .unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+        assert!(
+            vm.module_variables
+                .contains_key(&(Some("helper".to_string()), "hidden".to_string()))
+        );
+    }
+
+    #[test]
+    fn for_counter_ends_one_step_past_and_honours_body_assignments() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim i As Long, n As Long\n\
+                 For i = 1 To 3\n\
+                 Next i\n\
+                 Cells(1, 1).Value = i\n\
+                 For i = 10 To 1 Step -4\n\
+                 Next i\n\
+                 Cells(1, 2).Value = i\n\
+                 For i = 5 To 1\n\
+                 Next i\n\
+                 Cells(1, 3).Value = i\n\
+                 For i = 1 To 10\n\
+                     n = n + 1\n\
+                     i = i + 1\n\
+                 Next i\n\
+                 Cells(1, 4).Value = n\n\
+                 For i = 1 To 10\n\
+                     If i = 4 Then Exit For\n\
+                 Next i\n\
+                 Cells(1, 5).Value = i\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(-2));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(5));
+        assert_eq!(vm.get_cell(1, 4), Variant::Integer(5));
+        assert_eq!(vm.get_cell(1, 5), Variant::Integer(4));
+    }
+
+    #[test]
+    fn named_module_private_state_is_visible_from_every_procedure() {
+        // `Attribute VB_Name` keeps its source casing on each procedure;
+        // module-level lookups must still find the lowercase-keyed state.
+        let vm = run_mysub(
+            "Attribute VB_Name = \"MixedCase\"\n\
+             Private items As Collection\n\
+             Private Const BASE As Long = 100\n\
+             Private total As Long\n\
+             Sub AddOne()\n\
+                 Dim alias As Collection\n\
+                 Set alias = items\n\
+                 alias.Add BASE\n\
+                 total = total + BASE\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Set items = New Collection\n\
+                 Call AddOne\n\
+                 Call AddOne\n\
+                 Cells(1, 1).Value = items.Count\n\
+                 Cells(1, 2).Value = total\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(200));
+    }
+
+    #[test]
+    fn bare_procedure_calls_without_call_run_the_procedure() {
+        let vm = run_mysub(
+            "Sub Fill(row As Long, Optional text As String = \"d\", Optional n As Long = 1)\n\
+                 Cells(row, 1).Value = text\n\
+                 Cells(row, 2).Value = n\n\
+             End Sub\n\
+             Function Bump(ByRef v As Long) As Long\n\
+                 v = v + 1\n\
+                 Bump = v\n\
+             End Function\n\
+             Sub Ping()\n\
+                 Cells(9, 9).Value = \"pinged\"\n\
+             End Sub\n\
+             Sub mysub()\n\
+                 Dim counter As Long\n\
+                 Ping\n\
+                 Fill 1\n\
+                 Fill 2, \"x\", 5\n\
+                 Fill 3, , 7\n\
+                 Fill row:=4, n:=8\n\
+                 Bump counter\n\
+                 If counter = 1 Then Fill 5, \"if\"\n\
+                 Beep\n\
+                 Cells(6, 1).Value = counter\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(9, 9), Variant::Str("pinged".into()));
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("d".into()));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("x".into()));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(5));
+        assert_eq!(vm.get_cell(3, 1), Variant::Str("d".into()));
+        assert_eq!(vm.get_cell(3, 2), Variant::Integer(7));
+        assert_eq!(vm.get_cell(4, 2), Variant::Integer(8));
+        assert_eq!(vm.get_cell(5, 1), Variant::Str("if".into()));
+        // `Bump counter` passes ByRef, as a bare call does in VBA.
+        assert_eq!(vm.get_cell(6, 1), Variant::Integer(1));
+    }
+
+    #[test]
+    fn bare_calls_reach_class_methods_and_other_modules() {
+        let helper = parser::parse(
+            "Attribute VB_Name = \"Helper\"\n\
+             Sub Mark(col As Long)\n\
+                 Cells(1, col).Value = \"helper\"\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let worker = parser::parse(concat!(
+            "VERSION 1.0 CLASS\n",
+            "Attribute VB_Name = \"Worker\"\n",
+            "Public Sub Run()\n",
+            "    Step 2\n",
+            "End Sub\n",
+            "Private Sub Step(col As Long)\n",
+            "    Cells(1, col).Value = \"class\"\n",
+            "End Sub\n",
+        ))
+        .unwrap();
+        let main = parser::parse(
+            "Attribute VB_Name = \"Main\"\n\
+             Sub Main()\n\
+                 Dim w As New Worker\n\
+                 Mark 1\n\
+                 w.Run\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub_multi(
+            &[
+                ("Main".to_string(), main),
+                ("Helper".to_string(), helper),
+                ("Worker".to_string(), worker),
+            ],
+            "Main.Main",
+        )
+        .unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("helper".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("class".into()));
+    }
+
+    #[test]
+    fn unknown_bare_statements_are_still_skipped_and_external_effects_blocked() {
+        let prog =
+            parser::parse("Sub mysub()\n    DoEvents\n    Shell \"calc\"\nEnd Sub\n").unwrap();
+        let mut vm = Vm::new();
+        vm.reject_blocked_external_effects = false;
+        vm.run_sub(&prog, "mysub").unwrap();
+        let mut vm = Vm::new();
+        let error = vm.run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.starts_with("SECURITY:"), "{error}");
+    }
+
+    #[test]
+    fn positional_omitted_arguments_bind_optional_defaults() {
+        let vm = run_mysub(
+            "Function Join3(Optional a As String = \"A\", Optional b As String = \"B\", Optional c As String = \"C\") As String\n\
+                 Join3 = a & b & c & IsMissing(b)\n\
+             End Function\n\
+             Sub mysub()\n\
+                 Cells(1, 1).Value = Join3(\"x\", , \"z\")\n\
+                 Cells(1, 2).Value = Join3(, \"y\")\n\
+                 Cells(1, 3).Value = Join3(\"x\", )\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("xBzTrue".into()));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("AyCFalse".into()));
+        assert_eq!(vm.get_cell(1, 3), Variant::Str("xBCTrue".into()));
+        let prog = parser::parse(
+            "Sub Need(a As Long, b As Long)\nEnd Sub\nSub mysub()\n    Call Need(1, )\nEnd Sub\n",
+        )
+        .unwrap();
+        let error = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.contains("missing required argument 2"), "{error}");
+    }
+
+    #[test]
+    fn for_each_over_an_inline_array_expression() {
+        let vm = run_mysub(
+            "Sub mysub()\n\
+                 Dim v As Variant, total As Long, joined As String, groups As Variant\n\
+                 For Each v In Array(1, 2, 3)\n\
+                     total = total + v\n\
+                 Next v\n\
+                 For Each v In Split(\"a-b-c\", \"-\")\n\
+                     joined = joined & v\n\
+                 Next\n\
+                 groups = Array(Array(1, 2), Array(3))\n\
+                 For Each v In groups(0)\n\
+                     total = total + v\n\
+                 Next v\n\
+                 Cells(1, 1).Value = total\n\
+                 Cells(1, 2).Value = joined\n\
+             End Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(9));
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("abc".into()));
+        let prog =
+            parser::parse("Sub mysub()\n    For Each v In 5\n    Next v\nEnd Sub\n").unwrap();
+        let error = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(error.contains("For Each"), "{error}");
     }
 }

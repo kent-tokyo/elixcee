@@ -219,6 +219,14 @@ fn class_scope_names(
 /// modules of the same project (empty for a single-file check) — without
 /// it, a legitimate unqualified cross-module call would be misreported as
 /// undefined, since this function otherwise only sees `prog`'s own module.
+/// Whether a bare statement-position name (`Stmt::BareCall`) is a call to
+/// one of the program's own procedures rather than an unmodeled statement.
+fn is_user_procedure(name: &str, prog: &Program, other_module_names: &HashSet<String>) -> bool {
+    prog.subs.iter().any(|s| s.name == name)
+        || prog.funcs.iter().any(|f| f.name == name)
+        || other_module_names.contains(name)
+}
+
 fn is_resolvable(
     name: &str,
     prog: &Program,
@@ -313,7 +321,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::Label(_) => {}
             Stmt::GoTo(_) => {}
             Stmt::Resume { .. } => {}
-            Stmt::CallSub { .. } => {}
+            Stmt::CallSub { .. } | Stmt::BareCall { .. } => {}
             Stmt::ObjectMethodCall { .. } => {}
             Stmt::SetObjectMember { .. } => {}
             Stmt::ObjectPropertyLet { .. } => {}
@@ -468,6 +476,7 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::Label(_)
         | Stmt::Resume { .. }
         | Stmt::CallSub { .. }
+        | Stmt::BareCall { .. }
         | Stmt::ObjectMethodCall { .. }
         | Stmt::SetObjectMember { .. }
         | Stmt::ObjectPropertyLet { .. }
@@ -1007,6 +1016,21 @@ fn check_body_for_compile_errors(
                     s.span,
                 ));
             }
+            Stmt::BareCall { name, args } if is_user_procedure(name, prog, other_module_names) => {
+                if let Some(bounds) = resolved_user_proc_arg_bounds(name, prog, local_names)
+                    && !argument_count_matches(args.len(), bounds)
+                {
+                    return Some((
+                        format!(
+                            "'{}' expects {} argument(s), got {}",
+                            name,
+                            format_arg_bounds(bounds),
+                            args.len()
+                        ),
+                        s.span,
+                    ));
+                }
+            }
             Stmt::CallSub { name, args } => {
                 if !is_resolvable(name, prog, local_names, other_module_names) {
                     return Some((format!("Sub/Function '{}' not found", name), s.span));
@@ -1171,7 +1195,7 @@ fn collect_extra_compile_diagnostics_body(
                     location: Some(locate(source, file, s.span)),
                 });
             }
-            Stmt::CallSub { name, args } => {
+            Stmt::CallSub { name, args } | Stmt::BareCall { name, args } => {
                 if let Some(bounds) = resolved_user_proc_arg_bounds(name, prog, local_names)
                     && !argument_count_matches(args.len(), bounds)
                 {
@@ -1259,7 +1283,36 @@ fn walk_body(
             });
         }
 
-        if let Stmt::Unsupported { reason } = &s.stmt {
+        let bare_reason = match &s.stmt {
+            Stmt::BareCall { name, .. } if !is_user_procedure(name, prog, other_module_names) => {
+                Some(parser::bare_statement_reason(name))
+            }
+            _ => None,
+        };
+        // A method call on an object `check` cannot type is reported only
+        // when it is a blocked external effect (`ThisWorkbook.Save`); a
+        // class-module method call must stay silent.
+        let method_reason = match &s.stmt {
+            Stmt::ObjectMethodCall { target, method, .. } => {
+                let builtin_target = matches!(
+                    target,
+                    ObjectTarget::Variable(name)
+                        if matches!(
+                            name.as_str(),
+                            "thisworkbook" | "activeworkbook" | "activesheet" | "application"
+                        )
+                );
+                Some(vm::object_method_noop_reason(target, method)).filter(|reason| {
+                    builtin_target || unsupported_diagnostic_kind(reason).0 == "error"
+                })
+            }
+            _ => None,
+        };
+        let unsupported_reason = match &s.stmt {
+            Stmt::Unsupported { reason } => Some(reason),
+            _ => bare_reason.as_ref().or(method_reason.as_ref()),
+        };
+        if let Some(reason) = unsupported_reason {
             let (severity, code, kind) = unsupported_diagnostic_kind(reason);
             diags.push(Diagnostic {
                 severity,
@@ -1524,7 +1577,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         Stmt::Label(_) => {}
         Stmt::GoTo(_) => {}
         Stmt::Resume { .. } => {}
-        Stmt::CallSub { args, .. } => {
+        Stmt::CallSub { args, .. } | Stmt::BareCall { args, .. } => {
             for a in args {
                 out.push(a);
             }
@@ -2360,6 +2413,30 @@ mod tests {
     // ── unsupported-construct detection (I1002) ─────────────────────────────
 
     #[test]
+    fn bare_calls_to_user_procedures_are_checked_like_call_statements() {
+        let ok = run_check(
+            "Sub Fill(a, Optional b)\nEnd Sub\nSub Main()\n    Fill 1\n    Fill 1, 2\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert!(ok.is_empty(), "{:?}", codes(&ok));
+        let wrong = run_check(
+            "Sub Fill(a)\nEnd Sub\nSub Main()\n    Fill 1, 2\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&wrong), vec!["E1008"]);
+        let unknown = run_check("Sub Main()\n    Beep\nEnd Sub\n", "f.bas", Some("Main"));
+        assert_eq!(codes(&unknown), vec!["I1002"]);
+        let blocked = run_check(
+            "Sub Main()\n    ThisWorkbook.Save\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&blocked), vec!["I1002"]);
+    }
+
+    #[test]
     fn debug_print_is_not_an_unsupported_construct_diagnostic() {
         let diags = run_check(
             "Sub Main()\n    Debug.Print \"hi\"\nEnd Sub\n",
@@ -2862,5 +2939,159 @@ mod tests {
         let (compile_msg, _) = compile_errors(src).unwrap();
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].message, compile_msg);
+    }
+
+    // ---- coverage: diagnostics must see through every expression and
+    // procedure kind, not just top-level Sub bodies. ----
+
+    fn strict_message(src: &str) -> Option<String> {
+        let prog = parser::parse(src).unwrap();
+        compile_check_errors_strict(&prog, &HashSet::new()).map(|(m, _)| m)
+    }
+
+    #[test]
+    fn unknown_function_nested_inside_expressions_is_reported() {
+        // Each line hides the unknown call in a different expression shape
+        // (unary minus, Not, Cells row/col, Range.Offset, named argument).
+        for body in [
+            "    x = -Nope(1)\n",
+            "    x = Not Nope(1)\n",
+            "    x = Cells(Nope(1), 1).Value\n",
+            "    x = Cells(1, Nope(1)).Value\n",
+            "    x = Range(\"A1\").Offset(Nope(1), 0).Value\n",
+            "    x = Range(\"A1\").Offset(0, Nope(1)).Value\n",
+            "    x = Len(Nope(1))\n",
+        ] {
+            let src = format!("Sub Main()\n{body}End Sub\n");
+            let diags = run_check(&src, "f.bas", Some("Main"));
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.code == "E1002" && d.message.contains("nope")),
+                "missed nested unknown call in {body:?}: {:?}",
+                codes(&diags)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_function_in_function_and_property_bodies_is_reported() {
+        let src = "Function F()\n    F = Nope(1)\nEnd Function\nProperty Get P()\n    P = Nope2(1)\nEnd Property\nSub Main()\n    x = F()\nEnd Sub\n";
+        let diags = run_check(src, "f.bas", Some("Main"));
+        let msgs: Vec<_> = diags.iter().map(|d| d.message.clone()).collect();
+        assert!(msgs.iter().any(|m| m.contains("nope")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("nope2")), "{msgs:?}");
+    }
+
+    #[test]
+    fn argument_count_mismatch_is_reported_inside_functions_and_properties() {
+        let src = "Sub Helper(a, b)\nEnd Sub\nFunction F()\n    Call Helper(1)\n    F = 1\nEnd Function\nProperty Get P()\n    Call Helper(1, 2, 3)\n    P = 1\nEnd Property\nSub Main()\n    x = F()\nEnd Sub\n";
+        let diags = run_check(src, "f.bas", Some("Main"));
+        assert_eq!(
+            diags.iter().filter(|d| d.code == "E1008").count(),
+            2,
+            "{:?}",
+            codes(&diags)
+        );
+    }
+
+    #[test]
+    fn strict_check_is_a_no_op_without_option_explicit() {
+        assert_eq!(strict_message("Sub Main()\n    x = y + 1\nEnd Sub\n"), None);
+    }
+
+    #[test]
+    fn strict_check_covers_function_and_property_bodies() {
+        assert_eq!(
+            strict_message("Option Explicit\nFunction F()\n    F = missing\nEnd Function\n")
+                .as_deref(),
+            Some("Variable 'missing' used without declaration under Option Explicit")
+        );
+        assert_eq!(
+            strict_message("Option Explicit\nProperty Get P()\n    P = gone\nEnd Property\n")
+                .as_deref(),
+            Some("Variable 'gone' used without declaration under Option Explicit")
+        );
+    }
+
+    #[test]
+    fn strict_check_rejects_undeclared_assignment_targets_and_loop_vars() {
+        for (body, name) in [
+            ("    undeclared = 1\n", "undeclared"),
+            ("    For i = 1 To 3\n    Next i\n", "i"),
+        ] {
+            let src = format!("Option Explicit\nSub Main()\n{body}End Sub\n");
+            assert_eq!(
+                strict_message(&src),
+                Some(format!(
+                    "Variable '{name}' used without declaration under Option Explicit"
+                )),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_check_sees_declarations_in_nested_blocks_and_multi_dim() {
+        // Dims nested in If/For/Select/With blocks and `Dim a, b` lists
+        // all count as declarations for the whole procedure (VBA scoping).
+        let src = concat!(
+            "Option Explicit\n",
+            "Sub Main()\n",
+            "    Dim i As Long, total As Long\n",
+            "    If True Then\n",
+            "        Dim a As Long\n",
+            "    Else\n",
+            "        Dim b As Long\n",
+            "    End If\n",
+            "    For i = 1 To 2\n",
+            "        Dim c As Long\n",
+            "    Next i\n",
+            "    Select Case total\n",
+            "        Case 1\n",
+            "            Dim d As Long\n",
+            "        Case Else\n",
+            "            Dim e As Long\n",
+            "    End Select\n",
+            "    Do While False\n",
+            "        Dim f As Long\n",
+            "    Loop\n",
+            "    Dim arr(3) As Long\n",
+            "    total = a + b + c + d + e + f + arr(1)\n",
+            "End Sub\n",
+        );
+        assert_eq!(strict_message(src), None);
+    }
+
+    #[test]
+    fn strict_check_finds_undeclared_reads_in_every_expression_shape() {
+        for (expr, name) in [
+            ("-ghost", "ghost"),
+            ("Not ghost", "ghost"),
+            ("Cells(ghost, 1).Value", "ghost"),
+            ("Cells(1, ghost).Value", "ghost"),
+            ("Len(ghost)", "ghost"),
+            ("Range(\"A1\").Offset(ghost, 0).Value", "ghost"),
+            ("Range(\"A1\").Offset(0, ghost).Value", "ghost"),
+            ("1 + ghost", "ghost"),
+        ] {
+            let src = format!("Option Explicit\nSub Main()\n    Dim x\n    x = {expr}\nEnd Sub\n");
+            assert_eq!(
+                strict_message(&src),
+                Some(format!(
+                    "Variable '{name}' used without declaration under Option Explicit"
+                )),
+                "{expr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_check_finds_undeclared_reads_inside_nested_blocks() {
+        let src = "Option Explicit\nSub Main()\n    Dim x\n    If True Then\n        x = phantom\n    End If\nEnd Sub\n";
+        assert_eq!(
+            strict_message(src).as_deref(),
+            Some("Variable 'phantom' used without declaration under Option Explicit")
+        );
     }
 }

@@ -1247,8 +1247,8 @@
   },
   "divzero_0_0": {
     "kind": "error",
-    "errorMessage": "Division by zero",
-    "reason": "A literal division by zero raises this exact runtime error, regardless of operand sign/magnitude."
+    "errorMessage": "Overflow",
+    "reason": "0 / 0 is the one exception: Excel for Mac 16.108 raises run-time error 6 (Overflow), not 11 (compat/oracle-excel-mac results, 2026-11-28)."
   },
   "divzero_3dot5_0": {
     "kind": "error",
@@ -1288,26 +1288,22 @@
   "left_negative_length": {
     "kind": "error",
     "errorMessage": "Invalid procedure call or argument",
-    "reason": "Real VBA errors on a negative Length argument to Left().",
-    "knownLimitation": "elixcee returns \"\" instead of erroring (Left's own `.take(n)` with n computed via `as usize` from a negative float saturates to a huge value, then truncates to available chars -- i.e. it silently clamps rather than validating). Found while building this suite."
+    "reason": "Real VBA errors on a negative Length argument to Left()."
   },
   "right_negative_length": {
     "kind": "error",
     "errorMessage": "Invalid procedure call or argument",
-    "reason": "Real VBA errors on a negative Length argument to Right().",
-    "knownLimitation": "elixcee returns \"\" instead of erroring, same root cause as Left(-1) above."
+    "reason": "Real VBA errors on a negative Length argument to Right()."
   },
   "mid_zero_start": {
     "kind": "error",
     "errorMessage": "Invalid procedure call or argument",
-    "reason": "Real VBA errors on a Start argument less than 1 (Mid is 1-indexed).",
-    "knownLimitation": "elixcee returns the whole string instead of erroring (`start.saturating_sub(1)` maps 0 to the same value as 1). Found while building this suite."
+    "reason": "Real VBA errors on a Start argument less than 1 (Mid is 1-indexed)."
   },
   "mid_negative_start": {
     "kind": "error",
     "errorMessage": "Invalid procedure call or argument",
-    "reason": "Real VBA errors on a negative Start argument to Mid().",
-    "knownLimitation": "elixcee returns the whole string instead of erroring, same root cause as Mid(0) above."
+    "reason": "Real VBA errors on a negative Start argument to Mid()."
   },
   "chr_negative_code": {
     "kind": "error",
@@ -1324,8 +1320,7 @@
   "instr_zero_start": {
     "kind": "error",
     "errorMessage": "Invalid procedure call or argument",
-    "reason": "Real VBA's 4-argument InStr requires Start >= 1; 0 is invalid.",
-    "knownLimitation": "elixcee's `start.saturating_sub(1)` maps a Start of 0 to the same starting position as 1, silently returning 2 (the same answer InStr(1, \"hello\", \"l\") would give) instead of erroring. Found while building this suite."
+    "reason": "Real VBA's 4-argument InStr requires Start >= 1; 0 is invalid."
   },
   "cint_at_boundary_ok": {
     "kind": "value",
@@ -2155,10 +2150,14 @@
     "kind": "no_cells",
     "reason": "A Null condition being treated as False must apply to loop conditions too, not just If — the body must never execute, so no cell is written at all."
   },
-  "null_passed_to_a_numeric_function_raises_invalid_use_of_null": {
+  "abs_null_returns_null": {
+    "kind": "no_cells",
+    "reason": "The Abs function reference says \"If number contains Null, Null is returned\", and Excel for Mac 16.108 agrees (compat/oracle-excel-mac results, 2026-11-28): no error, and the cell stays empty. An earlier version of this case expected error 94."
+  },
+  "null_in_a_numeric_conversion_raises_invalid_use_of_null": {
     "kind": "error",
     "errorMessage": "Invalid use of Null",
-    "reason": "Where Null cannot propagate — a function argument that must genuinely be a number — real VBA raises run-time error 94, \"Invalid use of Null\". Unlike Empty, which is documented to behave as 0 in a numeric context, Null has no numeric value at all."
+    "reason": "Where Null cannot propagate, such as a conversion to a numeric type, VBA raises run-time error 94, \"Invalid use of Null\". Unlike Empty, which behaves as 0 in a numeric context, Null has no numeric value at all."
   },
   "colon_two_statements_one_line": {
     "kind": "value",

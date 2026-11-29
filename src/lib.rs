@@ -9,6 +9,7 @@ pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
 pub mod testworkbook;
+pub mod validate;
 pub mod vm;
 
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
@@ -462,7 +463,107 @@ fn clone_pending_cell_style_sheets(
 
 /// `<cols>` emission's merge-by-exact-range accumulator (`write_xlsx_sheet`) --
 /// `(hidden, width, style)`, one entry per exact `(min,max)` range.
-type ColAttrsMap = std::collections::BTreeMap<(u32, u32), (bool, Option<f64>, Option<u32>)>;
+type ColAttrs = (bool, Option<f64>, Option<u32>);
+type ColAttrsMap = std::collections::BTreeMap<(u32, u32), ColAttrs>;
+
+/// Turns `ColAttrsMap`'s possibly-overlapping exact ranges into disjoint
+/// `<col>` ranges. Excel rejects a worksheet whose `<col>` elements overlap
+/// (it shows the repair prompt), which happens when, e.g., a hidden column sits
+/// inside a wider width range. Each column takes the union of every range that
+/// covers it; adjacent columns with identical attributes are merged again.
+/// Non-overlapping input is returned unchanged.
+fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
+    let entries: Vec<_> = map.into_iter().collect();
+    if entries.windows(2).all(|w| w[0].0.1 < w[1].0.0) {
+        return entries;
+    }
+    let mut points: Vec<u32> = entries
+        .iter()
+        .flat_map(|&((min, max), _)| [min, max.saturating_add(1)])
+        .collect();
+    points.sort_unstable();
+    points.dedup();
+    let mut out: Vec<((u32, u32), ColAttrs)> = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1] - 1);
+        let mut covered = false;
+        let mut attrs: ColAttrs = (false, None, None);
+        for &((min, max), (hidden, width, style)) in &entries {
+            if min <= start && end <= max {
+                covered = true;
+                attrs.0 |= hidden;
+                attrs.1 = width.or(attrs.1);
+                attrs.2 = style.or(attrs.2);
+            }
+        }
+        if !covered {
+            continue;
+        }
+        match out.last_mut() {
+            Some(((_, prev_end), prev)) if *prev_end + 1 == start && *prev == attrs => {
+                *prev_end = end;
+            }
+            _ => out.push(((start, end), attrs)),
+        }
+    }
+    out
+}
+
+/// Parses a single A1 cell address (`"B2"`, `"$B$2"`) for the Python API.
+#[cfg(feature = "python")]
+fn single_cell_addr(addr: &str) -> PyResult<(u32, u32)> {
+    let ((r1, c1), (r2, c2)) =
+        validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    if (r1, c1) != (r2, c2) {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "expected a single cell address such as \"B2\", got {addr:?}"
+        )));
+    }
+    Ok((r1, c1))
+}
+
+/// Parses a Python column argument for `set_column_width`: a 1-based `int`,
+/// a letter (`"B"`), or a letter range (`"B:D"`), into an inclusive span.
+#[cfg(feature = "python")]
+fn parse_column_span(col: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
+    const MAX_COL: u32 = 16_384;
+    let bad = |msg: &str| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg.to_string());
+    if let Ok(n) = col.extract::<i64>() {
+        if !(1..=MAX_COL as i64).contains(&n) {
+            return Err(bad("column must be between 1 and 16_384"));
+        }
+        return Ok((n as u32, n as u32));
+    }
+    let text: String = col.extract().map_err(|_| {
+        PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "column must be an int or letters such as \"B\" or \"B:D\"",
+        )
+    })?;
+    let letters = |part: &str| -> PyResult<u32> {
+        let part = part.trim().trim_start_matches('$');
+        if part.is_empty() || part.len() > 3 || !part.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err(bad("column letters must be A through XFD"));
+        }
+        let n = part.chars().fold(0u32, |acc, c| {
+            acc * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
+        });
+        if n > MAX_COL {
+            return Err(bad("column letters must be A through XFD"));
+        }
+        Ok(n)
+    };
+    let (first, last) = match text.split_once(':') {
+        Some((a, b)) => (letters(a)?, letters(b)?),
+        None => {
+            let n = letters(&text)?;
+            (n, n)
+        }
+    };
+    if first > last {
+        return Err(bad("column range must run left to right, e.g. \"B:D\""));
+    }
+    Ok((first, last))
+}
 
 /// Validates and parses a single-area A1 range address for the bulk-range
 /// Python API (`get_range`/`set_range`). Deliberately NOT a new A1 parser —
@@ -2118,7 +2219,15 @@ impl PyVm {
         &self.inner.active_sheet
     }
 
-    /// Return all sheet names.
+    /// Return sheet names as the workbook shows them (original casing), in tab
+    /// order. :meth:`sheet_names` returns lowercased lookup keys sorted
+    /// alphabetically instead.
+    fn sheet_titles(&self) -> Vec<String> {
+        self.inner.sheet_titles()
+    }
+
+    /// Return all sheet names as lowercased lookup keys, sorted alphabetically.
+    /// Use :meth:`sheet_titles` for display names in tab order.
     fn sheet_names(&self, py: Python<'_>) -> Py<PyAny> {
         let names = self.inner.sheet_names();
         names.into_pyobject(py).unwrap().into_any().unbind()
@@ -2224,6 +2333,36 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let height = (end.0 - start.0 + 1) as usize;
+        let width = (end.1 - start.1 + 1) as usize;
+        if let Some(cells) = self.inner.get_sheet_cells(&key)
+            && let Some(area) = height.checked_mul(width)
+            && area >= cells.len()
+            && area >= BULK_RANGE_MIN_CELLS
+        {
+            // A range covering at least as many positions as the sheet has
+            // cells: one pass over the sheet's cells is cheaper than a hash
+            // lookup per position, and borrowing the values avoids cloning
+            // every string before it becomes a Python object. Same values as
+            // `read_rect`, which reads the same `CellContent::value`s.
+            let mut grid: Vec<Option<&Variant>> = vec![None; area];
+            for (&(row, col), content) in cells {
+                if (start.0..=end.0).contains(&row) && (start.1..=end.1).contains(&col) {
+                    grid[(row - start.0) as usize * width + (col - start.1) as usize] =
+                        Some(&content.value);
+                }
+            }
+            let _paused = GcPause::new(py)?;
+            let mut rows = Vec::with_capacity(height);
+            for row in grid.chunks(width) {
+                let items = row.iter().map(|value| match value {
+                    Some(value) => variant_to_py(py, value),
+                    None => py.None(),
+                });
+                rows.push(pyo3::types::PyList::new(py, items)?);
+            }
+            return Ok(pyo3::types::PyList::new(py, rows)?.into_any().unbind());
+        }
         let grid = self.inner.read_rect(&key, start.0, start.1, end.0, end.1);
         grid_to_py(py, &grid)
     }
@@ -4136,11 +4275,7 @@ impl PyVm {
 
     /// A row's explicit height in points (P2), or ``None`` if it was never
     /// explicitly set (it uses the sheet's default row height, which this VM
-    /// doesn't track as a queryable value). Read-only: there's no
-    /// ``set_row_height`` yet, and a loaded file's row heights are dropped on
-    /// EVERY save regardless of what this reports (the writer unconditionally
-    /// regenerates ``<row>`` from hidden-row state alone) -- no real fixture
-    /// has a custom row height to validate a writer shape against.
+    /// doesn't track as a queryable value). Set it with :meth:`set_row_height`.
     ///
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (row, sheet = None))]
@@ -4154,8 +4289,7 @@ impl PyVm {
 
     /// Column-axis mirror of :meth:`row_height` -- a column's explicit width
     /// in "characters" (the XLSX unit, font-relative), or ``None`` if never
-    /// explicitly set. Same read-only caveat: no ``set_column_width`` yet, and
-    /// a loaded file's column widths are dropped on every save today.
+    /// explicitly set. Set it with :meth:`set_column_width`.
     ///
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (col, sheet = None))]
@@ -4165,6 +4299,516 @@ impl PyVm {
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
         Ok(self.inner.column_width_on_sheet(&key, col))
+    }
+
+    /// Sets 1-based *row*'s height in points (openpyxl's
+    /// ``row_dimensions[row].height``), or restores the default height with
+    /// ``None``. Saved as ``<row customHeight="1" ht="...">``.
+    ///
+    /// Raises ``ValueError`` if *row* is outside 1..=1,048,576, *height* is
+    /// outside 0..=409 (Excel's limit), or *sheet* is unknown.
+    #[pyo3(signature = (row, height, sheet = None))]
+    fn set_row_height(
+        &mut self,
+        row: u32,
+        height: Option<f64>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        if row == 0 || row > 1_048_576 {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "row must be between 1 and 1_048_576",
+            ));
+        }
+        if let Some(h) = height
+            && !(h.is_finite() && (0.0..=409.0).contains(&h))
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "height must be between 0 and 409 points",
+            ));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_row_height_on_sheet(&key, row, height);
+        Ok(())
+    }
+
+    /// Sets the width, in characters, of a column (openpyxl's
+    /// ``column_dimensions["B"].width``), or restores the default with ``None``.
+    /// *col* is a 1-based number, a column letter (``"B"``), or a letter range
+    /// (``"B:D"``). Saved as ``<col customWidth="1" width="...">``.
+    ///
+    /// Raises ``ValueError`` on a bad column, a *width* outside 0..=255
+    /// (Excel's limit), or an unknown *sheet*.
+    #[pyo3(signature = (col, width, sheet = None))]
+    fn set_column_width(
+        &mut self,
+        col: &Bound<'_, PyAny>,
+        width: Option<f64>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let (first, last) = parse_column_span(col)?;
+        if let Some(w) = width
+            && !(w.is_finite() && (0.0..=255.0).contains(&w))
+        {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "width must be between 0 and 255 characters",
+            ));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .set_column_width_on_sheet(&key, first, last, width);
+        Ok(())
+    }
+
+    /// Freezes the rows above and the columns left of *cell* (openpyxl's
+    /// ``ws.freeze_panes = "B2"``): ``"B2"`` freezes row 1 and column A,
+    /// ``"A2"`` only row 1, ``"B1"`` only column A. ``None`` or ``"A1"``
+    /// removes the freeze. Other view settings of the loaded sheet (zoom,
+    /// selected tab) are kept.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell address or *sheet*
+    /// is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn set_freeze_panes(&mut self, cell: Option<&str>, sheet: Option<&str>) -> PyResult<()> {
+        let top_left = match cell {
+            None => None,
+            Some(addr) => Some(single_cell_addr(addr)?),
+        };
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_freeze_panes_on_sheet(&key, top_left);
+        Ok(())
+    }
+
+    /// The first scrollable cell of the sheet's frozen panes (e.g. ``"B2"``),
+    /// or ``None`` when nothing is frozen. Reflects :meth:`set_freeze_panes`,
+    /// otherwise the loaded file's own frozen view.
+    ///
+    /// Raises ``ValueError`` if *sheet* is unknown, ``OSError`` if the loaded
+    /// file can no longer be read.
+    #[pyo3(signature = (sheet = None))]
+    fn freeze_panes(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let top_left = self
+            .inner
+            .freeze_panes_on_sheet(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        Ok(top_left.map(|(row, col)| {
+            let mut buffer = [0u8; 17];
+            xlsx_cell_ref(row, col, &mut buffer).to_string()
+        }))
+    }
+
+    /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
+    /// link already covering it. Give exactly one of *url* (an external address
+    /// such as ``"https://example.com"`` or ``"mailto:a@example.com"``, saved as
+    /// an external relationship) or *location* (a place in this workbook such
+    /// as ``"Sheet2!A1"`` or a defined name). *tooltip* is the hover text. The
+    /// cell's value is not changed: set it with :meth:`set_cell`, and style it
+    /// with :meth:`set_style` if you want Excel's blue underline.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell, both or neither of
+    /// *url*/*location* are given, or *sheet* is unknown.
+    #[pyo3(signature = (cell, url = None, location = None, tooltip = None, display = None, sheet = None))]
+    fn set_hyperlink(
+        &mut self,
+        cell: &str,
+        url: Option<String>,
+        location: Option<String>,
+        tooltip: Option<String>,
+        display: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let target = match (url, location) {
+            (Some(url), None) if !url.is_empty() => vm::HyperlinkTarget::Url(url),
+            (None, Some(location)) if !location.is_empty() => {
+                vm::HyperlinkTarget::Location(location.trim_start_matches('#').to_string())
+            }
+            _ => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "set_hyperlink needs exactly one non-empty url or location",
+                ));
+            }
+        };
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_hyperlink_on_sheet(
+            &key,
+            row,
+            col,
+            Some(vm::HyperlinkSpec {
+                target,
+                tooltip,
+                display,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Removes any hyperlink covering *cell* on the next save. The cell's value
+    /// and style are kept.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn remove_hyperlink(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_hyperlink_on_sheet(&key, row, col, None);
+        Ok(())
+    }
+
+    /// Adds or replaces the note (openpyxl's ``cell.comment``, Excel's
+    /// "New Note") on *cell*. *author* is shown in the note's status line.
+    /// Existing notes elsewhere on the sheet are kept unchanged on save.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, text, author = None, sheet = None))]
+    fn set_comment(
+        &mut self,
+        cell: &str,
+        text: String,
+        author: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_comment_on_sheet(
+            &key,
+            row,
+            col,
+            Some(vm::CommentSpec {
+                text,
+                author: author.unwrap_or_default(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Removes the note on *cell* on the next save. Does nothing if there is none.
+    ///
+    /// Raises ``ValueError`` if *cell* is not a single cell or *sheet* is unknown.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn remove_comment(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        if self.inner.comment_on_sheet(&key, row, col).is_some() {
+            self.inner.set_comment_on_sheet(&key, row, col, None);
+        }
+        Ok(())
+    }
+
+    /// The note on *cell* as ``{"text": ..., "author": ...}``, or ``None``.
+    /// Reflects unsaved :meth:`set_comment`/:meth:`remove_comment` calls.
+    /// Rich-text runs are joined into plain text.
+    #[pyo3(signature = (cell, sheet = None))]
+    fn get_comment<'py>(
+        &self,
+        py: Python<'py>,
+        cell: &str,
+        sheet: Option<&str>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .comment_on_sheet(&key, row, col)
+            .map(|note| comment_dict(py, None, &note))
+            .transpose()
+    }
+
+    /// Adds a conditional-format rule to *sqref* (``"A1:A10"`` or several
+    /// space-separated areas), like openpyxl's ``ws.conditional_formatting.add``.
+    /// The loaded file's own rules are kept byte for byte.
+    ///
+    /// *kind* is the Excel rule type:
+    ///
+    /// * ``"cellIs"`` with *operator* (``"greaterThan"``/``">"``, ``"lessThan"``/``"<"``,
+    ///   ``"greaterThanOrEqual"``/``">="``, ``"lessThanOrEqual"``/``"<="``,
+    ///   ``"equal"``/``"=="``, ``"notEqual"``/``"!="``, ``"between"``, ``"notBetween"``)
+    ///   and *formula* (plus *formula2* for the two range operators);
+    /// * ``"expression"`` with *formula* written for the range's top-left cell,
+    ///   e.g. ``"$B2>100"``;
+    /// * ``"containsText"``, ``"notContainsText"``, ``"beginsWith"``, ``"endsWith"``
+    ///   with *text*;
+    /// * ``"duplicateValues"``, ``"uniqueValues"``;
+    /// * ``"top10"`` with *rank* (default 10), *percent*, *bottom*;
+    /// * ``"aboveAverage"`` (``above=False`` for below average);
+    /// * ``"colorScale"`` with two or three *colors* (min, optional midpoint, max);
+    /// * ``"dataBar"`` with *color*.
+    ///
+    /// All but the last two take a style: *font_color*, *fill_color*
+    /// (``"FF0000"``/``"#FF0000"``/ARGB), *bold*, *italic*, *underline*.
+    /// Formulas may start with ``=``.
+    ///
+    /// Raises ``ValueError`` for an unknown *kind*/*operator*, a missing argument,
+    /// a bad color or address, or an unknown *sheet*.
+    #[pyo3(signature = (
+        sqref, kind, operator = None, formula = None, formula2 = None, text = None,
+        rank = 10, percent = false, bottom = false, above = true, colors = None,
+        color = None, font_color = None, fill_color = None, bold = false,
+        italic = false, underline = false, stop_if_true = false, sheet = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_conditional_format(
+        &mut self,
+        sqref: &str,
+        kind: &str,
+        operator: Option<&str>,
+        formula: Option<&str>,
+        formula2: Option<&str>,
+        text: Option<String>,
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+        above: bool,
+        colors: Option<Vec<String>>,
+        color: Option<&str>,
+        font_color: Option<&str>,
+        fill_color: Option<&str>,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        stop_if_true: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_error = |msg: String| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg);
+        let areas = parse_sqref_areas(sqref).map_err(value_error)?;
+        let strip = |f: &str| f.strip_prefix('=').unwrap_or(f).to_string();
+        let need_formula = || {
+            formula
+                .filter(|f| !f.trim().is_empty())
+                .map(strip)
+                .ok_or_else(|| value_error(format!("kind={kind:?} needs formula")))
+        };
+        let mut styled = true;
+        let parsed = match kind {
+            "cellIs" => {
+                let op = match operator.unwrap_or("") {
+                    ">" | "greaterThan" => "greaterThan",
+                    "<" | "lessThan" => "lessThan",
+                    ">=" | "greaterThanOrEqual" => "greaterThanOrEqual",
+                    "<=" | "lessThanOrEqual" => "lessThanOrEqual",
+                    "==" | "=" | "equal" => "equal",
+                    "!=" | "<>" | "notEqual" => "notEqual",
+                    "between" => "between",
+                    "notBetween" => "notBetween",
+                    other => {
+                        return Err(value_error(format!("unknown cellIs operator {other:?}")));
+                    }
+                };
+                let formula2 = if matches!(op, "between" | "notBetween") {
+                    Some(
+                        formula2
+                            .filter(|f| !f.trim().is_empty())
+                            .map(strip)
+                            .ok_or_else(|| {
+                                value_error(format!("operator {op:?} needs formula2"))
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                vm::ConditionalFormatKind::CellIs {
+                    operator: op.to_string(),
+                    formula1: need_formula()?,
+                    formula2,
+                }
+            }
+            "expression" => vm::ConditionalFormatKind::Expression {
+                formula: need_formula()?,
+            },
+            "containsText" | "notContainsText" | "beginsWith" | "endsWith" => {
+                vm::ConditionalFormatKind::Text {
+                    rule_type: kind.to_string(),
+                    text: text.ok_or_else(|| value_error(format!("kind={kind:?} needs text")))?,
+                }
+            }
+            "duplicateValues" => vm::ConditionalFormatKind::DuplicateValues,
+            "uniqueValues" => vm::ConditionalFormatKind::UniqueValues,
+            "top10" => {
+                if rank == 0 {
+                    return Err(value_error("rank must be at least 1".into()));
+                }
+                vm::ConditionalFormatKind::Top10 {
+                    rank,
+                    percent,
+                    bottom,
+                }
+            }
+            "aboveAverage" => vm::ConditionalFormatKind::AboveAverage {
+                above,
+                equal: false,
+            },
+            "colorScale" => {
+                styled = false;
+                let colors = colors.unwrap_or_default();
+                if !(2..=3).contains(&colors.len()) {
+                    return Err(value_error("colorScale needs 2 or 3 colors".into()));
+                }
+                vm::ConditionalFormatKind::ColorScale {
+                    colors: colors
+                        .iter()
+                        .map(|c| normalize_color_hex(c))
+                        .collect::<PyResult<_>>()?,
+                }
+            }
+            "dataBar" => {
+                styled = false;
+                vm::ConditionalFormatKind::DataBar {
+                    color: normalize_color_hex(color.unwrap_or("638EC6"))?,
+                }
+            }
+            other => {
+                return Err(value_error(format!(
+                    "unknown conditional format kind {other:?}"
+                )));
+            }
+        };
+        let style = reader::ConditionalFormatStyle {
+            bold,
+            italic,
+            underline,
+            font_color: font_color.map(normalize_color_hex).transpose()?,
+            fill_color: fill_color.map(normalize_color_hex).transpose()?,
+        };
+        let has_style =
+            bold || italic || underline || style.font_color.is_some() || style.fill_color.is_some();
+        if !styled && has_style {
+            return Err(value_error(format!(
+                "kind={kind:?} takes colors, not font/fill styles"
+            )));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.add_conditional_format_on_sheet(
+            &key,
+            vm::ConditionalFormatRule {
+                sqref: areas,
+                kind: parsed,
+                // Excel needs a dxf on every styled rule, even an empty one.
+                style: styled.then_some(style),
+                stop_if_true,
+            },
+        );
+        Ok(())
+    }
+
+    /// Inserts a picture with its top-left corner on *cell*, like openpyxl's
+    /// ``ws.add_image``. *image* is a file path or the file's bytes (PNG, JPEG
+    /// or GIF). *width*/*height* are in pixels and default to the image's own
+    /// size; giving only one keeps the aspect ratio. *description* is the
+    /// alt text. The sheet's existing charts and pictures are kept.
+    ///
+    /// Raises ``ValueError`` for an unsupported image, a bad *cell* or an
+    /// unknown *sheet*, and ``OSError`` if the file cannot be read.
+    #[pyo3(signature = (image, cell = "A1", width = None, height = None, description = None, sheet = None))]
+    fn add_image(
+        &mut self,
+        image: &Bound<'_, PyAny>,
+        cell: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        description: Option<String>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let data: Vec<u8> = if image.is_instance_of::<pyo3::types::PyBytes>()
+            || image.is_instance_of::<pyo3::types::PyByteArray>()
+        {
+            image.extract()?
+        } else {
+            let path: std::path::PathBuf = image.extract()?;
+            std::fs::read(&path).map_err(|e| {
+                PyErr::new::<pyo3::exceptions::PyOSError, _>(format!("{}: {e}", path.display()))
+            })?
+        };
+        let (format, natural_w, natural_h) = vm::image_format_and_size(&data)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let (width_px, height_px) = match (width, height) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, scale_dimension(natural_h, w, natural_w)),
+            (None, Some(h)) => (scale_dimension(natural_w, h, natural_h), h),
+            (None, None) => (natural_w, natural_h),
+        };
+        if width_px == 0 || height_px == 0 {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "image width and height must be positive",
+            ));
+        }
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.add_image_on_sheet(
+            &key,
+            vm::ImageSpec {
+                data: std::sync::Arc::new(data),
+                format,
+                row,
+                col,
+                width_px,
+                height_px,
+                description,
+            },
+        );
+        Ok(())
+    }
+
+    /// Removes every conditional-format rule on the sheet (the loaded file's
+    /// and any added with :meth:`add_conditional_format`) on the next save.
+    #[pyo3(signature = (sheet = None))]
+    fn clear_conditional_formats(&mut self, sheet: Option<&str>) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.clear_conditional_formats_on_sheet(&key);
+        Ok(())
+    }
+
+    /// Every note on the sheet, sorted by position, as dicts with ``cell``,
+    /// ``text`` and ``author``.
+    #[pyo3(signature = (sheet = None))]
+    fn comments<'py>(
+        &self,
+        py: Python<'py>,
+        sheet: Option<&str>,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .comments_on_sheet(&key)
+            .iter()
+            .map(|(pos, note)| comment_dict(py, Some(*pos), note))
+            .collect()
     }
 
     /// Python-native, single-key sort of a rectangular range, in place. Not
@@ -4295,6 +4939,149 @@ fn run_macro(
     vm.cells(py)
 }
 
+/// Read one worksheet's cell values into a list of row lists, without
+/// building an editable workbook.
+///
+/// The result is exactly what ``load_workbook(path, sheet).get_range(...)``
+/// returns for the sheet's used range starting at ``A1``: one list per row
+/// from row 1 to the last used row, each as long as the last used column,
+/// ``None`` for empty cells, ``int``/``float``/``str``/``bool``/``ExcelError``
+/// otherwise (formula cells give their cached value). Styles, formulas,
+/// merges and every other workbook feature are skipped, which makes this
+/// several times faster than ``load_workbook`` for bulk data.
+///
+/// Parameters
+/// ----------
+/// path : str
+///     Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+/// sheet : str, optional
+///     Sheet name (case-insensitive). Defaults to the first sheet.
+/// max_work_units : int, optional
+///     Maximum conservative read-work budget. Defaults to 2 GiB-equivalent units.
+/// timeout_ms : int, optional
+///     Maximum read time in milliseconds.
+/// cancellation : ReadCancellation, optional
+///     Cooperative cancellation handle shared with another thread.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (path, sheet = None, max_work_units = None, timeout_ms = None, cancellation = None))]
+fn read_values(
+    py: Python<'_>,
+    path: &str,
+    sheet: Option<&str>,
+    max_work_units: Option<u64>,
+    timeout_ms: Option<u64>,
+    cancellation: Option<PyRef<'_, PyReadCancellation>>,
+) -> PyResult<Py<PyAny>> {
+    contain_panic("reading values", || {
+        let options = reader::ReadOptions {
+            max_work_units: max_work_units.or(Some(reader::DEFAULT_READ_MAX_WORK_UNITS)),
+            timeout_ms,
+            cancellation: cancellation.map(|value| value.flag.clone()),
+            external_links: reader::ExternalLinksPolicy::Preserve,
+        };
+        options
+            .validate()
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let values = py
+            .detach(|| reader::fast_values::read_sheet_values(path, sheet, &options))
+            .map_err(|error| {
+                if error.starts_with("sheet not found:") || error == "Workbook has no sheets" {
+                    PyErr::new::<pyo3::exceptions::PyValueError, _>(error)
+                } else {
+                    PyErr::new::<pyo3::exceptions::PyIOError, _>(error)
+                }
+            })?;
+        // Building ~1M fresh lists would trigger the cyclic garbage collector
+        // dozens of times, each pass walking every live container, including
+        // the caller's earlier results. The rows built here hold only ints,
+        // floats, strings and ExcelError values, so they cannot form cycles:
+        // pause automatic collection while building them, as bulk loaders
+        // commonly do, and restore the caller's setting afterwards.
+        let _paused = GcPause::new(py)?;
+        values_to_py(py, &values)
+    })
+}
+
+/// Below this many positions `get_range` keeps the cached per-cell path.
+#[cfg(feature = "python")]
+const BULK_RANGE_MIN_CELLS: usize = 4096;
+
+/// Pauses Python's automatic cyclic GC until dropped (also on error or
+/// panic), restoring it only if it was enabled before.
+#[cfg(feature = "python")]
+struct GcPause<'py> {
+    gc: Option<Bound<'py, PyModule>>,
+}
+
+#[cfg(feature = "python")]
+impl<'py> GcPause<'py> {
+    fn new(py: Python<'py>) -> PyResult<Self> {
+        let gc = py.import("gc")?;
+        if gc.call_method0("isenabled")?.is_truthy()? {
+            gc.call_method0("disable")?;
+            Ok(Self { gc: Some(gc) })
+        } else {
+            Ok(Self { gc: None })
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+impl Drop for GcPause<'_> {
+    fn drop(&mut self) {
+        if let Some(gc) = &self.gc {
+            let _ = gc.call_method0("enable");
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+fn values_to_py(py: Python<'_>, values: &reader::fast_values::SheetValues) -> PyResult<Py<PyAny>> {
+    use reader::fast_values::FastCell;
+    {
+        let cols = values.cols as usize;
+        // One Python string per distinct shared string, reused by every cell
+        // that refers to it.
+        let mut shared: Vec<Option<Py<PyAny>>> = Vec::new();
+        shared.resize_with(values.shared.len(), || None);
+        let mut cells = values.cells.iter().peekable();
+        let mut rows: Vec<Py<PyAny>> = Vec::with_capacity(values.rows as usize);
+        let mut row_values: Vec<Py<PyAny>> = Vec::with_capacity(cols);
+        for row in 1..=values.rows {
+            row_values.clear();
+            row_values.resize_with(cols, || py.None());
+            while let Some((_, col, cell)) = cells.next_if(|(r, _, _)| *r == row) {
+                let object = match cell {
+                    FastCell::Int(n) => n.into_pyobject(py)?.into_any().unbind(),
+                    FastCell::Float(f) => f.into_pyobject(py)?.into_any().unbind(),
+                    FastCell::Shared(index) => shared[*index as usize]
+                        .get_or_insert_with(|| {
+                            pyo3::types::PyString::new(py, &values.shared[*index as usize])
+                                .into_any()
+                                .unbind()
+                        })
+                        .clone_ref(py),
+                    FastCell::Slice { .. } | FastCell::Owned(_) => {
+                        pyo3::types::PyString::new(py, values.text(cell))
+                            .into_any()
+                            .unbind()
+                    }
+                    FastCell::Bool(b) => variant_to_py(py, &Variant::Boolean(*b)),
+                    FastCell::Error(e) => variant_to_py(py, &Variant::Error(e.clone())),
+                };
+                row_values[*col as usize - 1] = object;
+            }
+            rows.push(
+                pyo3::types::PyList::new(py, row_values.drain(..))?
+                    .into_any()
+                    .unbind(),
+            );
+        }
+        Ok(pyo3::types::PyList::new(py, rows)?.into_any().unbind())
+    }
+}
+
 /// Load cell data from a spreadsheet file (.xlsx / .xlsm / .ods) into a new ``Vm``.
 ///
 /// The VBA source code is **not** extracted from the file — pass it separately
@@ -4350,8 +5137,9 @@ fn load_workbook(
         options
             .validate()
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let sheets = reader::read_workbook_with_options(path, &options)
-            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+        let sheets = reader::read_workbook_for_vm(path, &options)
+            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?
+            .sheets;
 
         if sheets.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -4366,7 +5154,10 @@ fn load_workbook(
             reader::xlsx_date1904_for_path(path)
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,
         );
-        vm.populate_from_sheets(sheets);
+        vm.populate_from_loaded(sheets);
+        if reader::is_legacy_path(path) {
+            vm.queue_loaded_number_formats_for_save();
+        }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
@@ -4413,6 +5204,41 @@ pub fn save_workbook_verified(vm: &Vm, path: &str) -> Result<(), String> {
 /// disposable/cache outputs; durable callers should use [`save_workbook`].
 pub fn save_workbook_fast(vm: &Vm, path: &str) -> Result<(), String> {
     save_workbook_impl_with_sync(vm, path, false)
+}
+
+/// Checks an ``.xlsx``/``.xlsm`` package for the structural problems that make
+/// Excel offer to repair a file: missing parts or content types, dangling
+/// relationships, malformed XML, invalid or duplicate sheet names, rows and
+/// cells out of order, out-of-range shared-string and style indexes,
+/// overlapping merges and tables, and worksheet elements out of schema order.
+///
+/// Returns a list of dicts with ``severity`` (``"error"`` or ``"warning"``),
+/// ``part``, ``code`` and ``message``; an empty list means none of these
+/// problems were found. Raises ``ValueError`` if the file is not a ZIP archive
+/// and ``OSError`` if it cannot be read.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "validate")]
+fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let findings = py
+        .detach(|| validate::validate_path(path))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    findings
+        .into_iter()
+        .map(|f| {
+            let d = PyDict::new(py);
+            d.set_item("severity", f.severity.as_str())?;
+            d.set_item("part", f.part)?;
+            d.set_item("code", f.code)?;
+            d.set_item("message", f.message)?;
+            Ok(d)
+        })
+        .collect()
 }
 
 #[cfg(feature = "python")]
@@ -5053,16 +5879,21 @@ fn render_chart_cache(values: &[Variant], numeric: bool) -> String {
     let points = values
         .iter()
         .enumerate()
-        .map(|(index, value)| {
+        .filter_map(|(index, value)| {
             let rendered = if numeric {
                 chart_numeric_cache_value(value)
             } else {
                 chart_cache_value(value)
             };
-            format!(
+            // Excel omits a point for a blank (or, in a number cache, non-numeric)
+            // cell; an empty `<c:v/>` in a numCache makes Excel repair the file.
+            if rendered.is_empty() {
+                return None;
+            }
+            Some(format!(
                 "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",
                 xml_escape(&rendered)
-            )
+            ))
         })
         .collect::<String>();
     let body = format!("<c:ptCount val=\"{}\"/>{points}", values.len());
@@ -5177,7 +6008,7 @@ fn append_created_chart_to_drawing(
     let to_col = chart.to_col;
     let name = format!("elixcee chart {chart_part}");
     let anchor = format!(
-        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
+        "<xdr:twoCellAnchor><xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
         10_000 + chart_index,
         xml_escape(&name),
         xml_escape(relationship_id),
@@ -5225,8 +6056,11 @@ fn append_created_chart_relationship(
     Ok(output)
 }
 
+/// A created chart uses no chart style or color parts. It used to point at
+/// `style1.xml`/`colors1.xml`, which a workbook without an Excel-authored
+/// chart does not have, and which belong to another chart when it does.
 fn render_created_chart_relationships() -> String {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartStyle\" Target=\"style1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/office/2011/relationships/chartColorStyle\" Target=\"colors1.xml\"/></Relationships>".to_string()
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_string()
 }
 
 /// Rewrite one or more existing chart series' category/value formulas without
@@ -5593,6 +6427,12 @@ fn rewrite_chart_series_caches(
             values
                 .iter()
                 .enumerate()
+                // a blank (or, in a number cache, non-numeric) cell has no point,
+                // as in Excel's own caches
+                .filter(|(_, value)| {
+                    !value.is_empty()
+                        && (cache_name != "numCache" || value.trim().parse::<f64>().is_ok())
+                })
                 .map(|(index, value)| {
                     format!(
                         "<c:pt idx=\"{index}\"><c:v>{}</c:v></c:pt>",
@@ -5902,58 +6742,121 @@ fn rewrite_chart_legend_overlay(xml: &str, overlay: bool) -> Result<String, Stri
     Ok(out)
 }
 
-/// Rewrites the first chart data-labels boolean attribute. Data-label creation
-/// and other label options remain outside this bounded operation.
+/// Schema order of the `Group_DLbls` children of `CT_DLbls` (ECMA-376
+/// Part 1, 21.2.2.49). Excel validates chart parts strictly, so a child
+/// inserted out of order -- or written as an attribute, which `CT_DLbls`
+/// does not define -- is either ignored or triggers repair on open.
+const DLBLS_CHILD_ORDER: [&str; 13] = [
+    "numFmt",
+    "spPr",
+    "txPr",
+    "dLblPos",
+    "showLegendKey",
+    "showVal",
+    "showCatName",
+    "showSerName",
+    "showPercent",
+    "showBubbleSize",
+    "separator",
+    "showLeaderLines",
+    "leaderLines",
+];
+
+/// Finds `<c:{name}` in `body` at or after `from`, requiring a tag boundary
+/// so `<c:dLbl` never matches `<c:dLbls` and `<c:showVal` never matches a
+/// longer name.
+fn find_chart_child(body: &str, from: usize, name: &str) -> Option<usize> {
+    let needle = format!("<c:{name}");
+    let mut cursor = from;
+    while let Some(rel) = body[cursor..].find(&needle) {
+        let open = cursor + rel;
+        if body
+            .as_bytes()
+            .get(open + needle.len())
+            .is_some_and(|byte| matches!(byte, b'>' | b'/') || byte.is_ascii_whitespace())
+        {
+            return Some(open);
+        }
+        cursor = open + needle.len();
+    }
+    None
+}
+
+/// Replaces (or inserts in schema order) one `Group_DLbls` child of the first
+/// `<c:dLbls>` element. Per-point `<c:dLbl>` overrides precede the group and
+/// carry their own copies of the same child names, so the search starts after
+/// the last of them and they are preserved untouched.
+fn set_chart_data_labels_child(xml: &str, name: &str, element: &str) -> Result<String, String> {
+    let open = find_chart_child(xml, 0, "dLbls")
+        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
+    let open_end = xml[open..]
+        .find('>')
+        .map(|offset| open + offset + 1)
+        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
+    if xml[..open_end].ends_with("/>") {
+        let mut out = xml.to_string();
+        out.replace_range(open_end - 2..open_end, &format!(">{element}</c:dLbls>"));
+        return Ok(out);
+    }
+    let close = xml[open_end..]
+        .find("</c:dLbls>")
+        .map(|offset| open_end + offset)
+        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
+    let body = &xml[open_end..close];
+    let group_start = body
+        .rfind("</c:dLbl>")
+        .map_or(0, |at| at + "</c:dLbl>".len());
+
+    let mut rewritten = body.to_string();
+    if let Some(child) = find_chart_child(body, group_start, name) {
+        let tag_end = body[child..]
+            .find('>')
+            .map(|offset| child + offset + 1)
+            .ok_or_else(|| format!("chart data-label {name} is unterminated"))?;
+        let child_end = if body[..tag_end].ends_with("/>") {
+            tag_end
+        } else {
+            let closing = format!("</c:{name}>");
+            body[tag_end..]
+                .find(&closing)
+                .map(|offset| tag_end + offset + closing.len())
+                .ok_or_else(|| format!("chart data-label {name} is unterminated"))?
+        };
+        rewritten.replace_range(child..child_end, element);
+    } else {
+        let rank = DLBLS_CHILD_ORDER
+            .iter()
+            .position(|candidate| *candidate == name)
+            .ok_or_else(|| format!("{name} is not a chart data-labels child"))?;
+        let insert_at = DLBLS_CHILD_ORDER[rank + 1..]
+            .iter()
+            .chain(std::iter::once(&"extLst"))
+            .filter_map(|later| find_chart_child(body, group_start, later))
+            .min()
+            .unwrap_or(body.len());
+        rewritten.insert_str(insert_at, element);
+    }
+    let mut out = xml.to_string();
+    out.replace_range(open_end..close, &rewritten);
+    Ok(out)
+}
+
+/// Sets one boolean `Group_DLbls` child (`showVal`, `showCatName`, ...) of
+/// the first chart data-labels element.
 fn rewrite_chart_data_labels_flag(
     xml: &str,
     attribute: &str,
     enabled: bool,
 ) -> Result<String, String> {
-    let open = xml.find("<c:dLbls").filter(|&position| {
-        xml.as_bytes()
-            .get(position + b"<c:dLbls".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-    });
-    let Some(open) = open else {
-        return Err("chart data-labels element is missing".to_string());
-    };
-    let end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let tag = &xml[open..end];
     let value = if enabled { "1" } else { "0" };
-    let mut replacement = tag.to_string();
-    let attribute_with_equals = format!("{attribute}=");
-    if let Some(attr) = tag.find(&attribute_with_equals) {
-        let value_start = attr + attribute_with_equals.len();
-        let quote = tag.as_bytes()[value_start];
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-labels showVal attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| format!("chart data-labels {attribute} attribute is unterminated"))?;
-        replacement.replace_range(value_start + 1..value_end, value);
-    } else {
-        let insert_at = tag
-            .rfind("/>")
-            .or_else(|| tag.rfind('>'))
-            .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-        replacement.insert_str(insert_at, &format!(" {attribute}=\"{value}\""));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open..end, &replacement);
-    Ok(out)
+    set_chart_data_labels_child(xml, attribute, &format!("<c:{attribute} val=\"{value}\"/>"))
 }
 
 fn rewrite_chart_data_labels_show_value(xml: &str, show_value: bool) -> Result<String, String> {
     rewrite_chart_data_labels_flag(xml, "showVal", show_value)
 }
 
-/// Rewrites or adds the first chart data-labels position element while
-/// preserving existing flags and child elements.
+/// Rewrites or adds the first chart data-labels position element.
 fn rewrite_chart_data_labels_position(xml: &str, position: &str) -> Result<String, String> {
     if !matches!(
         position,
@@ -5961,64 +6864,12 @@ fn rewrite_chart_data_labels_position(xml: &str, position: &str) -> Result<Strin
     ) {
         return Err("chart data-label position is outside the OOXML vocabulary".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(pos_open_rel) = body.find("<c:dLblPos").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:dLblPos".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let pos_open = pos_open_rel;
-        let pos_end = body[pos_open..]
-            .find('>')
-            .map(|offset| pos_open + offset + 1)
-            .ok_or_else(|| "chart data-label position is unterminated".to_string())?;
-        let tag = &body[pos_open..pos_end];
-        let attr = "val=";
-        let attr_start = tag
-            .find(attr)
-            .ok_or_else(|| "chart data-label position val attribute is missing".to_string())?;
-        let value_start = attr_start + attr.len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label position val attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label position val attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| "chart data-label position val attribute is unterminated".to_string())?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, position);
-        rewritten_body.replace_range(pos_open..pos_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!("<c:dLblPos val=\"{position}\"/>"));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+    set_chart_data_labels_child(xml, "dLblPos", &format!("<c:dLblPos val=\"{position}\"/>"))
 }
 
-/// Rewrites or adds the first chart data-label number format while preserving
-/// `sourceLinked` and all unrelated data-label content.
+/// Rewrites or adds the first chart data-label number format. The format is
+/// written with `sourceLinked="0"`, since an explicit format is by definition
+/// no longer linked to the source cells.
 fn rewrite_chart_data_labels_number_format(
     xml: &str,
     number_format: &str,
@@ -6029,124 +6880,27 @@ fn rewrite_chart_data_labels_number_format(
     {
         return Err("chart data-label number format is invalid".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(num_open) = body.find("<c:numFmt").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:numFmt".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let num_end = body[num_open..]
-            .find('>')
-            .map(|offset| num_open + offset + 1)
-            .ok_or_else(|| "chart data-label number format is unterminated".to_string())?;
-        let tag = &body[num_open..num_end];
-        let attr_start = tag
-            .find("formatCode=")
-            .ok_or_else(|| "chart data-label number format attribute is missing".to_string())?;
-        let value_start = attr_start + "formatCode=".len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label number format attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label number format attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| {
-                "chart data-label number format attribute is unterminated".to_string()
-            })?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, &xml_escape(number_format));
-        rewritten_body.replace_range(num_open..num_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!(
+    set_chart_data_labels_child(
+        xml,
+        "numFmt",
+        &format!(
             "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>",
             xml_escape(number_format)
-        ));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+        ),
+    )
 }
 
-/// Rewrites or adds the first chart data-label separator value.
+/// Rewrites or adds the first chart data-label separator. `c:separator` is an
+/// `xsd:string` element, so the text is element content, not a `val`.
 fn rewrite_chart_data_labels_separator(xml: &str, separator: &str) -> Result<String, String> {
     if separator.is_empty() || separator.len() > 1024 || separator.chars().any(|c| c.is_control()) {
         return Err("chart data-label separator is invalid".to_string());
     }
-    let open = xml
-        .find("<c:dLbls")
-        .filter(|&offset| {
-            xml.as_bytes()
-                .get(offset + b"<c:dLbls".len())
-                .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
-        })
-        .ok_or_else(|| "chart data-labels element is missing".to_string())?;
-    let open_end = xml[open..]
-        .find('>')
-        .map(|offset| open + offset + 1)
-        .ok_or_else(|| "chart data-labels element is unterminated".to_string())?;
-    let close = xml[open_end..]
-        .find("</c:dLbls>")
-        .map(|offset| open_end + offset)
-        .ok_or_else(|| "chart data-labels element is malformed".to_string())?;
-    let body = &xml[open_end..close];
-    let mut rewritten_body = body.to_string();
-    if let Some(separator_open) = body.find("<c:separator").filter(|&offset| {
-        body.as_bytes()
-            .get(offset + b"<c:separator".len())
-            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace() || *byte == b'/')
-    }) {
-        let separator_end = body[separator_open..]
-            .find('>')
-            .map(|offset| separator_open + offset + 1)
-            .ok_or_else(|| "chart data-label separator is unterminated".to_string())?;
-        let tag = &body[separator_open..separator_end];
-        let attr_start = tag
-            .find("val=")
-            .ok_or_else(|| "chart data-label separator val attribute is missing".to_string())?;
-        let value_start = attr_start + "val=".len();
-        let quote =
-            tag.as_bytes().get(value_start).copied().ok_or_else(|| {
-                "chart data-label separator val attribute is malformed".to_string()
-            })?;
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart data-label separator val attribute is malformed".to_string());
-        }
-        let value_end = tag[value_start + 1..]
-            .find(quote as char)
-            .map(|offset| value_start + 1 + offset)
-            .ok_or_else(|| {
-                "chart data-label separator val attribute is unterminated".to_string()
-            })?;
-        let mut replacement = tag.to_string();
-        replacement.replace_range(value_start + 1..value_end, &xml_escape(separator));
-        rewritten_body.replace_range(separator_open..separator_end, &replacement);
-    } else {
-        rewritten_body.push_str(&format!("<c:separator val=\"{}\"/>", xml_escape(separator)));
-    }
-    let mut out = xml.to_string();
-    out.replace_range(open_end..close, &rewritten_body);
-    Ok(out)
+    set_chart_data_labels_child(
+        xml,
+        "separator",
+        &format!("<c:separator>{}</c:separator>", xml_escape(separator)),
+    )
 }
 
 /// Rewrites or adds the chart-space style number while preserving all other
@@ -7395,8 +8149,9 @@ fn relationship_owner_graph_is_connected(
             if target.starts_with("http://") || target.starts_with("https://") {
                 continue;
             }
-            let resolved =
-                normalize_part_path(&format!("{}{}", rels_target_dir(current_rels_name), target));
+            // `resolve_part_target` also handles package-absolute targets
+            // (`/xl/drawings/...`, as openpyxl writes them).
+            let resolved = reader::resolve_part_target(rels_target_dir(current_rels_name), target);
             if !surviving_parts.contains(&resolved) {
                 return false;
             }
@@ -7594,6 +8349,9 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // Same policy as `reserved_sheet_part_numbers`, for `xl/tables/tableN.xml`
     // (0.16.0-A3's `create_table`) -- empty for a from-scratch `Vm` (nothing to reserve).
     let mut reserved_table_part_numbers: Vec<u32> = Vec::new();
+    // Every part name in the source package, so freshly created comments/VML
+    // parts never reuse a name (even one this save drops).
+    let mut source_part_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let allow_sheet_rename = vm.ooxml_structural_edit_dirty && vm.sheet_rename_only;
     let has_chart_series_edits = !vm.chart_series_edits.is_empty();
     let has_chart_creations = !vm.chart_creations.is_empty();
@@ -7839,6 +8597,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .keys()
             .filter_map(|name| parse_table_part_number(name))
             .collect();
+        source_part_names = raw_entries.keys().cloned().collect();
 
         let (defaults, overrides) = raw_entries
             .remove("[Content_Types].xml")
@@ -8480,49 +9239,15 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             // not `openpyxl`'s own absolute-path convention (`/xl/tables/tableN.xml`),
             // which is equally valid OPC but inconsistent with what's already here.
             let target = format!("../tables/table{next_fresh_table_n}.xml");
-            let existing_rels_idx = passthrough
-                .iter()
-                .position(|(name, _)| name == &plan.output_rels_name);
-            let existing_rels_xml = existing_rels_idx
-                .map(|i| String::from_utf8_lossy(&passthrough[i].1).into_owned())
-                .or_else(|| {
-                    source_relationship_parts
-                        .get(&plan.output_rels_name)
-                        .cloned()
-                });
-            let next_rid = existing_rels_xml
-                .as_deref()
-                .map(reader::relationship_ids)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
-                .max()
-                .unwrap_or(0)
-                + 1;
-            let new_rel = format!(
-                "<Relationship Id=\"rId{next_rid}\" \
-                 Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" \
-                 Target=\"{target}\"/>"
+            let next_rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &plan.output_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table",
+                &target,
+                false,
             );
-            let new_rels_bytes = match &existing_rels_xml {
-                Some(xml) => reader::insert_before_close(xml, &new_rel).into_bytes(),
-                None => format!(
-                    concat!(
-                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
-                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/",
-                        "package/2006/relationships\">{}</Relationships>\n",
-                    ),
-                    new_rel
-                )
-                .into_bytes(),
-            };
-            match existing_rels_idx {
-                Some(i) => passthrough[i].1 = new_rels_bytes,
-                None => {
-                    passthrough_source_names.retain(|name| name != &plan.output_rels_name);
-                    passthrough.push((plan.output_rels_name.clone(), new_rels_bytes));
-                }
-            }
 
             new_table_parts_by_sheet
                 .entry(plan.sheet_key.clone())
@@ -8533,12 +9258,352 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 ));
         }
     }
+    // Hyperlinks created by `set_hyperlink` with an external URL each need their
+    // own `TargetMode="External"` relationship in the owning sheet's `.rels`,
+    // minted the same way as a new table's above. Location-only links need none.
+    let mut new_hyperlinks_by_sheet: HashMap<String, Vec<String>> = HashMap::new();
+    for plan in &worksheet_plans {
+        let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) else {
+            continue;
+        };
+        let mut cells: Vec<_> = edits.iter().collect();
+        cells.sort_unstable_by_key(|(pos, _)| **pos);
+        for (&(row, col), edit) in cells {
+            let Some(link) = edit else {
+                continue;
+            };
+            let mut buffer = [0u8; 17];
+            let cell = xlsx_cell_ref(row, col, &mut buffer).to_string();
+            let mut element = format!("<hyperlink ref=\"{cell}\"");
+            match &link.target {
+                vm::HyperlinkTarget::Url(url) => {
+                    let rid = append_worksheet_relationship(
+                        &mut passthrough,
+                        &mut passthrough_source_names,
+                        &source_relationship_parts,
+                        &plan.output_rels_name,
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+                        url,
+                        true,
+                    );
+                    element.push_str(&format!(
+                        " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rId{rid}\""
+                    ));
+                }
+                vm::HyperlinkTarget::Location(location) => {
+                    element.push_str(&format!(" location=\"{}\"", xml_escape(location)));
+                }
+            }
+            if let Some(tooltip) = &link.tooltip {
+                element.push_str(&format!(" tooltip=\"{}\"", xml_escape(tooltip)));
+            }
+            if let Some(display) = &link.display {
+                element.push_str(&format!(" display=\"{}\"", xml_escape(display)));
+            }
+            element.push_str("/>");
+            new_hyperlinks_by_sheet
+                .entry(plan.sheet_key.clone())
+                .or_default()
+                .push(element);
+        }
+    }
+    // Notes (`set_comment`). A sheet whose source has no comments part gets a
+    // fresh `xl/commentsN.xml` + `xl/drawings/vmlDrawingN.vml` pair wired up
+    // through its `.rels` and a new `<legacyDrawing>`. A sheet that already has
+    // notes keeps both parts: edited cells' `<comment>`/`<v:shape>` entries are
+    // replaced and everything else is kept byte for byte.
+    let mut new_legacy_drawing_by_sheet: HashMap<String, String> = HashMap::new();
+    let mut comment_sheets_merged: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    // VML shape ids are `idmap data * 1024 + k` and must not collide across the
+    // workbook's drawings, so a new drawing's idmap block starts after every
+    // block an existing VML part already claims.
+    let mut next_vml_idmap: Option<u32> = None;
+    let mut claim_vml_idmap = |passthrough: &[(String, Vec<u8>)]| -> u32 {
+        let next = next_vml_idmap.get_or_insert_with(|| {
+            let mut texts: Vec<String> = passthrough
+                .iter()
+                .filter(|(name, _)| name.ends_with(".vml"))
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+                .collect();
+            if let Some(source) = passthrough_source {
+                for name in source_part_names.iter().filter(|n| n.ends_with(".vml")) {
+                    if let Ok(Some(bytes)) = reader::read_raw_zip_entry_if_present(source, name) {
+                        texts.push(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+            texts
+                .iter()
+                .flat_map(|xml| vml_idmap_blocks(xml))
+                .max()
+                .unwrap_or(0)
+                + 1
+        });
+        let claimed = *next;
+        *next += 1;
+        claimed
+    };
+    let fresh_part_number = |prefix: &str, suffix: &str, passthrough: &[(String, Vec<u8>)]| {
+        (1u32..)
+            .find(|n| {
+                let name = format!("{prefix}{n}{suffix}");
+                !source_part_names.contains(&name)
+                    && !passthrough.iter().any(|(existing, _)| *existing == name)
+            })
+            .expect("unbounded range")
+    };
+    for plan in &worksheet_plans {
+        let Some(edits) = vm.comment_edits.get(&plan.sheet_key) else {
+            continue;
+        };
+        if edits.is_empty() {
+            continue;
+        }
+        let mut edits: Vec<((u32, u32), Option<&vm::CommentSpec>)> = edits
+            .iter()
+            .map(|(pos, note)| (*pos, note.as_ref()))
+            .collect();
+        edits.sort_unstable_by_key(|(pos, _)| *pos);
+        let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
+        let source_has_legacy_drawing = sheet_source_xml
+            .get(&plan.sheet_key)
+            .is_some_and(|xml| reader::extract_raw_element(xml, "legacyDrawing").is_some());
+        let existing_pair = rels_xml.and_then(|rels| {
+            let base = rels_target_dir(&plan.output_rels_name).to_string();
+            let comments = reader::xlsx_rels(rels, "/comments").into_values().next()?;
+            let vml = reader::xlsx_rels(rels, "/vmlDrawing")
+                .into_values()
+                .next()?;
+            Some((
+                reader::resolve_part_target(&base, &comments),
+                reader::resolve_part_target(&base, &vml),
+            ))
+        });
+        match (plan.is_existing && source_has_legacy_drawing, existing_pair) {
+            (true, Some((comments_part, vml_part))) => {
+                let read_part = |name: &str| -> Result<String, String> {
+                    if let Some((_, bytes)) = passthrough.iter().find(|(n, _)| n == name) {
+                        return Ok(String::from_utf8_lossy(bytes).into_owned());
+                    }
+                    let source = passthrough_source.ok_or_else(|| {
+                        format!("cannot edit notes: source part {name} is unavailable")
+                    })?;
+                    let bytes =
+                        reader::read_raw_zip_entry_if_present(source, name)?.ok_or_else(|| {
+                            format!("cannot edit notes: source part {name} is missing")
+                        })?;
+                    Ok(String::from_utf8_lossy(&bytes).into_owned())
+                };
+                let comments_xml = merge_comments_xml(&read_part(&comments_part)?, &edits)?;
+                let vml_xml = merge_vml_drawing(&read_part(&vml_part)?, &edits);
+                for (name, bytes) in [
+                    (comments_part, comments_xml.into_bytes()),
+                    (vml_part, vml_xml.into_bytes()),
+                ] {
+                    passthrough_source_names.retain(|n| *n != name);
+                    match passthrough.iter_mut().find(|(n, _)| *n == name) {
+                        Some(entry) => entry.1 = bytes,
+                        None => passthrough.push((name, bytes)),
+                    }
+                }
+                comment_sheets_merged.insert(plan.sheet_key.clone());
+            }
+            (true, None) => {
+                return Err(format!(
+                    "cannot add notes to sheet '{}': it already has a legacy VML drawing \
+                     (form controls) without a comments part",
+                    vm.sheet_display_name(&plan.sheet_key)
+                ));
+            }
+            (false, _) => {
+                if edits.iter().all(|(_, note)| note.is_none()) {
+                    continue;
+                }
+                let comments_n = fresh_part_number("xl/comments", ".xml", &passthrough);
+                let comments_part = format!("xl/comments{comments_n}.xml");
+                passthrough.push((
+                    comments_part.clone(),
+                    render_comments_xml(&edits).into_bytes(),
+                ));
+                let vml_n = fresh_part_number("xl/drawings/vmlDrawing", ".vml", &passthrough);
+                let vml_part = format!("xl/drawings/vmlDrawing{vml_n}.vml");
+                passthrough.push((
+                    vml_part.clone(),
+                    render_vml_drawing(claim_vml_idmap(&passthrough), &edits).into_bytes(),
+                ));
+                carried_overrides.push((
+                    format!("/{comments_part}"),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"
+                        .to_string(),
+                ));
+                carried_overrides.push((
+                    format!("/{vml_part}"),
+                    "application/vnd.openxmlformats-officedocument.vmlDrawing".to_string(),
+                ));
+                append_worksheet_relationship(
+                    &mut passthrough,
+                    &mut passthrough_source_names,
+                    &source_relationship_parts,
+                    &plan.output_rels_name,
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+                    &format!("../comments{comments_n}.xml"),
+                    false,
+                );
+                let vml_rid = append_worksheet_relationship(
+                    &mut passthrough,
+                    &mut passthrough_source_names,
+                    &source_relationship_parts,
+                    &plan.output_rels_name,
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
+                    &format!("../drawings/vmlDrawing{vml_n}.vml"),
+                    false,
+                );
+                new_legacy_drawing_by_sheet.insert(
+                    plan.sheet_key.clone(),
+                    format!(
+                        "<legacyDrawing xmlns:r=\"http://schemas.openxmlformats.org/\
+                         officeDocument/2006/relationships\" r:id=\"rId{vml_rid}\"/>"
+                    ),
+                );
+            }
+        }
+    }
+    // Pictures (`add_image`). Each image becomes `xl/media/imageN.<ext>`. A sheet
+    // without a drawing gets a new `xl/drawings/drawingN.xml` (+ rels) and a
+    // `<drawing>` element; a sheet that has one gets the anchors appended to
+    // it, keeping its charts and shapes as they are.
+    let mut new_drawing_by_sheet: HashMap<String, String> = HashMap::new();
+    let mut image_sheets_merged: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for plan in &worksheet_plans {
+        let Some(images) = vm.new_images.get(&plan.sheet_key) else {
+            continue;
+        };
+        if images.is_empty() {
+            continue;
+        }
+        let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
+        let source_has_drawing = sheet_source_xml
+            .get(&plan.sheet_key)
+            .is_some_and(|xml| reader::extract_raw_element(xml, "drawing").is_some());
+        let existing_drawing = rels_xml
+            .and_then(|rels| reader::xlsx_rels(rels, "/drawing").into_values().next())
+            .map(|target| {
+                reader::resolve_part_target(rels_target_dir(&plan.output_rels_name), &target)
+            })
+            .filter(|_| plan.is_existing && source_has_drawing);
+        let (drawing_part, drawing_xml) = match &existing_drawing {
+            Some(part) => {
+                let xml = match passthrough.iter().find(|(n, _)| n == part) {
+                    Some((_, bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+                    None => {
+                        let source = passthrough_source
+                            .ok_or_else(|| format!("cannot add images: {part} is unavailable"))?;
+                        let bytes = reader::read_raw_zip_entry_if_present(source, part)?
+                            .ok_or_else(|| format!("cannot add images: {part} is missing"))?;
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    }
+                };
+                (part.clone(), xml)
+            }
+            None => {
+                let n = fresh_part_number("xl/drawings/drawing", ".xml", &passthrough);
+                (
+                    format!("xl/drawings/drawing{n}.xml"),
+                    concat!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+                        "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
+                        "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"></xdr:wsDr>\n"
+                    )
+                    .to_string(),
+                )
+            }
+        };
+        let drawing_rels_name = part_rels_name(&drawing_part);
+        let mut anchors = String::new();
+        for (shape_id, image) in (drawing_shape_max_id(&drawing_xml) + 1..).zip(images) {
+            let ext = image.format;
+            // One number across extensions, like Excel (image1.png, image2.gif).
+            let media_n = (1u32..)
+                .find(|n| {
+                    let stem = format!("xl/media/image{n}.");
+                    !source_part_names.iter().any(|name| name.starts_with(&stem))
+                        && !passthrough.iter().any(|(name, _)| name.starts_with(&stem))
+                })
+                .expect("unbounded range");
+            let media_part = format!("xl/media/image{media_n}.{ext}");
+            passthrough.push((media_part.clone(), image.data.as_ref().clone()));
+            surviving_source_parts.insert(media_part.clone());
+            carried_overrides.push((format!("/{media_part}"), format!("image/{}", image.format)));
+            let rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &drawing_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+                &format!("../media/image{media_n}.{ext}"),
+                false,
+            );
+            anchors.push_str(&image_anchor_xml(image, shape_id, rid));
+        }
+        let drawing_xml = insert_before_root_close(&drawing_xml, &anchors)
+            .ok_or_else(|| format!("cannot add images: {drawing_part} has no wsDr root"))?;
+        passthrough_source_names.retain(|n| *n != drawing_part);
+        match passthrough.iter_mut().find(|(n, _)| *n == drawing_part) {
+            Some(entry) => entry.1 = drawing_xml.into_bytes(),
+            None => passthrough.push((drawing_part.clone(), drawing_xml.into_bytes())),
+        }
+        if existing_drawing.is_some() {
+            image_sheets_merged.insert(plan.sheet_key.clone());
+        } else if source_has_drawing {
+            return Err(format!(
+                "cannot add images to sheet '{}': its existing drawing could not be found",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        } else {
+            surviving_source_parts.insert(drawing_part.clone());
+            carried_overrides.push((
+                format!("/{drawing_part}"),
+                "application/vnd.openxmlformats-officedocument.drawing+xml".to_string(),
+            ));
+            let rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &plan.output_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+                &format!("../{}", drawing_part.trim_start_matches("xl/")),
+                false,
+            );
+            new_drawing_by_sheet.insert(
+                plan.sheet_key.clone(),
+                format!(
+                    "<drawing xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/\
+                     2006/relationships\" r:id=\"rId{rid}\"/>"
+                ),
+            );
+        }
+    }
     // A new table only patches the rels of its owning sheet. Once those rels are
     // known, defer every other worksheet rels payload even when the workbook has
     // a new table elsewhere.
     let rels_needing_patch: std::collections::HashSet<&str> = worksheet_plans
         .iter()
-        .filter(|plan| new_table_parts_by_sheet.contains_key(&plan.sheet_key))
+        .filter(|plan| {
+            new_table_parts_by_sheet.contains_key(&plan.sheet_key)
+                || new_legacy_drawing_by_sheet.contains_key(&plan.sheet_key)
+                || new_drawing_by_sheet.contains_key(&plan.sheet_key)
+                || vm
+                    .hyperlink_edits
+                    .get(&plan.sheet_key)
+                    .is_some_and(|edits| {
+                        edits
+                            .values()
+                            .flatten()
+                            .any(|link| matches!(link.target, vm::HyperlinkTarget::Url(_)))
+                    })
+        })
         .map(|plan| plan.output_rels_name.as_str())
         .collect();
     let mut retained_passthrough = Vec::with_capacity(passthrough.len());
@@ -8711,6 +9776,8 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // rather than at that write site is what lets each sheet's own `<c s="N">` emission
     // below see the EFFECTIVE (possibly-edited) index instead of `vm.cell_style_indices`'
     // original one.
+    let mut cf_dxf_slots: Vec<(String, usize)> = Vec::new();
+    let mut cf_dxf_base = 0u32;
     let (new_styles_bytes, effective_style_indices, effective_row_styles, effective_column_styles) = {
         let styles_source = passthrough_styles
             .as_deref()
@@ -8768,6 +9835,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             }
         }
 
+        // `add_conditional_format`: each new rule with a style gets a fresh
+        // `<dxf>` appended to `<dxfs>`, so existing `dxfId`s stay valid.
+        let mut dxfs = Vec::new();
+        for plan in &worksheet_plans {
+            for (i, rule) in vm
+                .new_conditional_formats
+                .get(&plan.sheet_key)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(style) = &rule.style {
+                    cf_dxf_slots.push((plan.sheet_key.clone(), i));
+                    dxfs.push(render_dxf(style));
+                }
+            }
+        }
+        if !dxfs.is_empty() {
+            let chained_source: &[u8] = new_styles_bytes.as_deref().unwrap_or(styles_source);
+            let (new_xml, base) = append_dxfs(&String::from_utf8_lossy(chained_source), &dxfs)?;
+            new_styles_bytes = Some(new_xml.into_bytes());
+            cf_dxf_base = base;
+        }
+
         (
             new_styles_bytes,
             effective_style_indices,
@@ -8775,6 +9866,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             effective_column_styles,
         )
     };
+    let cf_dxf_ids: HashMap<(String, usize), u32> = cf_dxf_slots
+        .into_iter()
+        .enumerate()
+        .map(|(n, slot)| (slot, cf_dxf_base + n as u32))
+        .collect();
     let defer_source_styles =
         new_styles_bytes.is_none() && passthrough_source.is_some() && passthrough_styles.is_some();
     if defer_source_styles {
@@ -8806,13 +9902,35 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
         let sheet_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetPr"));
         let sheet_views = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetViews"));
+        let sheet_views = match vm.freeze_panes_override(&sheet_name.to_lowercase()) {
+            Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
+            None => sheet_views,
+        };
         let sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
         let phonetic_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "phoneticPr"));
-        let conditional_formatting = source_xml
-            .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
-            .unwrap_or_default();
+        let mut conditional_formatting = if vm.conditional_formats_cleared.contains(&plan.sheet_key)
+        {
+            Vec::new()
+        } else {
+            source_xml
+                .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
+                .unwrap_or_default()
+        };
+        if let Some(rules) = vm.new_conditional_formats.get(&plan.sheet_key) {
+            let mut priority = conditional_formatting
+                .iter()
+                .flat_map(|block| attr_values(block, "priority"))
+                .filter_map(|p| p.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0);
+            for (i, rule) in rules.iter().enumerate() {
+                priority += 1;
+                let dxf_id = cf_dxf_ids.get(&(plan.sheet_key.clone(), i)).copied();
+                conditional_formatting.push(render_conditional_formatting(rule, priority, dxf_id));
+            }
+        }
         let data_validations =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "dataValidations"));
         let page_margins =
@@ -8842,9 +9960,27 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
         // Location-only hyperlinks are always kept; r:id-bearing ones only when
         // rels_survived (see extract_hyperlinks' own doc comment).
-        let hyperlinks = source_xml
+        let mut hyperlinks = source_xml
             .map(|xml| reader::extract_hyperlinks(xml, rels_survived))
             .unwrap_or_default();
+        if let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) {
+            // A cell touched by `set_hyperlink`/`remove_hyperlink` drops every
+            // source link whose `ref` range contains it.
+            hyperlinks.retain(|element| {
+                let Some(r) = reader::span_attr_str(element, "ref") else {
+                    return true;
+                };
+                let Ok(((r1, c1), (r2, c2))) = validate_range_addr(&r) else {
+                    return true;
+                };
+                !edits
+                    .keys()
+                    .any(|&(row, col)| r1 <= row && row <= r2 && c1 <= col && col <= c2)
+            });
+            if let Some(created) = new_hyperlinks_by_sheet.get(&plan.sheet_key) {
+                hyperlinks.extend(created.iter().cloned());
+            }
+        }
         let (existing_table_parts, drawing, legacy_drawing) = if rels_survived {
             (
                 source_xml.and_then(|xml| reader::extract_raw_element(xml, "tableParts")),
@@ -8881,6 +10017,28 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             )
         } else {
             (None, None, None)
+        };
+        if comment_sheets_merged.contains(&plan.sheet_key) && legacy_drawing.is_none() {
+            return Err(format!(
+                "cannot save note edits on sheet '{}': its existing notes cannot be kept \
+                 after this workbook's structural edits",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        }
+        if image_sheets_merged.contains(&plan.sheet_key) && drawing.is_none() {
+            return Err(format!(
+                "cannot save images on sheet '{}': its existing drawing cannot be kept \
+                 after this workbook's structural edits",
+                vm.sheet_display_name(&plan.sheet_key)
+            ));
+        }
+        let drawing = match new_drawing_by_sheet.remove(&plan.sheet_key) {
+            Some(created) => Some(created),
+            None => drawing,
+        };
+        let legacy_drawing = match new_legacy_drawing_by_sheet.remove(&plan.sheet_key) {
+            Some(created) => Some(created),
+            None => legacy_drawing,
         };
         // 0.16.0-A3: merge in any freshly-created table's `<tablePart>` regardless of
         // `rels_survived` -- that gate protects restoring EXISTING relationship-backed
@@ -10261,7 +11419,7 @@ fn write_xlsx_sheet<W: XmlSink>(
     }
     if !col_attrs.is_empty() {
         out.xml_str("<cols>\n")?;
-        for ((min, max), (hidden, width, style)) in col_attrs {
+        for ((min, max), (hidden, width, style)) in disjoint_col_attrs(col_attrs) {
             let width_attr = width
                 .map(|w| format!(" customWidth=\"1\" width=\"{w}\""))
                 .unwrap_or_default();
@@ -10765,6 +11923,833 @@ mod shared_strings_tests {
 
 /// Allocation-free A1 address: a u32 column takes at most seven letters and a
 /// u32 row ten decimal digits. Keep the full u32 range of the existing writer.
+#[cfg(feature = "python")]
+fn comment_dict<'py>(
+    py: Python<'py>,
+    cell: Option<(u32, u32)>,
+    note: &vm::CommentSpec,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    if let Some((row, col)) = cell {
+        let mut buffer = [0u8; 17];
+        dict.set_item("cell", xlsx_cell_ref(row, col, &mut buffer))?;
+    }
+    dict.set_item("text", &note.text)?;
+    dict.set_item("author", &note.author)?;
+    Ok(dict)
+}
+
+/// Every value of `name="..."` attributes anywhere in `xml`.
+fn attr_values<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let needle = format!(" {name}=\"");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(needle.as_str()) {
+        let tail = &rest[i + needle.len()..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        out.push(&tail[..end]);
+        rest = &tail[end..];
+    }
+    out
+}
+
+/// A `<dxf>` (differential format) for a conditional-format rule's style.
+fn render_dxf(style: &reader::ConditionalFormatStyle) -> String {
+    let mut font = String::new();
+    if style.bold {
+        font.push_str("<b/>");
+    }
+    if style.italic {
+        font.push_str("<i/>");
+    }
+    if style.underline {
+        font.push_str("<u/>");
+    }
+    if let Some(color) = &style.font_color {
+        font.push_str(&format!("<color rgb=\"{}\"/>", xml_escape(color)));
+    }
+    let mut out = String::from("<dxf>");
+    if !font.is_empty() {
+        out.push_str(&format!("<font>{font}</font>"));
+    }
+    if let Some(color) = &style.fill_color {
+        // Excel's own dxf fills carry the color as bgColor with no patternType.
+        out.push_str(&format!(
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
+            xml_escape(color)
+        ));
+    }
+    out.push_str("</dxf>");
+    out
+}
+
+/// Appends `dxfs` to a stylesheet's `<dxfs>` (creating it at its schema
+/// position when absent) and returns the new XML plus the first new dxfId.
+fn append_dxfs(styles: &str, dxfs: &[String]) -> Result<(String, u32), String> {
+    let joined = dxfs.concat();
+    if let Some(open) = styles.find("<dxfs") {
+        let open_end = open
+            + styles[open..]
+                .find('>')
+                .ok_or("malformed <dxfs> in xl/styles.xml")?;
+        let existing = reader::extract_records(styles, "dxfs", "dxf").len() as u32;
+        let count = existing + dxfs.len() as u32;
+        let open_tag = format!("<dxfs count=\"{count}\">");
+        let out = if styles[..open_end].ends_with('/') {
+            format!(
+                "{}{open_tag}{joined}</dxfs>{}",
+                &styles[..open],
+                &styles[open_end + 1..]
+            )
+        } else {
+            let close = open_end
+                + styles[open_end..]
+                    .find("</dxfs>")
+                    .ok_or("malformed <dxfs> in xl/styles.xml")?;
+            format!(
+                "{}{open_tag}{}{joined}{}",
+                &styles[..open],
+                &styles[open_end + 1..close],
+                &styles[close..]
+            )
+        };
+        return Ok((out, existing));
+    }
+    let block = format!("<dxfs count=\"{}\">{joined}</dxfs>", dxfs.len());
+    // CT_Stylesheet: ... cellXfs, cellStyles, dxfs, tableStyles, colors, extLst.
+    let insert_at = ["</cellStyles>", "</cellXfs>"]
+        .iter()
+        .find_map(|tag| styles.find(tag).map(|i| i + tag.len()))
+        .or_else(|| {
+            ["<tableStyles", "<colors", "<extLst", "</styleSheet>"]
+                .iter()
+                .find_map(|tag| styles.find(tag))
+        })
+        .ok_or("xl/styles.xml has no <styleSheet> to add conditional formats to")?;
+    let mut out = styles.to_string();
+    out.insert_str(insert_at, &block);
+    Ok((out, 0))
+}
+
+/// One `<conditionalFormatting>` block holding a single new rule.
+fn render_conditional_formatting(
+    rule: &vm::ConditionalFormatRule,
+    priority: u32,
+    dxf_id: Option<u32>,
+) -> String {
+    use vm::ConditionalFormatKind as K;
+    let sqref = format_sqref(&rule.sqref);
+    let top_left = rule
+        .sqref
+        .iter()
+        .map(|&(start, _)| start)
+        .min()
+        .unwrap_or((1, 1));
+    let mut buffer = [0u8; 17];
+    let anchor = xlsx_cell_ref(top_left.0, top_left.1, &mut buffer).to_string();
+    let formula = |f: &str| format!("<formula>{}</formula>", xml_escape(f));
+    let mut attrs = String::new();
+    let mut body = String::new();
+    let rule_type = match &rule.kind {
+        K::CellIs {
+            operator,
+            formula1,
+            formula2,
+        } => {
+            attrs.push_str(&format!(" operator=\"{}\"", xml_escape(operator)));
+            body.push_str(&formula(formula1));
+            if let Some(f2) = formula2 {
+                body.push_str(&formula(f2));
+            }
+            "cellIs"
+        }
+        K::Expression { formula: f } => {
+            body.push_str(&formula(f));
+            "expression"
+        }
+        K::Text { rule_type, text } => {
+            let quoted = format!("\"{}\"", text.replace('"', "\"\""));
+            let (operator, test) = match rule_type.as_str() {
+                "notContainsText" => ("notContains", format!("ISERROR(SEARCH({quoted},{anchor}))")),
+                "beginsWith" => (
+                    "beginsWith",
+                    format!("LEFT({anchor},LEN({quoted}))={quoted}"),
+                ),
+                "endsWith" => (
+                    "endsWith",
+                    format!("RIGHT({anchor},LEN({quoted}))={quoted}"),
+                ),
+                _ => (
+                    "containsText",
+                    format!("NOT(ISERROR(SEARCH({quoted},{anchor})))"),
+                ),
+            };
+            attrs.push_str(&format!(
+                " operator=\"{operator}\" text=\"{}\"",
+                xml_escape(text)
+            ));
+            body.push_str(&formula(&test));
+            rule_type.as_str()
+        }
+        K::DuplicateValues => "duplicateValues",
+        K::UniqueValues => "uniqueValues",
+        K::Top10 {
+            rank,
+            percent,
+            bottom,
+        } => {
+            if *percent {
+                attrs.push_str(" percent=\"1\"");
+            }
+            if *bottom {
+                attrs.push_str(" bottom=\"1\"");
+            }
+            attrs.push_str(&format!(" rank=\"{rank}\""));
+            "top10"
+        }
+        K::AboveAverage { above, equal } => {
+            if !above {
+                attrs.push_str(" aboveAverage=\"0\"");
+            }
+            if *equal {
+                attrs.push_str(" equalAverage=\"1\"");
+            }
+            "aboveAverage"
+        }
+        K::ColorScale { colors } => {
+            body.push_str("<colorScale><cfvo type=\"min\"/>");
+            if colors.len() == 3 {
+                body.push_str("<cfvo type=\"percentile\" val=\"50\"/>");
+            }
+            body.push_str("<cfvo type=\"max\"/>");
+            for color in colors {
+                body.push_str(&format!("<color rgb=\"{}\"/>", xml_escape(color)));
+            }
+            body.push_str("</colorScale>");
+            "colorScale"
+        }
+        K::DataBar { color } => {
+            body.push_str(&format!(
+                "<dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"{}\"/></dataBar>",
+                xml_escape(color)
+            ));
+            "dataBar"
+        }
+    };
+    let dxf = dxf_id
+        .map(|id| format!(" dxfId=\"{id}\""))
+        .unwrap_or_default();
+    let stop = if rule.stop_if_true {
+        " stopIfTrue=\"1\""
+    } else {
+        ""
+    };
+    format!(
+        "<conditionalFormatting sqref=\"{}\"><cfRule type=\"{rule_type}\"{dxf} priority=\"{priority}\"{stop}{attrs}>{body}</cfRule></conditionalFormatting>",
+        xml_escape(&sqref)
+    )
+}
+
+/// `value * numerator / denominator`, rounded, at least 1.
+#[cfg(feature = "python")]
+fn scale_dimension(value: u32, numerator: u32, denominator: u32) -> u32 {
+    if denominator == 0 {
+        return numerator.max(1);
+    }
+    ((value as u64 * numerator as u64 + denominator as u64 / 2) / denominator as u64).max(1) as u32
+}
+
+/// The largest `id` on a drawing's `cNvPr` elements (shape ids must be unique
+/// within a drawing), or 1 so new ids start at 2 like Excel's.
+fn drawing_shape_max_id(xml: &str) -> u32 {
+    let mut max = 1;
+    let mut rest = xml;
+    while let Some(i) = rest.find("cNvPr ") {
+        rest = &rest[i + "cNvPr ".len()..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        if let Some(id) = attr_values(&format!(" {tag}"), "id")
+            .first()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            max = max.max(id);
+        }
+    }
+    max
+}
+
+/// Inserts `content` before the root element's closing tag, whatever its prefix.
+fn insert_before_root_close(xml: &str, content: &str) -> Option<String> {
+    let close = xml.trim_end().rfind("</")?;
+    let mut out = String::with_capacity(xml.len() + content.len());
+    out.push_str(&xml[..close]);
+    out.push_str(content);
+    out.push_str(&xml[close..]);
+    Some(out)
+}
+
+/// A `oneCellAnchor` picture. Namespaces are declared on the anchor itself so it
+/// is valid inside a drawing that binds other prefixes.
+fn image_anchor_xml(image: &vm::ImageSpec, shape_id: u32, rid: u32) -> String {
+    const EMU_PER_PIXEL: u64 = 9_525;
+    let cx = image.width_px as u64 * EMU_PER_PIXEL;
+    let cy = image.height_px as u64 * EMU_PER_PIXEL;
+    let descr = image
+        .description
+        .as_deref()
+        .map(|d| format!(" descr=\"{}\"", xml_escape(d)))
+        .unwrap_or_default();
+    format!(
+        concat!(
+            "<xdr:oneCellAnchor xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
+            "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" ",
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+            "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>",
+            "<xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>",
+            "<xdr:ext cx=\"{cx}\" cy=\"{cy}\"/>",
+            "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {id}\"{descr}/>",
+            "<xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr>",
+            "<xdr:blipFill><a:blip r:embed=\"rId{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>",
+            "<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>",
+            "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
+            "<xdr:clientData/></xdr:oneCellAnchor>"
+        ),
+        col = image.col - 1,
+        row = image.row - 1,
+        cx = cx,
+        cy = cy,
+        id = shape_id,
+        descr = descr,
+        rid = rid,
+    )
+}
+
+/// Writes a brand-new `xl/commentsN.xml` for the notes in `edits` (removals are
+/// skipped). Authors are listed in first-use order.
+fn render_comments_xml(edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let mut authors: Vec<&str> = Vec::new();
+    let mut list = String::new();
+    for &((row, col), note) in edits {
+        let Some(note) = note else { continue };
+        list.push_str(&comment_element(row, col, note, &mut authors));
+    }
+    let authors_xml: String = authors
+        .iter()
+        .map(|a| format!("<author>{}</author>", xml_escape(a)))
+        .collect();
+    format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+            "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<authors>{}</authors><commentList>{}</commentList></comments>\n"
+        ),
+        authors_xml, list
+    )
+}
+
+fn comment_element<'a>(
+    row: u32,
+    col: u32,
+    note: &'a vm::CommentSpec,
+    authors: &mut Vec<&'a str>,
+) -> String {
+    let author_id = match authors.iter().position(|a| *a == note.author) {
+        Some(i) => i,
+        None => {
+            authors.push(&note.author);
+            authors.len() - 1
+        }
+    };
+    let mut buffer = [0u8; 17];
+    let cell = xlsx_cell_ref(row, col, &mut buffer);
+    format!(
+        "<comment ref=\"{cell}\" authorId=\"{author_id}\"><text><t xml:space=\"preserve\">{}</t></text></comment>",
+        xml_escape(&note.text)
+    )
+}
+
+/// Rewrites an existing comments part: drops `<comment>`s on edited cells,
+/// appends the new ones, and keeps every other byte of the part.
+fn merge_comments_xml(
+    source: &str,
+    edits: &[((u32, u32), Option<&vm::CommentSpec>)],
+) -> Result<String, String> {
+    let list_start = source
+        .find("<commentList")
+        .ok_or("cannot edit notes: the comments part has no <commentList>")?;
+    let open_end = list_start
+        + source[list_start..]
+            .find('>')
+            .ok_or("cannot edit notes: malformed <commentList>")?;
+    let list_end = if source[..open_end].ends_with('/') {
+        open_end + 1
+    } else {
+        source[open_end..]
+            .find("</commentList>")
+            .map(|i| open_end + i + "</commentList>".len())
+            .ok_or("cannot edit notes: malformed <commentList>")?
+    };
+    let mut authors: Vec<String> = reader::extract_records(source, "authors", "author")
+        .iter()
+        .map(|el| {
+            let inner = el
+                .split_once('>')
+                .map(|(_, rest)| rest.trim_end_matches("</author>"))
+                .unwrap_or("");
+            if el.ends_with("/>") {
+                String::new()
+            } else {
+                xml_unescape(inner)
+            }
+        })
+        .collect();
+    let original_author_count = authors.len();
+    let kept: Vec<String> = reader::extract_records(source, "commentList", "comment")
+        .into_iter()
+        .filter(|el| {
+            let Some(r) = reader::span_attr_str(el, "ref") else {
+                return true;
+            };
+            let Ok(((r1, c1), _)) = validate_range_addr(&r) else {
+                return true;
+            };
+            !edits.iter().any(|((row, col), _)| (*row, *col) == (r1, c1))
+        })
+        .collect();
+    let mut created = String::new();
+    {
+        let mut refs: Vec<&str> = authors.iter().map(String::as_str).collect();
+        let mut new_notes = Vec::new();
+        for &((row, col), note) in edits {
+            if let Some(note) = note {
+                new_notes.push(comment_element(row, col, note, &mut refs));
+            }
+        }
+        let added: Vec<String> = refs[original_author_count..]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        authors.extend(added);
+        created.push_str(&new_notes.concat());
+    }
+    let mut out = String::with_capacity(source.len() + created.len());
+    out.push_str(&source[..list_start]);
+    out.push_str("<commentList>");
+    out.push_str(&kept.concat());
+    out.push_str(&created);
+    out.push_str("</commentList>");
+    out.push_str(&source[list_end..]);
+    if authors.len() > original_author_count {
+        let extra: String = authors[original_author_count..]
+            .iter()
+            .map(|a| format!("<author>{}</author>", xml_escape(a)))
+            .collect();
+        out = match (out.find("</authors>"), out.find("<authors/>")) {
+            (Some(i), _) => format!("{}{}{}", &out[..i], extra, &out[i..]),
+            (None, Some(i)) => format!(
+                "{}<authors>{}</authors>{}",
+                &out[..i],
+                extra,
+                &out[i + "<authors/>".len()..]
+            ),
+            (None, None) => {
+                return Err("cannot edit notes: the comments part has no <authors>".into());
+            }
+        };
+    }
+    Ok(out)
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+const VML_NS: &str = "urn:schemas-microsoft-com:vml";
+const VML_OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
+const VML_EXCEL_NS: &str = "urn:schemas-microsoft-com:office:excel";
+
+/// The element-name prefixes (`"v:"`, `"ns1:"`, or `""` for a default
+/// namespace) a VML document uses for the VML, Office and Excel namespaces.
+struct VmlPrefixes {
+    v: String,
+    o: String,
+    x: String,
+}
+
+impl VmlPrefixes {
+    fn standard() -> Self {
+        VmlPrefixes {
+            v: "v:".into(),
+            o: "o:".into(),
+            x: "x:".into(),
+        }
+    }
+}
+
+fn vml_note_shapetype(p: &VmlPrefixes) -> String {
+    let (v, o) = (&p.v, &p.o);
+    format!(
+        concat!(
+            "<{v}shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" {o}spt=\"202\" ",
+            "path=\"m,l,21600r21600,l21600,xe\"><{v}stroke joinstyle=\"miter\"/>",
+            "<{v}path gradientshapeok=\"t\" {o}connecttype=\"rect\"/></{v}shapetype>"
+        ),
+        v = v,
+        o = o
+    )
+}
+
+/// One hidden note box anchored next to 1-based `(row, col)`, like Excel's own.
+fn vml_note_shape(p: &VmlPrefixes, shape_id: u32, row: u32, col: u32) -> String {
+    let (r0, c0) = (row - 1, col - 1);
+    let top = r0.saturating_sub(1);
+    format!(
+        concat!(
+            "<{v}shape id=\"_x0000_s{id}\" type=\"#_x0000_t202\" ",
+            "style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;",
+            "height:59.25pt;z-index:1;visibility:hidden\" fillcolor=\"#ffffe1\" ",
+            "{o}insetmode=\"auto\"><{v}fill color2=\"#ffffe1\"/>",
+            "<{v}shadow on=\"t\" color=\"black\" obscured=\"t\"/>",
+            "<{v}path {o}connecttype=\"none\"/><{v}textbox style=\"mso-direction-alt:auto\">",
+            "<div style=\"text-align:left\"></div></{v}textbox>",
+            "<{x}ClientData ObjectType=\"Note\"><{x}MoveWithCells/><{x}SizeWithCells/>",
+            "<{x}Anchor>{c1}, 15, {top}, 10, {c2}, 15, {bottom}, 4</{x}Anchor>",
+            "<{x}AutoFill>False</{x}AutoFill><{x}Row>{r0}</{x}Row><{x}Column>{c0}</{x}Column>",
+            "</{x}ClientData></{v}shape>"
+        ),
+        v = p.v,
+        o = p.o,
+        x = p.x,
+        id = shape_id,
+        c1 = c0 + 1,
+        c2 = c0 + 3,
+        top = top,
+        bottom = top + 4,
+        r0 = r0,
+        c0 = c0,
+    )
+}
+
+/// Every `<o:idmap data="...">` block number a VML part claims (`data` is a
+/// comma-separated list).
+fn vml_idmap_blocks(xml: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("idmap") {
+        rest = &rest[i + "idmap".len()..];
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..tag_end];
+        if let Some((_, tail)) = tag.split_once("data=") {
+            let tail = tail.trim_start_matches(['"', '\'']);
+            let value = &tail[..tail.find(['"', '\'']).unwrap_or(tail.len())];
+            out.extend(
+                value
+                    .split(',')
+                    .filter_map(|n| n.trim().parse::<u32>().ok()),
+            );
+        }
+    }
+    out
+}
+
+/// A new `xl/drawings/vmlDrawingN.vml` holding one note shape per created note.
+fn render_vml_drawing(idmap: u32, edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let p = VmlPrefixes::standard();
+    let mut shapes = String::new();
+    let mut next_id = idmap * 1024 + 1;
+    for &((row, col), note) in edits {
+        if note.is_some() {
+            shapes.push_str(&vml_note_shape(&p, next_id, row, col));
+            next_id += 1;
+        }
+    }
+    format!(
+        concat!(
+            "<xml xmlns:v=\"{vns}\" xmlns:o=\"{ons}\" xmlns:x=\"{xns}\">",
+            "<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{idmap}\"/></o:shapelayout>",
+            "{shapetype}{shapes}</xml>\n"
+        ),
+        vns = VML_NS,
+        ons = VML_OFFICE_NS,
+        xns = VML_EXCEL_NS,
+        idmap = idmap,
+        shapetype = vml_note_shapetype(&p),
+        shapes = shapes
+    )
+}
+
+/// Rewrites an existing VML drawing: removes the note shapes of edited cells,
+/// appends shapes for created notes, and keeps every other shape (form
+/// controls, untouched notes) unchanged. New shapes use the prefixes the
+/// source already binds; a namespace the root doesn't declare is declared.
+fn merge_vml_drawing(source: &str, edits: &[((u32, u32), Option<&vm::CommentSpec>)]) -> String {
+    let root_start = source.find("<xml").unwrap_or(0);
+    let root_end = source[root_start..]
+        .find('>')
+        .map(|i| root_start + i)
+        .unwrap_or(root_start);
+    let root_tag = &source[root_start..root_end];
+    let mut missing_decls = String::new();
+    let mut prefix_for = |uri: &str, fallback: &str| -> String {
+        let mut rest = root_tag;
+        while let Some(i) = rest.find("xmlns") {
+            let tail = &rest[i + "xmlns".len()..];
+            let (prefix, after) = match tail.strip_prefix(':') {
+                Some(t) => {
+                    let end = t.find('=').unwrap_or(0);
+                    (Some(t[..end].trim()), &t[end..])
+                }
+                None => (None, tail),
+            };
+            let value = after
+                .trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+                .trim_start_matches(['"', '\'']);
+            let value = &value[..value.find(['"', '\'']).unwrap_or(0)];
+            if value == uri {
+                return match prefix {
+                    Some(p) => format!("{p}:"),
+                    None => String::new(),
+                };
+            }
+            rest = tail;
+        }
+        missing_decls.push_str(&format!(" xmlns:{fallback}=\"{uri}\""));
+        format!("{fallback}:")
+    };
+    let p = VmlPrefixes {
+        v: prefix_for(VML_NS, "v"),
+        o: prefix_for(VML_OFFICE_NS, "o"),
+        x: prefix_for(VML_EXCEL_NS, "x"),
+    };
+    let edited: std::collections::HashSet<(u32, u32)> = edits
+        .iter()
+        .map(|((row, col), _)| (*row - 1, *col - 1))
+        .collect();
+    let shape_open = format!("<{}shape", p.v);
+    let shape_close = format!("</{}shape>", p.v);
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    let mut max_id = 0u32;
+    loop {
+        // `<v:shape` but not `<v:shapetype`/`<v:shapelayout`.
+        let start = rest.match_indices(shape_open.as_str()).find_map(|(i, _)| {
+            matches!(
+                rest.as_bytes().get(i + shape_open.len()),
+                Some(b' ' | b'>' | b'\t' | b'\n' | b'\r')
+            )
+            .then_some(i)
+        });
+        let Some(start) = start else { break };
+        let Some(end_rel) = rest[start..].find(shape_close.as_str()) else {
+            break;
+        };
+        let end = start + end_rel + shape_close.len();
+        let shape = &rest[start..end];
+        if let Some(id) = shape
+            .split_once("_x0000_s")
+            .and_then(|(_, tail)| tail.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|digits| digits.parse::<u32>().ok())
+        {
+            max_id = max_id.max(id);
+        }
+        let tag_text = |name: &str| -> Option<u32> {
+            let open = format!("<{}{name}>", p.x);
+            let (_, tail) = shape.split_once(open.as_str())?;
+            tail.split('<').next()?.trim().parse().ok()
+        };
+        let is_note = shape.contains("ObjectType=\"Note\"");
+        let drop = is_note
+            && matches!((tag_text("Row"), tag_text("Column")), (Some(r), Some(c)) if edited.contains(&(r, c)));
+        out.push_str(&rest[..start]);
+        if !drop {
+            out.push_str(shape);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    let mut created = String::new();
+    if !out.contains("\"_x0000_t202\"") && edits.iter().any(|(_, note)| note.is_some()) {
+        created.push_str(&vml_note_shapetype(&p));
+    }
+    let mut next_id = max_id.max(1024) + 1;
+    for &((row, col), note) in edits {
+        if note.is_some() {
+            created.push_str(&vml_note_shape(&p, next_id, row, col));
+            next_id += 1;
+        }
+    }
+    if !missing_decls.is_empty() && source[root_start..].starts_with("<xml") {
+        // `root_end` is unchanged in `out`: everything before the first shape is copied.
+        out.insert_str(root_end, &missing_decls);
+    }
+    match out.rfind("</xml>") {
+        Some(i) => format!("{}{}{}", &out[..i], created, &out[i..]),
+        None => out + &created,
+    }
+}
+
+/// Appends one relationship to a worksheet's `.rels` part (`rels_name`) and
+/// returns its numeric `rId`. Patches the copy already in `passthrough`, else the
+/// source `.rels`, else creates the part. `external` adds `TargetMode="External"`
+/// (hyperlinks); `target` is escaped for the attribute.
+fn append_worksheet_relationship(
+    passthrough: &mut Vec<(String, Vec<u8>)>,
+    passthrough_source_names: &mut Vec<String>,
+    source_relationship_parts: &std::collections::HashMap<String, String>,
+    rels_name: &str,
+    rel_type: &str,
+    target: &str,
+    external: bool,
+) -> u32 {
+    let existing_rels_idx = passthrough.iter().position(|(name, _)| name == rels_name);
+    let existing_rels_xml = existing_rels_idx
+        .map(|i| String::from_utf8_lossy(&passthrough[i].1).into_owned())
+        .or_else(|| source_relationship_parts.get(rels_name).cloned());
+    let next_rid = existing_rels_xml
+        .as_deref()
+        .map(reader::relationship_ids)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mode = if external {
+        " TargetMode=\"External\""
+    } else {
+        ""
+    };
+    let new_rel = format!(
+        "<Relationship Id=\"rId{next_rid}\" Type=\"{rel_type}\" Target=\"{}\"{mode}/>",
+        xml_escape(target)
+    );
+    let new_rels_bytes = match &existing_rels_xml {
+        Some(xml) => reader::insert_before_close(xml, &new_rel).into_bytes(),
+        None => format!(
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/",
+                "package/2006/relationships\">{}</Relationships>\n",
+            ),
+            new_rel
+        )
+        .into_bytes(),
+    };
+    match existing_rels_idx {
+        Some(i) => passthrough[i].1 = new_rels_bytes,
+        None => {
+            passthrough_source_names.retain(|name| name != rels_name);
+            passthrough.push((rels_name.to_string(), new_rels_bytes));
+        }
+    }
+    next_rid
+}
+
+/// Rewrites (or creates) a worksheet's `<sheetViews>` so its first `<sheetView>`
+/// freezes the panes above/left of `top_left` (1-based `(row, col)` of the first
+/// scrollable cell), or carries no freeze when `top_left` is `None`. Any existing
+/// `<pane>` and `<selection>` children of that view are replaced -- a selection's
+/// `pane` attribute must name a pane that exists -- while the view's own attributes
+/// (zoom, tabSelected, ...) and its later children are kept. Returns `None` only
+/// when there was no source view and nothing to freeze.
+fn sheet_views_with_freeze(source: Option<&str>, top_left: Option<(u32, u32)>) -> Option<String> {
+    let mut children = String::new();
+    if let Some((row, col)) = top_left {
+        let mut buffer = [0u8; 17];
+        let cell = xlsx_cell_ref(row, col, &mut buffer).to_string();
+        let active = match (row > 1, col > 1) {
+            (true, true) => "bottomRight",
+            (true, false) => "bottomLeft",
+            _ => "topRight",
+        };
+        children.push_str("<pane");
+        if col > 1 {
+            children.push_str(&format!(" xSplit=\"{}\"", col - 1));
+        }
+        if row > 1 {
+            children.push_str(&format!(" ySplit=\"{}\"", row - 1));
+        }
+        children.push_str(&format!(
+            " topLeftCell=\"{cell}\" activePane=\"{active}\" state=\"frozen\"/>\
+             <selection pane=\"{active}\" activeCell=\"{cell}\" sqref=\"{cell}\"/>"
+        ));
+    }
+    let Some(source) = source else {
+        return top_left.map(|_| {
+            format!(
+                "<sheetViews><sheetView workbookViewId=\"0\">{children}</sheetView></sheetViews>"
+            )
+        });
+    };
+    let view_start = source.match_indices("<sheetView").find_map(|(i, _)| {
+        let next = source.as_bytes().get(i + "<sheetView".len()).copied();
+        matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')).then_some(i)
+    });
+    let Some(view_start) = view_start else {
+        return Some(source.to_string());
+    };
+    let Some(tag_len) = source[view_start..].find('>') else {
+        return Some(source.to_string());
+    };
+    let tag_end = view_start + tag_len + 1;
+    let open_tag = &source[view_start..tag_end];
+    if let Some(attrs) = open_tag.strip_suffix("/>") {
+        let attrs = attrs.trim_end();
+        return Some(format!(
+            "{}{attrs}>{children}</sheetView>{}",
+            &source[..view_start],
+            &source[tag_end..]
+        ));
+    }
+    let Some(close_rel) = source[tag_end..].find("</sheetView>") else {
+        return Some(source.to_string());
+    };
+    let body = &source[tag_end..tag_end + close_rel];
+    let kept = strip_xml_elements(&strip_xml_elements(body, "pane"), "selection");
+    Some(format!(
+        "{}{children}{}{}",
+        &source[..tag_end],
+        kept,
+        &source[tag_end + close_rel..]
+    ))
+}
+
+/// Removes every `<name .../>` or `<name ...>...</name>` element (non-nested)
+/// from an XML fragment.
+fn strip_xml_elements(xml: &str, name: &str) -> String {
+    let open = format!("<{name}");
+    let close = format!("</{name}>");
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    loop {
+        let found = rest.match_indices(&open).find(|(i, _)| {
+            matches!(
+                rest.as_bytes().get(i + open.len()).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            )
+        });
+        let Some((start, _)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        let Some(tag_len) = rest[start..].find('>') else {
+            return out;
+        };
+        let tag_end = start + tag_len + 1;
+        if rest[start..tag_end].ends_with("/>") {
+            rest = &rest[tag_end..];
+        } else if let Some(close_rel) = rest[tag_end..].find(&close) {
+            rest = &rest[tag_end + close_rel + close.len()..];
+        } else {
+            rest = &rest[tag_end..];
+        }
+    }
+}
+
 fn xlsx_cell_ref(mut row: u32, mut col: u32, buffer: &mut [u8; 17]) -> &str {
     let mut start = buffer.len();
     loop {
@@ -11398,15 +13383,52 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, read_values, run_macro,
+        validate_workbook,
     };
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        module.add(
-            "InternalError",
-            module.py().get_type::<super::InternalError>(),
-        )
+        let py = module.py();
+        module.add("InternalError", py.get_type::<super::InternalError>())?;
+        // `elixcee.openpyxl`: a pure-Python openpyxl-style object API over `Vm`,
+        // compiled from source at import so the wheel layout stays a single
+        // extension module.
+        let code = std::ffi::CString::new(include_str!("python/openpyxl.py"))
+            .expect("openpyxl.py contains no NUL bytes");
+        let compat = PyModule::from_code(
+            py,
+            code.as_c_str(),
+            c"elixcee/openpyxl.py",
+            c"elixcee.openpyxl",
+        )?;
+        compat.setattr("_native", module)?;
+        module.add_submodule(&compat)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.openpyxl", &compat)?;
+        // `elixcee.pandas`: `read_excel`/`to_excel` built on the same layer.
+        let code = std::ffi::CString::new(include_str!("python/pandas.py"))
+            .expect("pandas.py contains no NUL bytes");
+        let frames =
+            PyModule::from_code(py, code.as_c_str(), c"elixcee/pandas.py", c"elixcee.pandas")?;
+        frames.setattr("_native", module)?;
+        frames.setattr("_compat", &compat)?;
+        module.add_submodule(&frames)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.pandas", &frames)?;
+        // `elixcee.csv`: CSV import/export without a separate dependency.
+        let code = std::ffi::CString::new(include_str!("python/csv.py"))
+            .expect("csv.py contains no NUL bytes");
+        let csv = PyModule::from_code(py, code.as_c_str(), c"elixcee/csv.py", c"elixcee.csv")?;
+        csv.setattr("_native", module)?;
+        csv.setattr("_compat", &compat)?;
+        module.add_submodule(&csv)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.csv", &csv)?;
+        Ok(())
     }
 }
 
@@ -11808,106 +13830,94 @@ mod tests {
         );
     }
 
+    fn dlbls_body(xml: &str) -> &str {
+        let open = xml.find("<c:dLbls>").unwrap() + "<c:dLbls>".len();
+        let close = xml.find("</c:dLbls>").unwrap();
+        &xml[open..close]
+    }
+
     #[test]
-    fn chart_data_labels_rewriter_updates_or_adds_show_value() {
-        let source = r#"<c:chart><c:plotArea><c:dLbls showVal="0"><c:showLegendKey val="1"/></c:dLbls></c:plotArea></c:chart>"#;
+    fn chart_data_labels_rewriter_replaces_existing_show_value_child() {
+        let source = r#"<c:chart><c:plotArea><c:dLbls><c:showLegendKey val="1"/><c:showVal val="0"/></c:dLbls></c:plotArea></c:chart>"#;
         let actual = rewrite_chart_data_labels_show_value(source, true).unwrap();
-        assert!(actual.contains("<c:dLbls showVal=\"1\"><c:showLegendKey val=\"1\"/></c:dLbls>"));
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showLegendKey val="1"/><c:showVal val="1"/>"#
+        );
         let actual = rewrite_chart_data_labels_show_value(&actual, false).unwrap();
-        assert!(
-            actual.contains("<c:dLbls showVal=\"0\">")
-                && actual.contains("<c:showLegendKey val=\"1\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showLegendKey val="1"/><c:showVal val="0"/>"#
         );
-
-        let actual = rewrite_chart_data_labels_show_value(
-            "<c:chart><c:dLbls><c:showVal val=\"0\"/></c:dLbls></c:chart>",
-            true,
-        )
-        .unwrap();
-        assert!(
-            actual.contains("<c:dLbls showVal=\"1\">") && actual.contains("<c:showVal val=\"0\"/>")
-        );
+        // CT_DLbls has no attributes; the flag must never be written as one.
+        assert!(actual.contains("<c:dLbls>"));
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_category_and_preserves_value() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1" showCatName="0"><c:txPr/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showCatName", true).unwrap();
-        assert!(actual.contains("showVal=\"1\" showCatName=\"1\"") && actual.contains("<c:txPr/>"));
-        let actual = rewrite_chart_data_labels_show_value(&actual, false).unwrap();
-        assert!(actual.contains("showVal=\"0\" showCatName=\"1\""));
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_series_name() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLegendKey val="1"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showSerName", true).unwrap();
-        assert!(
-            actual.contains("showVal=\"1\" showSerName=\"1\"")
-                && actual.contains("<c:showLegendKey val=\"1\"/>")
-        );
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_percent() {
-        let source =
-            r#"<c:chart><c:dLbls showCatName="1"><c:showLeaderLines val="1"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showPercent", true).unwrap();
-        assert!(
-            actual.contains("showCatName=\"1\" showPercent=\"1\"")
-                && actual.contains("<c:showLeaderLines val=\"1\"/>")
+    fn chart_data_labels_rewriter_inserts_missing_flags_in_schema_order() {
+        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0" sourceLinked="0"/><c:txPr/><c:showVal val="1"/><c:showLeaderLines val="0"/><c:extLst/></c:dLbls></c:chart>"#;
+        let mut actual = source.to_string();
+        for flag in [
+            "showLegendKey",
+            "showPercent",
+            "showCatName",
+            "showBubbleSize",
+            "showSerName",
+        ] {
+            actual = rewrite_chart_data_labels_flag(&actual, flag, true).unwrap();
+        }
+        actual = rewrite_chart_data_labels_position(&actual, "outEnd").unwrap();
+        actual = rewrite_chart_data_labels_separator(&actual, "; ").unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            concat!(
+                r#"<c:numFmt formatCode="0" sourceLinked="0"/><c:txPr/>"#,
+                r#"<c:dLblPos val="outEnd"/>"#,
+                r#"<c:showLegendKey val="1"/><c:showVal val="1"/><c:showCatName val="1"/>"#,
+                r#"<c:showSerName val="1"/><c:showPercent val="1"/><c:showBubbleSize val="1"/>"#,
+                r#"<c:separator>; </c:separator><c:showLeaderLines val="0"/><c:extLst/>"#,
+            )
         );
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_leader_lines() {
+    fn chart_data_labels_rewriter_leaves_per_point_labels_untouched() {
+        let point =
+            r#"<c:dLbl><c:idx val="2"/><c:showVal val="0"/><c:showCatName val="0"/></c:dLbl>"#;
         let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLeaderLines val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showLeaderLines", true).unwrap();
-        assert!(actual.contains("showLeaderLines=\"1\""));
-        assert!(actual.contains("<c:showLeaderLines val=\"0\"/>"));
-    }
-
-    #[test]
-    fn chart_data_labels_rewriter_updates_show_bubble_size() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showBubbleSize val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showBubbleSize", true).unwrap();
-        assert!(
-            actual.contains("showBubbleSize=\"1\"")
-                && actual.contains("<c:showBubbleSize val=\"0\"/>")
+            format!(r#"<c:chart><c:dLbls>{point}<c:showVal val="0"/></c:dLbls></c:chart>"#);
+        let actual = rewrite_chart_data_labels_show_value(&source, true).unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            format!(r#"{point}<c:showVal val="1"/>"#)
+        );
+        let actual = rewrite_chart_data_labels_flag(&actual, "showCatName", true).unwrap();
+        assert_eq!(
+            dlbls_body(&actual),
+            format!(r#"{point}<c:showVal val="1"/><c:showCatName val="1"/>"#)
         );
     }
 
     #[test]
-    fn chart_data_labels_rewriter_updates_show_legend_key() {
-        let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:showLegendKey val="0"/></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_flag(source, "showLegendKey", true).unwrap();
-        assert!(
-            actual.contains("showLegendKey=\"1\"")
-                && actual.contains("<c:showLegendKey val=\"0\"/>")
+    fn chart_data_labels_rewriter_expands_self_closing_dlbls() {
+        let actual =
+            rewrite_chart_data_labels_show_value("<c:chart><c:dLbls/></c:chart>", true).unwrap();
+        assert_eq!(
+            actual,
+            r#"<c:chart><c:dLbls><c:showVal val="1"/></c:dLbls></c:chart>"#
         );
     }
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_position() {
         let source =
-            r#"<c:chart><c:dLbls showVal="1"><c:dLblPos val="inEnd"/><c:tx/></c:dLbls></c:chart>"#;
+            r#"<c:chart><c:dLbls><c:dLblPos val="inEnd"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_position(source, "outEnd").unwrap();
-        assert!(
-            actual.contains("<c:dLblPos val=\"outEnd\"/>")
-                && actual.contains("showVal=\"1\"")
-                && actual.contains("<c:tx/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:dLblPos val="outEnd"/><c:showVal val="1"/>"#
         );
-
-        let source = r#"<c:chart><c:dLbls showCatName="1"></c:dLbls></c:chart>"#;
-        let actual = rewrite_chart_data_labels_position(source, "ctr").unwrap();
-        assert!(
-            actual.contains("<c:dLblPos val=\"ctr\"/>") && actual.contains("showCatName=\"1\"")
-        );
+        assert!(rewrite_chart_data_labels_position(source, "middle").is_err());
     }
 
     #[test]
@@ -11919,19 +13929,18 @@ mod tests {
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_number_format() {
-        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0.0" sourceLinked="0"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:numFmt formatCode="0.0" sourceLinked="1"/><c:showVal val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_number_format(source, "0.00\"kg\"").unwrap();
-        assert!(
-            actual.contains("formatCode=\"0.00&quot;kg&quot;\"")
-                && actual.contains("sourceLinked=\"0\"")
-                && actual.contains("<c:showVal val=\"1\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:numFmt formatCode="0.00&quot;kg&quot;" sourceLinked="0"/><c:showVal val="1"/>"#
         );
 
-        let source = r#"<c:chart><c:dLbls showPercent="1"></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:showPercent val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_number_format(source, "0.0%").unwrap();
-        assert!(
-            actual.contains("<c:numFmt formatCode=\"0.0%\" sourceLinked=\"0\"/>")
-                && actual.contains("showPercent=\"1\"")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/><c:showPercent val="1"/>"#
         );
         assert!(rewrite_chart_data_labels_number_format(source, "").is_err());
         assert!(rewrite_chart_data_labels_number_format(source, "bad\nformat").is_err());
@@ -11939,17 +13948,16 @@ mod tests {
 
     #[test]
     fn chart_data_labels_rewriter_updates_or_adds_separator() {
-        let source = r#"<c:chart><c:dLbls showVal="1"><c:separator val=", "/><c:numFmt formatCode="0"/></c:dLbls></c:chart>"#;
+        let source = r#"<c:chart><c:dLbls><c:showVal val="1"/><c:separator>, </c:separator><c:showLeaderLines val="1"/></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_separator(source, " | ").unwrap();
-        assert!(
-            actual.contains("<c:separator val=\" | \"/>")
-                && actual.contains("showVal=\"1\"")
-                && actual.contains("<c:numFmt formatCode=\"0\"/>")
+        assert_eq!(
+            dlbls_body(&actual),
+            r#"<c:showVal val="1"/><c:separator> | </c:separator><c:showLeaderLines val="1"/>"#
         );
 
         let source = r#"<c:chart><c:dLbls></c:dLbls></c:chart>"#;
         let actual = rewrite_chart_data_labels_separator(source, "&").unwrap();
-        assert!(actual.contains("<c:separator val=\"&amp;\"/>"));
+        assert_eq!(dlbls_body(&actual), "<c:separator>&amp;</c:separator>");
         assert!(rewrite_chart_data_labels_separator(source, "").is_err());
     }
 
@@ -13015,6 +15023,431 @@ mod tests {
                 .into_iter()
                 .collect();
         assert_eq!(rewrite_defined_names_xml(xml, &renames), None);
+    }
+
+    #[test]
+    fn freeze_panes_widths_and_heights_set_through_the_api_survive_a_save_and_reload() {
+        let mut vm = Vm::new();
+        vm.cells_mut().insert(
+            (1, 1),
+            CellContent {
+                formula: None,
+                value: Variant::Str("header".to_string()),
+            },
+        );
+        vm.set_freeze_panes_on_sheet("sheet1", Some((2, 2)));
+        vm.set_column_width_on_sheet("sheet1", 1, 3, Some(20.0));
+        vm.set_column_width_on_sheet("sheet1", 2, 2, Some(8.0));
+        vm.set_row_height_on_sheet("sheet1", 1, Some(30.0));
+        // A hidden column inside the width range must not create overlapping
+        // <col> elements.
+        vm.set_column_hidden_on_sheet("sheet1", 3, true);
+
+        let path = "/tmp/elixcee_test_freeze_width_height_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save should succeed");
+        let sheet_xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(path, "xl/worksheets/sheet1.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(sheet_xml.contains(
+            "<pane xSplit=\"1\" ySplit=\"1\" topLeftCell=\"B2\" activePane=\"bottomRight\" state=\"frozen\"/>"
+        ));
+        assert!(sheet_xml.contains("<col min=\"1\" max=\"1\" customWidth=\"1\" width=\"20\"/>"));
+        assert!(sheet_xml.contains("<col min=\"2\" max=\"2\" customWidth=\"1\" width=\"8\"/>"));
+        assert!(
+            sheet_xml
+                .contains("<col min=\"3\" max=\"3\" customWidth=\"1\" width=\"20\" hidden=\"1\"/>")
+        );
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        assert_eq!(reloaded.freeze_panes_on_sheet(&key).unwrap(), Some((2, 2)));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 1), Some(20.0));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 2), Some(8.0));
+        assert_eq!(reloaded.column_width_on_sheet(&key, 3), Some(20.0));
+        assert_eq!(reloaded.row_height_on_sheet(&key, 1), Some(30.0));
+
+        // Unfreezing a loaded frozen sheet removes the pane on the next save.
+        reloaded.set_freeze_panes_on_sheet(&key, None);
+        reloaded.set_column_width_on_sheet(&key, 1, 3, None);
+        let path2 = "/tmp/elixcee_test_freeze_width_height_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet_xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(path2, "xl/worksheets/sheet1.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!sheet_xml.contains("<pane"));
+        assert!(!sheet_xml.contains("customWidth"));
+        let mut again = Vm::new();
+        again.load_workbook_file(path2).expect("reload 2");
+        assert_eq!(again.freeze_panes_on_sheet(&key).unwrap(), None);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn notes_set_through_the_api_create_parts_and_merge_into_existing_ones() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let note = |text: &str, author: &str| {
+            Some(vm::CommentSpec {
+                text: text.to_string(),
+                author: author.to_string(),
+            })
+        };
+        let mut vm = Vm::new();
+        vm.set_comment_on_sheet("sheet1", 2, 2, note("a < b & c", "kent"));
+        vm.set_comment_on_sheet("sheet1", 3, 3, note("second", "bob"));
+        let path = "/tmp/elixcee_test_notes_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path, "xl/worksheets/_rels/sheet1.xml.rels");
+        let comments = read_part(path, "xl/comments1.xml");
+        let vml = read_part(path, "xl/drawings/vmlDrawing1.vml");
+        let types = read_part(path, "[Content_Types].xml");
+        assert!(sheet.contains("<legacyDrawing"), "{sheet}");
+        assert!(rels.contains("relationships/comments\" Target=\"../comments1.xml\""));
+        assert!(rels.contains("Target=\"../drawings/vmlDrawing1.vml\""));
+        assert!(comments.contains("<author>kent</author><author>bob</author>"));
+        assert!(comments.contains("a &lt; b &amp; c"));
+        assert_eq!(vml.matches("ObjectType=\"Note\"").count(), 2);
+        assert!(types.contains("/xl/comments1.xml"));
+        assert!(types.contains("vmlDrawing"));
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        assert_eq!(
+            reloaded.comment_on_sheet(&key, 2, 2).unwrap().text,
+            "a < b & c"
+        );
+        reloaded.set_comment_on_sheet(&key, 3, 3, None);
+        reloaded.set_comment_on_sheet(&key, 5, 1, note("added", "carol"));
+        let path2 = "/tmp/elixcee_test_notes_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let comments = read_part(path2, "xl/comments1.xml");
+        let vml = read_part(path2, "xl/drawings/vmlDrawing1.vml");
+        assert!(!comments.contains("second"), "{comments}");
+        assert!(comments.contains("ref=\"B2\""), "{comments}");
+        assert!(comments.contains("<author>carol</author>"), "{comments}");
+        assert!(
+            vml.contains("<x:Row>4</x:Row><x:Column>0</x:Column>"),
+            "{vml}"
+        );
+        assert!(!vml.contains("<x:Row>2</x:Row>"), "{vml}");
+        let mut third = Vm::new();
+        third.load_workbook_file(path2).expect("third load");
+        let key = third.resolve_sheet_key(None).unwrap();
+        let cells: Vec<_> = third
+            .comments_on_sheet(&key)
+            .into_iter()
+            .map(|(pos, n)| (pos, n.author))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![((2, 2), "kent".to_string()), ((5, 1), "carol".to_string())]
+        );
+    }
+
+    #[test]
+    fn conditional_formats_added_through_the_api_get_dxfs_and_priorities() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut vm = Vm::new();
+        let style = reader::ConditionalFormatStyle {
+            bold: true,
+            italic: false,
+            underline: false,
+            font_color: None,
+            fill_color: Some("FFFFC7CE".into()),
+        };
+        vm.add_conditional_format_on_sheet(
+            "sheet1",
+            vm::ConditionalFormatRule {
+                sqref: vec![((1, 1), (10, 1))],
+                kind: vm::ConditionalFormatKind::CellIs {
+                    operator: "greaterThan".into(),
+                    formula1: "5".into(),
+                    formula2: None,
+                },
+                style: Some(style.clone()),
+                stop_if_true: false,
+            },
+        );
+        vm.add_conditional_format_on_sheet(
+            "sheet1",
+            vm::ConditionalFormatRule {
+                sqref: vec![((2, 2), (4, 2))],
+                kind: vm::ConditionalFormatKind::ColorScale {
+                    colors: vec!["FFFF0000".into(), "FF00FF00".into()],
+                },
+                style: None,
+                stop_if_true: false,
+            },
+        );
+        let path = "/tmp/elixcee_test_cf_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let styles = read_part(path, "xl/styles.xml");
+        assert!(sheet.contains("<conditionalFormatting sqref=\"A1:A10\"><cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>5</formula></cfRule>"), "{sheet}");
+        assert!(
+            sheet.contains(
+                "<conditionalFormatting sqref=\"B2:B4\"><cfRule type=\"colorScale\" priority=\"2\">"
+            ),
+            "{sheet}"
+        );
+        assert!(styles.contains("<dxfs count=\"1\"><dxf><font><b/></font><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs>"), "{styles}");
+
+        // Reload and add one more: the first rule is kept verbatim, the new
+        // one gets the next dxfId and priority.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        reloaded.add_conditional_format_on_sheet(
+            &key,
+            vm::ConditionalFormatRule {
+                sqref: vec![((1, 3), (1, 3))],
+                kind: vm::ConditionalFormatKind::Text {
+                    rule_type: "beginsWith".into(),
+                    text: "ab".into(),
+                },
+                style: Some(style),
+                stop_if_true: true,
+            },
+        );
+        let path2 = "/tmp/elixcee_test_cf_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet = read_part(path2, "xl/worksheets/sheet1.xml");
+        let styles = read_part(path2, "xl/styles.xml");
+        assert!(sheet.contains("dxfId=\"0\" priority=\"1\""), "{sheet}");
+        assert!(sheet.contains("<cfRule type=\"beginsWith\" dxfId=\"1\" priority=\"3\" stopIfTrue=\"1\" operator=\"beginsWith\" text=\"ab\"><formula>LEFT(C1,LEN(&quot;ab&quot;))=&quot;ab&quot;</formula>"), "{sheet}");
+        assert!(styles.contains("<dxfs count=\"2\">"), "{styles}");
+
+        reloaded.clear_conditional_formats_on_sheet(&key);
+        let path3 = "/tmp/elixcee_test_cf_api_3.xlsx";
+        save_workbook_impl(&reloaded, path3).expect("third save");
+        assert!(!read_part(path3, "xl/worksheets/sheet1.xml").contains("conditionalFormatting"));
+    }
+
+    #[test]
+    fn append_dxfs_handles_existing_self_closed_and_missing_blocks() {
+        let (xml, base) = append_dxfs(
+            "<styleSheet><cellXfs/><dxfs count=\"1\"><dxf/></dxfs></styleSheet>",
+            &["<dxf><font><b/></font></dxf>".to_string()],
+        )
+        .unwrap();
+        assert_eq!(base, 1);
+        assert!(
+            xml.contains("<dxfs count=\"2\"><dxf/><dxf><font><b/></font></dxf></dxfs>"),
+            "{xml}"
+        );
+        let (xml, base) = append_dxfs(
+            "<styleSheet><dxfs count=\"0\"/></styleSheet>",
+            &["<dxf/>".into()],
+        )
+        .unwrap();
+        assert_eq!(base, 0);
+        assert!(xml.contains("<dxfs count=\"1\"><dxf/></dxfs>"), "{xml}");
+        let (xml, _) = append_dxfs(
+            "<styleSheet><cellXfs><xf/></cellXfs><tableStyles/></styleSheet>",
+            &["<dxf/>".into()],
+        )
+        .unwrap();
+        assert!(
+            xml.contains("</cellXfs><dxfs count=\"1\"><dxf/></dxfs><tableStyles/>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn merge_vml_drawing_reuses_the_source_prefixes_and_ids() {
+        let source = concat!(
+            "<xml xmlns:ns0=\"urn:schemas-microsoft-com:office:office\" ",
+            "xmlns:ns1=\"urn:schemas-microsoft-com:vml\" ",
+            "xmlns:ns2=\"urn:schemas-microsoft-com:office:excel\">",
+            "<ns1:shapetype id=\"_x0000_t202\"/>",
+            "<ns1:shape id=\"_x0000_s1030\"><ns2:ClientData ObjectType=\"Note\">",
+            "<ns2:Row>0</ns2:Row><ns2:Column>0</ns2:Column></ns2:ClientData></ns1:shape>",
+            "<ns1:shape id=\"_x0000_s1031\"><ns2:ClientData ObjectType=\"Button\">",
+            "<ns2:Row>1</ns2:Row><ns2:Column>1</ns2:Column></ns2:ClientData></ns1:shape></xml>"
+        );
+        let note = vm::CommentSpec {
+            text: "x".into(),
+            author: String::new(),
+        };
+        // Replace A1's note; the form-control button at B2 must survive even if
+        // B2 is edited, since it isn't a note.
+        let merged = merge_vml_drawing(source, &[((1, 1), Some(&note)), ((2, 2), None)]);
+        assert!(!merged.contains("_x0000_s1030"), "{merged}");
+        assert!(merged.contains("ObjectType=\"Button\""), "{merged}");
+        assert!(
+            merged.contains("<ns1:shape id=\"_x0000_s1032\""),
+            "{merged}"
+        );
+        assert!(merged.contains("<ns2:Row>0</ns2:Row>"), "{merged}");
+        assert!(!merged.contains("<v:"), "{merged}");
+        assert_eq!(merged.matches("id=\"_x0000_t202\"").count(), 1, "{merged}");
+    }
+
+    #[test]
+    fn merge_comments_xml_keeps_untouched_notes_verbatim() {
+        let source = concat!(
+            "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<authors><author>a&amp;b</author></authors><commentList>",
+            "<comment ref=\"A1\" authorId=\"0\"><text><r><rPr><b/></rPr><t>bold</t></r></text></comment>",
+            "<comment ref=\"B1\" authorId=\"0\"><text><t>old</t></text></comment>",
+            "</commentList></comments>"
+        );
+        let note = vm::CommentSpec {
+            text: "new".into(),
+            author: "a&b".into(),
+        };
+        let merged = merge_comments_xml(source, &[((1, 2), Some(&note))]).unwrap();
+        assert!(
+            merged.contains("<r><rPr><b/></rPr><t>bold</t></r>"),
+            "{merged}"
+        );
+        assert!(!merged.contains("<t>old</t>"), "{merged}");
+        assert!(merged.contains("ref=\"B1\" authorId=\"0\""), "{merged}");
+        assert_eq!(merged.matches("<author>").count(), 1, "{merged}");
+        let empty = "<comments><authors/><commentList/></comments>";
+        let merged = merge_comments_xml(empty, &[((1, 1), Some(&note))]).unwrap();
+        assert!(
+            merged.contains("<authors><author>a&amp;b</author></authors>"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("<commentList><comment ref=\"A1\""),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn hyperlinks_set_through_the_api_are_written_with_relationships_and_survive_edits() {
+        let read_part = |path: &str, part: &str| {
+            String::from_utf8(
+                reader::read_raw_zip_entry_if_present(path, part)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut vm = Vm::new();
+        for col in 1..=3 {
+            vm.cells_mut().insert(
+                (1, col),
+                CellContent {
+                    formula: None,
+                    value: Variant::Str(format!("link{col}")),
+                },
+            );
+        }
+        let url = |u: &str| vm::HyperlinkSpec {
+            target: vm::HyperlinkTarget::Url(u.to_string()),
+            tooltip: None,
+            display: None,
+        };
+        vm.set_hyperlink_on_sheet("sheet1", 1, 1, Some(url("https://example.com/?a=1&b=2")));
+        vm.set_hyperlink_on_sheet(
+            "sheet1",
+            1,
+            2,
+            Some(vm::HyperlinkSpec {
+                target: vm::HyperlinkTarget::Location("Sheet1!C3".to_string()),
+                tooltip: Some("Go".to_string()),
+                display: None,
+            }),
+        );
+        let path = "/tmp/elixcee_test_hyperlink_api.xlsx";
+        save_workbook_impl(&vm, path).expect("save");
+        let sheet = read_part(path, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path, "xl/worksheets/_rels/sheet1.xml.rels");
+        assert!(sheet.contains("<hyperlinks>"), "{sheet}");
+        assert!(sheet.contains("ref=\"A1\""));
+        assert!(sheet.contains("r:id=\"rId1\""));
+        assert!(sheet.contains("<hyperlink ref=\"B1\" location=\"Sheet1!C3\" tooltip=\"Go\"/>"));
+        assert!(
+            rels.contains("Target=\"https://example.com/?a=1&amp;b=2\" TargetMode=\"External\"")
+        );
+
+        // Reload, keep A1, add C1, replace B1 with a URL: rIds stay unique.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).expect("reload");
+        let key = reloaded.resolve_sheet_key(None).unwrap();
+        reloaded.set_hyperlink_on_sheet(&key, 1, 3, Some(url("https://example.org/")));
+        reloaded.set_hyperlink_on_sheet(&key, 1, 2, None);
+        let path2 = "/tmp/elixcee_test_hyperlink_api_2.xlsx";
+        save_workbook_impl(&reloaded, path2).expect("second save");
+        let sheet = read_part(path2, "xl/worksheets/sheet1.xml");
+        let rels = read_part(path2, "xl/worksheets/_rels/sheet1.xml.rels");
+        assert!(sheet.contains("ref=\"A1\""), "{sheet}");
+        assert!(!sheet.contains("ref=\"B1\""), "{sheet}");
+        assert!(sheet.contains("ref=\"C1\""), "{sheet}");
+        assert!(sheet.contains("r:id=\"rId2\""), "{sheet}");
+        assert!(
+            rels.contains("Id=\"rId1\"") && rels.contains("Id=\"rId2\""),
+            "{rels}"
+        );
+        assert!(rels.contains("https://example.org/"));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn sheet_views_with_freeze_rewrites_only_pane_and_selection() {
+        let source = "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><pane ySplit=\"3\" topLeftCell=\"A4\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"C9\" sqref=\"C9\"/><extLst/></sheetView></sheetViews>";
+        let rewritten = sheet_views_with_freeze(Some(source), Some((1, 3))).unwrap();
+        assert_eq!(
+            rewritten,
+            "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><pane xSplit=\"2\" topLeftCell=\"C1\" activePane=\"topRight\" state=\"frozen\"/><selection pane=\"topRight\" activeCell=\"C1\" sqref=\"C1\"/><extLst/></sheetView></sheetViews>"
+        );
+        let cleared = sheet_views_with_freeze(Some(source), None).unwrap();
+        assert_eq!(
+            cleared,
+            "<sheetViews><sheetView tabSelected=\"1\" zoomScale=\"85\" workbookViewId=\"0\"><extLst/></sheetView></sheetViews>"
+        );
+        let self_closing = "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>";
+        assert_eq!(
+            sheet_views_with_freeze(Some(self_closing), Some((2, 1))).unwrap(),
+            "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews>"
+        );
+        assert_eq!(sheet_views_with_freeze(None, None), None);
+    }
+
+    #[test]
+    fn disjoint_col_attrs_splits_overlapping_ranges() {
+        let mut map: ColAttrsMap = std::collections::BTreeMap::new();
+        map.insert((1, 5), (false, Some(10.0), None));
+        map.insert((3, 3), (true, None, None));
+        assert_eq!(
+            disjoint_col_attrs(map),
+            vec![
+                ((1, 2), (false, Some(10.0), None)),
+                ((3, 3), (true, Some(10.0), None)),
+                ((4, 5), (false, Some(10.0), None)),
+            ]
+        );
+        let mut plain: ColAttrsMap = std::collections::BTreeMap::new();
+        plain.insert((1, 1), (false, Some(5.0), None));
+        plain.insert((2, 2), (false, Some(5.0), None));
+        assert_eq!(disjoint_col_attrs(plain).len(), 2);
     }
 
     #[test]
@@ -14846,5 +17279,195 @@ mod diff_reader_tests {
         let cal = calamine_ods_cells(path, "sheet1");
         let mine = rd_ods_cells(path, "sheet1");
         assert_eq!(cal, mine, "ODS diff failed");
+    }
+
+    /// Every autofilter criteria kind written by `build_filter_column_xml`
+    /// must survive save -> reload unchanged; a lossy writer silently changes
+    /// which rows Excel hides on open.
+    #[test]
+    fn autofilter_criteria_of_every_kind_round_trip_through_save() {
+        use reader::{DateGroupItem, FilterCriteria};
+        use std::io::Read;
+        let mut vm = Vm::new();
+        for row in 1..=6 {
+            for col in 1..=5 {
+                vm.set_cell_value(row, col, Variant::Integer((row * 10 + col) as i64))
+                    .unwrap();
+            }
+        }
+        vm.add_autofilter_on_sheet("sheet1", ((1, 1), (6, 5)));
+        let criteria = vec![
+            FilterCriteria::Values(vec!["21".into(), "a&b".into()]),
+            FilterCriteria::Custom {
+                op1: "greaterThan".into(),
+                val1: "20".into(),
+                and: true,
+                op2: Some("lessThan".into()),
+                val2: Some("<50".into()),
+            },
+            FilterCriteria::Blank,
+            FilterCriteria::Top10 {
+                top: false,
+                percent: true,
+                val: 2.5,
+            },
+            FilterCriteria::DateGroup(vec![DateGroupItem {
+                year: Some(2026),
+                month: Some(11),
+                day: None,
+                hour: None,
+                minute: None,
+                second: None,
+                date_time_grouping: "month".into(),
+            }]),
+        ];
+        for (offset, c) in criteria.iter().enumerate() {
+            vm.set_filter_column_on_sheet("sheet1", offset as u32, c.clone())
+                .unwrap();
+        }
+        assert!(
+            vm.set_filter_column_on_sheet("sheet1", 5, FilterCriteria::Blank)
+                .is_err(),
+            "a column outside the autofilter ref must be rejected"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "elixcee-autofilter-roundtrip-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("af.xlsx");
+        save_workbook(&vm, path.to_str().unwrap()).unwrap();
+
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        for needle in [
+            r#"<autoFilter ref="A1:E6">"#,
+            r#"<filterColumn colId="0"><filters><filter val="21"/><filter val="a&amp;b"/></filters></filterColumn>"#,
+            r#"<customFilters and="1"><customFilter operator="greaterThan" val="20"/><customFilter operator="lessThan" val="&lt;50"/></customFilters>"#,
+            r#"<filterColumn colId="2"><filters blank="1"/></filterColumn>"#,
+            r#"<top10 top="0" percent="1" val="2.5"/>"#,
+            r#"<dateGroupItem year="2026" month="11" dateTimeGrouping="month"/>"#,
+        ] {
+            assert!(sheet.contains(needle), "missing {needle:?} in\n{sheet}");
+        }
+
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path.to_str().unwrap()).unwrap();
+        let af = reloaded
+            .autofilters
+            .get("sheet1")
+            .expect("autofilter reloaded");
+        assert_eq!(af.ref_range, ((1, 1), (6, 5)));
+        let mut columns: Vec<_> = af.columns.iter().collect();
+        columns.sort_by_key(|c| c.col_offset);
+        let got: Vec<_> = columns.iter().map(|c| c.criteria.clone()).collect();
+        assert_eq!(got, criteria);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn single_sheet_xlsx(sheet_xml: &str, tag: &str) -> std::path::PathBuf {
+        use std::io::{Cursor, Write};
+        use zip::write::ZipWriter;
+        let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+        for (name, body) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet_xml),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("elixcee-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.xlsx");
+        std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    fn saved_sheet1(vm: &Vm, path: &std::path::Path) -> String {
+        use std::io::Read;
+        save_workbook(vm, path.to_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut sheet)
+            .unwrap();
+        sheet
+    }
+
+    /// Removing one loaded data-validation rule and shifting another by a row
+    /// insert must keep the container's own attributes, recount it, patch only
+    /// the shifted `sqref`, and leave every other byte of the surviving rule
+    /// (including its `xr:uid`) intact. Removing the last rule must drop the
+    /// container, since `CT_DataValidations` requires at least one child.
+    #[test]
+    fn loaded_data_validations_are_recounted_shifted_and_dropped_when_empty() {
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">"#,
+            r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#,
+            r#"<dataValidations count="2" disablePrompts="1">"#,
+            r#"<dataValidation type="whole" allowBlank="1" sqref="A1:A3" xr:uid="{11111111-2222-3333-4444-555555555555}"><formula1>1</formula1><formula2>9</formula2></dataValidation>"#,
+            r#"<dataValidation type="list" sqref="B2"><formula1>"a,b"</formula1></dataValidation>"#,
+            r#"</dataValidations></worksheet>"#,
+        );
+        let source = single_sheet_xlsx(sheet, "dv-roundtrip");
+        let dir = source.parent().unwrap().to_path_buf();
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source.to_str().unwrap()).unwrap();
+        assert!(vm.remove_data_validation_on_sheet("sheet1", 5).is_err());
+        vm.remove_data_validation_on_sheet("sheet1", 1).unwrap();
+        vm.insert_rows_on_sheet("sheet1", 1, 1);
+
+        let saved = saved_sheet1(&vm, &dir.join("one.xlsx"));
+        // Attribute order may change when an attribute is upserted; XML
+        // attribute order carries no meaning, so check each one.
+        let container = &saved
+            [saved.find("<dataValidations").unwrap()..saved.find("</dataValidations>").unwrap()];
+        for needle in [
+            r#"count="1""#,
+            r#"disablePrompts="1""#,
+            r#"sqref="A2:A4""#,
+            r#"xr:uid="{11111111-2222-3333-4444-555555555555}""#,
+            r#"<formula1>1</formula1><formula2>9</formula2>"#,
+        ] {
+            assert!(
+                container.contains(needle),
+                "missing {needle:?} in {container}"
+            );
+        }
+        assert_eq!(
+            container.matches("<dataValidation ").count(),
+            1,
+            "{container}"
+        );
+        assert!(!saved.contains(r#"type="list""#), "{saved}");
+
+        vm.remove_data_validation_on_sheet("sheet1", 0).unwrap();
+        let saved = saved_sheet1(&vm, &dir.join("none.xlsx"));
+        assert!(!saved.contains("dataValidation"), "{saved}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

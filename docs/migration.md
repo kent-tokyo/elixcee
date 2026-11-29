@@ -1,7 +1,7 @@
 # Migration and boundary guide
 
 This guide describes the safe first step when replacing an Excel-dependent
-batch job with elixcee 1.0.15. It is a migration guide, not a claim of full
+batch job with elixcee 1.0.16. It is a migration guide, not a claim of full
 Excel compatibility.
 
 ## Choose the runtime surface
@@ -36,8 +36,8 @@ Python sketch:
 import elixcee
 
 vm = elixcee.load_workbook("input.xlsm", external_links="reject")
-vm.set_cell_value(2, 1, 42)
-vm.recalculate_all()
+vm.set_cell(2, 1, 42)
+vm.recalculate()
 vm.save_workbook("output.xlsm")
 ```
 

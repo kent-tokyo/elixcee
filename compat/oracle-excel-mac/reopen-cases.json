@@ -184,6 +184,266 @@
         }
       ],
       "note": "freeze panes on three sheets"
+    },
+    {
+      "id": "fixture1_layout_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "freeze panes, row height and a column-width range over a hidden column, created with the authoring API",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_freeze_panes",
+          "args": [
+            "B2"
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "op": "vm_call",
+          "method": "set_row_height",
+          "args": [
+            3,
+            30.5
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "op": "vm_call",
+          "method": "set_column_width",
+          "args": [
+            "B:E",
+            18.0
+          ],
+          "kwargs": {
+            "sheet": "sheet1"
+          }
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "D2",
+          "value": 7
+        }
+      ]
+    },
+    {
+      "id": "fixture1_hyperlink_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "external and internal hyperlinks on a sheet that had none",
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "H2",
+          "value": "link"
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "H3",
+          "value": "jump"
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H2"
+          ],
+          "kwargs": {
+            "url": "https://example.com/elixcee",
+            "tooltip": "external",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H3"
+          ],
+          "kwargs": {
+            "location": "sheet1!A1",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture4_hyperlink_add",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "note": "a new external hyperlink beside the Excel-authored ones",
+      "edits": [
+        {
+          "sheet": "sheet1",
+          "cell": "H5",
+          "value": "more"
+        },
+        {
+          "op": "vm_call",
+          "method": "set_hyperlink",
+          "args": [
+            "H5"
+          ],
+          "kwargs": {
+            "url": "https://example.com/more",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture1_comment_create",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture1_values_styles_merge_hidden.xlsm",
+      "features": [],
+      "note": "a note on a sheet that had no comments part",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_comment",
+          "args": [
+            "G2",
+            "created by elixcee"
+          ],
+          "kwargs": {
+            "author": "elixcee",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            "xl/comments1.xml",
+            "xl/drawings/vmlDrawing1.vml"
+          ]
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "G2",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "fixture4_comment_add",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
+      "features": [],
+      "note": "a note beside the Excel-authored comment",
+      "edits": [
+        {
+          "op": "vm_call",
+          "method": "set_comment",
+          "args": [
+            "H6",
+            "second note"
+          ],
+          "kwargs": {
+            "author": "elixcee",
+            "sheet": "sheet1"
+          },
+          "edited_parts": [
+            "xl/comments1.xml",
+            "xl/drawings/vmlDrawing1.vml"
+          ]
+        },
+        {
+          "sheet": "sheet1",
+          "cell": "H6",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "id": "fixture5_add_area_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "area",
+          "categories": "Sheet1!$A$1:$A$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created area",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ]
+        }
+      ],
+      "note": "area chart creation; no reopen evidence before"
+    },
+    {
+      "id": "fixture5_add_pie_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "pie",
+          "categories": "Sheet1!$A$1:$A$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Created pie",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ]
+        }
+      ],
+      "note": "pie chart creation (no axes); no reopen evidence before"
+    },
+    {
+      "id": "fixture5_add_two_series_line_chart",
+      "fixture": "compat/oracle-excel-com/fixtures/pristine/fixture5_chart_image_freeze_print.xlsm",
+      "features": [
+        "charts",
+        "drawings"
+      ],
+      "edits": [
+        {
+          "op": "add_chart",
+          "drawing_part": "xl/drawings/drawing1.xml",
+          "chart_type": "line",
+          "categories": "Sheet1!$A$1:$A$5",
+          "values": "Sheet1!$B$1:$B$5",
+          "title": "Two series",
+          "anchor": [
+            2,
+            6,
+            12,
+            14
+          ],
+          "series": [
+            {
+              "categories": "Sheet1!$A$1:$A$5",
+              "values": "Sheet1!$B$2:$B$6",
+              "title": "Second"
+            }
+          ]
+        }
+      ],
+      "note": "add_chart_series on a created chart"
     }
   ]
 }

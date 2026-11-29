@@ -12,7 +12,8 @@ enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
-    Ident(String), // always lowercase
+    DateLit(String), // `#1/2/2020#`, evaluated through CDate
+    Ident(String),   // always lowercase
     // Comparison operators
     Eq,
     Ne,
@@ -153,6 +154,12 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 pos += 1;
                 toks.push(Tok::Caret);
             }
+            '#' if date_literal_end(&chars, pos).is_some() => {
+                let end = date_literal_end(&chars, pos).unwrap_or(pos);
+                let text: String = chars[pos + 1..end].iter().collect();
+                pos = end + 1;
+                toks.push(Tok::DateLit(text.trim().to_string()));
+            }
             '(' => {
                 pos += 1;
                 toks.push(Tok::LParen);
@@ -255,6 +262,31 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
     Ok((toks, spans))
 }
 
+/// For a `#` at `start`, the index of the `#` that closes a date literal
+/// (`#2020-01-02#`, `#1/2/2020 6:00 PM#`, `#18:30#`) on the same line. The
+/// body must look like a date or time; anything else (`#1` file numbers) is
+/// not a date literal.
+fn date_literal_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while i < chars.len() && i - start <= 40 {
+        match chars[i] {
+            '#' => {
+                let body = &chars[start + 1..i];
+                let has_digit = body.iter().any(|c| c.is_ascii_digit());
+                let has_sep = body.iter().any(|c| matches!(c, '/' | '-' | ':'));
+                let allowed = body.iter().all(|c| {
+                    c.is_ascii_digit()
+                        || matches!(c, '/' | '-' | ':' | ' ' | 'a' | 'A' | 'p' | 'P' | 'm' | 'M')
+                });
+                return (has_digit && has_sep && allowed).then_some(i);
+            }
+            '\n' | '\r' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 // Only push Newline if last token isn't already one (collapse runs)
 fn push_nl(toks: &mut Vec<Tok>) {
     if !matches!(toks.last(), Some(Tok::Newline)) {
@@ -263,6 +295,15 @@ fn push_nl(toks: &mut Vec<Tok>) {
 }
 
 // ── Parser ────────────────────────────────────────────────────────────────────
+
+/// The I1002 reason reported for a statement-position name that is not a
+/// known procedure (and so is skipped, as before bare calls were modeled).
+pub fn bare_statement_reason(name: &str) -> String {
+    format!(
+        "'{}' as a bare statement (no Call keyword or parentheses) is not supported and was skipped",
+        name
+    )
+}
 
 struct Parser {
     tokens: Vec<Tok>,
@@ -692,9 +733,8 @@ impl Parser {
             while !matches!(self.peek(), Tok::Comma | Tok::Newline | Tok::Eof) {
                 if self.is_ident("as") {
                     self.advance();
-                    if let Tok::Ident(value) = self.peek().clone() {
-                        self.advance();
-                        type_name = Some(value);
+                    if matches!(self.peek(), Tok::Ident(_)) {
+                        type_name = Some(self.consume_qualified_type_name()?);
                     }
                 } else {
                     self.advance();
@@ -800,7 +840,7 @@ impl Parser {
         // with "expected newline, got Ident(\"as\")" right here.
         let return_type = if self.is_ident("as") {
             self.advance();
-            Some(self.consume_ident()?)
+            Some(self.consume_qualified_type_name()?)
         } else {
             None
         };
@@ -840,7 +880,7 @@ impl Parser {
         self.expect_tok(Tok::RParen)?;
         let return_type = if self.is_ident("as") {
             self.advance();
-            Some(self.consume_ident()?)
+            Some(self.consume_qualified_type_name()?)
         } else {
             None
         };
@@ -897,7 +937,7 @@ impl Parser {
             // optional: As <type>
             let type_name = if self.is_ident("as") {
                 self.advance();
-                Some(self.consume_ident()?)
+                Some(self.consume_qualified_type_name()?)
             } else {
                 None
             };
@@ -1197,6 +1237,8 @@ impl Parser {
             let addr = self.consume_str()?.to_uppercase();
             self.expect_tok(Tok::RParen)?;
             Ok(ForEachSource::Range(addr))
+        } else if !matches!(self.peek(), Tok::Ident(_)) {
+            Ok(ForEachSource::Expr(self.parse_expr()?))
         } else {
             let name = self.consume_ident()?;
             if *self.peek() == Tok::Dot
@@ -1210,8 +1252,14 @@ impl Parser {
                 } else {
                     ForEachSource::DictionaryKeys(name)
                 })
-            } else {
+            } else if self.is_stmt_end() {
                 Ok(ForEachSource::ObjectVar(name))
+            } else {
+                // `For Each x In Array(1, 2)` / `In Split(s, ",")` / `In
+                // arr(i)`: any other source is an expression evaluated once
+                // to an array before the loop starts.
+                self.pos -= 1;
+                Ok(ForEachSource::Expr(self.parse_expr()?))
             }
         }
     }
@@ -3164,8 +3212,17 @@ impl Parser {
                         value,
                     })
                 }
+            } else if fields.len() == 1 && self.is_stmt_end() {
+                // `obj.Method` with no arguments and no parentheses: a call,
+                // the same as `obj.Method()` (a class Sub runs; built-in
+                // objects report an unmodeled method as they do for `()`).
+                Ok(Stmt::ObjectMethodCall {
+                    target: ObjectTarget::Variable(name),
+                    method: fields.remove(0),
+                    args: Vec::new(),
+                })
             } else {
-                // p.Method / property access without assignment — skip to
+                // p.a.b / property access without assignment — skip to
                 // EOL (noop). Leave the trailing newline for the caller's
                 // own `eat_stmt_end()` — see the identical note above.
                 self.skip_to_stmt_end();
@@ -3178,13 +3235,20 @@ impl Parser {
                 })
             }
         } else {
-            // Bare ident — noop
+            // `Name [arg, ...]` — a procedure call without `Call`. Whether
+            // `Name` is a user procedure is only known once every module is
+            // loaded, so the VM and `check` decide; an unknown name keeps
+            // the old skip-and-report behavior (`bare_statement_reason`).
+            let start = self.pos;
+            if let Ok(args) = self.parse_bare_call_args()
+                && self.is_stmt_end()
+            {
+                return Ok(Stmt::BareCall { name, args });
+            }
+            self.pos = start;
             self.skip_to_stmt_end();
             Ok(Stmt::Unsupported {
-                reason: format!(
-                    "'{}' as a bare statement (no Call keyword or parentheses) is not supported and was skipped",
-                    name
-                ),
+                reason: bare_statement_reason(&name),
             })
         }
     }
@@ -3278,10 +3342,36 @@ impl Parser {
         if *self.peek() == Tok::RParen {
             return Ok(args);
         }
-        args.push(self.parse_call_arg()?);
+        args.push(self.parse_call_arg_or_omitted(|tok| *tok == Tok::RParen)?);
         while *self.peek() == Tok::Comma {
             self.advance();
-            args.push(self.parse_call_arg()?);
+            args.push(self.parse_call_arg_or_omitted(|tok| *tok == Tok::RParen)?);
+        }
+        Ok(args)
+    }
+
+    /// One argument slot of a call. An empty slot between commas (`F(1, ,
+    /// 3)`) or before the closing token (`F(1, )`) is an omitted Optional
+    /// argument, bound by the callee exactly like a named-call omission.
+    fn parse_call_arg_or_omitted(&mut self, closes: impl Fn(&Tok) -> bool) -> Result<Expr, String> {
+        if *self.peek() == Tok::Comma || closes(self.peek()) {
+            return Ok(Expr::OmittedArg);
+        }
+        self.parse_call_arg()
+    }
+
+    /// Arguments of a procedure call written without `Call` or parentheses
+    /// (`Fill 5, , "x"`), up to the end of the statement.
+    fn parse_bare_call_args(&mut self) -> Result<Vec<Expr>, String> {
+        let mut args = Vec::new();
+        if self.is_stmt_end() {
+            return Ok(args);
+        }
+        let ends = |tok: &Tok| matches!(tok, Tok::Newline | Tok::Eof | Tok::Colon);
+        args.push(self.parse_call_arg_or_omitted(ends)?);
+        while *self.peek() == Tok::Comma {
+            self.advance();
+            args.push(self.parse_call_arg_or_omitted(ends)?);
         }
         Ok(args)
     }
@@ -3409,6 +3499,7 @@ impl Parser {
                 Tok::Le => VbaBinOp::Le,
                 Tok::Gt => VbaBinOp::Gt,
                 Tok::Ge => VbaBinOp::Ge,
+                Tok::Ident(name) if name == "like" => VbaBinOp::Like,
                 _ => break,
             };
             self.advance();
@@ -3573,6 +3664,13 @@ impl Parser {
             Tok::Str(s) => {
                 self.advance();
                 Ok(Expr::Str(s))
+            }
+            Tok::DateLit(s) => {
+                self.advance();
+                Ok(Expr::FuncCall {
+                    name: "cdate".to_string(),
+                    args: vec![Expr::Str(s)],
+                })
             }
             Tok::Ident(ref s) => {
                 let s = s.clone();
@@ -5507,24 +5605,94 @@ mod tests {
 
     #[test]
     fn test_record_field_read_without_assignment_reason() {
-        let body = parse_body("Sub MySub()\n    p.Refresh\nEnd Sub\n");
+        let body = parse_body("Sub MySub()\n    p.Refresh\n    p.a.b\nEnd Sub\n");
         assert_eq!(
             body[0],
+            Stmt::ObjectMethodCall {
+                target: ObjectTarget::Variable("p".into()),
+                method: "refresh".into(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            body[1],
             Stmt::Unsupported {
-                reason: "'p.refresh' read without assignment has no effect".into()
+                reason: "'p.a.b' read without assignment has no effect".into()
             }
         );
     }
 
     #[test]
     fn test_bare_ident_statement_reason() {
-        let body = parse_body("Sub MySub()\n    Foo\nEnd Sub\n");
+        let body = parse_body(
+            "Sub MySub()\n    Foo\n    Fill 1, , \"x\", n:=2\n    Open \"f\" For Input As #1\nEnd Sub\n",
+        );
         assert_eq!(
             body[0],
-            Stmt::Unsupported {
-                reason: "'foo' as a bare statement (no Call keyword or parentheses) is not supported and was skipped".into()
+            Stmt::BareCall {
+                name: "foo".into(),
+                args: vec![]
             }
         );
+        assert_eq!(
+            body[1],
+            Stmt::BareCall {
+                name: "fill".into(),
+                args: vec![
+                    Expr::Integer(1),
+                    Expr::OmittedArg,
+                    Expr::Str("x".into()),
+                    Expr::NamedArg {
+                        name: "n".into(),
+                        value: Box::new(Expr::Integer(2)),
+                    },
+                ]
+            }
+        );
+        // A statement whose arguments are not an expression list keeps the
+        // skip-and-report behavior.
+        assert!(matches!(body[2], Stmt::Unsupported { .. }), "{:?}", body[2]);
+        assert_eq!(
+            bare_statement_reason("foo"),
+            "'foo' as a bare statement (no Call keyword or parentheses) is not supported and was skipped"
+        );
+    }
+
+    #[test]
+    fn call_arguments_may_omit_positional_slots() {
+        let body = parse_body("Sub MySub()\n    Call F(1, , 3, )\n    x = G(, 2)\nEnd Sub\n");
+        assert_eq!(
+            body[0],
+            Stmt::CallSub {
+                name: "f".into(),
+                args: vec![
+                    Expr::Integer(1),
+                    Expr::OmittedArg,
+                    Expr::Integer(3),
+                    Expr::OmittedArg
+                ]
+            }
+        );
+        assert!(matches!(
+            &body[1],
+            Stmt::Assignment { value: Expr::FuncCall { args, .. }, .. }
+                if args == &vec![Expr::OmittedArg, Expr::Integer(2)]
+        ));
+    }
+
+    #[test]
+    fn for_each_accepts_an_expression_source() {
+        let body = parse_body(
+            "Sub MySub()\n    For Each v In Array(1, 2)\n    Next v\n    For Each p In Split(s, \",\")\n    Next\nEnd Sub\n",
+        );
+        assert!(matches!(
+            &body[0],
+            Stmt::ForEach { source: ForEachSource::Expr(Expr::FuncCall { name, .. }), .. } if name == "array"
+        ));
+        assert!(matches!(
+            &body[1],
+            Stmt::ForEach { source: ForEachSource::Expr(Expr::FuncCall { name, .. }), .. } if name == "split"
+        ));
     }
 
     #[test]

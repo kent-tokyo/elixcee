@@ -426,7 +426,12 @@ function vbaLiteral(n) {
   for (const [a, b] of pairs) {
     addCase(`divzero_${slugifyLiteral(a)}_${slugifyLiteral(b)}`, CAT, `${a} / ${b}`,
       `  Range("A1").Value = ${a} / ${b}`,
-      { error: 'Division by zero' }, 'A literal division by zero raises this exact runtime error, regardless of operand sign/magnitude.');
+      a === '0'
+        ? { error: 'Overflow' }
+        : { error: 'Division by zero' },
+      a === '0'
+        ? '0 / 0 is the one exception: Excel for Mac 16.108 raises run-time error 6 (Overflow), not 11 (compat/oracle-excel-mac results, 2026-11-28).'
+        : 'A literal division by zero raises this exact runtime error, regardless of operand sign/magnitude.');
   }
   addCase('divzero_int_typed_var', CAT, 'Integer-declared variable / 0',
     '  Dim x As Integer\n  x = 5\n  Range("A1").Value = x / 0',
@@ -437,32 +442,27 @@ function vbaLiteral(n) {
 }
 
 // ── invalid_procedure_argument ──────────────────────────────────────────────
-// Real VBA raises "Invalid procedure call or argument" (error 5) for several of these;
-// elixcee currently accepts all of them and produces a plausible-but-wrong value instead
-// of erroring -- found while building this suite, not previously disclosed. All registered
-// as KNOWN_LIMITATION with the specific wrong-vs-right values named, not silently dropped.
+// Real VBA raises "Invalid procedure call or argument" (error 5) for these. Left, Right,
+// Mid and InStr were fixed after Excel for Mac confirmed error 5 (2026-11-28); the Chr
+// cases stay KNOWN_LIMITATION (on a DBCS locale Excel itself accepts them).
 {
   const CAT = 'invalid_procedure_argument';
   addCase('left_negative_length', CAT, 'Left("hello", -1)',
     '  Range("A1").Value = Left("hello", -1)',
     { error: 'Invalid procedure call or argument' },
-    'Real VBA errors on a negative Length argument to Left().',
-    'elixcee returns "" instead of erroring (Left\'s own `.take(n)` with n computed via `as usize` from a negative float saturates to a huge value, then truncates to available chars -- i.e. it silently clamps rather than validating). Found while building this suite.');
+    'Real VBA errors on a negative Length argument to Left().');
   addCase('right_negative_length', CAT, 'Right("hello", -1)',
     '  Range("A1").Value = Right("hello", -1)',
     { error: 'Invalid procedure call or argument' },
-    'Real VBA errors on a negative Length argument to Right().',
-    'elixcee returns "" instead of erroring, same root cause as Left(-1) above.');
+    'Real VBA errors on a negative Length argument to Right().');
   addCase('mid_zero_start', CAT, 'Mid("hello", 0)',
     '  Range("A1").Value = Mid("hello", 0)',
     { error: 'Invalid procedure call or argument' },
-    'Real VBA errors on a Start argument less than 1 (Mid is 1-indexed).',
-    'elixcee returns the whole string instead of erroring (`start.saturating_sub(1)` maps 0 to the same value as 1). Found while building this suite.');
+    'Real VBA errors on a Start argument less than 1 (Mid is 1-indexed).');
   addCase('mid_negative_start', CAT, 'Mid("hello", -1)',
     '  Range("A1").Value = Mid("hello", -1)',
     { error: 'Invalid procedure call or argument' },
-    'Real VBA errors on a negative Start argument to Mid().',
-    'elixcee returns the whole string instead of erroring, same root cause as Mid(0) above.');
+    'Real VBA errors on a negative Start argument to Mid().');
   addCase('chr_negative_code', CAT, 'Chr(-5)',
     '  Range("A1").Value = Len(Chr(-5))',
     { error: 'Invalid procedure call or argument' },
@@ -476,8 +476,7 @@ function vbaLiteral(n) {
   addCase('instr_zero_start', CAT, 'InStr(0, "hello", "l")',
     '  Range("A1").Value = InStr(0, "hello", "l")',
     { error: 'Invalid procedure call or argument' },
-    'Real VBA\'s 4-argument InStr requires Start >= 1; 0 is invalid.',
-    'elixcee\'s `start.saturating_sub(1)` maps a Start of 0 to the same starting position as 1, silently returning 2 (the same answer InStr(1, "hello", "l") would give) instead of erroring. Found while building this suite.');
+    'Real VBA\'s 4-argument InStr requires Start >= 1; 0 is invalid.');
 }
 
 // ── overflow ─────────────────────────────────────────────────────────────────
@@ -1236,11 +1235,15 @@ function addNoCellWrittenCase(id, category, description, vbaBody, reason) {
     'A Null condition being treated as False must apply to loop conditions too, not just If — the body must never execute, so no cell is written at all.');
 
   // ── Null in a genuinely numeric context ────────────────────────────────────
-  addCase('null_passed_to_a_numeric_function_raises_invalid_use_of_null', CAT,
-    'Abs(Null) raises "Invalid use of Null"',
+  addNoCellWrittenCase('abs_null_returns_null', CAT,
+    'Abs(Null) returns Null, so writing it leaves the cell empty',
     '  Dim n\n  n = Null\n  Range("A1").Value = Abs(n)',
+    'The Abs function reference says "If number contains Null, Null is returned", and Excel for Mac 16.108 agrees (compat/oracle-excel-mac results, 2026-11-28): no error, and the cell stays empty. An earlier version of this case expected error 94.');
+  addCase('null_in_a_numeric_conversion_raises_invalid_use_of_null', CAT,
+    'CLng(Null) raises "Invalid use of Null"',
+    '  Dim n\n  n = Null\n  Range("A1").Value = CLng(n)',
     { error: 'Invalid use of Null' },
-    'Where Null cannot propagate — a function argument that must genuinely be a number — real VBA raises run-time error 94, "Invalid use of Null". Unlike Empty, which is documented to behave as 0 in a numeric context, Null has no numeric value at all.');
+    'Where Null cannot propagate, such as a conversion to a numeric type, VBA raises run-time error 94, "Invalid use of Null". Unlike Empty, which behaves as 0 in a numeric context, Null has no numeric value at all.');
 }
 
 // ── colon_statement_separator ────────────────────────────────────────────────
