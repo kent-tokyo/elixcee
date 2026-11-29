@@ -913,6 +913,13 @@ formula dirty propagationの同日controlled matrixでは、single-input chain 1
 - [x] 部分 BUILD: 同一moduleで同名のUDT（`Type ... End Type`）を検出し、実行前と`check --json`で拒否するようにした。大文字小文字を統一し、module-qualified UDTの単一module解決と診断位置も追加した。複数module間の同名UDTは次項のmodule-local scopeで解決する。
 - [x] 複数module間のUDT解決規則を実装し、同名UDTでもSub／Function／Property本体のmodule-localなbare参照は実行中moduleを優先し、qualified参照は明示moduleへ解決するようにした。nested UDTも同じscopeで初期化する。重複UDTの同一module内拒否、手製ASTのflat fallback、外部module間のSub／Function衝突拒否は維持する。
 - [ ] Excelとの型変換・丸め・日付・Empty／Error・配列境界・再計算の独立oracle比較を拡張。
+- [x] Excel for Mac VBA oracle（`compat/oracle-excel-mac`、`runner.py vba`）を追加し、vba-semantics 386件とvba-extra 35件を実機と照合した。見つかった引数検査・`0/0`・`Abs(Null)`・`Replace`・`Format`・日付リテラルの不具合と不足関数を修正した（#77、#78）。[測定記録](docs/measurements/excel-mac-vba-oracle-2026-11-28.md)
+- [ ] 2.0で既定動作をExcelに合わせる（2026-11-29決定、1.xでは変更しない）。対象は次の3点。
+  - 文字列比較の既定を`Option Compare Binary`にする（現状は大文字小文字を無視するLegacy）。
+  - `Range.Value`へ文字列を書いたときにExcelと同じ数値・時刻変換を行う（`"346"`は数値346、`"10:30"`は0.4375）。
+  - 整数リテラルを`Integer`型にする（現状は`Long`）。
+
+  あわせて、`Currency`型とVariantの数値＜文字列順序もExcelに合わせる。
 - [x] G4 Excel coercion follow-up: Excel実測で`MIN("1",TRUE)`／`MAX("1",TRUE)`がともに1になることを確認し、直接引数だけをcoerceする共通経路へ接続した。Range内の文字列・論理値を除外する回帰も維持し、全型変換・配列境界・再計算のoracle拡張は継続する。
 - [x] G4 Excel coercion follow-up: Excel実測で`PRODUCT("2",TRUE)`が2になることを確認し、直接引数の文字列・論理値を既存coercion経路で扱うようにした。Range内の非数値を除外する境界とError伝播は維持し、全型変換・配列境界・再計算のoracle拡張は継続する。
 - [x] G4 Excel coercion follow-up: Excel実測で`COUNT("1")`／`COUNT(TRUE)`／`COUNT("x")`が1／1／0になることを確認し、直接スカラー引数の数値文字列・論理値だけをCOUNT対象へ追加した。Range内の同型値と既存dynamic arrayの数値判定は維持し、全型変換・配列境界・再計算のoracle拡張は継続する。
