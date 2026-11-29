@@ -18491,6 +18491,30 @@ impl Vm {
                     .map(|c| Variant::Str(c.to_string()))
                     .ok_or_else(|| format!("Chr: invalid code {}", n))
             }
+            "chrw" => {
+                // ChrW takes a UTF-16 code unit; negative values -32768..-1
+                // map to 0x8000..0xFFFF as in VBA.
+                let n = to_f64(vals.first().ok_or("ChrW requires 1 argument")?)?.round() as i64;
+                let code = if (-32768..0).contains(&n) {
+                    n + 65536
+                } else {
+                    n
+                };
+                if !(0..=65535).contains(&code) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                char::from_u32(code as u32)
+                    .map(|c| Variant::Str(c.to_string()))
+                    .ok_or_else(|| "Invalid procedure call or argument".into())
+            }
+            "ascw" => {
+                let s = vba_to_str(vals.first().ok_or("AscW requires 1 argument")?);
+                let mut units = [0u16; 2];
+                s.chars()
+                    .next()
+                    .map(|c| Variant::Integer(c.encode_utf16(&mut units)[0] as i64))
+                    .ok_or_else(|| "Invalid procedure call or argument".into())
+            }
             "asc" => {
                 let s = vba_to_str(vals.first().ok_or("Asc requires 1 argument")?);
                 s.chars()
@@ -24857,6 +24881,18 @@ mod tests {
         assert_eq!(vm.variables["g"], Variant::Integer(1030));
         assert_eq!(vm.variables["h"], Variant::Boolean(false));
         assert_eq!(vm.variables["i"], Variant::Boolean(true));
+    }
+
+    #[test]
+    fn ascw_and_chrw_use_utf16_code_units() {
+        let vm = run(
+            "Sub MySub()\n    a = AscW(\"\\\")\n    b = ChrW(12354)\n    c = AscW(ChrW(65))\nEnd Sub\n",
+        );
+        assert_eq!(vm.variables["a"], Variant::Integer(92));
+        assert_eq!(vm.variables["b"], Variant::Str("\u{3042}".into()));
+        assert_eq!(vm.variables["c"], Variant::Integer(65));
+        let err = run_err("Sub MySub()\n    x = ChrW(70000)\nEnd Sub\n");
+        assert!(err.contains("Invalid procedure call"), "{err}");
     }
 
     #[test]

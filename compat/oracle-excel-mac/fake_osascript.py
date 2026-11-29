@@ -40,6 +40,14 @@ def main() -> int:
         answer = answers.get("vba", {}).get(args[1])
         if answer == "HANG":
             time.sleep(60)
+        if isinstance(answer, dict) and "flaky" in answer:
+            # fails once with -50, then answers: a glitch the runner must retry
+            marker = os.environ["FAKE_EXCEL_ANSWERS"] + ".flaky"
+            if not os.path.exists(marker):
+                open(marker, "w").close()
+                sys.stderr.write("execution error: fake Excel glitch (-50)")
+                return 1
+            answer = answer["flaky"]
         if answer is None:
             sys.stderr.write("execution error: no canned VBA answer (-50)")
             return 1

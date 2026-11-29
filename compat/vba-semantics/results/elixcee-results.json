@@ -6,7 +6,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.156,
+    "duration_ms": 0.142,
     "cells": [
       {
         "sheet": "sheet1",
@@ -23,7 +23,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.138,
+    "duration_ms": 0.125,
     "cells": [
       {
         "sheet": "sheet1",
@@ -40,7 +40,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.156,
+    "duration_ms": 0.14,
     "cells": [
       {
         "sheet": "sheet1",
@@ -57,7 +57,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.159,
+    "duration_ms": 0.158,
     "cells": [
       {
         "sheet": "sheet1",
@@ -74,7 +74,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.158,
+    "duration_ms": 0.165,
     "cells": [
       {
         "sheet": "sheet1",
@@ -91,7 +91,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.132,
+    "duration_ms": 0.149,
     "cells": [
       {
         "sheet": "sheet1",
@@ -108,7 +108,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.101,
+    "duration_ms": 0.129,
     "cells": [
       {
         "sheet": "sheet1",
@@ -125,7 +125,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.093,
     "cells": [
       {
         "sheet": "sheet1",
@@ -142,7 +142,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.079,
+    "duration_ms": 0.111,
     "cells": [
       {
         "sheet": "sheet1",
@@ -159,7 +159,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.072,
+    "duration_ms": 0.186,
     "cells": [
       {
         "sheet": "sheet1",
@@ -176,7 +176,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.06,
+    "duration_ms": 0.128,
     "cells": [
       {
         "sheet": "sheet1",
@@ -193,7 +193,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.336,
+    "duration_ms": 0.178,
     "cells": [
       {
         "sheet": "sheet1",
@@ -210,7 +210,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.118,
+    "duration_ms": 0.098,
     "cells": [
       {
         "sheet": "sheet1",
@@ -227,7 +227,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.109,
+    "duration_ms": 0.105,
     "cells": [
       {
         "sheet": "sheet1",
@@ -244,7 +244,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.15,
     "cells": [
       {
         "sheet": "sheet1",
@@ -261,7 +261,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.193,
+    "duration_ms": 0.165,
     "cells": [
       {
         "sheet": "sheet1",
@@ -278,7 +278,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.101,
     "cells": [
       {
         "sheet": "sheet1",
@@ -295,7 +295,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.074,
+    "duration_ms": 0.142,
     "cells": [
       {
         "sheet": "sheet1",
@@ -312,7 +312,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.141,
     "cells": [
       {
         "sheet": "sheet1",
@@ -329,7 +329,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.07,
+    "duration_ms": 0.101,
     "cells": [
       {
         "sheet": "sheet1",
@@ -346,7 +346,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.1,
     "cells": [
       {
         "sheet": "sheet1",
@@ -397,7 +397,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -414,7 +414,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.113,
+    "duration_ms": 0.096,
     "cells": [
       {
         "sheet": "sheet1",
@@ -431,7 +431,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.157,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -448,7 +448,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.131,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -465,7 +465,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.111,
+    "duration_ms": 0.104,
     "cells": [
       {
         "sheet": "sheet1",
@@ -482,7 +482,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.128,
     "cells": [
       {
         "sheet": "sheet1",
@@ -499,7 +499,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.069,
+    "duration_ms": 0.125,
     "cells": [
       {
         "sheet": "sheet1",
@@ -516,7 +516,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.094,
+    "duration_ms": 0.098,
     "cells": [
       {
         "sheet": "sheet1",
@@ -533,7 +533,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.139,
+    "duration_ms": 0.087,
     "cells": [
       {
         "sheet": "sheet1",
@@ -550,7 +550,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.09,
     "cells": [
       {
         "sheet": "sheet1",
@@ -567,7 +567,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.345,
+    "duration_ms": 0.066,
     "cells": [
       {
         "sheet": "sheet1",
@@ -584,7 +584,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.113,
+    "duration_ms": 0.097,
     "cells": [
       {
         "sheet": "sheet1",
@@ -601,7 +601,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.074,
+    "duration_ms": 0.135,
     "cells": [
       {
         "sheet": "sheet1",
@@ -618,7 +618,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.181,
     "cells": [
       {
         "sheet": "sheet1",
@@ -635,7 +635,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.092,
+    "duration_ms": 0.102,
     "cells": [
       {
         "sheet": "sheet1",
@@ -652,7 +652,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.109,
     "cells": [
       {
         "sheet": "sheet1",
@@ -669,7 +669,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.087,
+    "duration_ms": 0.158,
     "cells": [
       {
         "sheet": "sheet1",
@@ -686,7 +686,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.13,
+    "duration_ms": 0.137,
     "cells": [
       {
         "sheet": "sheet1",
@@ -703,7 +703,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.122,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -720,7 +720,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.205,
+    "duration_ms": 0.141,
     "cells": [
       {
         "sheet": "sheet1",
@@ -737,7 +737,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.108,
+    "duration_ms": 0.146,
     "cells": [
       {
         "sheet": "sheet1",
@@ -754,7 +754,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.133,
+    "duration_ms": 0.144,
     "cells": [
       {
         "sheet": "sheet1",
@@ -771,7 +771,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.147,
     "cells": [
       {
         "sheet": "sheet1",
@@ -788,7 +788,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.079,
+    "duration_ms": 0.131,
     "cells": [
       {
         "sheet": "sheet1",
@@ -805,7 +805,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.066,
+    "duration_ms": 0.14,
     "cells": [
       {
         "sheet": "sheet1",
@@ -822,7 +822,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.104,
     "cells": [
       {
         "sheet": "sheet1",
@@ -839,7 +839,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.103,
     "cells": [
       {
         "sheet": "sheet1",
@@ -856,7 +856,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.062,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -873,7 +873,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.087,
+    "duration_ms": 0.069,
     "cells": [
       {
         "sheet": "sheet1",
@@ -894,7 +894,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/round_neg_digits_1234.5678_-1.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/round_neg_digits_1234.5678_-1.vba",
         "line": 2,
         "column": 3
       }
@@ -915,7 +915,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.105,
     "cells": [
       {
         "sheet": "sheet1",
@@ -932,7 +932,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.088,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -949,7 +949,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.06,
     "cells": [
       {
         "sheet": "sheet1",
@@ -966,7 +966,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.128,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -983,7 +983,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.135,
+    "duration_ms": 0.086,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1000,7 +1000,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1017,7 +1017,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.133,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1034,7 +1034,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.067,
+    "duration_ms": 0.106,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1051,7 +1051,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.088,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1068,7 +1068,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.085,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1085,7 +1085,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.093,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1102,7 +1102,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.103,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1119,7 +1119,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.114,
+    "duration_ms": 0.119,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1136,7 +1136,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.113,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1153,7 +1153,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.066,
+    "duration_ms": 0.129,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1170,7 +1170,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.127,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1187,7 +1187,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.11,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1204,7 +1204,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.112,
+    "duration_ms": 0.082,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1221,7 +1221,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.14,
+    "duration_ms": 0.092,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1238,7 +1238,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1255,7 +1255,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.087,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1272,7 +1272,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.067,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1289,7 +1289,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.061,
+    "duration_ms": 0.147,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1306,7 +1306,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.077,
+    "duration_ms": 0.097,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1323,7 +1323,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.06,
+    "duration_ms": 0.097,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1340,7 +1340,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.055,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1357,7 +1357,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.057,
+    "duration_ms": 0.098,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1374,7 +1374,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.053,
+    "duration_ms": 0.071,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1391,7 +1391,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.068,
+    "duration_ms": 0.087,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1408,7 +1408,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.051,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1425,7 +1425,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.081,
+    "duration_ms": 0.083,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1442,7 +1442,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.079,
+    "duration_ms": 0.111,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1459,7 +1459,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.107,
+    "duration_ms": 0.105,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1476,7 +1476,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.102,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1493,7 +1493,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.074,
+    "duration_ms": 0.072,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1510,7 +1510,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.088,
+    "duration_ms": 0.142,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1527,7 +1527,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.085,
+    "duration_ms": 0.074,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1544,7 +1544,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.069,
+    "duration_ms": 0.093,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1561,7 +1561,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.078,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1582,7 +1582,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/intdiv_frac_5_0.5.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/intdiv_frac_5_0.5.vba",
         "line": 2,
         "column": 3
       }
@@ -1607,7 +1607,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/intdiv_frac_0.1_0.2.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/intdiv_frac_0.1_0.2.vba",
         "line": 2,
         "column": 3
       }
@@ -1632,7 +1632,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/intdiv_frac_3_0.4.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/intdiv_frac_3_0.4.vba",
         "line": 2,
         "column": 3
       }
@@ -1657,7 +1657,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/intdiv_frac_-3_0.4.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/intdiv_frac_-3_0.4.vba",
         "line": 2,
         "column": 3
       }
@@ -1678,7 +1678,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.083,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1695,7 +1695,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.072,
+    "duration_ms": 0.058,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1712,7 +1712,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 1.382,
+    "duration_ms": 0.071,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1729,7 +1729,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.093,
+    "duration_ms": 0.166,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1746,7 +1746,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.094,
+    "duration_ms": 0.052,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1763,7 +1763,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.114,
+    "duration_ms": 0.076,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1780,7 +1780,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.07,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1797,7 +1797,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.077,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1814,7 +1814,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.072,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1848,7 +1848,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.055,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1865,7 +1865,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.054,
+    "duration_ms": 0.052,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1882,7 +1882,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.054,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1899,7 +1899,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.056,
+    "duration_ms": 0.08,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1916,7 +1916,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.064,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1933,7 +1933,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.127,
+    "duration_ms": 0.069,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1950,7 +1950,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.125,
+    "duration_ms": 0.05,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1967,7 +1967,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.117,
+    "duration_ms": 0.071,
     "cells": [
       {
         "sheet": "sheet1",
@@ -1984,7 +1984,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.082,
+    "duration_ms": 0.053,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2001,7 +2001,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.124,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2018,7 +2018,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.073,
+    "duration_ms": 0.048,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2035,7 +2035,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2052,7 +2052,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.107,
+    "duration_ms": 0.115,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2069,7 +2069,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.136,
+    "duration_ms": 0.092,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2086,7 +2086,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.081,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2103,7 +2103,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.071,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2120,7 +2120,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.079,
+    "duration_ms": 0.148,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2137,7 +2137,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.061,
+    "duration_ms": 0.146,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2154,7 +2154,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.147,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2171,7 +2171,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.057,
+    "duration_ms": 0.127,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2188,7 +2188,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.129,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2205,7 +2205,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.111,
+    "duration_ms": 0.143,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2222,7 +2222,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.092,
+    "duration_ms": 0.119,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2239,7 +2239,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.105,
+    "duration_ms": 0.096,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2273,7 +2273,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.076,
+    "duration_ms": 0.178,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2290,7 +2290,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.062,
+    "duration_ms": 0.098,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2307,7 +2307,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.149,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2324,7 +2324,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.074,
+    "duration_ms": 0.111,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2341,7 +2341,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.069,
+    "duration_ms": 0.088,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2358,7 +2358,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.068,
+    "duration_ms": 0.147,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2375,7 +2375,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.076,
+    "duration_ms": 0.165,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2392,7 +2392,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.094,
+    "duration_ms": 0.113,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2409,7 +2409,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.115,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2443,7 +2443,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.103,
+    "duration_ms": 0.086,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2460,7 +2460,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.121,
+    "duration_ms": 0.078,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2477,7 +2477,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.139,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2494,7 +2494,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.166,
+    "duration_ms": 0.067,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2511,7 +2511,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.151,
+    "duration_ms": 0.15,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2528,7 +2528,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.108,
+    "duration_ms": 0.138,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2545,7 +2545,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.136,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2562,7 +2562,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.14,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2579,7 +2579,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.085,
+    "duration_ms": 0.109,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2596,7 +2596,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.071,
+    "duration_ms": 0.09,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2613,7 +2613,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.136,
+    "duration_ms": 0.102,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2630,7 +2630,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.115,
+    "duration_ms": 0.114,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2647,7 +2647,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.078,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2664,7 +2664,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.105,
+    "duration_ms": 0.104,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2681,7 +2681,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.109,
+    "duration_ms": 0.137,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2698,7 +2698,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.147,
+    "duration_ms": 0.11,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2715,7 +2715,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.148,
+    "duration_ms": 0.114,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2732,7 +2732,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.138,
+    "duration_ms": 0.182,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2749,7 +2749,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.138,
+    "duration_ms": 0.16,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2766,7 +2766,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.114,
+    "duration_ms": 0.146,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2783,7 +2783,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.145,
+    "duration_ms": 0.142,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2800,7 +2800,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.249,
+    "duration_ms": 0.142,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2817,7 +2817,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.221,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2834,7 +2834,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.139,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2851,7 +2851,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.083,
+    "duration_ms": 0.154,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2868,7 +2868,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2885,7 +2885,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.08,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2902,7 +2902,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.087,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2919,7 +2919,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.06,
+    "duration_ms": 0.138,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2936,7 +2936,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.091,
+    "duration_ms": 0.146,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2953,7 +2953,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.077,
+    "duration_ms": 0.152,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2970,7 +2970,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.093,
+    "duration_ms": 0.119,
     "cells": [
       {
         "sheet": "sheet1",
@@ -2987,7 +2987,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.093,
+    "duration_ms": 0.101,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3004,7 +3004,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.086,
+    "duration_ms": 0.141,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3021,12 +3021,12 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.146,
+    "duration_ms": 0.157,
     "cells": [
       {
         "sheet": "sheet1",
         "address": "A1",
-        "value": "2026-11-28"
+        "value": "2026-11-29"
       }
     ],
     "messages": []
@@ -3038,7 +3038,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.141,
+    "duration_ms": 0.151,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3055,7 +3055,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.151,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3072,12 +3072,12 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.138,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
         "address": "A1",
-        "value": 0.9531597222222222
+        "value": 0.03148148148148148
       }
     ],
     "messages": []
@@ -3089,12 +3089,12 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.15,
+    "duration_ms": 0.134,
     "cells": [
       {
         "sheet": "sheet1",
         "address": "A1",
-        "value": 46354.95315972222
+        "value": 46355.031493055554
       }
     ],
     "messages": []
@@ -3106,7 +3106,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.135,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3123,7 +3123,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.151,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3140,7 +3140,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.116,
+    "duration_ms": 0.14,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3157,7 +3157,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.111,
+    "duration_ms": 0.188,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3178,7 +3178,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/division_by_zero_message.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/division_by_zero_message.vba",
         "line": 2,
         "column": 3
       }
@@ -3203,7 +3203,7 @@
       "kind": "runtime_error",
       "message": "Subscript out of range",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/array_oob_message.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/array_oob_message.vba",
         "line": 3,
         "column": 3
       }
@@ -3224,7 +3224,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.103,
+    "duration_ms": 0.117,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3241,7 +3241,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.078,
+    "duration_ms": 0.088,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3258,7 +3258,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.078,
+    "duration_ms": 0.081,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3275,7 +3275,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.095,
+    "duration_ms": 0.13,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3292,7 +3292,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.173,
+    "duration_ms": 0.114,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3309,7 +3309,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.137,
+    "duration_ms": 0.124,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3326,7 +3326,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.179,
+    "duration_ms": 0.083,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3343,7 +3343,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.165,
+    "duration_ms": 0.079,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3360,7 +3360,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.09,
+    "duration_ms": 0.064,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3377,7 +3377,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.152,
+    "duration_ms": 0.085,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3394,7 +3394,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.139,
+    "duration_ms": 0.08,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3411,7 +3411,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.153,
+    "duration_ms": 0.089,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3428,7 +3428,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.141,
+    "duration_ms": 0.136,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3445,7 +3445,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.125,
+    "duration_ms": 0.115,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3462,7 +3462,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.135,
+    "duration_ms": 0.127,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3479,7 +3479,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.117,
+    "duration_ms": 0.116,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3496,7 +3496,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.107,
+    "duration_ms": 0.154,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3518,7 +3518,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.136,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3540,7 +3540,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.114,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3562,7 +3562,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.078,
+    "duration_ms": 0.119,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3584,7 +3584,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.13,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3610,7 +3610,7 @@
       "kind": "undefined_variable",
       "message": "Undefined variable: 'someundefinedvariablexyz'",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/undefined_variable_error.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/undefined_variable_error.vba",
         "line": 2,
         "column": 3
       }
@@ -3635,7 +3635,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_5_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_5_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3660,7 +3660,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_neg5_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_neg5_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3685,7 +3685,7 @@
       "kind": "runtime_error",
       "message": "Overflow",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_0_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_0_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3710,7 +3710,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_3dot5_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_3dot5_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3735,7 +3735,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_neg3dot5_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_neg3dot5_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3760,7 +3760,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_1000000_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_1000000_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3785,7 +3785,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_0dot001_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_0dot001_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3810,7 +3810,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_x5wsposws3x_0.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_x5wsposws3x_0.vba",
         "line": 2,
         "column": 3
       }
@@ -3835,7 +3835,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_int_typed_var.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_int_typed_var.vba",
         "line": 4,
         "column": 3
       }
@@ -3860,7 +3860,7 @@
       "kind": "runtime_error",
       "message": "Division by zero",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/divzero_float_typed_var.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/divzero_float_typed_var.vba",
         "line": 4,
         "column": 3
       }
@@ -3885,7 +3885,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/left_negative_length.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/left_negative_length.vba",
         "line": 2,
         "column": 3
       }
@@ -3910,7 +3910,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/right_negative_length.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/right_negative_length.vba",
         "line": 2,
         "column": 3
       }
@@ -3935,7 +3935,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/mid_zero_start.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/mid_zero_start.vba",
         "line": 2,
         "column": 3
       }
@@ -3960,7 +3960,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/mid_negative_start.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/mid_negative_start.vba",
         "line": 2,
         "column": 3
       }
@@ -3981,7 +3981,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.078,
+    "duration_ms": 0.118,
     "cells": [
       {
         "sheet": "sheet1",
@@ -3998,7 +3998,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.13,
+    "duration_ms": 0.737,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4019,7 +4019,7 @@
       "kind": "runtime_error",
       "message": "Invalid procedure call or argument",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/instr_zero_start.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/instr_zero_start.vba",
         "line": 2,
         "column": 3
       }
@@ -4040,7 +4040,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.148,
+    "duration_ms": 0.126,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4061,7 +4061,7 @@
       "kind": "runtime_error",
       "message": "Overflow: Integer value 32768 is outside Integer range -32768..32767",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/cint_over_boundary.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/cint_over_boundary.vba",
         "line": 2,
         "column": 3
       }
@@ -4086,7 +4086,7 @@
       "kind": "runtime_error",
       "message": "Overflow: Integer value 40000 is outside Integer range -32768..32767",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/cint_large.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/cint_large.vba",
         "line": 2,
         "column": 3
       }
@@ -4111,7 +4111,7 @@
       "kind": "runtime_error",
       "message": "Overflow: Integer value -40000 is outside Integer range -32768..32767",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/cint_large_negative.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/cint_large_negative.vba",
         "line": 2,
         "column": 3
       }
@@ -4136,7 +4136,7 @@
       "kind": "runtime_error",
       "message": "Overflow: Long value 3000000000 is outside Long range -2147483648..2147483647",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/clng_large.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/clng_large.vba",
         "line": 2,
         "column": 3
       }
@@ -4161,7 +4161,7 @@
       "kind": "runtime_error",
       "message": "Overflow: Long value -3000000000 is outside Long range -2147483648..2147483647",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/clng_large_negative.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/clng_large_negative.vba",
         "line": 2,
         "column": 3
       }
@@ -4182,7 +4182,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.066,
+    "duration_ms": 0.048,
     "cells": [],
     "messages": []
   },
@@ -4193,7 +4193,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4210,7 +4210,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.073,
     "cells": [],
     "messages": []
   },
@@ -4221,7 +4221,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.084,
+    "duration_ms": 0.131,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4238,7 +4238,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.073,
+    "duration_ms": 0.066,
     "cells": [],
     "messages": []
   },
@@ -4249,7 +4249,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.126,
+    "duration_ms": 0.096,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4266,7 +4266,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.09,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4283,7 +4283,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.144,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4300,7 +4300,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.118,
+    "duration_ms": 0.115,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4317,7 +4317,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.044,
+    "duration_ms": 0.06,
     "cells": [],
     "messages": []
   },
@@ -4328,7 +4328,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4345,7 +4345,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.101,
+    "duration_ms": 0.072,
     "cells": [],
     "messages": []
   },
@@ -4356,7 +4356,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.146,
+    "duration_ms": 0.089,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4377,7 +4377,7 @@
       "kind": "object_variable_not_set",
       "message": "Object variable or With block variable not set",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/unset_range_variable_member_write_noop.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/unset_range_variable_member_write_noop.vba",
         "line": 3,
         "column": 3
       }
@@ -4402,7 +4402,7 @@
       "kind": "object_variable_not_set",
       "message": "Object variable or With block variable not set",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/set_nothing_does_not_clear_reference.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/set_nothing_does_not_clear_reference.vba",
         "line": 5,
         "column": 3
       }
@@ -4427,7 +4427,7 @@
       "kind": "object_variable_not_set",
       "message": "Object variable or With block variable not set",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/unset_range_variable_member_read_errors.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/unset_range_variable_member_read_errors.vba",
         "line": 3,
         "column": 3
       }
@@ -4448,7 +4448,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.079,
+    "duration_ms": 0.066,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4465,7 +4465,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.108,
+    "duration_ms": 0.076,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4482,7 +4482,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.135,
+    "duration_ms": 0.077,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4499,7 +4499,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.133,
+    "duration_ms": 0.089,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4516,7 +4516,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.108,
+    "duration_ms": 0.152,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4538,7 +4538,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.139,
+    "duration_ms": 0.191,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4555,7 +4555,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.167,
+    "duration_ms": 0.165,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4572,7 +4572,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.091,
+    "duration_ms": 0.152,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4589,7 +4589,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.116,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4606,7 +4606,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.119,
+    "duration_ms": 0.093,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4623,7 +4623,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.107,
+    "duration_ms": 0.081,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4640,7 +4640,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4657,7 +4657,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.116,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4674,7 +4674,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.097,
+    "duration_ms": 0.081,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4691,7 +4691,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.091,
+    "duration_ms": 0.074,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4708,7 +4708,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.127,
+    "duration_ms": 0.072,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4725,7 +4725,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.17,
+    "duration_ms": 0.094,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4742,7 +4742,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.141,
+    "duration_ms": 0.105,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4759,7 +4759,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.118,
+    "duration_ms": 0.083,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4776,7 +4776,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.058,
+    "duration_ms": 0.1,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4793,7 +4793,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4814,7 +4814,7 @@
       "kind": "runtime_error",
       "message": "Type mismatch",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/plus_nonnumeric_string_and_number_errors.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/plus_nonnumeric_string_and_number_errors.vba",
         "line": 5,
         "column": 3
       }
@@ -4835,7 +4835,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.134,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4852,7 +4852,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4869,7 +4869,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.09,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4886,7 +4886,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.133,
+    "duration_ms": 0.059,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4903,7 +4903,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.125,
+    "duration_ms": 0.061,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4920,7 +4920,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.095,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4937,7 +4937,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.115,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4954,7 +4954,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.125,
+    "duration_ms": 0.064,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4971,7 +4971,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.094,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -4988,7 +4988,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.089,
+    "duration_ms": 0.063,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5005,7 +5005,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.068,
+    "duration_ms": 0.062,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5022,7 +5022,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.09,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5039,7 +5039,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.113,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5056,7 +5056,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.043,
+    "duration_ms": 0.072,
     "cells": [],
     "messages": []
   },
@@ -5067,7 +5067,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.08,
+    "duration_ms": 0.103,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5084,7 +5084,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.059,
+    "duration_ms": 0.079,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5101,7 +5101,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.063,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5118,7 +5118,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.096,
+    "duration_ms": 0.084,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5135,7 +5135,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.101,
+    "duration_ms": 0.087,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5152,7 +5152,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.099,
+    "duration_ms": 0.074,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5174,7 +5174,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.083,
+    "duration_ms": 0.075,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5196,7 +5196,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.106,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5218,7 +5218,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.06,
+    "duration_ms": 0.05,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5235,7 +5235,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.062,
+    "duration_ms": 0.056,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5252,7 +5252,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.053,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5269,7 +5269,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.055,
+    "duration_ms": 0.065,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5286,7 +5286,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.073,
+    "duration_ms": 0.094,
     "cells": [],
     "messages": []
   },
@@ -5297,7 +5297,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5314,7 +5314,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.065,
+    "duration_ms": 0.091,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5331,7 +5331,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.088,
+    "duration_ms": 0.057,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5348,7 +5348,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.064,
+    "duration_ms": 0.063,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5365,7 +5365,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.107,
+    "duration_ms": 0.092,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5382,7 +5382,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.059,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5409,7 +5409,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.128,
+    "duration_ms": 0.068,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5431,7 +5431,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.168,
+    "duration_ms": 0.101,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5458,7 +5458,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.105,
+    "duration_ms": 0.103,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5485,7 +5485,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.083,
+    "duration_ms": 0.135,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5507,7 +5507,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.112,
+    "duration_ms": 0.11,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5524,7 +5524,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.142,
+    "duration_ms": 0.134,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5541,7 +5541,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.139,
+    "duration_ms": 0.113,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5558,7 +5558,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.097,
+    "duration_ms": 0.069,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5580,7 +5580,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.161,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5597,7 +5597,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.145,
+    "duration_ms": 0.08,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5614,7 +5614,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.118,
+    "duration_ms": 0.072,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5631,7 +5631,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.158,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5648,7 +5648,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.114,
+    "duration_ms": 0.117,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5665,7 +5665,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.121,
+    "duration_ms": 0.116,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5682,7 +5682,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.158,
+    "duration_ms": 0.159,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5699,7 +5699,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.158,
+    "duration_ms": 0.109,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5716,7 +5716,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.12,
+    "duration_ms": 0.103,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5733,7 +5733,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.167,
+    "duration_ms": 0.087,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5750,7 +5750,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.146,
+    "duration_ms": 0.077,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5767,7 +5767,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.12,
+    "duration_ms": 0.082,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5784,7 +5784,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.154,
+    "duration_ms": 0.15,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5801,7 +5801,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.148,
+    "duration_ms": 0.11,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5818,7 +5818,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.083,
+    "duration_ms": 0.143,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5835,7 +5835,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.076,
+    "duration_ms": 0.154,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5852,7 +5852,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.076,
+    "duration_ms": 0.118,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5869,7 +5869,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.209,
+    "duration_ms": 0.109,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5886,7 +5886,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.131,
+    "duration_ms": 0.187,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5903,7 +5903,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.109,
+    "duration_ms": 0.174,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5920,7 +5920,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.104,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5937,7 +5937,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.12,
+    "duration_ms": 0.085,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5954,7 +5954,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.132,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5971,7 +5971,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.109,
+    "duration_ms": 0.217,
     "cells": [
       {
         "sheet": "sheet1",
@@ -5988,7 +5988,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.114,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6005,7 +6005,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.131,
+    "duration_ms": 0.155,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6022,7 +6022,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.131,
+    "duration_ms": 0.092,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6039,7 +6039,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.144,
+    "duration_ms": 0.091,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6056,7 +6056,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.147,
+    "duration_ms": 0.09,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6073,7 +6073,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.198,
+    "duration_ms": 0.077,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6090,7 +6090,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.312,
+    "duration_ms": 0.092,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6107,7 +6107,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.124,
+    "duration_ms": 0.084,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6124,7 +6124,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.096,
+    "duration_ms": 0.051,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6141,7 +6141,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.173,
+    "duration_ms": 0.109,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6158,7 +6158,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.088,
+    "duration_ms": 0.148,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6175,7 +6175,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.085,
+    "duration_ms": 0.084,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6192,7 +6192,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.098,
+    "duration_ms": 0.116,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6209,7 +6209,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.122,
+    "duration_ms": 0.171,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6226,7 +6226,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.109,
+    "duration_ms": 0.165,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6243,7 +6243,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.103,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6260,7 +6260,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.151,
+    "duration_ms": 0.108,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6277,7 +6277,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.145,
+    "duration_ms": 0.119,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6294,7 +6294,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.152,
+    "duration_ms": 0.141,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6311,7 +6311,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.104,
+    "duration_ms": 0.173,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6328,7 +6328,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.112,
+    "duration_ms": 0.093,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6345,7 +6345,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.111,
+    "duration_ms": 0.187,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6362,7 +6362,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.061,
+    "duration_ms": 0.085,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6379,7 +6379,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.062,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6396,7 +6396,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.074,
+    "duration_ms": 0.089,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6413,7 +6413,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.059,
+    "duration_ms": 0.078,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6430,7 +6430,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.067,
+    "duration_ms": 0.112,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6447,7 +6447,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.111,
+    "duration_ms": 0.107,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6464,7 +6464,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.108,
+    "duration_ms": 0.089,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6481,7 +6481,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.099,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6498,7 +6498,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.07,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6515,7 +6515,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.081,
+    "duration_ms": 0.129,
     "cells": [],
     "messages": []
   },
@@ -6526,7 +6526,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.106,
+    "duration_ms": 0.108,
     "cells": [],
     "messages": []
   },
@@ -6541,7 +6541,7 @@
       "kind": "runtime_error",
       "message": "Invalid use of Null",
       "location": {
-        "file": "/tmp/elixcee-semantics-RhkfCK/null_in_a_numeric_conversion_raises_invalid_use_of_null.vba",
+        "file": "/tmp/elixcee-semantics-cmDrVg/null_in_a_numeric_conversion_raises_invalid_use_of_null.vba",
         "line": 4,
         "column": 3
       }
@@ -6562,7 +6562,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.081,
+    "duration_ms": 0.078,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6579,7 +6579,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.102,
+    "duration_ms": 0.058,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6596,7 +6596,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.068,
+    "duration_ms": 0.11,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6613,7 +6613,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.068,
+    "duration_ms": 0.061,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6632,7 +6632,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.066,
+    "duration_ms": 0.058,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6651,7 +6651,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.063,
+    "duration_ms": 0.054,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6668,7 +6668,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.06,
+    "duration_ms": 0.05,
     "cells": [],
     "messages": []
   },
@@ -6679,7 +6679,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.1,
+    "duration_ms": 0.061,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6701,7 +6701,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.069,
+    "duration_ms": 0.062,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6723,7 +6723,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.072,
+    "duration_ms": 0.05,
     "cells": [],
     "messages": []
   },
@@ -6756,7 +6756,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.056,
+    "duration_ms": 0.069,
     "cells": [],
     "messages": []
   },
@@ -6767,7 +6767,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.034,
+    "duration_ms": 0.058,
     "cells": [],
     "messages": []
   },
@@ -6778,7 +6778,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.061,
+    "duration_ms": 0.131,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6795,7 +6795,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.061,
+    "duration_ms": 0.105,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6812,7 +6812,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.076,
+    "duration_ms": 0.086,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6829,7 +6829,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.116,
+    "duration_ms": 0.095,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6846,7 +6846,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.087,
+    "duration_ms": 0.073,
     "cells": [
       {
         "sheet": "sheet1",
@@ -6863,7 +6863,7 @@
     "ok": true,
     "termination_class": "success",
     "entrypoint": "Scenario",
-    "duration_ms": 0.103,
+    "duration_ms": 0.101,
     "cells": [
       {
         "sheet": "sheet1",
