@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: added `AscW` and `ChrW`.
+- Excel for Mac oracle: after an AppleScript error, a VBA case is retried once
+  on a fresh copy of the host workbook. Rerun results for 2026-11-29 are
+  recorded: 353 of 387 semantics cases now match Excel, up from 345.
+  The remaining differences are listed in
+  docs/measurements/excel-mac-vba-oracle-2026-11-28.md.
 - Excel for Mac oracle: `runner.py vba` runs VBA scenarios in real Excel
   and in elixcee and compares their outcomes (cells written, and the VBA error
   number). A host workbook holding `vba/OracleBootstrap.bas` injects each

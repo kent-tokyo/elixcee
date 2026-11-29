@@ -102,3 +102,52 @@ against them.
   person at the Excel window.
 - Excel for Windows, where locale-dependent results (DBCS `Chr`, date
   parsing) may differ.
+
+## Rerun after the fixes — 2026-11-29
+
+Same host and Excel build. elixcee main 740c961, which includes the fixes
+from #78. Raw results:
+[vba-semantics](../../compat/oracle-excel-mac/results/vba-semantics-2026-11-29.json) (387 cases),
+[vba-extra](../../compat/oracle-excel-mac/results/vba-extra-2026-11-29.json) (35 cases).
+
+| Suite | MATCH | MISMATCH | ORACLE_FAILURE | UNSUPPORTED |
+|---|---|---|---|---|
+| vba-semantics (was 345 / 15 / 21 / 5) | 353 | 8 | 15 | 11 |
+| vba-extra (was 3 / 29) | 25 | 10 | 0 | 0 |
+
+Every case that #78 fixed now matches Excel. The six `ReDim` cases on fixed
+arrays are now skipped as UNSUPPORTED rather than timing out.
+
+**The remaining MISMATCHes are the 2.0 items, plus two by design:**
+
+- 2.0 items:
+  - Integer literal typing (`TypeName(5)`).
+  - Variant number < string ordering.
+  - `Range.Value` string conversion. Five cases come from this:
+    `"34" + "6"` and `&`, `"10:30"`, the four `Format` cases, and the `Oct`
+    result in `hex_oct`.
+  - The case-insensitive default compare (`string_compare_default`).
+  - Currency.
+- By design:
+  - Undeclared variables raise an error.
+  - `Chr(256)`, which depends on the locale.
+
+**The diagnostics answer one question and narrow another:**
+
+- `diag_string_cell_coercion` and `diag_string_cell_typename` confirm the
+  `Range.Value` explanation. Excel stores these strings as numbers: `"007"` as
+  7, `" 12 "` as 12, `"1e3"` as 1000, `"50%"` as 0.5, `"1,234"` as 1234. It
+  stores `"2020/1/2"` as the date 43832 and `"TRUE"` as the Boolean True. After
+  `Range("A1").Value = "34"`, `TypeName(Range("A1").Value)` is `Double`.
+- `diag_backslash_in_string`: a `\` inside a string literal reaches the module
+  intact (`AscW("\")` = 92). So the `\` timeouts are not an encoding problem in
+  the injected source.
+- The integer-division cause is still open. Seven `intdiv_*` cases timed out.
+  The seven after `intdiv_10_4` failed with AppleScript error -50. The
+  following categories ran normally.
+- New probes in `probes/vba-extra.json` separate the possible causes:
+  - `diag_backslash_in_comment`: `\` in a comment only.
+  - `diag_intdiv_variables`: `a \ b` on variables.
+  - `diag_intdiv_no_spaces`: `7\2`.
+- The runner now retries a case once on a fresh host copy after an AppleScript
+  error, so a -50 that only follows a recovery no longer counts as an answer.

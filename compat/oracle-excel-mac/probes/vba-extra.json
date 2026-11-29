@@ -208,5 +208,23 @@
     "category": "diagnostics",
     "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = \"34\"\n  Range(\"B1\").Value = TypeName(Range(\"A1\").Value)\nEnd Sub\n",
     "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_backslash_in_comment",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  ' 7 \\ 2 in a comment only\n  Range(\"A1\").Value = 1\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_intdiv_variables",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  Dim a As Long, b As Long\n  a = 7\n  b = 2\n  Range(\"A1\").Value = a \\ b\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "diag_intdiv_no_spaces",
+    "category": "diagnostics",
+    "vbaSource": "Sub Scenario()\n  Range(\"A1\").Value = 7\\2\nEnd Sub\n",
+    "entrypoint": "Scenario"
   }
 ]

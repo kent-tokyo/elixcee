@@ -304,6 +304,7 @@ def test_vba_end_to_end(tmp: Path) -> None:
         "hang": 'Sub Scenario()\n  Range("A1").Value = 2\nEnd Sub\n',
         "after": 'Sub Scenario()\n  Range("A1").Value = True\nEnd Sub\n',
         "inject": 'Sub Scenario()\n  Range("A1").Value = 3\nEnd Sub\n',
+        "flaky": 'Sub Scenario()\n  Range("A1").Value = 4\nEnd Sub\n',
     }
     fake_env(tmp, {"open": {}, "readback": {}, "vba": {
         src["ok"]: ["OK", "", "", [["A1", "Double", "-4"], ["B1", "String", "x"]]],
@@ -312,6 +313,7 @@ def test_vba_end_to_end(tmp: Path) -> None:
         src["hang"]: "HANG",
         src["after"]: ["OK", "", "", [["A1", "Boolean", "TRUE"]]],
         src["inject"]: "INJECT_FAILED\x1f\x1f1004\x1fアクセスが拒否されました",
+        src["flaky"]: {"flaky": ["OK", "", "", [["A1", "Double", "4"]]]},
     }})
     cases = [{"id": k, "category": "t", "vbaSource": v, "entrypoint": "Scenario"} for k, v in src.items()]
     cases_path = tmp / "vba-cases.json"
@@ -330,7 +332,9 @@ def test_vba_end_to_end(tmp: Path) -> None:
     by_id = {c["id"]: c for c in body["cases"]}
     verdicts = {k: c["verdict"] for k, c in by_id.items()}
     check(verdicts == {"ok": "MATCH", "err": "MATCH", "wrong": "MISMATCH", "msgbox": "UNSUPPORTED",
-                       "hang": "ORACLE_FAILURE", "after": "MATCH", "inject": "ORACLE_FAILURE"}, f"vba verdicts: {verdicts}")
+                       "hang": "ORACLE_FAILURE", "after": "MATCH", "inject": "ORACLE_FAILURE",
+                       "flaky": "MATCH"}, f"vba verdicts: {verdicts}")
+    check("-50" in by_id["flaky"].get("retried_after", ""), "an AppleScript error is retried once on a fresh host")
     check(by_id["ok"]["excel_vs_expected"] == "AGREES" and by_id["err"]["excel_vs_expected"] == "AGREES",
           "Excel is checked against the documented answer")
     check(by_id["wrong"]["excel_vs_expected"] == "DISAGREES", "a disagreement with the documented answer is kept")

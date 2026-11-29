@@ -349,9 +349,11 @@ def run_vba(osa: Osascript, host_path: Path, cases_path: Path, expected_path: Pa
     base = runner.default_workdir()
     base.mkdir(exist_ok=True)
     host = base / HOST_NAME
-    shutil.copyfile(host_path, host)  # never let a run modify the committed host workbook
 
     def open_host() -> str | None:
+        # A fresh copy each time: never let a run modify the committed host
+        # workbook, and never reuse a copy that a hung case left half-edited.
+        shutil.copyfile(host_path, host)
         opened = osa.run(VBA_OPEN_SCRIPT, [str(host), host.name, str(open_wait_s)], timeout_s=open_wait_s + 30)
         state, _, detail = opened.stdout.strip().partition(FIELD_SEP)
         if opened.status != "DONE" or state != "OPENED":
@@ -372,9 +374,21 @@ def run_vba(osa: Osascript, host_path: Path, cases_path: Path, expected_path: Pa
                             "verdict": "ORACLE_FAILURE", "excel_vs_expected": "NOT_COMPARED", "error": problem})
             continue
         before = osa.timeouts
-        results.append(run_case(osa, host.name, case, expected.get(case["id"]), timeout_s))
+        record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s)
         if osa.timeouts != before:  # Excel was killed and relaunched: reopen the host
             problem = open_host()
+        elif record.get("verdict") == "ORACLE_FAILURE" and record.get("status") == "ERROR":
+            # An AppleScript error (such as -50 right after a recovery) says
+            # nothing about the case: reopen the host and try the case once more.
+            osa.run(runner.CLOSE_SCRIPT, [host.name], timeout_s=30)
+            problem = open_host()
+            if not problem:
+                first_error = record.get("error", "")
+                record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s)
+                record["retried_after"] = first_error
+                if osa.timeouts != before:
+                    problem = open_host()
+        results.append(record)
     osa.run(runner.CLOSE_SCRIPT, [host.name], timeout_s=30)
     return {"kind": "vba", "cases_file": runner._rel(cases_path),  # noqa: SLF001
             "expected_file": runner._rel(expected_path) if expected_path else None,  # noqa: SLF001
