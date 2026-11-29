@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Release tag to build and publish (for example v1.0.16)"
+        description: "Release tag to build and publish (for example v1.0.17)"
         required: true
 
 permissions:
