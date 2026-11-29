@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.0.17] - 2026-11-29
+
+- `elixcee-wasm` 0.1.4 tracks `elixcee` 1.0.17. `elixcee-types` stays at
+  0.4.2 and `@elixcee/xlsx` at 0.1.2 (no package changes in this release).
 - VBA: added `AscW` and `ChrW`.
 - Excel for Mac oracle: after an AppleScript error, a VBA case is retried once
   on a fresh copy of the host workbook. Rerun results for 2026-11-29 are
