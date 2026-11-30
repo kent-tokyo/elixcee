@@ -17,6 +17,7 @@
 const { safeDecodeRange } = require('./internal/safe-decode-range.cjs');
 const { checkRangeSize } = require('./internal/range-guard.cjs');
 const { datenum } = require('./internal/datenum.cjs');
+const { markDate1900Serial, warnDate1900SerialsIn1904 } = require('./internal/date1900-marks.cjs');
 const { format: ssfFormat, SSF } = require('./internal/ssf-adapter.cjs');
 const { formatCell, cellSetNumberFormat } = require('./internal/number-format.cjs');
 // The WASM bridge (crates/elixcee-wasm, backed by elixcee's own hand-rolled reader —
@@ -266,6 +267,7 @@ function writeBuffer(wb, opts) {
   // Lazy require of deflate-node.cjs (not zlib directly) — see that file's own top doc
   // comment for why the zlib access must live in its own file (so package.json's
   // `browser` field can stub it out of a bundled browser build) rather than inline here.
+  warnDate1900SerialsIn1904(wb);
   const zipped = makeZip(buildXlsxZipEntries(wb), require('./internal/deflate-node.cjs').deflateRawSync);
   // zip-writer.cjs returns a plain Uint8Array (it has no Buffer dependency at all — see
   // its own doc comment). Wrapped back into a real Node Buffer here, zero-copy, so
@@ -514,6 +516,7 @@ function sheetAddAoa(_ws, data, opts) {
           } else {
             cell.t = 'n';
             cell.v = datenum(cell.v, o.date1904);
+            if (!o.date1904) markDate1900Serial(ws);
             cell.w = ssfFormat(cell.z, cell.v);
           }
         } else cell.t = 's';
@@ -635,6 +638,7 @@ function sheetAddJson(_ws, js, opts) {
           if (!o.cellDates) {
             t = 'n';
             v = datenum(v);
+            markDate1900Serial(ws);
           }
           z = (cell && cell.z) || o.dateNF || 'm/d/yy';
         } else if (v === null && o.nullError) {
@@ -1383,7 +1387,10 @@ function sheetAddDom(ws, table, opts) {
           cellObj = { t: 'n', v: fuzzyNum(v) };
         } else if (!isNaN(fuzzyDate(v).getDate())) {
           cellObj = { t: 'd', v: fuzzyParseDate(v) };
-          if (!o.cellDates) cellObj = { t: 'n', v: datenum(cellObj.v) };
+          if (!o.cellDates) {
+            cellObj = { t: 'n', v: datenum(cellObj.v) };
+            markDate1900Serial(ws);
+          }
           cellObj.z = o.dateNF || 'm/d/yy';
         }
       }

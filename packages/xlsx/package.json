@@ -57,6 +57,7 @@
     "chart:smoke": "node test/chart-roundtrip.mjs",
     "formula:spill": "node test/formula-spill.mjs",
     "date1904:smoke": "node test/date1904-roundtrip.mjs",
+    "date1904:warning": "node test/date1904-warning.mjs",
     "xlsm:smoke": "node test/xlsm-roundtrip.mjs",
     "xlsm:reopen:smoke": "node test/xlsm-reopen-smoke.mjs",
     "comment:smoke": "node test/comment-roundtrip.mjs",

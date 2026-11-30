@@ -35,6 +35,23 @@ unsupported chart features remain outside this projection.
 Write coverage includes scalar values, dates, formulas, multiple sheets, merges,
 visibility, hidden rows/columns, basic number formats, and limited bar/line chart
 parts including multiple charts per worksheet.
+### 1904 date system
+
+Workbooks read with `date1904` (`Workbook.WBProps.date1904`) are written back in
+the 1904 system, and `t:"d"` cells are converted with the workbook's epoch on write.
+When you add JavaScript `Date` values to such a workbook with `sheet_add_aoa`
+(or `aoa_to_sheet` / `sheet_add_json` / `json_to_sheet`), pass `{ cellDates: true }`:
+
+```js
+XLSX.utils.sheet_add_aoa(ws, [[new Date(2024, 0, 15)]], { origin: 'B1', cellDates: true });
+```
+
+Without it, the Date is converted immediately to a 1900-system serial number
+(same as SheetJS `xlsx@0.20.3`), and after saving into a 1904 workbook it appears
+about 4 years (1462 days) later. For `sheet_add_aoa`, `{ date1904: true }` also works.
+The file is still written unchanged in that case, but `write` / `writeFile` prints a
+one-time `console.warn` so the shift is not silent.
+
 When `!vbaProject` is present, XLSM output preserves `xl/vbaProject.bin` and the
 macro-enabled package relationships. The browser treats those bytes as opaque:
 it does not parse or execute VBA. This remains a bounded preservation path, not
