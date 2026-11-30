@@ -101,6 +101,7 @@ jobs:
         run: |
           python3 -m pip install openpyxl==3.1.5
           npm run date1904:smoke
+          npm run date1904:warning
 
       - name: compat — npm ci
         working-directory: compat

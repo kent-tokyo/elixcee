@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- `@elixcee/xlsx`: `write`/`writeFile` now prints a one-time `console.warn` when a
+  1904-date-system workbook contains Dates that `sheet_add_aoa`/`sheet_add_json`/
+  `table_to_sheet` converted to 1900-system serials (no `cellDates: true`). Output is
+  unchanged (SheetJS-compatible); the README documents passing `{ cellDates: true }`.
+
 ## [1.0.17] - 2026-11-29
 
 - `elixcee-wasm` 0.1.4 tracks `elixcee` 1.0.17. `elixcee-types` stays at
