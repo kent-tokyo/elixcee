@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [@elixcee/xlsx 0.1.3] - 2026-11-30
+
+- `@elixcee/xlsx` 0.1.3 (npm only; the Rust crates and Python package are unchanged).
 - `@elixcee/xlsx`: `write`/`writeFile` now prints a one-time `console.warn` when a
   1904-date-system workbook contains Dates that `sheet_add_aoa`/`sheet_add_json`/
   `table_to_sheet` converted to 1900-system serials (no `cellDates: true`). Output is
