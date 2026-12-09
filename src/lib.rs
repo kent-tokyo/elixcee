@@ -15014,7 +15014,7 @@ mod tests {
     fn rewrite_defined_names_xml_drops_only_the_unconfirmable_name() {
         let xml = concat!(
             "<definedNames>",
-            "<definedName name=\"Dynamic\">OFFSET(Sheet1!$A$1,0,0,COUNTA(Sheet1!$A:$A),1)</definedName>",
+            "<definedName name=\"Dynamic\">SUM(Sheet1:Sheet3!$A$1)</definedName>",
             "<definedName name=\"Plain\">Sheet1!$B$1</definedName>",
             "</definedNames>",
         );
@@ -15031,7 +15031,7 @@ mod tests {
     fn rewrite_defined_names_xml_returns_none_when_every_name_is_dropped() {
         let xml = concat!(
             "<definedNames>",
-            "<definedName name=\"Dynamic\">OFFSET(Sheet1!$A$1,0,0,COUNTA(Sheet1!$A:$A),1)</definedName>",
+            "<definedName name=\"Dynamic\">SUM(Sheet1:Sheet3!$A$1)</definedName>",
             "</definedNames>",
         );
         let renames: std::collections::HashMap<String, String> =
