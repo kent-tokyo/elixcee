@@ -6,6 +6,8 @@ mod workbook;
 
 pub use ast::{FormulaExpr, SheetQualifier};
 pub use eval::evaluate;
+pub(crate) use eval::evaluate_formula;
+pub(crate) use eval::evaluate_formula_lazy;
 pub(crate) use eval::references_another_sheet;
 pub(crate) use eval::with_sheet_context;
 pub use parser::{RefOccurrence, parse, parse_with_refs};
@@ -109,7 +111,7 @@ pub fn calculate_workbook_with_context(
             .collect::<Vec<_>>();
         for (position, formula) in formulas {
             let expr = parse(&formula)?;
-            let value = evaluate(&expr, cells)?;
+            let value = eval::evaluate_formula(&expr, cells)?;
             if let Some(cell) = cells.get_mut(&position) {
                 cell.value = value;
                 calculated = true;

@@ -219,6 +219,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | Array constants | `={1,2;3,4}`, `=VLOOKUP(2,{1,"a";2,"b"},2,FALSE)` | `,` separates columns, `;` rows; constants only |
 | Ranges as arrays | `=SUMPRODUCT((A1:A5>2)*A1:A5)`, `=MAX(IF(A1:A5<4,A1:A5))`, `=SUM(A1:A3^2)` | Element-wise with Excel's 1-row/1-column broadcasting |
 | File prefixes | `=_xlfn.XLOOKUP(...)`, `=_xlfn._xlws.FILTER(...)`, `_xlpm.x` | How Excel stores newer functions and LAMBDA parameters in XLSX |
+| Whole columns / rows | `=SUM(A:A)`, `=VLOOKUP(x,Sheet2!$A:$C,3,0)`, `=SUM(2:5)` | Evaluated over the used part of the sheet; `ROWS`/`COLUMNS`/`INDEX`/`OFFSET` see the full grid. Row/column inserts keep the `A:A` form |
 | Sheet-qualified references | `=Sheet2!A1`, `='Sales 2026'!B2:B9` | Workbook recalculation only |
 
 ### Arithmetic & Statistical

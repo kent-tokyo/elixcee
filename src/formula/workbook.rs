@@ -19,7 +19,7 @@ type SheetCells = HashMap<Position, CellContent>;
 type NodeKey = (String, u32, u32);
 type RangeDependent = (u32, u32, u32, u32, NodeKey);
 
-const SHEET_ROW_STRIDE: u32 = 2_000_000;
+pub(crate) const SHEET_ROW_STRIDE: u32 = 2_000_000;
 
 /// A bounded, syntax-level dependency edge for snapshot/diagnostic consumers.
 /// Range edges remain ranges; they are never expanded into one record per cell.
@@ -490,6 +490,7 @@ pub(crate) fn recalculate(
         }
         selected
     };
+    let mut extent: Option<eval::UsedExtent> = None;
     for key in order {
         if !selected.contains(&key) {
             continue;
@@ -501,7 +502,17 @@ pub(crate) fn recalculate(
             .position(|name| name.eq_ignore_ascii_case(&key.0))
             .map_or(1, |index| index + 1);
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
-            eval::evaluate(&mapped, &merged)
+            {
+                if eval::is_whole_line(&mapped) {
+                    // Values change during the loop but cell positions don't,
+                    // so the used extent is computed once, on first need.
+                    let extent = extent
+                        .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
+                    eval::evaluate(&eval::clamp_whole_lines(&mapped, extent), &merged)
+                } else {
+                    eval::evaluate(&mapped, &merged)
+                }
+            }
         })?;
         let offset = offsets[&key.0.to_ascii_lowercase()];
         let mapped_row = key

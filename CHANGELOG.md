@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: whole-column and whole-row references (`A:A`, `$B:$D`, `2:5`,
+  `Sheet2!A:C`) now parse and evaluate; they are evaluated over the used
+  part of the sheet, so `SUM(A:A)` doesn't touch a million empty cells,
+  while `ROWS`/`COLUMNS` and the reference argument of `INDEX`/`OFFSET`
+  still see the full grid. Row/column inserts and deletes keep the `A:A`
+  shape (`SUM(A:A)` becomes `SUM(B:B)`), and renaming a sheet now rewrites
+  defined names such as `OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),1)`
+  instead of dropping them.
+
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants

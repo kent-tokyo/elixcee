@@ -421,10 +421,18 @@ impl FormulaParser {
             Some('"') => self.parse_string(),
             Some('#') => self.parse_error_literal(),
             Some('{') => self.parse_array_constant(),
-            Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
-            Some(c) if c.is_ascii_alphabetic() => self.parse_ident_or_ref(),
+            Some(c) if c.is_ascii_alphanumeric() || c == '$' => {
+                if let Some(expr) = self.try_parse_whole_lines(None)? {
+                    return Ok(expr);
+                }
+                if matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    self.parse_number()
+                } else {
+                    self.parse_ident_or_ref()
+                }
+            }
+            Some('.') => self.parse_number(),
             Some('_') => self.parse_ident_or_ref(),
-            Some('$') => self.parse_ident_or_ref(),
             Some(c) => Err(format!("Unexpected character: '{}'", c)),
             None => Err("Unexpected end of formula".into()),
         }
@@ -681,11 +689,112 @@ impl FormulaParser {
         Ok(None)
     }
 
+    /// A whole-column (`A:C`, `$B:$B`) or whole-row (`2:5`, `$1:$1`) range,
+    /// parsed into an ordinary `Range` spanning the full grid on the other
+    /// axis (rows 1..=1,048,576 or columns 1..=16,384). Position is restored
+    /// and `None` returned when the text isn't one.
+    #[inline(never)]
+    fn try_parse_whole_lines(
+        &mut self,
+        sheet: Option<SheetQualifier>,
+    ) -> Result<Option<FormulaExpr>, String> {
+        const MAX_ROW: u32 = 1_048_576;
+        const MAX_COL: u32 = 16_384;
+        let start = self.pos;
+        // (is_column, absolute, index, span start, span end)
+        let part = |p: &mut Self| -> Option<(bool, bool, u32, usize, usize)> {
+            let s = p.pos;
+            let abs = p.consume('$');
+            let mut letters = String::new();
+            while matches!(p.peek(), Some(c) if c.is_ascii_alphabetic()) {
+                letters.push(p.advance().unwrap().to_ascii_uppercase());
+            }
+            let mut digits = String::new();
+            while matches!(p.peek(), Some(c) if c.is_ascii_digit()) {
+                digits.push(p.advance().unwrap());
+            }
+            match (letters.is_empty(), digits.is_empty()) {
+                (false, true) if letters.len() <= 3 => {
+                    let col = col_letters_to_num(&letters);
+                    (1..=MAX_COL)
+                        .contains(&col)
+                        .then_some((true, abs, col, s, p.pos))
+                }
+                (true, false) => {
+                    let row: u32 = digits.parse().ok()?;
+                    (1..=MAX_ROW)
+                        .contains(&row)
+                        .then_some((false, abs, row, s, p.pos))
+                }
+                _ => None,
+            }
+        };
+        let Some(first) = part(self) else {
+            self.pos = start;
+            return Ok(None);
+        };
+        if !self.consume(':') {
+            self.pos = start;
+            return Ok(None);
+        }
+        let Some(second) = part(self) else {
+            self.pos = start;
+            return Ok(None);
+        };
+        // `A:A(`, `A:AB1`, `1:2.5` etc. are not whole-line references.
+        if first.0 != second.0
+            || matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, '(' | '_' | '.' | '$'))
+        {
+            self.pos = start;
+            return Ok(None);
+        }
+        if self.refs.len() >= MAX_FORMULA_REFS {
+            return Err(format!(
+                "Formula has too many references (maximum is {})",
+                MAX_FORMULA_REFS
+            ));
+        }
+        let (lo, hi) = (first.2.min(second.2), first.2.max(second.2));
+        let (c1, r1, c2, r2, abs_c1, abs_r1, abs_c2, abs_r2) = if first.0 {
+            (lo, 1, hi, MAX_ROW, first.1, false, second.1, false)
+        } else {
+            (1, lo, MAX_COL, hi, false, first.1, false, second.1)
+        };
+        self.refs.push(RefOccurrence::Range {
+            span: (first.3, second.4),
+            c1,
+            r1,
+            abs_c1,
+            abs_r1,
+            c1_span: (first.3, first.4),
+            c2,
+            r2,
+            abs_c2,
+            abs_r2,
+            c2_span: (second.3, second.4),
+            sheet: sheet.clone(),
+        });
+        Ok(Some(FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            abs_c1,
+            abs_r1,
+            abs_c2,
+            abs_r2,
+            sheet,
+        }))
+    }
+
     /// Parses the `A1`/`A1:B10`/`$A$1:B$10` reference that must follow a
     /// sheet qualifier `try_parse_sheet_qualifier` already consumed -- always
     /// a cell/range reference, same as a range's second corner, so this reuses
     /// `parse_ref_corner` rather than the full identifier/function dispatch.
     fn parse_qualified_ref(&mut self, qualifier: SheetQualifier) -> Result<FormulaExpr, String> {
+        if let Some(expr) = self.try_parse_whole_lines(Some(qualifier.clone()))? {
+            return Ok(expr);
+        }
         let corner1 = self.parse_ref_corner()?;
         self.finish_ref(corner1, Some(qualifier))
     }
@@ -1022,6 +1131,51 @@ mod tests {
         for bad in ["={1,2;3}", "={A1}", "={1,2", "=#BOGUS!", "=_foo(1)"] {
             assert!(parse(bad).is_err(), "{bad} should not parse");
         }
+    }
+
+    #[test]
+    fn whole_column_and_row_ranges() {
+        let FormulaExpr::FuncCall { args, .. } = parse("=SUM(B:$D)").unwrap() else {
+            panic!("expected SUM")
+        };
+        assert!(matches!(
+            args[0],
+            FormulaExpr::Range {
+                c1: 2,
+                r1: 1,
+                c2: 4,
+                r2: 1_048_576,
+                abs_c2: true,
+                ..
+            }
+        ));
+        let FormulaExpr::FuncCall { args, .. } = parse("=SUM(3:$5)").unwrap() else {
+            panic!("expected SUM")
+        };
+        assert!(matches!(
+            args[0],
+            FormulaExpr::Range {
+                c1: 1,
+                r1: 3,
+                c2: 16_384,
+                r2: 5,
+                abs_r2: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse("='My Sheet'!A:A").unwrap(),
+            FormulaExpr::Range {
+                sheet: Some(_),
+                r2: 1_048_576,
+                ..
+            }
+        ));
+        // Not whole-line references.
+        assert!(parse("=A1:B2").is_ok());
+        assert!(parse("=A:1").is_err());
+        assert!(parse("=XFE:XFE").is_err());
+        assert!(parse("=0:1").is_err());
     }
 
     #[test]
