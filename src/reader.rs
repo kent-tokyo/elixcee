@@ -16,6 +16,7 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 pub(crate) mod fast_values;
+pub use fast_values::{CellValueRef, SheetValues, read_sheet_values, read_values};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 

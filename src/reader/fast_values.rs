@@ -23,9 +23,6 @@
 //! indices and row properties, and parses everything outside `<sheetData>`
 //! with the full reader.
 
-// `read_values` and its helpers are only reachable from the Python binding.
-#![cfg_attr(not(feature = "python"), allow(dead_code))]
-
 use super::{
     CellList, ExcelError, ReadBudget, ReadOptions, SHEET_MAX_CELLS, SheetCell,
     XML_MAX_ATTRIBUTE_VALUE_BYTES, XML_MAX_ATTRIBUTES, XML_MAX_ELEMENTS, XML_MAX_TEXT_NODE_BYTES,
@@ -65,8 +62,20 @@ pub(crate) enum FastCell {
     Error(ExcelError),
 }
 
+/// One cell value borrowed from a [`SheetValues`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CellValueRef<'a> {
+    Int(i64),
+    Float(f64),
+    Str(&'a str),
+    Bool(bool),
+    Error(&'a ExcelError),
+}
+
 /// The values of one worksheet, sorted by `(row, col)` with no duplicates.
-pub(crate) struct SheetValues {
+///
+/// Returned by [`read_values`]. Cells are 1-based; empty cells are not stored.
+pub struct SheetValues {
     xml: String,
     pub(crate) shared: Vec<String>,
     owned: Vec<String>,
@@ -78,6 +87,45 @@ pub(crate) struct SheetValues {
 }
 
 impl SheetValues {
+    /// Last used row (1-based; 0 for an empty sheet). The used range starts at A1.
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// Last used column (1-based; 0 for an empty sheet).
+    pub fn cols(&self) -> u32 {
+        self.cols
+    }
+
+    /// Number of non-empty cells.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Whether the sheet has no non-empty cells.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The non-empty cells as `(row, col, value)`, 1-based, in row-major order.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, u32, CellValueRef<'_>)> + '_ {
+        self.cells
+            .iter()
+            .map(move |(row, col, cell)| (*row, *col, self.value(cell)))
+    }
+
+    fn value<'a>(&'a self, cell: &'a FastCell) -> CellValueRef<'a> {
+        match cell {
+            FastCell::Int(n) => CellValueRef::Int(*n),
+            FastCell::Float(f) => CellValueRef::Float(*f),
+            FastCell::Bool(b) => CellValueRef::Bool(*b),
+            FastCell::Error(e) => CellValueRef::Error(e),
+            FastCell::Shared(_) | FastCell::Slice { .. } | FastCell::Owned(_) => {
+                CellValueRef::Str(self.text(cell))
+            }
+        }
+    }
+
     /// The text of a `Slice` or `Owned` cell (`""` for other variants).
     pub(crate) fn text(&self, cell: &FastCell) -> &str {
         match cell {
@@ -137,9 +185,29 @@ impl SheetValues {
     }
 }
 
-/// Read the values of one worksheet (`sheet` matched case-insensitively,
-/// default the first sheet) from an `.xlsx`/`.xlsm`/`.ods` file.
-pub(crate) fn read_sheet_values(
+/// Read the cell values of one worksheet (`sheet` matched case-insensitively,
+/// default the first sheet) from an `.xlsx`/`.xlsm`/`.ods` file, with the
+/// default read limits.
+///
+/// This is the values-only reader behind Python's `elixcee.read_values`: it
+/// skips styles, formulas text and every other part an editable workbook
+/// needs. Use [`crate::vm::Vm::load_workbook_file`] to edit and save.
+///
+/// ```no_run
+/// use elixcee::reader::{CellValueRef, read_values};
+/// let values = read_values("book.xlsx", None).unwrap();
+/// for (row, col, value) in values.iter() {
+///     if let CellValueRef::Float(f) = value {
+///         println!("{row},{col}: {f}");
+///     }
+/// }
+/// ```
+pub fn read_values(path: &str, sheet: Option<&str>) -> Result<SheetValues, String> {
+    read_sheet_values(path, sheet, &ReadOptions::default())
+}
+
+/// [`read_values`] with explicit read limits.
+pub fn read_sheet_values(
     path: &str,
     sheet: Option<&str>,
     options: &ReadOptions,

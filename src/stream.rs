@@ -5,7 +5,7 @@
 //! one decoded row at a time, so callers do not need to materialize a workbook.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -530,9 +530,7 @@ impl PyStreamReader {
 
 #[pyclass(name = "StreamWriter")]
 pub struct PyStreamWriter {
-    path: String,
-    temporary: crate::TemporaryOutput,
-    zip: Option<StreamZip>,
+    writer: Option<crate::stream_writer::XlsxStreamWriter>,
     row_count: usize,
     pending_bytes: usize,
     max_pending_bytes: usize,
@@ -542,85 +540,10 @@ pub struct PyStreamWriter {
     active: bool,
 }
 
-type StreamZip = zip::write::ZipWriter<BufWriter<File>>;
-
 impl Drop for PyStreamWriter {
     fn drop(&mut self) {
         self.abort();
     }
-}
-
-fn column_name(mut column: usize) -> String {
-    let mut out = String::new();
-    while column > 0 {
-        column -= 1;
-        out.push((b'A' + (column % 26) as u8) as char);
-        column /= 26;
-    }
-    out.chars().rev().collect()
-}
-
-fn stream_cell_xml(value: &Variant, row: usize, col: usize) -> Option<String> {
-    let reference = format!("{}{}", column_name(col), row);
-    Some(match value {
-        Variant::Empty => return None,
-        Variant::Integer(value) => format!("<c r=\"{reference}\"><v>{value}</v></c>"),
-        Variant::Float(value) => format!("<c r=\"{reference}\"><v>{value}</v></c>"),
-        Variant::Boolean(value) => format!(
-            "<c r=\"{reference}\" t=\"b\"><v>{}</v></c>",
-            if *value { 1 } else { 0 }
-        ),
-        Variant::Str(value) => format!(
-            "<c r=\"{reference}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-            crate::xml_escape(value)
-        ),
-        Variant::Error(value) => format!(
-            "<c r=\"{reference}\" t=\"e\"><v>{}</v></c>",
-            crate::xml_escape(value.as_str())
-        ),
-        other => format!(
-            "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-            crate::xml_escape(&format!("{other:?}"))
-        ),
-    })
-}
-
-fn open_stream_writer_zip(path: &str) -> Result<(crate::TemporaryOutput, StreamZip), String> {
-    let (temporary, file) = crate::create_atomic_output_temp(path)?;
-    let temporary = crate::TemporaryOutput(temporary);
-    let mut zip = zip::write::ZipWriter::new(BufWriter::with_capacity(STREAM_BUFFER_BYTES, file));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let parts = [
-        (
-            "[Content_Types].xml",
-            "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>",
-        ),
-        (
-            "_rels/.rels",
-            "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>",
-        ),
-        (
-            "xl/workbook.xml",
-            "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
-        ),
-        (
-            "xl/_rels/workbook.xml.rels",
-            "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>",
-        ),
-    ];
-    for (part, content) in parts {
-        zip.start_file(part, options).map_err(|e| e.to_string())?;
-        zip.write_all(content.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    zip.start_file("xl/worksheets/sheet1.xml", options)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        b"<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
-    )
-    .map_err(|e| e.to_string())?;
-    Ok((temporary, zip))
 }
 
 pub(crate) fn stream_writer_from_path(
@@ -637,12 +560,10 @@ pub(crate) fn stream_writer_from_path(
     }
     validate_max_writer_rows(max_rows).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
     validate_max_columns(max_columns).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-    let (temporary, zip) =
-        open_stream_writer_zip(path).map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+    let writer = crate::stream_writer::XlsxStreamWriter::create(path)
+        .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
     Ok(PyStreamWriter {
-        path: path.to_string(),
-        temporary,
-        zip: Some(zip),
+        writer: Some(writer),
         row_count: 0,
         pending_bytes: 0,
         max_pending_bytes,
@@ -821,24 +742,16 @@ impl PyStreamWriter {
                 "row must not be empty",
             ));
         }
-        let row_number = self.row_count + 1;
-        // Validate/collect one bounded row before committing any bytes, then emit
-        // one cell at a time instead of allocating a second whole-row XML buffer.
-        let write_result = (|| -> std::io::Result<()> {
-            let zip = self.zip.as_mut().expect("active stream writer has a ZIP");
-            write!(zip, "<row r=\"{row_number}\">")?;
-            for (column, value) in row.iter().enumerate() {
-                if let Some(cell) = stream_cell_xml(value, row_number, column + 1) {
-                    zip.write_all(cell.as_bytes())?;
-                }
-            }
-            zip.write_all(b"</row>")
-        })();
+        // The row was validated and collected above before any bytes are
+        // committed; the writer serializes it and compresses on its own thread.
+        let write_result = self
+            .writer
+            .as_mut()
+            .expect("active stream writer has a writer")
+            .append_row(&row);
         if let Err(error) = write_result {
             self.abort();
-            return Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(
-                error.to_string(),
-            ));
+            return Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(error));
         }
         self.pending_bytes = accepted_bytes;
         self.row_count += 1;
@@ -849,27 +762,13 @@ impl PyStreamWriter {
             return Ok(());
         }
         self.active = false;
-        let result = (|| -> Result<(), String> {
-            let mut zip = self.zip.take().expect("active stream writer has a ZIP");
-            zip.write_all(b"</sheetData></worksheet>")
-                .map_err(|error| error.to_string())?;
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("xl/styles.xml", options)
-                .map_err(|error| error.to_string())?;
-            zip.write_all(crate::XLSX_STYLES.as_bytes())
-                .map_err(|error| error.to_string())?;
-            let mut file = zip.finish().map_err(|error| error.to_string())?;
-            file.flush()
-                .and_then(|_| file.get_ref().sync_all())
-                .map_err(|error| error.to_string())?;
-            Ok(())
-        })(); // The ZIP/file is closed here, before publication on every OS.
-        let result =
-            result.and_then(|_| crate::publish_atomic_output(&self.path, &self.temporary.0));
-        if result.is_err() {
-            let _ = std::fs::remove_file(&self.temporary.0);
-        }
+        // Finishes the ZIP, syncs it and publishes it; on failure the
+        // temporary file is removed and the destination is left untouched.
+        let result = self
+            .writer
+            .take()
+            .expect("active stream writer has a writer")
+            .finish();
         self.pending_bytes = 0;
         result.map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)
     }
@@ -877,8 +776,8 @@ impl PyStreamWriter {
     /// Discard temporary output without publishing; safe after close or failure.
     fn abort(&mut self) {
         self.active = false;
-        self.zip = None; // Close before unlink on Windows too.
-        let _ = std::fs::remove_file(&self.temporary.0);
+        // Dropping the writer closes the file, then removes it unpublished.
+        self.writer = None;
         self.pending_bytes = 0;
     }
 }
