@@ -4190,3 +4190,21 @@ fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
     assert!(vm.delete_cols_on_sheet("sheet1", 1, 1).is_err());
     assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
+
+/// `set_cell_formula` on a formula that can't use its inputs stores `#VALUE!`
+/// (Excel's result) instead of refusing the edit, and a later recalculation
+/// of the sheet still succeeds.
+#[test]
+fn a_type_error_formula_is_stored_as_value_error_and_recalc_succeeds() {
+    let mut vm = Vm::new();
+    run_vba(
+        &mut vm,
+        "Cells(1, 1).Value = \"abc\"\nCells(1, 2).Value = 5",
+    )
+    .unwrap();
+    vm.set_cell_formula(2, 1, "=A1+1").unwrap();
+    vm.set_cell_formula(3, 1, "=B1*2").unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(format!("{:?}", vm.get_cell(2, 1)), "Error(Value)");
+    assert_eq!(format!("{:?}", vm.get_cell(3, 1)), "Integer(10)");
+}
