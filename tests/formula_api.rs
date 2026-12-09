@@ -263,3 +263,38 @@ fn whole_column_and_row_references_evaluate() {
     assert_eq!(s[&(14, 3)].value, Variant::Integer(1_048_576 + 16_384));
     assert_eq!(s[&(15, 3)].value, Variant::Integer(9));
 }
+
+/// One cell whose formula can't use its inputs is `#VALUE!` in that cell,
+/// as in Excel -- it must not abort the recalculation of every other cell.
+/// Comparison operators order numbers < text < logicals and never fail.
+#[test]
+fn type_errors_are_cell_values_and_comparisons_use_excel_ordering() {
+    use elixcee::types::ExcelError;
+    let mut wb = book(vec![
+        (
+            "Sheet1",
+            vec![
+                ((1, 1), value(Variant::Str("abc".into()))),
+                ((2, 1), formula("A1+1")),
+                ((3, 1), formula("-A1")),
+                ((4, 1), formula("1/\"x\"")),
+                ((5, 1), formula("-\"3\"")),
+                ((6, 1), formula("\"a\"<1")),
+                ((7, 1), formula("TRUE>\"z\"")),
+                ((8, 1), formula("A99<\"a\"")),
+                ((9, 1), formula("Sheet2!A1*2")),
+            ],
+        ),
+        ("Sheet2", vec![((1, 1), value(Variant::Integer(21)))]),
+    ]);
+    calculate_workbook(&mut wb, &HashMap::new()).expect("recalculation must not abort");
+    let s = &wb["Sheet1"];
+    assert_eq!(s[&(2, 1)].value, Variant::Error(ExcelError::Value));
+    assert_eq!(s[&(3, 1)].value, Variant::Error(ExcelError::Value));
+    assert_eq!(s[&(4, 1)].value, Variant::Error(ExcelError::Value));
+    assert_eq!(s[&(5, 1)].value, Variant::Integer(-3));
+    assert_eq!(s[&(6, 1)].value, Variant::Boolean(false));
+    assert_eq!(s[&(7, 1)].value, Variant::Boolean(true));
+    assert_eq!(s[&(8, 1)].value, Variant::Boolean(true));
+    assert_eq!(s[&(9, 1)].value, Variant::Integer(42));
+}

@@ -508,9 +508,9 @@ pub(crate) fn recalculate(
                     // so the used extent is computed once, on first need.
                     let extent = extent
                         .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
-                    eval::evaluate(&eval::clamp_whole_lines(&mapped, extent), &merged)
+                    eval::evaluate_cell(&eval::clamp_whole_lines(&mapped, extent), &merged)
                 } else {
-                    eval::evaluate(&mapped, &merged)
+                    eval::evaluate_cell(&mapped, &merged)
                 }
             }
         })?;

@@ -110,6 +110,9 @@ pub fn calculate_workbook_with_context(
             .map(|(position, formula)| (position, formula.to_string()))
             .collect::<Vec<_>>();
         for (position, formula) in formulas {
+            // A syntax error is still reported (the public contract pinned by
+            // `unparseable_formula_is_an_error_not_a_silent_value`), but a
+            // formula that fails to evaluate becomes `#VALUE!` in its cell.
             let expr = parse(&formula)?;
             let value = eval::evaluate_formula(&expr, cells)?;
             if let Some(cell) = cells.get_mut(&position) {
