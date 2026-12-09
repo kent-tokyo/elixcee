@@ -45,7 +45,8 @@ All notable changes to this project are documented in this file, following the [
 - Benchmarks: `compat/benchmarks/rust-native` compares elixcee with
   calamine, rust_xlsxwriter and umya-spreadsheet in Rust, and optionally
   Apache POI and FastExcel (`compat/benchmarks/jvm`) and SheetJS and ExcelJS
-  (`compat/benchmarks/js`);
+  (`compat/benchmarks/js`), and Sylvan.Data.Excel, SpreadCheetah,
+  MiniExcel, EPPlus and ClosedXML (`compat/benchmarks/dotnet`);
   `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
   rustpy-xlsxwriter and PyExcelerate. Results and their scope:
   [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).

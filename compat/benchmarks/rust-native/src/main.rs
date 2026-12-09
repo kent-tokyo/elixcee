@@ -346,7 +346,12 @@ fn verify(op: &str, rows: u32, got: Digest, out: &Path) {
 fn peak_rss_kib() -> i64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    usage.ru_maxrss
+    // macOS reports ru_maxrss in bytes, Linux in KiB.
+    if cfg!(target_os = "macos") {
+        usage.ru_maxrss / 1024
+    } else {
+        usage.ru_maxrss
+    }
 }
 
 fn main() {
