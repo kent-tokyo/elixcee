@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod eval;
+mod numfmt;
 pub mod parser;
 pub mod rewrite;
 mod workbook;
