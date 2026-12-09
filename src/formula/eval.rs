@@ -103,6 +103,169 @@ pub(crate) fn references_another_sheet(expr: &FormulaExpr) -> bool {
     }
 }
 
+/// Rows/columns actually used per sheet band, so whole-column (`A:A`) and
+/// whole-row (`1:1`) references are evaluated over the used part of the
+/// sheet instead of a million empty cells. A band is `stride` rows wide:
+/// the workbook evaluator stacks sheets `stride` rows apart, a single sheet
+/// is band 0.
+#[derive(Default)]
+pub(crate) struct UsedExtent {
+    stride: u32,
+    max_row: HashMap<u32, u32>,
+    max_col: HashMap<u32, u32>,
+}
+
+impl UsedExtent {
+    pub(crate) fn of(cells: &HashMap<(u32, u32), CellContent>, stride: u32) -> Self {
+        let mut extent = UsedExtent {
+            stride: stride.max(1),
+            ..Default::default()
+        };
+        for &(row, col) in cells.keys() {
+            let band = row.saturating_sub(1) / extent.stride;
+            let r = extent.max_row.entry(band).or_insert(0);
+            *r = (*r).max(row);
+            let c = extent.max_col.entry(band).or_insert(0);
+            *c = (*c).max(col);
+        }
+        extent
+    }
+
+    fn band(&self, row: u32) -> u32 {
+        row.saturating_sub(1) / self.stride
+    }
+}
+
+const GRID_ROWS: u32 = 1_048_576;
+const GRID_COLS: u32 = 16_384;
+
+pub(crate) fn is_whole_line(expr: &FormulaExpr) -> bool {
+    match expr {
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => {
+            r1.abs_diff(*r2) + 1 >= GRID_ROWS || c1.abs_diff(*c2) + 1 >= GRID_COLS
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => is_whole_line(lhs) || is_whole_line(rhs),
+        FormulaExpr::UnaryMinus(inner) => is_whole_line(inner),
+        FormulaExpr::FuncCall { args, .. } => args.iter().any(is_whole_line),
+        FormulaExpr::Call { callee, args } => {
+            is_whole_line(callee) || args.iter().any(is_whole_line)
+        }
+        _ => false,
+    }
+}
+
+/// Clamps every whole-column/whole-row range in `expr` to the used part of
+/// its sheet. Reference-shape functions (`ROWS`, `COLUMNS`, `ROW`,
+/// `COLUMN`, `AREAS`, `ISREF`, `CELL`) and the reference argument of
+/// `INDEX`/`OFFSET` keep the full range: they read its shape or address
+/// single cells without materialising it.
+pub(crate) fn clamp_whole_lines(expr: &FormulaExpr, extent: &UsedExtent) -> FormulaExpr {
+    match expr {
+        FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            abs_c1,
+            abs_r1,
+            abs_c2,
+            abs_r2,
+            sheet,
+        } => {
+            let (rlo, rhi) = (*r1.min(r2), *r1.max(r2));
+            let (clo, chi) = (*c1.min(c2), *c1.max(c2));
+            let band = extent.band(rlo);
+            let mut new_rhi = rhi;
+            let mut new_chi = chi;
+            if rhi - rlo + 1 >= GRID_ROWS {
+                let used = extent.max_row.get(&band).copied().unwrap_or(rlo);
+                new_rhi = used.clamp(rlo, rhi);
+            }
+            if chi - clo + 1 >= GRID_COLS {
+                let used = extent.max_col.get(&band).copied().unwrap_or(clo);
+                new_chi = used.clamp(clo, chi);
+            }
+            FormulaExpr::Range {
+                c1: clo,
+                r1: rlo,
+                c2: new_chi,
+                r2: new_rhi,
+                abs_c1: *abs_c1,
+                abs_r1: *abs_r1,
+                abs_c2: *abs_c2,
+                abs_r2: *abs_r2,
+                sheet: sheet.clone(),
+            }
+        }
+        FormulaExpr::BinOp { op, lhs, rhs } => FormulaExpr::BinOp {
+            op: op.clone(),
+            lhs: Box::new(clamp_whole_lines(lhs, extent)),
+            rhs: Box::new(clamp_whole_lines(rhs, extent)),
+        },
+        FormulaExpr::UnaryMinus(inner) => {
+            FormulaExpr::UnaryMinus(Box::new(clamp_whole_lines(inner, extent)))
+        }
+        FormulaExpr::FuncCall { name, args } => {
+            let keep_all = matches!(
+                name.as_str(),
+                "ROWS" | "COLUMNS" | "ROW" | "COLUMN" | "AREAS" | "ISREF" | "CELL"
+            );
+            let keep_first = matches!(name.as_str(), "INDEX" | "OFFSET");
+            FormulaExpr::FuncCall {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        let shape_only = matches!(arg, FormulaExpr::Range { .. })
+                            && (keep_all || (keep_first && i == 0));
+                        if shape_only {
+                            arg.clone()
+                        } else {
+                            clamp_whole_lines(arg, extent)
+                        }
+                    })
+                    .collect(),
+            }
+        }
+        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
+            callee: Box::new(clamp_whole_lines(callee, extent)),
+            args: args.iter().map(|a| clamp_whole_lines(a, extent)).collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Evaluates a cell's whole formula (errors become `#VALUE!`, see
+/// `evaluate_cell`), with whole-column/whole-row ranges
+/// clamped to the used area of `cells` first (see `UsedExtent`).
+pub(crate) fn evaluate_formula(
+    expr: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    if !is_whole_line(expr) {
+        return evaluate_cell(expr, cells);
+    }
+    evaluate_cell(
+        &clamp_whole_lines(expr, &UsedExtent::of(cells, u32::MAX)),
+        cells,
+    )
+}
+
+/// `evaluate_formula` for a recalculation loop: the used extent is computed
+/// at most once per loop (into `extent`), and only if some formula needs it.
+pub(crate) fn evaluate_formula_lazy(
+    expr: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+    extent: &std::cell::OnceCell<UsedExtent>,
+) -> Result<Variant, String> {
+    if !is_whole_line(expr) {
+        return evaluate_cell(expr, cells);
+    }
+    let extent = extent.get_or_init(|| UsedExtent::of(cells, u32::MAX));
+    evaluate_cell(&clamp_whole_lines(expr, extent), cells)
+}
+
 pub fn evaluate(
     expr: &FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
