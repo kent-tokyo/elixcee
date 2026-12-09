@@ -141,6 +141,9 @@ a zero-argument Sub uses explicit `Call x.Method`.
 | Property / Method | Behavior |
 |---|---|
 | `Range("A1")` / `Cells(1, 1)` without `.Value` | **Active** — default `Value` read/write; a multi-cell read returns a Variant array |
+| `Range("A" & n)` / `Range(addr)` / `Range(Cells(1, 1), Cells(n, 3))` / `Range("A1", "C3")` | **Active** — the address is evaluated when the statement runs, wherever a literal address is accepted |
+| `Set r = rng.Find(What, [After], [LookIn], [LookAt], [SearchOrder], [SearchDirection], [MatchCase])` | **Active** — positional or `Name:=` arguments; `*`, `?` and `~` wildcards; `Nothing` when nothing matches. The receiver can be `Range(...)`, a Range variable, `Cells`, `Columns(n)`, `Rows(n)`, `ws.Range(...)` or `ws.Cells` |
+| `Set r = rng.FindNext(r)` / `rng.FindPrevious(r)` | **Active** — repeats the last `Find`, wrapping around |
 | `Set r = Range("B2:D4")` then `r.Cells(row, col)` | **Active** — 1-based coordinates relative to the first area's top-left cell |
 | `r.Range("A1:B2")` | **Active** — A1 address relative to the first area's top-left cell |
 | `r(row, col)` / `r.Item(row, col)` | **Active** — default Range `Item`, returning a Range object in `Set` context or its default value in scalar context |
@@ -164,7 +167,8 @@ evaluation itself remains opaque.
 
 | Property / Method | Behavior |
 |---|---|
-| `Worksheets(key)` / `Sheets(key)` | **Active** — string name or 1-based index; usable directly or with `Set ws = ...` |
+| `Worksheets(key)` / `Sheets(key)` | **Active** — any expression: a name, or a 1-based index in tab order (`Worksheets(i)`); usable directly, with `Set ws = ...` or `With Worksheets(i)` |
+| `For Each ws In Worksheets` / `Sheets` / `ThisWorkbook.Worksheets` | **Active** — each sheet in tab order |
 | `ws.Name` | **Active** — readable/writable; live Worksheet and Range references survive the rename |
 | `ws.Index` | **Active** — read-only, 1-based workbook tab position |
 | `ws.Visible` | **Active** — readable/writable with `xlSheetVisible`, `xlSheetHidden`, or `xlSheetVeryHidden`; hiding the active or last visible sheet is rejected |

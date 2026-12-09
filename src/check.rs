@@ -246,6 +246,9 @@ fn is_resolvable(
                 | "__worksheet_index"
                 | "__worksheet_visible"
                 | "__worksheets_count"
+                | "__cell_address"
+                | "__columns_address"
+                | "__rows_address"
                 | "__workbook_name"
         )
         || vm::is_known_builtin_function(name)
@@ -335,6 +338,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
                     std::slice::from_ref(&SpannedStmt {
                         stmt: (*declaration.clone()),
                         span: SourceSpan { start: 0, end: 0 },
+                        range_addrs: Vec::new(),
                     }),
                     names,
                 );
@@ -850,6 +854,7 @@ fn declarations_as_spanned(declarations: &[Stmt]) -> Vec<SpannedStmt> {
         .map(|stmt| SpannedStmt {
             stmt,
             span: SourceSpan { start: 0, end: 0 },
+            range_addrs: Vec::new(),
         })
         .collect()
 }
@@ -882,6 +887,7 @@ fn strict_undeclared_in_body(
         }
         let mut expressions = Vec::new();
         collect_stmt_exprs(&statement.stmt, &mut expressions);
+        expressions.extend(&statement.range_addrs);
         for expression in expressions {
             if let Some(name) = find_undeclared_var(expression, declared, prog, other_module_names)
             {
@@ -918,6 +924,10 @@ fn find_undeclared_var<'a>(
     };
     match expression {
         Expr::Var(name) => (!known(name)).then_some(name.as_str()),
+        Expr::WithRangeAddrs { addrs, expr } => addrs
+            .iter()
+            .chain(std::iter::once(expr.as_ref()))
+            .find_map(|part| find_undeclared_var(part, declared, prog, other_module_names)),
         Expr::NamedArg { value, .. } | Expr::UnaryMinus(value) | Expr::UnaryNot(value) => {
             find_undeclared_var(value, declared, prog, other_module_names)
         }
@@ -1056,6 +1066,7 @@ fn check_body_for_compile_errors(
 
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             let mut calls = Vec::new();
             collect_func_calls(e, &mut calls);
@@ -1220,6 +1231,7 @@ fn collect_extra_compile_diagnostics_body(
 
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             let mut calls = Vec::new();
             collect_func_calls(e, &mut calls);
@@ -1343,6 +1355,7 @@ fn walk_body(
         // buried anywhere inside them.
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             walk_expr(
                 e,
@@ -1718,6 +1731,36 @@ fn collect_object_exprs<'a>(object: &'a ObjectExpr, out: &mut Vec<&'a Expr>) {
                 out.push(value);
             }
         }
+        ObjectExpr::Find {
+            base,
+            what,
+            after,
+            options,
+        } => {
+            collect_object_exprs(base, out);
+            out.push(what);
+            if let Some(after) = after {
+                collect_object_exprs(after, out);
+            }
+            out.extend(
+                [
+                    &options.look_in,
+                    &options.look_at,
+                    &options.search_order,
+                    &options.search_direction,
+                    &options.match_case,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|expr| expr.as_ref()),
+            );
+        }
+        ObjectExpr::FindNext { base, after, .. } => {
+            collect_object_exprs(base, out);
+            if let Some(after) = after {
+                collect_object_exprs(after, out);
+            }
+        }
     }
 }
 
@@ -1738,6 +1781,20 @@ fn walk_expr(
     diags: &mut Vec<Diagnostic>,
 ) {
     match expr {
+        Expr::WithRangeAddrs { addrs, expr } => {
+            for part in addrs.iter().chain(std::iter::once(expr.as_ref())) {
+                walk_expr(
+                    part,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
         Expr::FuncCall { name, args } => {
             if !is_resolvable(name, prog, local_names, other_module_names) {
                 diags.push(Diagnostic {

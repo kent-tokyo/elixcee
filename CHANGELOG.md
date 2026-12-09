@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Range(...)` accepts a computed address, not just a string literal:
+  `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))` and
+  `Range("A1", "C3")`, everywhere a literal address worked (reads, writes,
+  `Set`, `With`, `For Each`, `ClearContents`, `Copy Destination:=`, ...).
+  A bare `Cells(r, c)` in an expression now reads its value.
+- VBA: `Worksheets(i)` / `Sheets(name)` take any expression, including in
+  `With Worksheets(i)`. A number now counts tabs left to right, as in
+  Excel; it used to count sheets in alphabetical order.
+- VBA: `For Each ws In Worksheets` (also `Sheets`, `ThisWorkbook.Worksheets`)
+  visits every sheet in tab order.
+- VBA: `Range.Find` with What, After, LookIn, LookAt, SearchOrder,
+  SearchDirection and MatchCase (positional or `Name:=`), `*`/`?`/`~`
+  wildcards, returning `Nothing` when there is no match; `FindNext` and
+  `FindPrevious`. Works on `Range(...)`, Range variables, `Cells`,
+  `Columns(n)`, `Rows(n)`, `ws.Range(...)` and `ws.Cells`, with
+  `Set r = ...`. `Set r = Range("A:A")` and other whole-column/row
+  references can now be held in a variable.
+
 - Performance: `save_workbook` builds worksheet XML in batches without the
   formatting machinery, orders cells with a counting sort, and compresses
   large worksheets (10,000+ cells) on a helper thread while their XML is
