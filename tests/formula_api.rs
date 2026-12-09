@@ -234,6 +234,36 @@ fn excel_operator_and_literal_grammar_evaluates() {
     }
 }
 
+/// Whole-column/row references evaluate over the used part of the sheet
+/// (also across sheets), while ROWS/COLUMNS still see the full grid.
+#[test]
+fn whole_column_and_row_references_evaluate() {
+    let cells: Vec<((u32, u32), CellContent)> = (1..=5u32)
+        .map(|r| ((r, 1), value(Variant::Integer(r as i64))))
+        .chain([
+            ((1, 2), value(Variant::Integer(100))),
+            ((10, 3), formula("SUM(A:A)")),
+            ((11, 3), formula("SUM(1:1)")),
+            ((12, 3), formula("COUNTIF(A:A,\">2\")")),
+            ((13, 3), formula("VLOOKUP(4,A:B,1,FALSE)")),
+            ((14, 3), formula("ROWS(A:A)+COLUMNS(1:1)")),
+            ((15, 3), formula("SUM(Sheet2!B:B)")),
+        ])
+        .collect();
+    let mut wb = book(vec![
+        ("Sheet1", cells),
+        ("Sheet2", vec![((7, 2), value(Variant::Integer(9)))]),
+    ]);
+    calculate_workbook(&mut wb, &HashMap::new()).unwrap();
+    let s = &wb["Sheet1"];
+    assert_eq!(s[&(10, 3)].value, Variant::Integer(15));
+    assert_eq!(s[&(11, 3)].value, Variant::Integer(101));
+    assert_eq!(s[&(12, 3)].value, Variant::Integer(3));
+    assert_eq!(s[&(13, 3)].value, Variant::Integer(4));
+    assert_eq!(s[&(14, 3)].value, Variant::Integer(1_048_576 + 16_384));
+    assert_eq!(s[&(15, 3)].value, Variant::Integer(9));
+}
+
 /// One cell whose formula can't use its inputs is `#VALUE!` in that cell,
 /// as in Excel -- it must not abort the recalculation of every other cell.
 /// Comparison operators order numbers < text < logicals and never fail.

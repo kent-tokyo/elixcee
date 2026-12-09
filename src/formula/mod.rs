@@ -8,7 +8,8 @@ mod xlfn;
 
 pub use ast::{FormulaExpr, SheetQualifier};
 pub use eval::evaluate;
-pub(crate) use eval::evaluate_cell;
+pub(crate) use eval::evaluate_formula;
+pub(crate) use eval::evaluate_formula_lazy;
 pub(crate) use eval::references_another_sheet;
 pub(crate) use eval::with_sheet_context;
 pub use parser::{RefOccurrence, parse, parse_with_refs};
@@ -116,7 +117,7 @@ pub fn calculate_workbook_with_context(
             // `unparseable_formula_is_an_error_not_a_silent_value`), but a
             // formula that fails to evaluate becomes `#VALUE!` in its cell.
             let expr = parse(&formula)?;
-            let value = eval::evaluate_cell(&expr, cells)?;
+            let value = eval::evaluate_formula(&expr, cells)?;
             if let Some(cell) = cells.get_mut(&position) {
                 cell.value = value;
                 calculated = true;
