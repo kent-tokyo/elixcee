@@ -19599,7 +19599,7 @@ impl Vm {
                 .position(|name| name == &self.active_sheet)
                 .map_or(1, |index| index + 1);
             formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate(&expr, self.cells())
+                formula::evaluate_cell(&expr, self.cells())
             })?
         };
         self.check_variant_budget(&value)?;
@@ -19871,7 +19871,7 @@ impl Vm {
                     .map_or(1, |index| index + 1);
                 let value =
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                        formula::evaluate(expr, self.cells())
+                        formula::evaluate_cell(expr, self.cells())
                     })?;
                 if let Some(cell) = self
                     .sheets
@@ -19977,7 +19977,7 @@ impl Vm {
                 .position(|name| name == &active)
                 .map_or(1, |index| index + 1);
             let value = formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate(expr, self.cells())
+                formula::evaluate_cell(expr, self.cells())
             })?;
             if let Some(cell) = self
                 .sheets
