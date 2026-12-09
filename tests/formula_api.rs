@@ -170,3 +170,66 @@ fn cycle_detection_distinguishes_cyclic_from_acyclic_graphs() {
     let self_ref = book(vec![("Sheet1", vec![((1, 1), formula("A1+1"))])]);
     assert!(workbook_has_formula_cycle(&self_ref));
 }
+
+/// Formula grammar that real workbooks use constantly: `^`, postfix `%`,
+/// repeated unary signs, scientific notation, error literals, array
+/// constants, the `_xlfn.`/`_xlws.`/`_xlpm.` file prefixes, and ranges used
+/// as arrays in operators and `IF`.
+#[test]
+fn excel_operator_and_literal_grammar_evaluates() {
+    let cases: &[(&str, Variant)] = &[
+        ("=2^3^2", Variant::Integer(64)),
+        ("=-2^2", Variant::Integer(4)),
+        ("=2*3^2", Variant::Integer(18)),
+        ("=10%", Variant::Float(0.1)),
+        ("=2^50%", Variant::Float(2f64.sqrt())),
+        ("=--A1", Variant::Integer(1)),
+        ("=.5+1", Variant::Float(1.5)),
+        ("=1E3", Variant::Integer(1000)),
+        ("=2.5e-1", Variant::Float(0.25)),
+        ("=0^0", Variant::Error(elixcee::types::ExcelError::Num)),
+        ("=0^-1", Variant::Error(elixcee::types::ExcelError::DivZero)),
+        (
+            "=(-8)^(1/3)",
+            Variant::Error(elixcee::types::ExcelError::Num),
+        ),
+        (
+            "=\"a\"^2",
+            Variant::Error(elixcee::types::ExcelError::Value),
+        ),
+        ("=IFERROR(#N/A,\"x\")", Variant::Str("x".into())),
+        ("=ISERROR(#REF!)", Variant::Boolean(true)),
+        (
+            "=#DIV/0!",
+            Variant::Error(elixcee::types::ExcelError::DivZero),
+        ),
+        ("=SUM({1,2;3,4})", Variant::Integer(10)),
+        ("=INDEX({1,2;3,4},2,1)", Variant::Integer(3)),
+        ("=ROWS({1,2;3,4})+COLUMNS({1,2,3})", Variant::Integer(5)),
+        ("=MMULT({1,2},{3;4})", Variant::Integer(11)),
+        (
+            "=VLOOKUP(2,{1,\"a\";2,\"b\"},2,FALSE)",
+            Variant::Str("b".into()),
+        ),
+        (
+            "=HLOOKUP(\"b\",{\"a\",\"b\";1,2},2,FALSE)",
+            Variant::Integer(2),
+        ),
+        ("=_xlfn.XLOOKUP(3,A1:A5,A1:A5)", Variant::Integer(3)),
+        ("=_xlfn.LET(_xlpm.x,2,_xlpm.x*3)", Variant::Integer(6)),
+        ("=SUM(A1:A5*2)", Variant::Integer(30)),
+        ("=SUMPRODUCT((A1:A5>2)*A1:A5)", Variant::Integer(12)),
+        ("=SUM(A1:A3^2)", Variant::Integer(14)),
+        ("=SUM(--(A1:A5>2))", Variant::Integer(3)),
+        ("=MAX(IF(A1:A5<4,A1:A5))", Variant::Integer(3)),
+    ];
+    for (source, expected) in cases {
+        let mut cells: Vec<((u32, u32), CellContent)> = (1..=5u32)
+            .map(|r| ((r, 1), value(Variant::Integer(r as i64))))
+            .collect();
+        cells.push(((10, 3), formula(source)));
+        let mut wb = book(vec![("Sheet1", cells)]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Sheet1"][&(10, 3)].value, expected, "{source}");
+    }
+}

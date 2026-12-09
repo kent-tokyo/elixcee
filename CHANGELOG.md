@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
+  postfix percent (`10%`), repeated unary signs (`--A1`), scientific
+  notation, error literals (`#N/A`, `#REF!`, ...), array constants
+  (`{1,2;3,4}`, also as the table of `VLOOKUP`/`HLOOKUP`), and the
+  `_xlfn.`/`_xlws.`/`_xlpm.` prefixes Excel writes into XLSX files now parse
+  and evaluate. Previously such formulas failed to parse, so loaded workbooks
+  kept stale cached values and `set_cell_formula` rejected them. Ranges are
+  now arrays inside operators and `IF` (`SUMPRODUCT((A1:A5>2)*A1:A5)`,
+  `MAX(IF(A1:A5<4,A1:A5))`, `SUM(A1:A3^2)`), and `POWER` follows Excel's
+  error rules (`0^0` is `#NUM!`). A formula containing `#REF!` is now also
+  shifted by later row/column inserts and deletes. These forms are encoded
+  with the existing public `FormulaExpr`/`BinOpKind` variants (`^` as
+  `POWER(...)`, `%` as `/100`), so the AST enums are unchanged.
+
 ## [1.0.18] - 2026-12-09
 
 - `elixcee-wasm` 0.1.5 tracks `elixcee` 1.0.18. `elixcee-types` stays at
