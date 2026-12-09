@@ -20,6 +20,11 @@ All notable changes to this project are documented in this file, following the [
   walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
   single value), and report their vertical/horizontal shape to `INDEX` and
   spills.
+- Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
+  TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
+  (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in
+  cells, conditional formatting and data validation. They previously opened
+  in Excel as `#NAME?` until re-entered. Already-prefixed formulas are kept.
 - Formulas: whole-column and whole-row references (`A:A`, `$B:$D`, `2:5`,
   `Sheet2!A:C`) now parse and evaluate; they are evaluated over the used
   part of the sheet, so `SUM(A:A)` doesn't touch a million empty cells,
