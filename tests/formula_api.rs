@@ -234,6 +234,109 @@ fn excel_operator_and_literal_grammar_evaluates() {
     }
 }
 
+/// INDIRECT resolves sheet-qualified text against the workbook (it used to
+/// abort the recalculation), unqualified text against the formula's own
+/// sheet, and unknown sheets / bad text become `#REF!` in the cell.
+#[test]
+fn indirect_resolves_sheet_names_and_reports_bad_text_as_ref_error() {
+    let cases: &[(&str, Variant)] = &[
+        ("=INDIRECT(\"Data!A2\")", Variant::Integer(20)),
+        ("=INDIRECT(\"'My Data'!B1\")", Variant::Integer(7)),
+        ("=SUM(INDIRECT(\"Data!A1:A3\"))", Variant::Integer(60)),
+        ("=INDIRECT(\"A1\")", Variant::Integer(5)),
+        ("=INDIRECT(\"Data!R3C1\",FALSE)", Variant::Integer(30)),
+        (
+            "=INDIRECT(\"Nope!A1\")",
+            Variant::Error(elixcee::types::ExcelError::Ref),
+        ),
+        (
+            "=INDIRECT(\"not a ref\")",
+            Variant::Error(elixcee::types::ExcelError::Ref),
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut wb = book(vec![
+            (
+                "Data",
+                (1..=3u32)
+                    .map(|r| ((r, 1), value(Variant::Integer(r as i64 * 10))))
+                    .collect(),
+            ),
+            ("My Data", vec![((1, 2), value(Variant::Integer(7)))]),
+            (
+                "Sheet1",
+                vec![
+                    ((1, 1), value(Variant::Integer(5))),
+                    ((4, 4), formula(source)),
+                ],
+            ),
+        ]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Sheet1"][&(4, 4)].value, expected, "{source}");
+    }
+}
+
+/// BYROW/BYCOL over an array constant or computed array call the lambda per
+/// row/column instead of once with the whole array.
+#[test]
+fn byrow_and_bycol_walk_array_constants_line_by_line() {
+    let cases: &[(&str, Variant)] = &[
+        (
+            "=SUM(BYROW({1,2;3,4},LAMBDA(r,MAX(r))))",
+            Variant::Integer(6),
+        ),
+        (
+            "=INDEX(BYROW({1,2;3,4},LAMBDA(r,SUM(r))),2)",
+            Variant::Integer(7),
+        ),
+        (
+            "=SUM(BYCOL({1,2;3,4},LAMBDA(c,MIN(c))))",
+            Variant::Integer(3),
+        ),
+        (
+            "=INDEX(BYCOL(SEQUENCE(2,3),LAMBDA(c,SUM(c))),1,3)",
+            Variant::Integer(9),
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut wb = book(vec![("Sheet1", vec![((1, 1), formula(source))])]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Sheet1"][&(1, 1)].value, expected, "{source}");
+    }
+}
+
+/// `A1#` (Excel's ANCHORARRAY) is the array spilled by the formula in A1,
+/// also across sheets; `@expr` is implicit intersection (SINGLE).
+#[test]
+fn spill_references_and_implicit_intersection_evaluate() {
+    let cases: &[(&str, Variant)] = &[
+        ("=SUM(A1#)", Variant::Integer(6)),
+        ("=ROWS(A1#)", Variant::Integer(3)),
+        ("=INDEX(A1#,2)", Variant::Integer(2)),
+        ("=SUM(A1#*2)", Variant::Integer(12)),
+        ("=SUM(Data!B2#)", Variant::Integer(10)),
+        ("=COLUMNS(Data!B2#)", Variant::Integer(2)),
+        ("=@{5,6}", Variant::Integer(5)),
+        ("=@C1:C3+1", Variant::Integer(2)),
+        ("=SUM(C1#)", Variant::Error(elixcee::types::ExcelError::Ref)),
+    ];
+    for (source, expected) in cases {
+        let mut wb = book(vec![
+            (
+                "Sheet1",
+                vec![
+                    ((1, 1), formula("=SEQUENCE(3)")),
+                    ((1, 3), value(Variant::Integer(1))),
+                    ((5, 5), formula(source)),
+                ],
+            ),
+            ("Data", vec![((2, 2), formula("={1,2;3,4}"))]),
+        ]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Sheet1"][&(5, 5)].value, expected, "{source}");
+    }
+}
+
 /// Whole-column/row references evaluate over the used part of the sheet
 /// (also across sheets), while ROWS/COLUMNS still see the full grid.
 #[test]

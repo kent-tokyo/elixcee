@@ -31,6 +31,27 @@ All notable changes to this project are documented in this file, following the [
   `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
   rustpy-xlsxwriter and PyExcelerate. Results and their scope:
   [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).
+- Saving: `A1#` and `@x` are written as Excel stores them
+  (`_xlfn.ANCHORARRAY(A1)`, `_xlfn.SINGLE(x)`). A formula cell whose value is
+  an unspilled array (`=SEQUENCE(3)` without `recalculate_all_with_spills`)
+  was dropped from the saved sheet; its formula is now kept with the
+  top-left value cached.
+- Formulas: spill references (`A1#`, `Sheet2!B2#`, stored by Excel as
+  `_xlfn.ANCHORARRAY`) evaluate to the anchor formula's array, including
+  `ROWS`/`INDEX` shapes and across sheets; `#REF!` when the anchor has no
+  formula. The `@` implicit-intersection prefix now parses (as `SINGLE`, which
+  also accepts ranges). Both shift correctly on row/column inserts.
+- Formulas: `INDIRECT` resolves sheet-qualified text (`INDIRECT("Data!A2")`,
+  `'My Data'!B1`) during workbook recalculation and reads unqualified text
+  from the formula's own sheet. It previously aborted the recalculation (and
+  read the first sheet for unqualified text on other sheets). Unknown sheets
+  and unparseable text now give `#REF!`. INDIRECT formulas are evaluated after
+  the rest of the graph, like Excel's volatile pass.
+- Formulas: `BYROW`/`BYCOL` pass each row/column to the lambda as one array
+  argument (multi-column ranges used to fail with "expected at most 1 args"),
+  walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
+  single value), and report their vertical/horizontal shape to `INDEX` and
+  spills.
 - Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
   TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
   (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in

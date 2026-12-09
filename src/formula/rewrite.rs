@@ -1090,6 +1090,14 @@ mod tests {
     // ── 0.14.0-A2: sheet-qualified references, workbook-wide targeting ──────
 
     #[test]
+    fn spill_and_implicit_intersection_references_shift_in_place() {
+        assert_eq!(
+            shift_references("=SUM(A10#)+@B10:B12", S1, S1, RefAxis::Row, insert(5, 2)).unwrap(),
+            Some("SUM(A12#)+@B12:B14".to_string())
+        );
+    }
+
+    #[test]
     fn qualified_reference_targeting_the_edited_sheet_shifts_regardless_of_host() {
         // Formula hosted on sheet2, referencing sheet1 -- sheet1 is being edited.
         assert_eq!(

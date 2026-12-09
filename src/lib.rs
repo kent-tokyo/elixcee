@@ -11972,6 +11972,23 @@ fn xlsx_cell_xml<W: XmlSink>(
             out.xml_str("</c>")?;
             Ok(true)
         }
+        // A formula whose value is an unspilled array (e.g. `=SEQUENCE(3)` set
+        // without `recalculate_all_with_spills`) used to vanish from the file
+        // altogether. Keep the formula, caching its top-left value like Excel's
+        // anchor cell does (a non-scalar or text top-left is left uncached).
+        Variant::Array(items) if formula.is_some() => {
+            let first = match items.first() {
+                Some(
+                    v @ (Variant::Integer(_)
+                    | Variant::Float(_)
+                    | Variant::Boolean(_)
+                    | Variant::Error(_)
+                    | Variant::Date(_)),
+                ) => v.clone(),
+                _ => Variant::Empty,
+            };
+            xlsx_cell_xml(out, cell_ref, &first, str_index, style_idx, formula)
+        }
         Variant::Null | Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => Ok(false),
     }
 }
