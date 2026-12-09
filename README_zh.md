@@ -57,7 +57,7 @@ vm.save_workbook("output.xlsx")
 ```
 
 Python API还支持范围、样式、表格、验证、撤销/重做、事件和流式读写。
-从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。从 Python 写入 110 万个单元格：elixcee 1.2 秒，XlsxWriter 4.6 秒，openpyxl 7.6 秒。只读取值时，`elixcee.read_values("input.xlsx")` 以行列表返回工作表，读取 110 万个单元格只需 0.24 秒（python-calamine 0.80 秒，openpyxl `read_only` 5.4 秒）。保持整个工作簿可编辑的 `load_workbook` + `get_range` 约需 0.8 秒，与 python-calamine 基本持平（[基准测试](docs/benchmarks/python-libraries-2026-11-28.md)）。
+从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。在 100 万单元格基准测试中（[报告](docs/benchmarks/fastest-2026-12-09.md)，同一台共享 4 vCPU 主机），在所测的 Rust、Python、Java 和 JavaScript 库中，elixcee 的值读取和流式写入最快。`elixcee.create_stream` 写入 100 万个单元格需 0.26 秒（rustpy-xlsxwriter 0.67 秒，XlsxWriter 3.5 秒，openpyxl 6.0 秒）；`elixcee.read_values("input.xlsx")` 以行列表返回工作表，需 0.24 秒（python-calamine 0.60 秒，openpyxl `read_only` 3.9 秒）；转换为 polars 或 pandas DataFrame 需 0.36–0.40 秒，fastexcel 为 0.43–0.45 秒。在 Rust 中，`elixcee::reader::read_values` 比 calamine 快 2.0 倍，`elixcee::stream_writer::XlsxStreamWriter` 比 rust_xlsxwriter 快 5.5 倍（比 Java FastExcel 分别快 2.1 倍和 2.6 倍）。保持整个工作簿可编辑的 `load_workbook` + `get_range` 需 0.57 秒。.NET 库、商业版 Aspose、Excel 本身以及含大量样式或公式的工作簿不在测量范围内。
 接口详情见[elixcee.pyi](elixcee.pyi)。
 
 ## CLI
@@ -81,6 +81,8 @@ elixcee test-workbook fixture.toml [--json]
 这不是 Excel 桌面应用的完整替代品。UI 操作会被跳过、简化建模或报告错误。
 Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXML 可能被保留、拒绝或丢失。
 浏览器 playground 会在无法保证无损保留时拒绝外部链接、PivotTable／PivotCache、嵌入媒体、threaded comments、slicer 和 custom XML。
+
+移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、`Workbooks.Open`）。例如 `Range("A" & n)` 目前还不支持，请写成 `Cells(n, 1)`。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
 
 请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)和[限制](docs/limits.md)。
 

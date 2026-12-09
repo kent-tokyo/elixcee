@@ -26,6 +26,67 @@ not a claim of Excel-equivalent results.
 
 ---
 
+## VBA at a glance
+
+This section answers "will my macro run?" before the detailed tables below.
+It was checked on 2026-12-09 by running one-line macros through the CLI built
+from `main` (1.0.18 plus unreleased changes). "Runs" means the macro finished
+without an error; it is not an Excel-oracle comparison. To check your own
+code, run `elixcee check Module1.bas --json`: parse errors and unsupported
+members (for example `ChartObjects`) are reported with line numbers before
+anything is executed.
+
+### Runs today
+
+| Area | Examples |
+|---|---|
+| Language | `Sub`/`Function`, `Dim`/`Const`/`Static`, `Type`, `Enum`, `Optional`/`ParamArray`/`ByRef`, `If`/`Select Case`/`For`/`For Each`/`Do`/`While`/`GoTo`, `On Error`, `ReDim Preserve`, class modules |
+| Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys` |
+| Built-ins | `Split`, `Join`, `Format`, `IIf`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty` |
+| Cell values | `Range("A1").Value`, `Cells(r, c).Value`, `Range("A1:B2").Value = arr`, `v = Range("A1:A9").Value`, `.Value2`, `.Formula`, `.FormulaR1C1` |
+| Navigation | `Cells(Rows.Count, 1).End(xlUp).Row` (active sheet), `Range("A1").Offset(1, 0).Value`, `Range("A1").Resize(2, 2).Value`, `ActiveCell`, `Selection` |
+| Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.CurrentRegion.Address`; `Set r = ActiveSheet.UsedRange`; `If Not r Is Nothing` |
+| Sheet variables | `Set ws = Worksheets("Sheet1")`, then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`, `ws.ListObjects.Count`; `With Worksheets("Sheet1")` |
+| Formatting | `NumberFormat`, `Font.Bold`, `Interior.Color`, `HorizontalAlignment`, `Borders.LineStyle`, `ColumnWidth`, `RowHeight`, `Hidden`, `AutoFit`, `Merge`/`UnMerge` |
+| Editing | `ClearContents`/`Clear`/`ClearFormats`, `Delete` (no arguments), `Insert xlShiftDown`, `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`/`EntireColumn.Delete`, `Copy Destination:=...`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
+| Workbook objects | `Range(...).Name = ...`, `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` |
+| Sheets | `Worksheets.Add [After:=...]`, `.Delete`, `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
+| `WorksheetFunction` | `Abs`, `Average`, `Count`, `CountA`, `CountBlank`, `CountIf`, `Index`, `Log`, `Match`, `Max`, `Min`, `Power`, `Round`, `Sqrt`, `Sum`, `SumIf`, `TextJoin`, `XLookup`, `XMatch` |
+| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect |
+
+### Common idioms that do not run yet
+
+| Idiom | Result today | Write instead |
+|---|---|---|
+| `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(2, 2))` | Parse error: `Range(...)` takes a string literal | `Cells(n, 1)`; a literal address |
+| `Worksheets(i)`, `Worksheets(name)` with a variable, `With Worksheets(1)` | Parse error | A literal name: `Worksheets("Sheet1")` |
+| `For Each ws In Worksheets` / `ThisWorkbook.Worksheets` / `Sheets` | Error | Name each sheet literally |
+| `Sheet1.Range(...)` (sheet code names) | Error | `Worksheets("Sheet1").Range(...)` |
+| `Set r = Range(...).Offset(...)` / `.Resize(...)` / `.Find(...)`; `r.Offset`/`r.Resize`/`r.Find` on a Range variable | Parse error or "Range method ... is not implemented" | Use `Offset`/`Resize` directly in `.Value` reads and writes; `WorksheetFunction.Match` instead of `Find` |
+| `.End(xlUp)` on a Range variable or `ws.Cells(...)` | Parse error | `Cells(Rows.Count, 1).End(xlUp).Row` on the active sheet (`ws.Activate` first) |
+| `Find`, `FindNext`, `Cells.Find` | Not implemented | `WorksheetFunction.Match` / `XMatch` |
+| `Range("A1").Copy Range("C1")` (positional), `ws.Range(...).Copy` | Parse error | `Range("A1").Copy Destination:=Range("C1")`, or `dst.Value = src.Value` |
+| `.Delete Shift:=xlShiftUp`, `.Delete xlShiftUp` | Parse error | `.Delete` with no arguments |
+| `Cells.ClearContents`, `ws.Range(...).ClearContents` | Parse error | `Range("A1:Z100").ClearContents` on the active sheet, or `ws.Range(...).Value = ""` |
+| `Intersect(...)` used as a Range | Error | Compare row/column numbers |
+| `Application.Match`, `Application.VLookup`, `Application.Max`, `Application.Evaluate`, `Application.Run`, `Application.Wait`, `Application.OnTime`, `Application.Union` | Parse error | `WorksheetFunction.Match` etc., `[1+2]` for Evaluate, `Call Helper` for Run |
+| `WorksheetFunction` members not in the list above (e.g. `VLookup`, `SumIfs`) | Not implemented | `WorksheetFunction.XLookup`, `Index` + `Match`, or a cell formula |
+| `Choose`, `Switch`, `Timer`, `StrReverse`, `InputBox`, `Dir` | Unknown function | `Select Case`, `Now` |
+| `v = d.Items` / `v = d.Keys` then `v(0)` | Error | `For Each k In d.Keys` |
+| `Workbooks.Count`, `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Parse error, or skipped and reported by `elixcee check` | Not modeled |
+
+### Blocked on purpose
+
+The VM never touches files, processes, the network or COM. These stop the
+run with a `SECURITY: blocked external VBA effect` error instead of being
+emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`; use
+`New Scripting.Dictionary` for dictionaries), `Shell`, `Open ... For Output`,
+`Workbooks.Open`, `ThisWorkbook.Save`/`SaveAs`. Load and save workbooks from
+the host instead (`elixcee.load_workbook`/`save_workbook`, or the CLI's
+`--file`/`--output`).
+
+---
+
 ## VBA Syntax
 
 | Syntax | Example | Status |
@@ -633,6 +694,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `EXPAND` | Expand an array to a requested rectangle with a padding value | 2024/365 |
 | `TRIMRANGE` | Remove blank outer rows and columns from an array | 2024/365 |
 | `SINGLE` | Return the first value of a bounded array (implicit intersection) | 365/2021 |
+| `ANCHORARRAY` | The spilled array of an anchor cell (`A1#` as stored in the file) | 365/2021 |
 | `GROUPBY` | Group one- or multi-column row fields and aggregate one- or multi-column values with bounded built-in, `HSTACK`/`VSTACK` reducer-vector, or single-/multi-argument `LAMBDA` reducers; supports basic headers, grand totals, and subtotals | 2024/365 |
 | `PIVOTBY` | Cross-tabulate one- or multi-column row and column keys with bounded built-in, `HSTACK`/`VSTACK` reducer-vector, or single-/multi-argument `LAMBDA` reducers; supports bounded automatic and explicit field headers, multiple value columns, filter, scalar and field-vector sort, grand totals, composite row/column subtotals, and `PERCENTOF` `relative_to` modes | 2024/365 |
 | `MAKEARRAY` | Generate an array by calling a LAMBDA with row and column indices | 2024/365 |
