@@ -13,7 +13,19 @@ All notable changes to this project are documented in this file, following the [
   `[$€-407]`, `@`, `General`, dates, times, `AM/PM`, elapsed `[h]`/`[m]`/`[s]`
   and fractional seconds (en-US names). Rounding is half away from zero after
   15 significant digits, so `TEXT(1.005,"0.00")` is `1.01` as in Excel.
-
+- Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
+  postfix percent (`10%`), repeated unary signs (`--A1`), scientific
+  notation, error literals (`#N/A`, `#REF!`, ...), array constants
+  (`{1,2;3,4}`, also as the table of `VLOOKUP`/`HLOOKUP`), and the
+  `_xlfn.`/`_xlws.`/`_xlpm.` prefixes Excel writes into XLSX files now parse
+  and evaluate. Previously such formulas failed to parse, so loaded workbooks
+  kept stale cached values and `set_cell_formula` rejected them. Ranges are
+  now arrays inside operators and `IF` (`SUMPRODUCT((A1:A5>2)*A1:A5)`,
+  `MAX(IF(A1:A5<4,A1:A5))`, `SUM(A1:A3^2)`), and `POWER` follows Excel's
+  error rules (`0^0` is `#NUM!`). A formula containing `#REF!` is now also
+  shifted by later row/column inserts and deletes. These forms are encoded
+  with the existing public `FormulaExpr`/`BinOpKind` variants (`^` as
+  `POWER(...)`, `%` as `/100`), so the AST enums are unchanged.
 - Row/column insert and delete now check Excel's grid limits before changing
   anything. An insert that would push a value, formula, cell format, comment,
   hyperlink, merge or table past row 1,048,576 or column `XFD` fails (Excel's

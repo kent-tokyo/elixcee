@@ -200,11 +200,26 @@ object-model members.
 ## Worksheet Functions
 
 Function names below describe implemented subsets, not independently verified
-Excel equivalence. The evaluator currently rejects sheet-qualified references
-(including an explicitly qualified reference to the current sheet); parsing and
-reference rewriting do not imply evaluation support. Workbook-wide evaluation,
-per-function mode coverage, and independent oracle tests are tracked in
+Excel equivalence. Workbook recalculation (`Vm::recalculate_all`,
+`formula::calculate_workbook`) resolves sheet-qualified references such as
+`Sheet2!A1:B3`; the single-sheet `formula::evaluate` entry point rejects them.
+Per-function mode coverage and independent oracle tests are tracked in
 [G3–G4](ROADMAP.md).
+
+### Formula syntax
+
+| Syntax | Example | Notes |
+|---|---|---|
+| Arithmetic, comparison, concatenation | `=A1*2+B1/4`, `=A1<>B1`, `="a"&B1` | |
+| Exponent | `=2^3^2` (64), `=-2^2` (4) | Left-associative; unary minus binds tighter, as in Excel. `0^0` is `#NUM!`, `0^-1` is `#DIV/0!` |
+| Percent | `=10%`, `=A1*5%` | Postfix, divides by 100 |
+| Repeated signs | `=--(A1:A5>2)` | |
+| Scientific notation | `=1E3`, `=2.5e-4`, `=.5` | |
+| Error literals | `=IFERROR(#N/A,0)`, `=#DIV/0!` | `#NULL!` `#DIV/0!` `#VALUE!` `#REF!` `#NAME?` `#NUM!` `#N/A` |
+| Array constants | `={1,2;3,4}`, `=VLOOKUP(2,{1,"a";2,"b"},2,FALSE)` | `,` separates columns, `;` rows; constants only |
+| Ranges as arrays | `=SUMPRODUCT((A1:A5>2)*A1:A5)`, `=MAX(IF(A1:A5<4,A1:A5))`, `=SUM(A1:A3^2)` | Element-wise with Excel's 1-row/1-column broadcasting |
+| File prefixes | `=_xlfn.XLOOKUP(...)`, `=_xlfn._xlws.FILTER(...)`, `_xlpm.x` | How Excel stores newer functions and LAMBDA parameters in XLSX |
+| Sheet-qualified references | `=Sheet2!A1`, `='Sales 2026'!B2:B9` | Workbook recalculation only |
 
 ### Arithmetic & Statistical
 

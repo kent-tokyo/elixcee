@@ -851,6 +851,18 @@ mod tests {
     }
 
     #[test]
+    fn formula_with_error_literal_power_and_array_constant_still_shifts() {
+        assert_eq!(
+            shift_same_sheet("=SUM(B1:B5)+#REF!", RefAxis::Col, insert(2, 1)).unwrap(),
+            Some("SUM(C1:C5)+#REF!".to_string())
+        );
+        assert_eq!(
+            shift_same_sheet("=B2^2*10%+SUM({1,2;3,4})", RefAxis::Row, insert(1, 1)).unwrap(),
+            Some("B3^2*10%+SUM({1,2;3,4})".to_string())
+        );
+    }
+
+    #[test]
     fn unaffected_reference_is_a_noop() {
         assert_eq!(
             shift_same_sheet("=A1+1", RefAxis::Row, insert(5, 1)).unwrap(),
@@ -1160,10 +1172,12 @@ mod tests {
 
     #[test]
     fn a_ref_error_literal_in_the_formula_does_not_confuse_the_qualifier_lookahead() {
-        // #REF! contains '!' -- must not be misread as a sheet qualifier.
-        // Elixcee's parser doesn't parse error literals at all (pre-existing,
-        // unrelated to this round), so the whole formula is Err either way.
-        assert!(shift_references("=#REF!+A10", S1, S1, RefAxis::Row, insert(5, 1)).is_err());
+        // #REF! contains '!' -- must not be misread as a sheet qualifier;
+        // the error literal is kept and the real reference still shifts.
+        assert_eq!(
+            shift_references("=#REF!+A10", S1, S1, RefAxis::Row, insert(5, 1)).unwrap(),
+            Some("#REF!+A11".to_string())
+        );
     }
 
     // ── sheet rename: qualifier rewrite ──────────────────────────────────

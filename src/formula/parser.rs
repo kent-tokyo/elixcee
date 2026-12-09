@@ -66,7 +66,9 @@ impl FormulaParser {
             ));
         }
         self.depth += 1;
-        let result = self.parse_expr();
+        // `parse_expr` inlined by hand (one frame less per nesting level).
+        self.skip_ws();
+        let result = self.parse_comparison();
         self.depth -= 1;
         result
     }
@@ -189,42 +191,204 @@ impl FormulaParser {
         Ok(lhs)
     }
 
+    /// `*` and `/` over `^`-chains (see `power_tail`).
     fn parse_multiplicative(&mut self) -> Result<FormulaExpr, String> {
-        let mut lhs = self.parse_unary()?;
+        let first = self.parse_operand()?;
+        let mut lhs = self.power_tail(first)?;
         loop {
             self.skip_ws();
             let op = match self.peek() {
-                Some('*') => {
-                    self.advance();
-                    BinOpKind::Mul
-                }
-                Some('/') => {
-                    self.advance();
-                    BinOpKind::Div
-                }
+                Some('*') => BinOpKind::Mul,
+                Some('/') => BinOpKind::Div,
                 _ => break,
             };
-            self.skip_ws();
-            let rhs = self.parse_unary()?;
-            lhs = FormulaExpr::BinOp {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            };
+            self.advance();
+            lhs = self.multiplicative_rhs(op, lhs)?;
         }
         Ok(lhs)
     }
 
-    fn parse_unary(&mut self) -> Result<FormulaExpr, String> {
+    /// The right operand of one `*`/`/` (an operand plus its `^`-chain),
+    /// combined with `lhs`. Out of line for the same frame-size reason as
+    /// `power_tail`.
+    #[inline(never)]
+    fn multiplicative_rhs(
+        &mut self,
+        op: BinOpKind,
+        lhs: FormulaExpr,
+    ) -> Result<FormulaExpr, String> {
         self.skip_ws();
-        if self.peek() == Some('-') {
-            self.advance();
-            Ok(FormulaExpr::UnaryMinus(Box::new(self.parse_primary()?)))
-        } else {
-            if self.peek() == Some('+') {
-                self.advance();
+        let operand = self.parse_operand()?;
+        let rhs = self.power_tail(operand)?;
+        Ok(FormulaExpr::BinOp {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        })
+    }
+
+    /// `base ^ e1 ^ e2 ...`: left-associative like Excel (`2^3^2` is 64),
+    /// binding tighter than `*`/`/` and looser than unary minus (`-2^2` is
+    /// 4). Represented as `POWER(a, b)` so the public AST enums keep their
+    /// existing variants. Out of line to keep `parse_multiplicative`'s frame
+    /// -- on the recursion path of every nested parenthesis -- small.
+    #[inline(never)]
+    fn power_tail(&mut self, mut base: FormulaExpr) -> Result<FormulaExpr, String> {
+        loop {
+            let save = self.pos;
+            self.skip_ws();
+            if !self.consume('^') {
+                self.pos = save;
+                return Ok(base);
             }
-            self.parse_primary()
+            let rhs = self.parse_operand()?;
+            base = FormulaExpr::FuncCall {
+                name: "POWER".into(),
+                args: vec![base, rhs],
+            };
+        }
+    }
+
+    /// Any run of prefix `-`/`+` (`--A1` is a common coercion idiom), then a
+    /// primary with optional postfix `%` (each `%` divides by 100). Signs are
+    /// counted in a loop rather than parsed by recursion, and the wrapping is
+    /// done out of line, to keep this recursion-path frame small.
+    fn parse_operand(&mut self) -> Result<FormulaExpr, String> {
+        let negations = self.scan_prefix_signs()?;
+        let expr = self.parse_primary()?;
+        Ok(self.wrap_operand(expr, negations))
+    }
+
+    #[inline(never)]
+    fn scan_prefix_signs(&mut self) -> Result<usize, String> {
+        let mut negations = 0usize;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('-') => negations += 1,
+                Some('+') => {}
+                _ => return Ok(negations),
+            }
+            self.advance();
+            if negations > MAX_FORMULA_DEPTH {
+                return Err(format!(
+                    "Formula nesting exceeds the maximum depth of {}",
+                    MAX_FORMULA_DEPTH
+                ));
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn wrap_operand(&mut self, mut expr: FormulaExpr, negations: usize) -> FormulaExpr {
+        loop {
+            let save = self.pos;
+            self.skip_ws();
+            if self.consume('%') {
+                expr = FormulaExpr::BinOp {
+                    op: BinOpKind::Div,
+                    lhs: Box::new(expr),
+                    rhs: Box::new(FormulaExpr::Number(100.0)),
+                };
+            } else {
+                self.pos = save;
+                break;
+            }
+        }
+        for _ in 0..negations {
+            expr = FormulaExpr::UnaryMinus(Box::new(expr));
+        }
+        expr
+    }
+
+    /// `#N/A`, `#DIV/0!`, ... -- represented as a zero-argument call whose
+    /// name starts with `#` (no identifier can), evaluated to the error value.
+    #[inline(never)]
+    fn parse_error_literal(&mut self) -> Result<FormulaExpr, String> {
+        let rest: String = self.chars[self.pos..].iter().take(8).collect::<String>();
+        let upper = rest.to_ascii_uppercase();
+        for lit in ERROR_LITERALS {
+            if upper.starts_with(lit) {
+                self.pos += lit.chars().count();
+                return Ok(FormulaExpr::FuncCall {
+                    name: (*lit).to_string(),
+                    args: vec![],
+                });
+            }
+        }
+        Err(format!("Unknown error literal: '{}'", rest))
+    }
+
+    /// `{1,2;3,4}`: `,` separates columns and `;` rows. Elements must be
+    /// constants (numbers, optionally signed; strings; TRUE/FALSE; error
+    /// literals), and every row must have the same length. Represented as a
+    /// call named `ARRAY_LITERAL_FN` whose arguments are one `ARRAY_ROW_FN`
+    /// call per row -- names no formula text can produce.
+    #[inline(never)]
+    fn parse_array_constant(&mut self) -> Result<FormulaExpr, String> {
+        self.advance(); // '{'
+        let mut rows: Vec<FormulaExpr> = Vec::new();
+        let mut row: Vec<FormulaExpr> = Vec::new();
+        let mut width: Option<usize> = None;
+        loop {
+            self.skip_ws();
+            row.push(self.parse_array_element()?);
+            self.skip_ws();
+            match self.advance() {
+                Some(',') => continue,
+                Some(c @ (';' | '}')) => {
+                    if *width.get_or_insert(row.len()) != row.len() {
+                        return Err("Array constant rows must all have the same length".into());
+                    }
+                    rows.push(FormulaExpr::FuncCall {
+                        name: ARRAY_ROW_FN.into(),
+                        args: std::mem::take(&mut row),
+                    });
+                    if c == '}' {
+                        break;
+                    }
+                }
+                Some(c) => return Err(format!("Unexpected '{}' in array constant", c)),
+                None => return Err("Unterminated array constant (missing '}')".into()),
+            }
+        }
+        Ok(FormulaExpr::FuncCall {
+            name: ARRAY_LITERAL_FN.into(),
+            args: rows,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_array_element(&mut self) -> Result<FormulaExpr, String> {
+        match self.peek() {
+            Some('"') => self.parse_string(),
+            Some('#') => self.parse_error_literal(),
+            Some('-') | Some('+') => {
+                let negative = self.advance() == Some('-');
+                self.skip_ws();
+                match self.parse_number()? {
+                    FormulaExpr::Number(n) if negative => Ok(FormulaExpr::Number(-n)),
+                    other => Ok(other),
+                }
+            }
+            Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
+            Some(c) if c.is_ascii_alphabetic() => {
+                let start = self.pos;
+                while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
+                    self.advance();
+                }
+                let word: String = self.chars[start..self.pos].iter().collect();
+                match word.to_ascii_uppercase().as_str() {
+                    "TRUE" => Ok(FormulaExpr::Bool(true)),
+                    "FALSE" => Ok(FormulaExpr::Bool(false)),
+                    _ => Err(format!(
+                        "Array constants may only contain constants, got '{}'",
+                        word
+                    )),
+                }
+            }
+            Some(c) => Err(format!("Unexpected '{}' in array constant", c)),
+            None => Err("Unterminated array constant (missing '}')".into()),
         }
     }
 
@@ -243,15 +407,30 @@ impl FormulaParser {
                 }
                 Ok(expr)
             }
+            Some(_) => self.parse_atom(),
+            None => Err("Unexpected end of formula".into()),
+        }
+    }
+
+    /// Every non-parenthesised primary. Kept out of `parse_primary` (which
+    /// is on the recursion path of every nested parenthesis) so its many
+    /// result temporaries don't inflate that frame in debug builds.
+    #[inline(never)]
+    fn parse_atom(&mut self) -> Result<FormulaExpr, String> {
+        match self.peek() {
             Some('"') => self.parse_string(),
-            Some(c) if c.is_ascii_digit() => self.parse_number(),
+            Some('#') => self.parse_error_literal(),
+            Some('{') => self.parse_array_constant(),
+            Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
             Some(c) if c.is_ascii_alphabetic() => self.parse_ident_or_ref(),
+            Some('_') => self.parse_ident_or_ref(),
             Some('$') => self.parse_ident_or_ref(),
             Some(c) => Err(format!("Unexpected character: '{}'", c)),
             None => Err("Unexpected end of formula".into()),
         }
     }
 
+    #[inline(never)]
     fn parse_string(&mut self) -> Result<FormulaExpr, String> {
         self.advance(); // opening "
         let mut s = String::new();
@@ -276,6 +455,7 @@ impl FormulaParser {
         Ok(FormulaExpr::Str(s))
     }
 
+    #[inline(never)]
     fn parse_number(&mut self) -> Result<FormulaExpr, String> {
         let mut s = String::new();
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
@@ -286,6 +466,25 @@ impl FormulaParser {
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 s.push(self.advance().unwrap());
             }
+        }
+        // Scientific notation (`1E3`, `2.5e-4`), as Excel stores large/small
+        // literals. Only taken when digits really follow the exponent marker.
+        if matches!(self.peek(), Some('e' | 'E')) {
+            let mut look = self.pos + 1;
+            if matches!(self.chars.get(look), Some('+' | '-')) {
+                look += 1;
+            }
+            if matches!(self.chars.get(look), Some(c) if c.is_ascii_digit()) {
+                while self.pos < look {
+                    s.push(self.advance().unwrap());
+                }
+                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    s.push(self.advance().unwrap());
+                }
+            }
+        }
+        if s.starts_with('.') {
+            s.insert(0, '0');
         }
         s.parse::<f64>()
             .map(FormulaExpr::Number)
@@ -406,6 +605,7 @@ impl FormulaParser {
     /// that happens to start where one could have): position is fully restored
     /// so the normal dispatch in `parse_primary` sees exactly what it would
     /// have without this check ever running.
+    #[inline(never)]
     fn try_parse_sheet_qualifier(&mut self) -> Result<Option<SheetQualifier>, String> {
         let start = self.pos;
         if self.peek() == Some('\'') {
@@ -490,7 +690,26 @@ impl FormulaParser {
         self.finish_ref(corner1, Some(qualifier))
     }
 
+    #[inline(never)]
     fn parse_ident_or_ref(&mut self) -> Result<FormulaExpr, String> {
+        // Excel stores newer functions with a compatibility prefix in the
+        // file (`_xlfn.XLOOKUP`, `_xlfn._xlws.FILTER`, `_xlpm.x` for LAMBDA
+        // parameters); they mean the same function/name without it.
+        loop {
+            let rest: String = self.chars[self.pos..].iter().take(6).collect();
+            let upper = rest.to_ascii_uppercase();
+            if let Some(prefix) = ["_XLFN.", "_XLWS.", "_XLPM."]
+                .iter()
+                .find(|p| upper.starts_with(**p))
+            {
+                self.pos += prefix.len();
+            } else {
+                break;
+            }
+        }
+        if self.peek() == Some('_') {
+            return Err("Unexpected character: '_'".into());
+        }
         let tok_start = self.pos;
         let abs_col = self.consume('$');
         let mut name = String::new();
@@ -656,6 +875,17 @@ impl FormulaParser {
     }
 }
 
+/// Name of the zero-row-call wrapper an array constant parses into; see
+/// `FormulaParser::parse_array_constant`.
+pub(crate) const ARRAY_LITERAL_FN: &str = "{ARRAY}";
+/// Name of one array-constant row; see `ARRAY_LITERAL_FN`.
+pub(crate) const ARRAY_ROW_FN: &str = "{ROW}";
+
+/// Error literals accepted in formulas, longest first where one is a prefix.
+pub(crate) const ERROR_LITERALS: [&str; 7] = [
+    "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#N/A",
+];
+
 fn col_letters_to_num(s: &str) -> u32 {
     s.chars().fold(0u32, |acc, c| {
         let digit = (c as u32).saturating_sub('A' as u32).saturating_add(1);
@@ -755,6 +985,43 @@ mod tests {
     fn test_number() {
         assert_eq!(parse("=42").unwrap(), FormulaExpr::Number(42.0));
         assert_eq!(parse("3.14").unwrap(), FormulaExpr::Number(3.14));
+    }
+
+    #[test]
+    fn power_percent_and_unary_precedence() {
+        // -2^2 is (-2)^2 in Excel; ^ is left-associative.
+        assert_eq!(
+            parse("=-2^2").unwrap(),
+            FormulaExpr::FuncCall {
+                name: "POWER".into(),
+                args: vec![
+                    FormulaExpr::UnaryMinus(Box::new(FormulaExpr::Number(2.0))),
+                    FormulaExpr::Number(2.0),
+                ],
+            }
+        );
+        assert!(parse("=2^3^2").is_ok());
+        assert!(parse("=--A1%").is_ok());
+        assert!(parse("=A1 %").is_ok());
+    }
+
+    #[test]
+    fn error_literals_array_constants_and_file_prefixes() {
+        for ok in [
+            "=#N/A",
+            "=IFERROR(#DIV/0!,#VALUE!)",
+            "=ISREF(#REF!)+ISERR(#NAME?)+ISERR(#NUM!)+ISERR(#NULL!)",
+            "={1,-2.5;\"a\",TRUE}",
+            "={#N/A,1}",
+            "=_xlfn.XLOOKUP(1,A1:A2,B1:B2)",
+            "=_xlfn._xlws.FILTER(A1:A3,A1:A3>1)",
+            "=_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)",
+        ] {
+            assert!(parse(ok).is_ok(), "{ok}: {:?}", parse(ok));
+        }
+        for bad in ["={1,2;3}", "={A1}", "={1,2", "=#BOGUS!", "=_foo(1)"] {
+            assert!(parse(bad).is_err(), "{bad} should not parse");
+        }
     }
 
     #[test]
