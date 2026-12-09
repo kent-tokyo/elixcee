@@ -7,8 +7,8 @@ use crate::formula;
 use crate::parser::ast::{
     AccessModifier, ArrayDim, Axis, CalcModeValue, CaseMatch, ClassFieldDef, CollectionTarget,
     Expr, ForEachSource, FuncDef, ObjectExpr, ObjectTarget, OptionCompare, ParamMode, Program,
-    PropertyDef, PropertyKind, SourceSpan, SpannedStmt, Stmt, SubDef, VbaBinOp, WithMember,
-    WithTarget, XlDir, XlEndProp,
+    PropertyDef, PropertyKind, RANGE_ADDR_SLOT, SourceSpan, SpannedStmt, Stmt, SubDef, VbaBinOp,
+    WithMember, WithTarget, XlDir, XlEndProp,
 };
 use crate::parser::{self, EntrypointResolution};
 use crate::reader::{
@@ -1658,6 +1658,56 @@ struct LocalFrame {
     object_arrays: HashMap<String, ObjectArray>,
 }
 
+/// The search settings of one `Range.Find`, kept for `FindNext`.
+#[derive(Clone, Debug)]
+struct FindSettings {
+    what: String,
+    formulas: bool,
+    whole: bool,
+    by_columns: bool,
+    match_case: bool,
+}
+
+impl FindSettings {
+    fn matches(&self, content: &CellContent) -> bool {
+        let text = match (&content.formula, self.formulas) {
+            (Some(formula), true) => formula.clone(),
+            _ => match &content.value {
+                Variant::Empty => return false,
+                value => vba_to_str(value),
+            },
+        };
+        let fold = |text: &str| -> Vec<char> {
+            if self.match_case {
+                text.chars().collect()
+            } else {
+                text.to_lowercase().chars().collect()
+            }
+        };
+        let text = fold(&text);
+        let mut pattern = fold(&self.what);
+        if !self.whole {
+            pattern.insert(0, '*');
+            pattern.push('*');
+        }
+        find_wildcard_match(&text, &pattern)
+    }
+}
+
+/// Excel's Find/Replace wildcards: `*` any run, `?` one character, `~`
+/// escapes the next character.
+fn find_wildcard_match(text: &[char], pattern: &[char]) -> bool {
+    match pattern.split_first() {
+        None => text.is_empty(),
+        Some(('*', rest)) => (0..=text.len()).any(|skip| find_wildcard_match(&text[skip..], rest)),
+        Some(('?', rest)) => !text.is_empty() && find_wildcard_match(&text[1..], rest),
+        Some(('~', rest)) if !rest.is_empty() => {
+            text.first() == rest.first() && find_wildcard_match(&text[1..], &rest[1..])
+        }
+        Some((c, rest)) => text.first() == Some(c) && find_wildcard_match(&text[1..], rest),
+    }
+}
+
 #[derive(Clone)]
 pub struct Vm {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
@@ -1679,11 +1729,13 @@ pub struct Vm {
     /// exists so `save_xlsx_impl` can write sheets back in their original
     /// tab order (0.10.0 "Lossless Worksheet Preservation": found via a
     /// synthetic "Zebra"/"Alpha" fixture that round-tripped as "Alpha"/
-    /// "Zebra"). `sheet_names()`'s alphabetical order is a separate,
-    /// already-documented VBA-runtime fidelity gap (`Sheets(i)`/
-    /// `Worksheets(i)` numeric indexing, `docs/agent-contract.md`) —
-    /// changing that is a distinct decision, not made here.
+    /// "Zebra"). `Sheets(i)`/`Worksheets(i)` and `For Each ws In
+    /// Worksheets` use this order too, as Excel does; `sheet_names()` stays
+    /// alphabetical.
     pub(crate) sheet_order: Vec<String>,
+    /// The settings of the last `Range.Find`, reused by `FindNext` /
+    /// `FindPrevious` as in Excel.
+    last_find: Option<FindSettings>,
     /// Currently active sheet name (lowercase).
     pub active_sheet: String,
     /// Excel worksheet `sheetPr@codeName` values, keyed by the lowercase
@@ -2365,6 +2417,7 @@ impl Vm {
         Vm {
             sheets,
             sheet_order: vec!["sheet1".into()],
+            last_find: None,
             active_sheet: "sheet1".into(),
             sheet_code_names: HashMap::new(),
             variables: HashMap::new(),
@@ -8934,10 +8987,16 @@ impl Vm {
             other => other,
         };
 
-        let val = self.eval_expr(plain)?;
+        let val = match self.eval_expr(plain)? {
+            // `Worksheets(i)` with a Double loop counter or `CLng(...)`
+            // result: a whole number is an index, as in Excel.
+            Variant::Float(f) if f.fract() == 0.0 => Variant::Integer(f as i64),
+            other => other,
+        };
         match val {
             Variant::Integer(n) => {
-                let names = self.sheet_names();
+                // Excel's tab order, not alphabetical order.
+                let names = self.sheet_order.clone();
                 let idx = n - 1;
                 if idx >= 0 && (idx as usize) < names.len() {
                     let key = names[idx as usize].clone();
@@ -11598,6 +11657,7 @@ impl Vm {
             ObjectExpr::RangeLit(addr) => {
                 let areas = self
                     .resolve_multi_area_addr(addr)
+                    .or_else(|| whole_line_areas(addr))
                     .ok_or_else(|| format!("Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef {
                     sheet: self.active_sheet.clone(),
@@ -11674,18 +11734,16 @@ impl Vm {
                     .ok_or_else(|| format!("Object method '{}' requires an object", method))?;
                 if let ObjectRef::Worksheet(key) = &reference {
                     return match method.as_str() {
-                        "range" => match args.as_slice() {
-                            [Expr::Str(addr)] => {
-                                let areas = parse_multi_area_addr(addr).ok_or_else(|| {
+                        "range" => {
+                            let key = key.clone();
+                            let addr = self.range_args_addr(args, "Worksheet.Range")?;
+                            let areas = parse_multi_area_addr(&addr)
+                                .or_else(|| whole_line_areas(&addr))
+                                .ok_or_else(|| {
                                     format!("Worksheet.Range: invalid address '{}'", addr)
                                 })?;
-                                Ok(ObjectRef::Range(RangeRef {
-                                    sheet: key.clone(),
-                                    areas,
-                                }))
-                            }
-                            _ => Err("Worksheet.Range requires one string address".to_string()),
-                        },
+                            Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
+                        }
                         "cells" | "item" => match args.as_slice() {
                             [row, col] => {
                                 let row = to_cell_index(self.eval_expr(row)?, "row")?;
@@ -11713,12 +11771,11 @@ impl Vm {
                         "cells" | "item" => {
                             self.range_default_item(&range, args).map(ObjectRef::Range)
                         }
-                        "range" => match args.as_slice() {
-                            [Expr::Str(addr)] => self
-                                .relative_address_ref(&range, addr)
-                                .map(ObjectRef::Range),
-                            _ => Err("Range.Range requires one string address".to_string()),
-                        },
+                        "range" => {
+                            let addr = self.range_args_addr(args, "Range.Range")?;
+                            self.relative_address_ref(&range, &addr)
+                                .map(ObjectRef::Range)
+                        }
                         _ => Err(format!("Range method '{}' is not implemented", method)),
                     };
                 }
@@ -11781,6 +11838,55 @@ impl Vm {
                     r.areas[(i - 1) as usize],
                 )))
             }
+            ObjectExpr::Find {
+                base,
+                what,
+                after,
+                options,
+            } => {
+                let range = expect_range_ref(self.eval_object_expr(base)?, "Find")?;
+                let what = self.eval_expr(what)?;
+                let setting = |vm: &mut Vm, expr: &Option<Box<Expr>>| {
+                    expr.as_deref().map(|expr| vm.eval_expr(expr)).transpose()
+                };
+                let look_in = setting(self, &options.look_in)?;
+                let look_at = setting(self, &options.look_at)?;
+                let order = setting(self, &options.search_order)?;
+                let direction = setting(self, &options.search_direction)?;
+                let match_case = setting(self, &options.match_case)?;
+                let as_int = |value: Option<Variant>| -> Result<Option<i64>, String> {
+                    value.map(|v| to_f64(&v).map(|n| n as i64)).transpose()
+                };
+                let settings = FindSettings {
+                    what: vba_to_str(&what),
+                    // XlLookIn: xlFormulas = -4123 searches formula text.
+                    formulas: as_int(look_in)? == Some(-4123),
+                    // XlLookAt: xlWhole = 1, xlPart = 2 (the default).
+                    whole: as_int(look_at)? == Some(1),
+                    // XlSearchOrder: xlByColumns = 2.
+                    by_columns: as_int(order)? == Some(2),
+                    match_case: match_case.as_ref().is_some_and(is_truthy),
+                };
+                // XlSearchDirection: xlPrevious = 2.
+                let previous = as_int(direction)? == Some(2);
+                let after = self.find_after_cell(after.as_deref())?;
+                let found = self.find_in_range(&range, &settings, after, previous);
+                self.last_find = Some(settings);
+                Ok(found)
+            }
+            ObjectExpr::FindNext {
+                base,
+                after,
+                previous,
+            } => {
+                let range = expect_range_ref(self.eval_object_expr(base)?, "FindNext")?;
+                let settings = self
+                    .last_find
+                    .clone()
+                    .ok_or_else(|| "FindNext: call Find first".to_string())?;
+                let after = self.find_after_cell(after.as_deref())?;
+                Ok(self.find_in_range(&range, &settings, after, *previous))
+            }
             ObjectExpr::SpecialCells {
                 base,
                 cell_type,
@@ -11804,6 +11910,87 @@ impl Vm {
                 }))
             }
         }
+    }
+
+    /// The top-left cell of `Find`'s `After` argument, if given.
+    fn find_after_cell(
+        &mut self,
+        after: Option<&ObjectExpr>,
+    ) -> Result<Option<(u32, u32)>, String> {
+        let Some(after) = after else {
+            return Ok(None);
+        };
+        let after = expect_range_ref(self.eval_object_expr(after)?, "Find After")?;
+        Ok(after
+            .areas
+            .first()
+            .map(|area| (area.start_row, area.start_col)))
+    }
+
+    /// Excel's `Range.Find` search: the cells of `range` that match, in
+    /// row (or column) order starting just after `after` (by default the
+    /// range's first cell, which is then searched last) and wrapping around.
+    /// Only non-empty cells can match, so a whole-sheet search stays cheap.
+    fn find_in_range(
+        &self,
+        range: &RangeRef,
+        settings: &FindSettings,
+        after: Option<(u32, u32)>,
+        previous: bool,
+    ) -> ObjectRef {
+        let Some(cells) = self.sheets.get(&range.sheet) else {
+            return ObjectRef::Nothing;
+        };
+        let order_key = |(row, col): (u32, u32)| {
+            if settings.by_columns {
+                (col, row)
+            } else {
+                (row, col)
+            }
+        };
+        let mut hits: Vec<(u32, u32)> = cells
+            .iter()
+            .filter(|&(&(row, col), _)| {
+                range
+                    .areas
+                    .iter()
+                    .any(|area| rect_has_cell(*area, row, col))
+            })
+            .filter(|(_, content)| settings.matches(content))
+            .map(|(&cell, _)| cell)
+            .collect();
+        if hits.is_empty() {
+            return ObjectRef::Nothing;
+        }
+        hits.sort_by_key(|&cell| order_key(cell));
+        let start = after.unwrap_or_else(|| {
+            range
+                .areas
+                .first()
+                .map(|area| (area.start_row, area.start_col))
+                .unwrap_or((1, 1))
+        });
+        let start = order_key(start);
+        let found = if previous {
+            hits.iter()
+                .rev()
+                .find(|&&cell| order_key(cell) < start)
+                .or_else(|| hits.last())
+        } else {
+            hits.iter()
+                .find(|&&cell| order_key(cell) > start)
+                .or_else(|| hits.first())
+        };
+        let &(row, col) = found.expect("hits is not empty");
+        ObjectRef::Range(RangeRef::single(
+            range.sheet.clone(),
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        ))
     }
 
     /// Implements Excel's `Range.SpecialCells(Type, Value)` selection over
@@ -15917,9 +16104,13 @@ impl Vm {
                     .map(|value| (parameter.clone(), value))
             })
             .collect();
-        let mut result = self
-            .exec_stmt_inner(&spanned.stmt)
-            .and_then(|()| self.check_cell_budget());
+        let mut result = if spanned.range_addrs.is_empty() {
+            self.exec_stmt_inner(&spanned.stmt)
+        } else {
+            self.filled_range_addr_stmt(spanned)
+                .and_then(|stmt| self.exec_stmt_inner(&stmt))
+        }
+        .and_then(|()| self.check_cell_budget());
         if result.is_ok()
             && let Some(error) = self.deferred_gc_error.take()
         {
@@ -15985,6 +16176,68 @@ impl Vm {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// A copy of `spanned.stmt` with its computed `Range(...)` addresses
+    /// (`Range("A" & n)`, `Range(Cells(1, 1), Cells(n, 2))`) evaluated and
+    /// filled in. A computed `With Worksheets(...)` key is resolved like any
+    /// other sheet key, so a number there is a 1-based tab index.
+    fn filled_range_addr_stmt(&mut self, spanned: &SpannedStmt) -> Result<Stmt, String> {
+        let mut stmt = spanned.stmt.clone();
+        if let Stmt::WithSheet { sheet_name, .. } = &mut stmt
+            && let Some(index) = sheet_name.strip_prefix(RANGE_ADDR_SLOT)
+            && let Ok(index) = index.parse::<usize>()
+            && let Some(key) = spanned.range_addrs.get(index)
+        {
+            let (key, _) = self.resolve_sheet_expr(key)?;
+            *sheet_name = key;
+            return Ok(stmt);
+        }
+        let values = self.eval_range_addrs(&spanned.range_addrs)?;
+        stmt.fill_range_addrs(&values);
+        Ok(stmt)
+    }
+
+    /// The address named by the arguments of `ws.Range(...)`: one address
+    /// string, or two corners (`ws.Range("A1", "C3")`,
+    /// `ws.Range(ws.Cells(1, 1), ws.Cells(n, 3))`).
+    fn range_args_addr(&mut self, args: &[Expr], what: &str) -> Result<String, String> {
+        let parts: Vec<Expr> = args.iter().cloned().map(parser::range_addr_part).collect();
+        let parts = self.eval_range_addrs(&parts)?;
+        match parts.as_slice() {
+            [addr] => Ok(addr.clone()),
+            [first, second] => Ok(format!("{first}:{second}")),
+            _ => Err(format!("{what} requires one address or two cells")),
+        }
+    }
+
+    /// Evaluates computed `Range(...)` arguments to address text.
+    fn eval_range_addrs(&mut self, addrs: &[Expr]) -> Result<Vec<String>, String> {
+        addrs
+            .iter()
+            .map(|addr| {
+                let value = self.eval_expr(addr)?;
+                let text = match &value {
+                    Variant::Str(text) => text.trim().to_string(),
+                    Variant::Empty => String::new(),
+                    other => {
+                        return Err(format!(
+                            "Range(...) expects an address string, got {}",
+                            vba_to_str(other)
+                        ));
+                    }
+                };
+                if text.is_empty() {
+                    return Err("Range(...) address is empty".to_string());
+                }
+                // Sheet names keep their case; the A1 part is uppercased,
+                // the same as a literal address.
+                Ok(match text.rsplit_once('!') {
+                    Some((sheet, cells)) => format!("{}!{}", sheet, cells.to_uppercase()),
+                    None => text.to_uppercase(),
+                })
+            })
+            .collect()
     }
 
     fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
@@ -16119,6 +16372,14 @@ impl Vm {
                         let id = self.collection_id(collection_var)?;
                         self.run_collection_for_each(var, id, body)?;
                     }
+                }
+                ForEachSource::Worksheets => {
+                    let values = self
+                        .sheet_order
+                        .iter()
+                        .map(|key| CollectionValue::Object(ObjectRef::Worksheet(key.clone())))
+                        .collect();
+                    self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
                     let value = self.eval_expr(source)?;
@@ -17726,6 +17987,15 @@ impl Vm {
                     "xlsheetvisible" => Variant::Integer(-1),
                     "xlsheethidden" => Variant::Integer(0),
                     "xlsheetveryhidden" => Variant::Integer(2),
+                    // Range.Find settings
+                    "xlwhole" => Variant::Integer(1),
+                    "xlpart" => Variant::Integer(2),
+                    "xlbyrows" => Variant::Integer(1),
+                    "xlbycolumns" => Variant::Integer(2),
+                    "xlnext" => Variant::Integer(1),
+                    "xlprevious" => Variant::Integer(2),
+                    "xlvalues" => Variant::Integer(-4163),
+                    "xlformulas" => Variant::Integer(-4123),
                     // Direction
                     "xlup" => Variant::Integer(-4162),
                     "xldown" => Variant::Integer(-4121),
@@ -17834,12 +18104,45 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 Ok(self.get_cell(r, c))
             }
+            Expr::WithRangeAddrs { addrs, expr } => {
+                let values = self.eval_range_addrs(addrs)?;
+                let mut expr = expr.as_ref().clone();
+                expr.fill_range_addrs(&values);
+                self.eval_expr(&expr)
+            }
             Expr::FuncCall { name, args } => {
                 if let Some(property) = name.strip_prefix("__worksheet_") {
                     let sheet = args
                         .first()
                         .ok_or_else(|| "Worksheet property requires a target".to_string())?;
                     return self.eval_worksheet_property(sheet, property);
+                }
+                if name == "__cell_address" {
+                    let [row, col] = args.as_slice() else {
+                        return Err("Cells(...) needs a row and a column".to_string());
+                    };
+                    let r = to_cell_index(self.eval_expr(row)?, "row")?;
+                    let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                    return Ok(Variant::Str(format!("{}{}", column_letters(c), r)));
+                }
+                if name == "__columns_address" || name == "__rows_address" {
+                    let [index] = args.as_slice() else {
+                        return Err("Columns(...)/Rows(...) needs one index".to_string());
+                    };
+                    let index = self.eval_expr(index)?;
+                    return Ok(Variant::Str(match (name.as_str(), &index) {
+                        // `Columns("B")`, `Columns("B:D")`, `Rows("2:5")`
+                        (_, Variant::Str(text)) if text.contains(':') => text.clone(),
+                        ("__columns_address", Variant::Str(text)) => format!("{text}:{text}"),
+                        ("__columns_address", other) => {
+                            let col = column_letters(to_cell_index(other.clone(), "col")?);
+                            format!("{col}:{col}")
+                        }
+                        (_, other) => {
+                            let row = to_cell_index(other.clone(), "row")?;
+                            format!("{row}:{row}")
+                        }
+                    }));
                 }
                 if name == "__worksheets_count" {
                     return Ok(Variant::Integer(self.sheet_order.len() as i64));
@@ -20423,6 +20726,32 @@ fn range_address(range: &RangeRef) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Whole rows or columns (`"A:A"`, `"2:5"`, `"A:C,E:E"`) as rectangles
+/// spanning the sheet. Used where a Range object is only located, not
+/// materialized (`Set r = Range("A:A")`, `Columns(1).Find(...)`).
+fn whole_line_areas(addr: &str) -> Option<Vec<Rect>> {
+    addr.split(',')
+        .map(|piece| {
+            let (axis, start, count) = parse_whole_line_spec(piece)?;
+            let end = start + count - 1;
+            Some(match axis {
+                Axis::Row => Rect {
+                    start_row: start,
+                    start_col: 1,
+                    end_row: end,
+                    end_col: axis_limit(Axis::Column),
+                },
+                Axis::Column => Rect {
+                    start_row: 1,
+                    start_col: start,
+                    end_row: axis_limit(Axis::Row),
+                    end_col: end,
+                },
+            })
+        })
+        .collect()
 }
 
 pub fn parse_multi_area_addr(addr: &str) -> Option<Vec<Rect>> {
@@ -30718,17 +31047,159 @@ mod tests {
         assert_eq!(err, "Sheet 'nosuchsheet' not found");
     }
 
+    fn messages_of(code: &str) -> Vec<String> {
+        let mut vm = run(code);
+        vm.take_messages()
+    }
+
     #[test]
-    fn numeric_sheet_index_selects_by_alphabetical_position_in_both_modes() {
-        // elixcee has no real tab-order tracking, so a numeric index resolves
-        // against `sheet_names()`'s alphabetical order — documented as an
-        // honest fidelity gap, not real Excel tab order.
+    fn computed_range_addresses_read_and_write() {
+        let mut vm = run(concat!(
+            "Sub MySub()\n",
+            "    Dim n As Long, addr As String\n",
+            "    For n = 1 To 3\n",
+            "        Range(\"A\" & n).Value = n * 10\n",
+            "    Next n\n",
+            "    addr = \"B2\"\n",
+            "    Range(addr) = \"x\"\n",
+            "    Range(Cells(1, 3), Cells(2, 4)).Value = 7\n",
+            "    Range(\"E1\", \"E2\").Value = \"e\"\n",
+            "    MsgBox Range(\"A\" & 2).Value & Range(addr).Value\n",
+            "    MsgBox WorksheetFunction.Sum(Range(\"A1:A\" & 3))\n",
+            "    n = 1\n",
+            "    Do While Range(\"A\" & n).Value <> \"\"\n",
+            "        n = n + 1\n",
+            "    Loop\n",
+            "    MsgBox n\n",
+            "    If n > 1 Then Range(\"F\" & n).Value = \"single\"\n",
+            "    Range(\"A\" & 3).ClearContents\n",
+            "End Sub\n",
+        ));
+        assert_eq!(vm.take_messages(), vec!["20x", "60", "4"]);
+        assert_eq!(vm.get_cell(4, 6), Variant::Str("single".into()));
+        assert_eq!(vm.get_cell(3, 1), Variant::Empty);
+        for (r, c) in [(1, 3), (1, 4), (2, 3), (2, 4)] {
+            assert_eq!(vm.get_cell(r, c), Variant::Integer(7));
+        }
+        assert_eq!(vm.get_cell(2, 5), Variant::Str("e".into()));
+    }
+
+    #[test]
+    fn computed_range_addresses_in_set_with_and_for_each() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Dim r As Range, c, i As Long, total As Long\n",
+            "    i = 3\n",
+            "    Range(\"A1:A3\").Value = 5\n",
+            "    Set r = Range(\"A\" & i)\n",
+            "    MsgBox r.Address\n",
+            "    With Range(\"B\" & i)\n",
+            "        .Value = \"w\"\n",
+            "    End With\n",
+            "    MsgBox Range(\"B3\").Value\n",
+            "    For Each c In Range(\"A1:A\" & i)\n",
+            "        total = total + c.Value\n",
+            "    Next\n",
+            "    MsgBox total\n",
+            "    Set r = ActiveSheet.Range(Cells(1, 1), Cells(i, 2))\n",
+            "    MsgBox r.Address\n",
+            "End Sub\n",
+        ));
+        assert_eq!(messages, vec!["$A$3", "w", "15", "$A$1:$B$3"]);
+    }
+
+    #[test]
+    fn computed_range_address_must_be_text() {
+        let prog = parser::parse("Sub MySub()\n    Range(1).Value = 1\nEnd Sub\n").unwrap();
+        let err = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(err.contains("expects an address string"), "{err}");
+    }
+
+    #[test]
+    fn worksheets_by_variable_index_and_for_each_follow_tab_order() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Dim ws As Worksheet, i As Long\n",
+            "    Worksheets.Add After:=Worksheets(1)\n",
+            "    Sheets(\"Zeta\").Range(\"A1\").Value = \"z\"\n",
+            "    For Each ws In Worksheets\n",
+            "        MsgBox ws.Name\n",
+            "    Next ws\n",
+            "    For i = 1 To Worksheets.Count\n",
+            "        Worksheets(i).Range(\"B\" & i).Value = i\n",
+            "    Next i\n",
+            "    Set ws = Worksheets(2)\n",
+            "    MsgBox ws.Range(\"B2\").Value\n",
+            "    With Worksheets(i - 1)\n",
+            "        .Range(\"C1\").Value = \"last\"\n",
+            "    End With\n",
+            "    MsgBox Sheets(\"Ze\" & \"ta\").Range(\"C1\").Value\n",
+            "    For Each ws In ThisWorkbook.Sheets\n",
+            "        i = i + 1\n",
+            "    Next\n",
+            "    MsgBox i\n",
+            "End Sub\n",
+        ));
+        assert_eq!(messages, vec!["sheet1", "sheet2", "zeta", "2", "last", "7"]);
+    }
+
+    #[test]
+    fn range_find_and_find_next() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Range(\"A1\").Value = \"apple\"\n",
+            "    Range(\"A3\").Value = \"Banana\"\n",
+            "    Range(\"A5\").Value = \"pineapple\"\n",
+            "    Range(\"B2\").Value = \"apple\"\n",
+            "    Dim r As Range, first As String, n As Long\n",
+            "    Set r = Range(\"A:A\").Find(\"apple\", LookAt:=xlWhole)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Columns(1).Find(What:=\"APPLE\")\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Cells.Find(\"apple\", After:=Range(\"A5\"), SearchOrder:=xlByColumns)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Cells.Find(\"apple\", MatchCase:=True, SearchDirection:=xlPrevious)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Range(\"A1:B5\").Find(\"ban*\")\n",
+            "    MsgBox r.Row\n",
+            "    Set r = Cells.Find(\"banana\", MatchCase:=True)\n",
+            "    If r Is Nothing Then MsgBox \"none\"\n",
+            "    Set r = Range(\"A1:B5\").Find(\"apple\")\n",
+            "    If Not r Is Nothing Then\n",
+            "        first = r.Address\n",
+            "        Do\n",
+            "            n = n + 1\n",
+            "            Set r = Range(\"A1:B5\").FindNext(r)\n",
+            "        Loop While r.Address <> first\n",
+            "    End If\n",
+            "    MsgBox n\n",
+            "End Sub\n",
+        ));
+        assert_eq!(
+            messages,
+            vec!["$A$1", "$A$5", "$B$2", "$A$5", "3", "none", "3"]
+        );
+    }
+
+    #[test]
+    fn find_wildcards_follow_excel_rules() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        assert!(find_wildcard_match(&chars("abc"), &chars("a?c")));
+        assert!(find_wildcard_match(&chars("abc"), &chars("*c")));
+        assert!(!find_wildcard_match(&chars("abc"), &chars("a?")));
+        assert!(find_wildcard_match(&chars("a*c"), &chars("a~*c")));
+        assert!(!find_wildcard_match(&chars("abc"), &chars("a~*c")));
+    }
+
+    #[test]
+    fn numeric_sheet_index_selects_by_tab_position() {
+        // Like Excel, a numeric index counts tabs left to right: sheet1 is
+        // first, then alpha and beta in the order they were created.
         let vm = run(
             "Sub MySub()\n    Sheets(\"Alpha\").Cells(1,1).Value = 1\n    Sheets(\"Beta\").Cells(1,1).Value = 2\n    Worksheets(2).Cells(2,2).Value = 99\nEnd Sub\n",
         );
-        // sheet_names() alphabetical: alpha, beta, sheet1 -> index 2 = "beta"
         assert_eq!(
-            vm.get_sheet_cells("beta")
+            vm.get_sheet_cells("alpha")
                 .and_then(|s| s.get(&(2, 2)))
                 .map(|c| c.value.clone()),
             Some(Variant::Integer(99))
