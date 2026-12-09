@@ -15,6 +15,33 @@ use crate::vm::{CellContent, ExcelError, Variant};
 thread_local! {
     static BINDINGS: RefCell<Vec<HashMap<String, BindingValue>>> = const { RefCell::new(vec![]) };
     static SHEET_CONTEXT: RefCell<(usize, usize)> = const { RefCell::new((1, 1)) };
+    /// Workbook recalculation stacks sheets at row offsets; INDIRECT needs
+    /// them to resolve a reference built from text (`"Sheet2!A1"`).
+    static SHEET_OFFSETS: RefCell<Option<IndirectSheets>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone)]
+struct IndirectSheets {
+    host_offset: u32,
+    offsets: HashMap<String, u32>,
+}
+
+/// Runs `f` with the row offset of every sheet (keyed by lower-case name)
+/// and of the formula's host sheet, so INDIRECT can resolve sheet names.
+pub(crate) fn with_sheet_offsets<T>(
+    host_offset: u32,
+    offsets: &HashMap<String, u32>,
+    f: impl FnOnce() -> T,
+) -> T {
+    SHEET_OFFSETS.with(|context| {
+        let previous = context.replace(Some(IndirectSheets {
+            host_offset,
+            offsets: offsets.clone(),
+        }));
+        let result = f();
+        *context.borrow_mut() = previous;
+        result
+    })
 }
 
 #[derive(Clone)]
@@ -3636,6 +3663,16 @@ fn formula_array_dimensions(
             if name.eq_ignore_ascii_case("TRANSPOSE") && args.len() == 1 =>
         {
             Ok(formula_array_dimensions(&args[0], cells)?.map(|(rows, columns)| (columns, rows)))
+        }
+        FormulaExpr::FuncCall { name, args }
+            if name.eq_ignore_ascii_case("BYROW") && !args.is_empty() =>
+        {
+            Ok(formula_array_dimensions(&args[0], cells)?.map(|(rows, _)| (rows, 1)))
+        }
+        FormulaExpr::FuncCall { name, args }
+            if name.eq_ignore_ascii_case("BYCOL") && !args.is_empty() =>
+        {
+            Ok(formula_array_dimensions(&args[0], cells)?.map(|(_, columns)| (1, columns)))
         }
         _ => Ok(None),
     }
@@ -12618,15 +12655,12 @@ fn func_byrow(
                 .map(|row| {
                     let row_vals: Vec<Variant> =
                         (*c1..=*c2).map(|col| cell_val(cells, row, col)).collect();
-                    call_lambda(lambda, row_vals, cells)
+                    call_lambda(lambda, vec![line_arg(row_vals)], cells)
                 })
                 .collect();
             Ok(wrap_array(result?))
         }
-        _ => {
-            let val = evaluate(&args[0], cells)?;
-            call_lambda(lambda, vec![val], cells)
-        }
+        other => by_line_of_array(other, lambda, cells, true),
     }
 }
 
@@ -12644,15 +12678,51 @@ fn func_bycol(
                 .map(|col| {
                     let col_vals: Vec<Variant> =
                         (*r1..=*r2).map(|row| cell_val(cells, row, col)).collect();
-                    call_lambda(lambda, col_vals, cells)
+                    call_lambda(lambda, vec![line_arg(col_vals)], cells)
                 })
                 .collect();
             Ok(wrap_array(result?))
         }
-        _ => {
-            let val = evaluate(&args[0], cells)?;
-            call_lambda(lambda, vec![val], cells)
-        }
+        other => by_line_of_array(other, lambda, cells, false),
+    }
+}
+
+/// BYROW/BYCOL over a computed array (`{1,2;3,4}`, `SEQUENCE(3,2)`, ...):
+/// call the lambda once per row (or column) of the array's 2-D shape.
+fn by_line_of_array(
+    expr: &FormulaExpr,
+    lambda: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+    by_row: bool,
+) -> Result<Variant, String> {
+    let value = evaluate(expr, cells)?;
+    let Variant::Array(items) = value else {
+        return call_lambda(lambda, vec![value], cells);
+    };
+    let (rows, cols) = array_shape_for_expr(expr, cells, items.len());
+    if rows * cols != items.len() || rows == 0 || cols == 0 {
+        return call_lambda(lambda, vec![Variant::Array(items)], cells);
+    }
+    let lines = if by_row { rows } else { cols };
+    let results: Result<Vec<Variant>, String> = (0..lines)
+        .map(|line| {
+            let values = if by_row {
+                items[line * cols..(line + 1) * cols].to_vec()
+            } else {
+                (0..rows).map(|r| items[r * cols + line].clone()).collect()
+            };
+            call_lambda(lambda, vec![line_arg(values)], cells)
+        })
+        .collect();
+    Ok(wrap_array(results?))
+}
+
+/// One row/column handed to a BYROW/BYCOL lambda as its single argument.
+fn line_arg(mut values: Vec<Variant>) -> Variant {
+    if values.len() == 1 {
+        values.pop().unwrap_or(Variant::Empty)
+    } else {
+        Variant::Array(values)
     }
 }
 
@@ -12674,20 +12744,66 @@ fn func_indirect(
         .map(|arg| evaluate(arg, cells).map(|value| is_truthy(&value)))
         .transpose()?
         .unwrap_or(true);
+    let (sheet, addr) = split_sheet_qualifier(addr_str.trim());
     let reference = if a1 {
-        crate::types::parse_range_addr(addr_str.trim())
+        crate::types::parse_range_addr(addr.trim())
     } else {
-        parse_r1c1_range(addr_str.trim())
-    }
-    .ok_or_else(|| format!("INDIRECT: invalid reference '{}'", addr_str))?;
-    let ((r1, c1), (r2, c2)) = reference;
+        parse_r1c1_range(addr.trim())
+    };
+    let Some(((r1, c1), (r2, c2))) = reference else {
+        return Ok(Variant::Error(ExcelError::Ref));
+    };
+    // Inside a workbook recalculation every sheet sits at a row offset; an
+    // unqualified reference means the formula's own sheet.
+    let offset = SHEET_OFFSETS.with(|context| {
+        let context = context.borrow();
+        match (&*context, &sheet) {
+            (Some(ctx), Some(name)) => ctx.offsets.get(&name.to_ascii_lowercase()).copied(),
+            (Some(ctx), None) => Some(ctx.host_offset),
+            (None, Some(_)) => None,
+            (None, None) => Some(0),
+        }
+    });
+    let Some(offset) = offset else {
+        return Ok(Variant::Error(ExcelError::Ref));
+    };
     let mut values = Vec::new();
     for row in r1.min(r2)..=r1.max(r2) {
         for col in c1.min(c2)..=c1.max(c2) {
-            values.push(cell_val(cells, row, col));
+            values.push(cell_val(cells, row + offset, col));
         }
     }
     Ok(wrap_array(values))
+}
+
+/// Splits `Sheet!A1` / `'My Sheet'!A1` into the sheet name and the address.
+fn split_sheet_qualifier(text: &str) -> (Option<String>, &str) {
+    if let Some(rest) = text.strip_prefix('\'') {
+        let bytes = rest.as_bytes();
+        let mut i = 0;
+        let mut name = String::new();
+        while i < bytes.len() {
+            if bytes[i] == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    name.push('\'');
+                    i += 2;
+                    continue;
+                }
+                return match rest[i + 1..].strip_prefix('!') {
+                    Some(addr) => (Some(name), addr),
+                    None => (None, text),
+                };
+            }
+            let ch = rest[i..].chars().next().unwrap_or_default();
+            name.push(ch);
+            i += ch.len_utf8();
+        }
+        return (None, text);
+    }
+    match text.rsplit_once('!') {
+        Some((sheet, addr)) if !sheet.is_empty() => (Some(sheet.to_string()), addr),
+        _ => (None, text),
+    }
 }
 
 /// Parse the absolute R1C1 form accepted by INDIRECT(...,FALSE).
@@ -17533,6 +17649,12 @@ fn array_shape_for_expr(
                     .max(1)
             };
             (dimension(args.first()), dimension(args.get(1)))
+        }
+        FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("BYROW") => {
+            (value_len.max(1), 1)
+        }
+        FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("BYCOL") => {
+            (1, value_len.max(1))
         }
         FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("MUNIT") => {
             let n = args

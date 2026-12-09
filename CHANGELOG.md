@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `INDIRECT` resolves sheet-qualified text (`INDIRECT("Data!A2")`,
+  `'My Data'!B1`) during workbook recalculation and reads unqualified text
+  from the formula's own sheet. It previously aborted the recalculation (and
+  read the first sheet for unqualified text on other sheets). Unknown sheets
+  and unparseable text now give `#REF!`. INDIRECT formulas are evaluated after
+  the rest of the graph, like Excel's volatile pass.
+- Formulas: `BYROW`/`BYCOL` pass each row/column to the lambda as one array
+  argument (multi-column ranges used to fail with "expected at most 1 args"),
+  walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
+  single value), and report their vertical/horizontal shape to `INDEX` and
+  spills.
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants
