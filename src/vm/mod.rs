@@ -72,6 +72,44 @@ pub use crate::types::{
     VbaArray, parse_cell_addr, parse_range_addr, serial_to_display,
 };
 
+/// A whole-row / whole-column address: `"2:4"`/`"$2:$4"` -> `(Row, 2, 3)`,
+/// `"B:D"`/`"$B:$D"` -> `(Column, 2, 3)`, and a bare column `"C"` -> `(Column, 3, 1)`
+/// (the form `Columns("C")` takes). A bare number is NOT accepted here (`Range("2")`
+/// isn't a valid address); `None` for anything else, including a reversed span.
+fn parse_whole_line_spec(addr: &str) -> Option<(Axis, u32, u32)> {
+    fn line(part: &str) -> Option<(Axis, u32)> {
+        let p = part.trim().trim_start_matches('$');
+        if p.is_empty() {
+            return None;
+        }
+        if p.bytes().all(|b| b.is_ascii_digit()) {
+            let n: u32 = p.parse().ok()?;
+            return (1..=1_048_576).contains(&n).then_some((Axis::Row, n));
+        }
+        if p.len() <= 3 && p.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let n = p.bytes().fold(0u32, |acc, b| {
+                acc * 26 + (b.to_ascii_uppercase() - b'A' + 1) as u32
+            });
+            return (n <= 16_384).then_some((Axis::Column, n));
+        }
+        None
+    }
+    let (a, b) = match addr.split_once(':') {
+        Some((a, b)) => (line(a)?, line(b)?),
+        None => {
+            let one = line(addr)?;
+            if one.0 != Axis::Column {
+                return None;
+            }
+            (one, one)
+        }
+    };
+    if a.0 != b.0 || b.1 < a.1 {
+        return None;
+    }
+    Some((a.0, a.1, b.1 - a.1 + 1))
+}
+
 /// A procedure's own `On Error` state — real VBA scopes this per Sub/
 /// Function, not globally, which is exactly what `Vm::call_stack` models by
 /// giving each `CallFrame` its own `ErrorMode`. Consumed (reset to
@@ -4168,6 +4206,55 @@ impl Vm {
     /// `Stmt::RangeDelete`'s `Axis::Row` (`Range(addr).Delete`/`EntireRow.Delete`) and
     /// `Stmt::RowColDelete` (`Rows(n).Delete`) so the two syntactic forms can't drift
     /// apart. Mirrored by `delete_cols` below -- keep the two in sync if either changes.
+    /// Shared tail of `Rows(...)`/`Columns(...)`/whole-line `Range(...)` Delete and
+    /// Insert: dispatches to `delete_rows`/`delete_cols`/`insert_rows`/`insert_cols`.
+    fn delete_or_insert_lines(
+        &mut self,
+        axis: Axis,
+        start: u32,
+        count: u32,
+        delete: bool,
+    ) -> Result<(), String> {
+        match (axis, delete) {
+            (Axis::Row, true) => self.delete_rows(start, count),
+            (Axis::Column, true) => self.delete_cols(start, count),
+            (Axis::Row, false) => self.insert_rows(start, count),
+            (Axis::Column, false) => self.insert_cols(start, count),
+        }
+        Ok(())
+    }
+
+    /// Resolves `Rows(index)`/`Columns(index)`'s argument to `(start, count)`: a
+    /// number (`Rows(3)`, `Columns(2)`) or, like real VBA, a string spec --
+    /// `Rows("3")`/`Rows("2:4")`, `Columns("B")`/`Columns("B:D")`/`Columns("2")`.
+    /// A spec naming the other axis (`Rows("A:B")`) is an error, never a guess.
+    fn resolve_row_col_index(
+        &mut self,
+        axis: Axis,
+        index: &Expr,
+        what: &str,
+    ) -> Result<(u32, u32), String> {
+        let v = self.eval_expr(index)?;
+        if let Variant::Str(s) = &v {
+            let t = s.trim();
+            if let Ok(n) = t.parse::<u32>() {
+                if n >= 1 {
+                    return Ok((n, 1));
+                }
+            } else if let Some((spec_axis, start, count)) = parse_whole_line_spec(t)
+                && spec_axis == axis
+            {
+                return Ok((start, count));
+            }
+            return Err(format!("{}: invalid index '{}'", what, s));
+        }
+        let n = to_f64(&v)?;
+        if !(1.0..=u32::MAX as f64).contains(&n) {
+            return Err(format!("{}: index {} is out of range", what, n));
+        }
+        Ok((n as u32, 1))
+    }
+
     fn delete_rows(&mut self, first: u32, count: u32) {
         let key = self.active_sheet.clone();
         self.delete_rows_on_sheet(&key, first, count);
@@ -16303,6 +16390,11 @@ impl Vm {
             Stmt::RangeDelete { addr, axis } => {
                 let active = self.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
+                // `Range("A:C")` / `Range("2:3")` -- a whole-column/-row address
+                // names its own axis, whatever qualifier came with it.
+                if let Some((axis, start, count)) = parse_whole_line_spec(addr) {
+                    return self.delete_or_insert_lines(axis, start, count, true);
+                }
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeDelete: invalid address '{}'", addr))?;
@@ -16314,6 +16406,9 @@ impl Vm {
             Stmt::RangeInsert { addr, axis } => {
                 let active = self.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
+                if let Some((axis, start, count)) = parse_whole_line_spec(addr) {
+                    return self.delete_or_insert_lines(axis, start, count, false);
+                }
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeInsert: invalid address '{}'", addr))?;
@@ -16325,19 +16420,33 @@ impl Vm {
             Stmt::RowColDelete { axis, index } => {
                 let active = self.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
-                let idx = to_f64(&self.eval_expr(index)?)? as u32;
-                match axis {
-                    Axis::Row => self.delete_rows(idx, 1),
-                    Axis::Column => self.delete_cols(idx, 1),
-                }
+                let (start, count) = self.resolve_row_col_index(*axis, index, "RowColDelete")?;
+                return self.delete_or_insert_lines(*axis, start, count, true);
             }
             Stmt::RowColInsert { axis, index } => {
                 let active = self.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
-                let idx = to_f64(&self.eval_expr(index)?)? as u32;
-                match axis {
-                    Axis::Row => self.insert_rows(idx, 1),
-                    Axis::Column => self.insert_cols(idx, 1),
+                let (start, count) = self.resolve_row_col_index(*axis, index, "RowColInsert")?;
+                return self.delete_or_insert_lines(*axis, start, count, false);
+            }
+            Stmt::SheetRowColEdit {
+                sheet,
+                axis,
+                index,
+                delete,
+            } => {
+                let (key, display) = self.resolve_sheet_expr(sheet)?;
+                self.check_strict_sheet_exists(&display, &key)?;
+                if !self.sheets.contains_key(&key) {
+                    return Err(format!("Sheets(\"{}\"): no such sheet", display));
+                }
+                self.check_sheet_not_protected(&key, &display)?;
+                let (start, count) = self.resolve_row_col_index(*axis, index, "SheetRowColEdit")?;
+                match (axis, delete) {
+                    (Axis::Row, true) => self.delete_rows_on_sheet(&key, start, count),
+                    (Axis::Column, true) => self.delete_cols_on_sheet(&key, start, count),
+                    (Axis::Row, false) => self.insert_rows_on_sheet(&key, start, count),
+                    (Axis::Column, false) => self.insert_cols_on_sheet(&key, start, count),
                 }
             }
             Stmt::RangeSort {
@@ -25892,6 +26001,131 @@ mod tests {
         assert_eq!(vm.variables["a"], Variant::Integer(10)); // column A untouched
         assert_eq!(vm.variables["b"], Variant::Integer(30)); // column C shifted into B
         assert_eq!(vm.variables["c"], Variant::Empty); // nothing shifted into C
+    }
+
+    // Rows(n)/Columns(n) chained with their own Entire* qualifier, string specs,
+    // whole-line Range addresses and sheet-qualified forms: each used to be a
+    // silent no-op (Unsupported) or a hard error -- follow-up to GitHub #7/#8.
+    fn rows_abc() -> &'static str {
+        "    Cells(1,1).Value = \"a\"\n    Cells(2,1).Value = \"b\"\n    Cells(3,1).Value = \"c\"\n    Cells(4,1).Value = \"d\"\n    Cells(1,2).Value = 1\n    Cells(1,3).Value = 2\n    Cells(1,4).Value = 3\n"
+    }
+
+    fn col_a_and_row_1(vm: &Vm) -> (Vec<Option<String>>, Vec<Option<String>>) {
+        let cells = vm.cells();
+        let s = |r: u32, c: u32| cells.get(&(r, c)).map(|v| format!("{:?}", v));
+        (
+            (1..=4).map(|r| s(r, 1)).collect(),
+            (1..=4).map(|c| s(1, c)).collect(),
+        )
+    }
+
+    fn assert_same_effect(a: &str, b: &str) {
+        let va = run(&format!("Sub MySub()\n{}    {}\nEnd Sub\n", rows_abc(), a));
+        let vb = run(&format!("Sub MySub()\n{}    {}\nEnd Sub\n", rows_abc(), b));
+        let base = run(&format!("Sub MySub()\n{}End Sub\n", rows_abc()));
+        assert_ne!(
+            col_a_and_row_1(&vb),
+            col_a_and_row_1(&base),
+            "`{}` must change something",
+            b
+        );
+        assert_eq!(
+            col_a_and_row_1(&va),
+            col_a_and_row_1(&vb),
+            "`{}` vs `{}`",
+            a,
+            b
+        );
+    }
+
+    #[test]
+    fn test_rows_entirerow_and_columns_entirecolumn_qualifiers() {
+        assert_same_effect("Rows(2).EntireRow.Delete", "Rows(2).Delete");
+        assert_same_effect("Rows(2).EntireRow.Insert", "Rows(2).Insert");
+        assert_same_effect("Columns(2).EntireColumn.Delete", "Columns(2).Delete");
+        assert_same_effect("Columns(2).EntireColumn.Insert", "Columns(2).Insert");
+    }
+
+    #[test]
+    fn test_rows_columns_string_specs_and_whole_line_ranges() {
+        assert_same_effect("Rows(\"2:3\").Delete", "Range(\"A2:A3\").EntireRow.Delete");
+        assert_same_effect("Rows(\"2\").Insert", "Rows(2).Insert");
+        assert_same_effect("Columns(\"B\").Delete", "Columns(2).Delete");
+        assert_same_effect(
+            "Columns(\"B:C\").Insert",
+            "Range(\"B1:C1\").EntireColumn.Insert",
+        );
+        assert_same_effect("Range(\"2:3\").Delete", "Range(\"A2:A3\").EntireRow.Delete");
+        assert_same_effect(
+            "Range(\"$B:$C\").Delete",
+            "Range(\"B1:C1\").EntireColumn.Delete",
+        );
+        assert_same_effect("Range(\"B:B\").Insert", "Columns(2).Insert");
+    }
+
+    #[test]
+    fn test_rows_string_spec_on_the_wrong_axis_is_an_error() {
+        let src = "Sub MySub()\n    Rows(\"A:B\").Delete\nEnd Sub\n";
+        let prog = parser::parse(src).unwrap();
+        let mut vm = Vm::new();
+        assert!(vm.run_sub(&prog, "mysub").is_err());
+    }
+
+    #[test]
+    fn test_sheet_qualified_rows_columns_and_entire_edits() {
+        let setup = "    Sheets(\"Data\").Cells(1,1).Value = \"a\"\n    Sheets(\"Data\").Cells(2,1).Value = \"b\"\n    Sheets(\"Data\").Cells(3,1).Value = \"c\"\n    Sheets(\"Data\").Cells(1,2).Value = \"x\"\n    Sheets(\"Data\").Cells(1,3).Value = \"y\"\n    Cells(2,1).Value = \"keep\"\n";
+        let read = "    r2 = Sheets(\"Data\").Cells(2,1).Value\n    c2 = Sheets(\"Data\").Cells(1,2).Value\n    k = Cells(2,1).Value\n";
+        for (stmt, r2, c2) in [
+            ("Sheets(\"Data\").Rows(2).Delete", "c", "x"),
+            ("Worksheets(\"Data\").Rows(2).EntireRow.Delete", "c", "x"),
+            ("Sheets(\"Data\").Range(\"A2\").EntireRow.Delete", "c", "x"),
+            ("Sheets(\"Data\").Columns(\"B\").Delete", "b", "y"),
+            (
+                "Sheets(\"Data\").Range(\"B5\").EntireColumn.Delete",
+                "b",
+                "y",
+            ),
+        ] {
+            let vm = run(&format!(
+                "Sub MySub()\n{}    {}\n{}End Sub\n",
+                setup, stmt, read
+            ));
+            assert_eq!(vm.variables["r2"], Variant::Str(r2.into()), "{}", stmt);
+            assert_eq!(vm.variables["c2"], Variant::Str(c2.into()), "{}", stmt);
+            // the active sheet is never the one edited
+            assert_eq!(vm.variables["k"], Variant::Str("keep".into()), "{}", stmt);
+        }
+        let vm = run(&format!(
+            "Sub MySub()\n{}    Sheets(\"Data\").Rows(2).Insert\n{}End Sub\n",
+            setup, read
+        ));
+        assert_eq!(vm.variables["r2"], Variant::Empty);
+        let vm = run(&format!(
+            "Sub MySub()\n{}    ActiveSheet.Columns(1).Delete\n{}End Sub\n",
+            setup, read
+        ));
+        assert_eq!(vm.variables["k"], Variant::Empty);
+    }
+
+    #[test]
+    fn test_sheet_qualified_rows_delete_on_a_missing_sheet_is_an_error() {
+        let src = "Sub MySub()\n    Sheets(\"Nope\").Rows(2).Delete\nEnd Sub\n";
+        let prog = parser::parse(src).unwrap();
+        let mut vm = Vm::new();
+        assert!(vm.run_sub(&prog, "mysub").is_err());
+    }
+
+    #[test]
+    fn test_parse_whole_line_spec() {
+        assert_eq!(parse_whole_line_spec("2:4"), Some((Axis::Row, 2, 3)));
+        assert_eq!(parse_whole_line_spec("$5:$5"), Some((Axis::Row, 5, 1)));
+        assert_eq!(parse_whole_line_spec("b:d"), Some((Axis::Column, 2, 3)));
+        assert_eq!(parse_whole_line_spec("AA"), Some((Axis::Column, 27, 1)));
+        assert_eq!(parse_whole_line_spec("2"), None);
+        assert_eq!(parse_whole_line_spec("A1:B2"), None);
+        assert_eq!(parse_whole_line_spec("A:3"), None);
+        assert_eq!(parse_whole_line_spec("4:2"), None);
+        assert_eq!(parse_whole_line_spec("XFE"), None);
     }
 
     #[test]

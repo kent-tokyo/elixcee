@@ -1331,6 +1331,10 @@ fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, 
                     calamine::CellErrorType::Num => ExcelError::Num,
                     calamine::CellErrorType::Ref => ExcelError::Ref,
                     calamine::CellErrorType::Value => ExcelError::Value,
+                    // `CellErrorType` is `#[non_exhaustive]` since calamine 0.39; an
+                    // error kind this model has no slot for reads as #N/A, the same
+                    // fallback `GettingData` already gets.
+                    _ => ExcelError::NA,
                 }),
             };
             cells.insert(key, cell);

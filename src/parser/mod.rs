@@ -2759,11 +2759,30 @@ impl Parser {
     /// addressing), since a real macro commonly loops with a variable row/column number.
     fn parse_rows_cols_stmt(&mut self, kw: &str, axis: Axis) -> Result<Stmt, String> {
         self.expect_ident(kw)?;
+        self.parse_rows_cols_rest(kw, axis)
+    }
+
+    /// `Rows`/`Columns` statement tail, with the keyword itself already consumed
+    /// (shared with the sheet-qualified `Sheets(s).Rows(...)` form).
+    fn parse_rows_cols_rest(&mut self, kw: &str, axis: Axis) -> Result<Stmt, String> {
         self.expect_tok(Tok::LParen)?;
         let index = self.parse_expr()?;
         self.expect_tok(Tok::RParen)?;
         self.expect_tok(Tok::Dot)?;
-        let method = self.consume_ident()?;
+        let mut method = self.consume_ident()?;
+        // `Rows(n).EntireRow.Delete` / `Columns(n).EntireColumn.Insert` -- the
+        // qualifier names the same lines `Rows`/`Columns` already does, so it's a
+        // no-op. (It used to fall through to `Unsupported`, a silent no-op.) The
+        // cross-axis form (`Rows(n).EntireColumn`) means *every* column and stays
+        // unsupported.
+        let same_axis_qualifier = match axis {
+            Axis::Row => "entirerow",
+            Axis::Column => "entirecolumn",
+        };
+        if method == same_axis_qualifier && *self.peek() == Tok::Dot {
+            self.advance();
+            method = self.consume_ident()?;
+        }
         match method.as_str() {
             "insert" => {
                 // optional kwargs (Shift:=, CopyOrigin:=), same convention as
@@ -2901,6 +2920,12 @@ impl Parser {
                     self.advance();
                     let prop = self.consume_ident()?;
                     match prop.as_str() {
+                        "entirerow" => {
+                            return self.parse_sheet_range_entire_edit(sheet, addr, Axis::Row);
+                        }
+                        "entirecolumn" => {
+                            return self.parse_sheet_range_entire_edit(sheet, addr, Axis::Column);
+                        }
                         "value" | "value2" => false,
                         "formula" => true,
                         other => {
@@ -2965,6 +2990,28 @@ impl Parser {
                     ui_only,
                 })
             }
+            "rows" | "columns" => {
+                let axis = if method == "rows" {
+                    Axis::Row
+                } else {
+                    Axis::Column
+                };
+                match self.parse_rows_cols_rest(&method, axis)? {
+                    Stmt::RowColDelete { axis, index } => Ok(Stmt::SheetRowColEdit {
+                        sheet,
+                        axis,
+                        index,
+                        delete: true,
+                    }),
+                    Stmt::RowColInsert { axis, index } => Ok(Stmt::SheetRowColEdit {
+                        sheet,
+                        axis,
+                        index,
+                        delete: false,
+                    }),
+                    other => Ok(other),
+                }
+            }
             _ => {
                 self.skip_to_stmt_end();
                 Ok(Stmt::Unsupported {
@@ -2972,6 +3019,55 @@ impl Parser {
                 })
             }
         }
+    }
+
+    /// `Sheets(s).Range(addr).EntireRow/.EntireColumn.Delete/.Insert` -- the
+    /// cursor is just past `EntireRow`/`EntireColumn`. `addr` becomes a
+    /// `"first:last"` line spec on `axis`; a non-A1 `addr` (a defined name) is
+    /// reported as unsupported rather than guessed at.
+    fn parse_sheet_range_entire_edit(
+        &mut self,
+        sheet: Expr,
+        addr: String,
+        axis: Axis,
+    ) -> Result<Stmt, String> {
+        self.expect_tok(Tok::Dot)?;
+        let method = self.consume_ident()?;
+        let delete = match method.as_str() {
+            "delete" => true,
+            "insert" => false,
+            _ => {
+                self.skip_to_stmt_end();
+                return Ok(Stmt::Unsupported {
+                    reason: format!(
+                        "Sheets(...).Range(...).Entire*.{} is not implemented",
+                        method
+                    ),
+                });
+            }
+        };
+        // optional kwargs (Shift:=, CopyOrigin:=)
+        while *self.peek() != Tok::Newline && *self.peek() != Tok::Eof {
+            self.advance();
+        }
+        let Some(((r1, c1), (r2, c2))) = crate::types::parse_range_addr(&addr) else {
+            return Ok(Stmt::Unsupported {
+                reason: format!(
+                    "Sheets(...).Range(\"{}\").Entire* needs an A1 address",
+                    addr
+                ),
+            });
+        };
+        let spec = match axis {
+            Axis::Row => format!("{}:{}", r1, r2),
+            Axis::Column => format!("{}:{}", col_letters(c1), col_letters(c2)),
+        };
+        Ok(Stmt::SheetRowColEdit {
+            sheet,
+            axis,
+            index: Expr::Str(spec),
+            delete,
+        })
     }
 
     fn parse_sheets_stmt(&mut self) -> Result<Stmt, String> {
@@ -4170,6 +4266,18 @@ impl Parser {
 }
 
 // ── Utility ───────────────────────────────────────────────────────────────────
+
+/// 1-based column number -> A1 letters (`1` -> `"A"`, `28` -> `"AB"`).
+fn col_letters(mut col: u32) -> String {
+    let mut out = Vec::new();
+    while col > 0 {
+        let rem = (col - 1) % 26;
+        out.push(b'A' + rem as u8);
+        col = (col - 1) / 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
 
 fn parse_cell_addr(addr: &str) -> Option<(u32, u32)> {
     let addr = addr.trim().to_uppercase();

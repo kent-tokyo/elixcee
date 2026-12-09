@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: more row/column Delete/Insert forms now work instead of being silently
+  ignored or rejected (follow-up to #7/#8): `Rows(n).EntireRow.Delete`,
+  `Columns(n).EntireColumn.Insert`, string specs (`Rows("2:4")`, `Columns("B")`,
+  `Columns("B:D")`), whole-line addresses (`Range("A:C").Delete`,
+  `Range("2:3").Insert`), and sheet-qualified forms (`Sheets("x").Rows(n).Delete`,
+  `ActiveSheet.Columns("B").Delete`, `Sheets("x").Range("A2").EntireRow.Delete`).
+  A sheet-qualified edit on a missing sheet, or a spec on the wrong axis
+  (`Rows("A:B")`), is an error.
+
 ## [@elixcee/xlsx 0.1.3] - 2026-11-30
 
 - `@elixcee/xlsx` 0.1.3 (npm only; the Rust crates and Python package are unchanged).

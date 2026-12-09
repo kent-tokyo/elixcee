@@ -281,6 +281,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::RangeInsert { .. } => {}
             Stmt::RowColDelete { .. } => {}
             Stmt::RowColInsert { .. } => {}
+            Stmt::SheetRowColEdit { .. } => {}
             Stmt::RangeSort { .. } => {}
             Stmt::RangeAutoFilter { .. } => {}
             Stmt::RangeName { .. } => {}
@@ -457,6 +458,7 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::RangeInsert { .. }
         | Stmt::RowColDelete { .. }
         | Stmt::RowColInsert { .. }
+        | Stmt::SheetRowColEdit { .. }
         | Stmt::RangeSort { .. }
         | Stmt::RangeAutoFilter { .. }
         | Stmt::RangeName { .. }
@@ -1500,6 +1502,10 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         Stmt::RangeInsert { .. } => {}
         Stmt::RowColDelete { index, .. } => out.push(index),
         Stmt::RowColInsert { index, .. } => out.push(index),
+        Stmt::SheetRowColEdit { sheet, index, .. } => {
+            out.push(sheet);
+            out.push(index);
+        }
         Stmt::RangeSort { .. } => {}
         Stmt::RangeAutoFilter {
             field, criteria1, ..
