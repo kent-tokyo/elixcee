@@ -19599,7 +19599,7 @@ impl Vm {
                 .position(|name| name == &self.active_sheet)
                 .map_or(1, |index| index + 1);
             formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate_cell(&expr, self.cells())
+                formula::evaluate_formula(&expr, self.cells())
             })?
         };
         self.check_variant_budget(&value)?;
@@ -19852,6 +19852,7 @@ impl Vm {
                     dirty_indices[index] = true;
                 }
             }
+            let extent = std::cell::OnceCell::new();
             for &idx in &plan.order {
                 if self
                     .cancellation
@@ -19871,7 +19872,7 @@ impl Vm {
                     .map_or(1, |index| index + 1);
                 let value =
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                        formula::evaluate_cell(expr, self.cells())
+                        formula::evaluate_formula_lazy(expr, self.cells(), &extent)
                     })?;
                 if let Some(cell) = self
                     .sheets
@@ -19962,6 +19963,7 @@ impl Vm {
         );
 
         // Update cell values directly, bypassing cells_mut() to avoid N dirty-flag sets.
+        let extent = std::cell::OnceCell::new();
         for idx in order {
             if self
                 .cancellation
@@ -19977,7 +19979,7 @@ impl Vm {
                 .position(|name| name == &active)
                 .map_or(1, |index| index + 1);
             let value = formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate_cell(expr, self.cells())
+                formula::evaluate_formula_lazy(expr, self.cells(), &extent)
             })?;
             if let Some(cell) = self
                 .sheets

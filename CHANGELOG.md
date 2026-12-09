@@ -20,6 +20,14 @@ All notable changes to this project are documented in this file, following the [
   walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
   single value), and report their vertical/horizontal shape to `INDEX` and
   spills.
+- Formulas: whole-column and whole-row references (`A:A`, `$B:$D`, `2:5`,
+  `Sheet2!A:C`) now parse and evaluate; they are evaluated over the used
+  part of the sheet, so `SUM(A:A)` doesn't touch a million empty cells,
+  while `ROWS`/`COLUMNS` and the reference argument of `INDEX`/`OFFSET`
+  still see the full grid. Row/column inserts and deletes keep the `A:A`
+  shape (`SUM(A:A)` becomes `SUM(B:B)`), and renaming a sheet now rewrites
+  defined names such as `OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),1)`
+  instead of dropping them.
 - Formulas: `TEXT` now implements Excel number-format codes instead of a few
   hard-coded patterns. Previously `TEXT(1234567.891,"#,##0.00")` returned
   `1234567.89`, currency, negative and zero sections were ignored,

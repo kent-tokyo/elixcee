@@ -177,6 +177,28 @@ pub(crate) fn shift_bound_high(idx: u32, edit: StructuralEdit) -> i64 {
     }
 }
 
+/// A range corner rewritten in the same shape it was written in: a
+/// whole-column corner (`A` in `A:C`) stays letters only and a whole-row
+/// corner (`5` in `5:9`) stays a row number only.
+fn format_corner(
+    input: &str,
+    span: (usize, usize),
+    col: u32,
+    row: u32,
+    abs_col: bool,
+    abs_row: bool,
+) -> String {
+    let original: String = input.chars().skip(span.0).take(span.1 - span.0).collect();
+    let has_letters = original.chars().any(|c| c.is_ascii_alphabetic());
+    let has_digits = original.chars().any(|c| c.is_ascii_digit());
+    let abs = original.starts_with('$');
+    match (has_letters, has_digits) {
+        (true, false) => format!("{}{}", if abs { "$" } else { "" }, col_to_letter(col)),
+        (false, true) => format!("{}{}", if abs { "$" } else { "" }, row),
+        _ => format_cell_ref(col, row, abs_col, abs_row),
+    }
+}
+
 fn format_cell_ref(col: u32, row: u32, abs_col: bool, abs_row: bool) -> String {
     let mut s = String::new();
     if abs_col {
@@ -357,7 +379,7 @@ pub fn shift_references(
                     patches.push((
                         c1_span.0,
                         c1_span.1,
-                        format_cell_ref(new_c1, new_r1, *abs_c1, *abs_r1),
+                        format_corner(&input, *c1_span, new_c1, new_r1, *abs_c1, *abs_r1),
                     ));
                 }
                 if new_v2 != v2 {
@@ -368,7 +390,7 @@ pub fn shift_references(
                     patches.push((
                         c2_span.0,
                         c2_span.1,
-                        format_cell_ref(new_c2, new_r2, *abs_c2, *abs_r2),
+                        format_corner(&input, *c2_span, new_c2, new_r2, *abs_c2, *abs_r2),
                     ));
                 }
             }
@@ -552,14 +574,14 @@ pub fn translate_references_for_move(
                         patches.push((
                             c1_span.0,
                             c1_span.1,
-                            format_cell_ref(new_c1, new_r1, *abs_c1, *abs_r1),
+                            format_corner(&input, *c1_span, new_c1, new_r1, *abs_c1, *abs_r1),
                         ));
                         let new_c2 = (*c2 as i64 + d_col) as u32;
                         let new_r2 = (*r2 as i64 + d_row) as u32;
                         patches.push((
                             c2_span.0,
                             c2_span.1,
-                            format_cell_ref(new_c2, new_r2, *abs_c2, *abs_r2),
+                            format_corner(&input, *c2_span, new_c2, new_r2, *abs_c2, *abs_r2),
                         ));
                     }
                     (true, false) | (false, true) => return Ok(MoveRewrite::Ambiguous),
@@ -859,6 +881,35 @@ mod tests {
         assert_eq!(
             shift_same_sheet("=B2^2*10%+SUM({1,2;3,4})", RefAxis::Row, insert(1, 1)).unwrap(),
             Some("B3^2*10%+SUM({1,2;3,4})".to_string())
+        );
+    }
+
+    #[test]
+    fn whole_column_and_row_references_keep_their_shape() {
+        assert_eq!(
+            shift_same_sheet("=SUM(A:A)+SUM($B:C)", RefAxis::Col, insert(1, 1)).unwrap(),
+            Some("SUM(B:B)+SUM($C:D)".to_string())
+        );
+        // A row edit never changes a whole-column reference's text.
+        assert_eq!(
+            shift_same_sheet("=SUM(A:A)", RefAxis::Row, insert(1, 5))
+                .unwrap()
+                .unwrap_or_else(|| "SUM(A:A)".to_string()),
+            "SUM(A:A)"
+        );
+        assert_eq!(
+            shift_same_sheet("=SUM(A:A)", RefAxis::Col, delete(1, 1)).unwrap(),
+            Some("SUM(#REF!)".to_string())
+        );
+        assert_eq!(
+            shift_same_sheet("=SUM(2:3)+SUM($5:$5)", RefAxis::Row, insert(1, 1)).unwrap(),
+            Some("SUM(3:4)+SUM($6:$6)".to_string())
+        );
+        assert_eq!(
+            shift_same_sheet("=SUM(1:1)", RefAxis::Col, insert(1, 3))
+                .unwrap()
+                .unwrap_or_else(|| "SUM(1:1)".to_string()),
+            "SUM(1:1)"
         );
     }
 
@@ -1524,16 +1575,25 @@ mod tests {
 
     #[test]
     fn defined_name_unparseable_value_mentioning_the_renamed_sheet_is_dropped() {
-        // A dynamic named range embedding a full-column reference inside a function
-        // call -- not a bare reference list (rejected by the `(` inside it), and not
-        // parseable by `parse_with_refs` either (full-column ref). Mentions the
-        // renamed sheet, so it can't be confirmed safe to leave untouched.
+        // A 3D reference inside a function call -- not a bare reference list
+        // (rejected by the `(` inside it), and not parseable by
+        // `parse_with_refs` either. Mentions the renamed sheet, so it can't be
+        // confirmed safe to leave untouched.
+        assert_eq!(
+            rewrite_defined_name_for_renames(
+                "SUM(Sheet1:Sheet3!$A$1)",
+                &renames(&[("sheet1", "Data")])
+            ),
+            DefinedNameRewrite::Drop
+        );
+        // A dynamic range with a whole-column reference parses now, so it is
+        // rewritten instead of dropped.
         assert_eq!(
             rewrite_defined_name_for_renames(
                 "OFFSET(Sheet1!$A$1,0,0,COUNTA(Sheet1!$A:$A),1)",
                 &renames(&[("sheet1", "Data")])
             ),
-            DefinedNameRewrite::Drop
+            DefinedNameRewrite::Rewritten("OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),1)".into())
         );
     }
 
