@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `TEXT` now implements Excel number-format codes instead of a few
+  hard-coded patterns. Previously `TEXT(1234567.891,"#,##0.00")` returned
+  `1234567.89`, currency, negative and zero sections were ignored,
+  `"hh:mm"` printed `hh`, and `0.0E+00` printed a plain number. Supported:
+  up to four sections with `[>n]` conditions, `0 # ?`, grouping and `,`
+  scaling, `%`, scientific, fractions, quoted/escaped literals, `_x`,
+  `[$€-407]`, `@`, `General`, dates, times, `AM/PM`, elapsed `[h]`/`[m]`/`[s]`
+  and fractional seconds (en-US names). Rounding is half away from zero after
+  15 significant digits, so `TEXT(1.005,"0.00")` is `1.01` as in Excel.
+
 - Row/column insert and delete now check Excel's grid limits before changing
   anything. An insert that would push a value, formula, cell format, comment,
   hyperlink, merge or table past row 1,048,576 or column `XFD` fails (Excel's
