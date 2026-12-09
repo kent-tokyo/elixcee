@@ -501,7 +501,7 @@ pub(crate) fn recalculate(
             .position(|name| name.eq_ignore_ascii_case(&key.0))
             .map_or(1, |index| index + 1);
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
-            eval::evaluate(&mapped, &merged)
+            eval::evaluate_cell(&mapped, &merged)
         })?;
         let offset = offsets[&key.0.to_ascii_lowercase()];
         let mapped_row = key
