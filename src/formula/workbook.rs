@@ -333,7 +333,8 @@ pub(crate) fn recalculate(
                 continue;
             };
             needs_workbook_path |= contains_qualified_ref(&raw_expr)
-                || contains_named_range(&raw_expr, named_ranges, local_names);
+                || contains_named_range(&raw_expr, named_ranges, local_names)
+                || (sheets.len() > 1 && contains_indirect(&raw_expr));
             let Ok(expr) = expand_named_ranges(raw_expr, named_ranges, local_names) else {
                 continue;
             };
@@ -457,6 +458,12 @@ pub(crate) fn recalculate(
     for key in cyclic {
         order.push(key);
     }
+    // INDIRECT targets are unknown to the graph: evaluate those formulas
+    // after everything else, like Excel's volatile pass.
+    let (indirect, mut order): (Vec<_>, Vec<_>) = order
+        .into_iter()
+        .partition(|key| contains_indirect(&parsed[key]));
+    order.extend(indirect);
 
     let selected = if force_full {
         parsed.keys().cloned().collect()
@@ -490,6 +497,20 @@ pub(crate) fn recalculate(
         }
         selected
     };
+    let offsets = std::rc::Rc::new(offsets);
+    // `A1#` re-evaluates the anchor's formula, so keep every remapped
+    // formula by its stacked position (only when a spill reference exists).
+    let anchors = if parsed.values().any(contains_anchor_array) {
+        let mut anchors = HashMap::new();
+        for (key, expr) in &parsed {
+            let row = key.1 + offsets[&key.0.to_ascii_lowercase()];
+            anchors.insert((row, key.2), remap_expr(expr, &key.0, &offsets)?);
+        }
+        anchors
+    } else {
+        HashMap::new()
+    };
+    let anchors = std::rc::Rc::new(anchors);
     let mut extent: Option<eval::UsedExtent> = None;
     for key in order {
         if !selected.contains(&key) {
@@ -501,8 +522,9 @@ pub(crate) fn recalculate(
             .iter()
             .position(|name| name.eq_ignore_ascii_case(&key.0))
             .map_or(1, |index| index + 1);
+        let offset = offsets[&key.0.to_ascii_lowercase()];
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
-            {
+            eval::with_sheet_offsets(offset, &offsets, &anchors, || {
                 if eval::is_whole_line(&mapped) {
                     // Values change during the loop but cell positions don't,
                     // so the used extent is computed once, on first need.
@@ -512,9 +534,8 @@ pub(crate) fn recalculate(
                 } else {
                     eval::evaluate_cell(&mapped, &merged)
                 }
-            }
+            })
         })?;
-        let offset = offsets[&key.0.to_ascii_lowercase()];
         let mapped_row = key
             .1
             .checked_add(offset)
@@ -624,6 +645,38 @@ pub(crate) fn has_formula_cycle(sheets: &HashMap<String, SheetCells>) -> bool {
         }
     }
     visited != formulas.len()
+}
+
+fn contains_anchor_array(expr: &FormulaExpr) -> bool {
+    match expr {
+        FormulaExpr::FuncCall { name, args } => {
+            name.eq_ignore_ascii_case("ANCHORARRAY") || args.iter().any(contains_anchor_array)
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            contains_anchor_array(lhs) || contains_anchor_array(rhs)
+        }
+        FormulaExpr::UnaryMinus(inner) => contains_anchor_array(inner),
+        FormulaExpr::Call { callee, args } => {
+            contains_anchor_array(callee) || args.iter().any(contains_anchor_array)
+        }
+        _ => false,
+    }
+}
+
+/// INDIRECT builds its reference from text, so its targets are not in the
+/// dependency graph and it may name another sheet.
+fn contains_indirect(expr: &FormulaExpr) -> bool {
+    match expr {
+        FormulaExpr::FuncCall { name, args } => {
+            name.eq_ignore_ascii_case("INDIRECT") || args.iter().any(contains_indirect)
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => contains_indirect(lhs) || contains_indirect(rhs),
+        FormulaExpr::UnaryMinus(inner) => contains_indirect(inner),
+        FormulaExpr::Call { callee, args } => {
+            contains_indirect(callee) || args.iter().any(contains_indirect)
+        }
+        _ => false,
+    }
 }
 
 fn contains_qualified_ref(expr: &FormulaExpr) -> bool {
