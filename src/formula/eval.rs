@@ -2098,42 +2098,28 @@ fn func_text(
     if args.len() != 2 {
         return Err("TEXT requires 2 arguments".into());
     }
-    let n = to_float(&evaluate(&args[0], cells)?)?;
-    let fmt = to_str(&evaluate(&args[1], cells)?);
-    Ok(Variant::Str(apply_text_format(n, &fmt)))
-}
-
-fn apply_text_format(n: f64, fmt: &str) -> String {
-    let fmt_upper = fmt.to_uppercase();
-    // Date format detection: contains YYYY, YY, or DD (not percentage)
-    if !fmt.ends_with('%')
-        && (fmt_upper.contains("YYYY") || fmt_upper.contains("YY") || fmt_upper.contains("DD"))
-    {
-        let (y, m, d) = serial_to_ymd(n as i64);
-        return fmt
-            .replace("YYYY", &format!("{:04}", y))
-            .replace("yyyy", &format!("{:04}", y))
-            .replace("YY", &format!("{:02}", y % 100))
-            .replace("yy", &format!("{:02}", y % 100))
-            .replace("MM", &format!("{:02}", m))
-            .replace("mm", &format!("{:02}", m))
-            .replace("DD", &format!("{:02}", d))
-            .replace("dd", &format!("{:02}", d));
-    }
-    if fmt.ends_with('%') {
-        let dec = fmt
-            .trim_end_matches('%')
-            .split('.')
-            .nth(1)
-            .map(|s| s.len())
-            .unwrap_or(0);
-        format!("{:.prec$}%", n * 100.0, prec = dec)
-    } else if fmt.contains('.') {
-        let dec = fmt.split('.').nth(1).map(|s| s.len()).unwrap_or(2);
-        format!("{:.prec$}", n, prec = dec)
-    } else {
-        format!("{}", n as i64)
-    }
+    let value = evaluate(&args[0], cells)?;
+    let fmt = match evaluate(&args[1], cells)? {
+        Variant::Error(error) => return Ok(Variant::Error(error)),
+        other => to_str(&other),
+    };
+    let text = match value {
+        Variant::Error(error) => return Ok(Variant::Error(error)),
+        Variant::Integer(n) => super::numfmt::format_number(n as f64, &fmt),
+        Variant::Float(f) => super::numfmt::format_number(f, &fmt),
+        Variant::Date(d) => super::numfmt::format_number(d as f64, &fmt),
+        Variant::Empty | Variant::Null => super::numfmt::format_number(0.0, &fmt),
+        Variant::Boolean(b) => if b { "TRUE" } else { "FALSE" }.to_string(),
+        // Numeric text is formatted as the number it spells, like Excel.
+        Variant::Str(s) => match s.trim().parse::<f64>() {
+            Ok(n) => super::numfmt::format_number(n, &fmt),
+            Err(_) => super::numfmt::format_text(&s, &fmt),
+        },
+        Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
+    };
+    Ok(Variant::Str(text))
 }
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
@@ -19571,6 +19557,20 @@ mod tests {
             Variant::Str("3.14".into())
         );
         assert_eq!(calc("=TEXT(0.5,\"0%\")", &c), Variant::Str("50%".into()));
+        assert_eq!(
+            calc("=TEXT(1234567.891,\"#,##0.00\")", &c),
+            Variant::Str("1,234,567.89".into())
+        );
+        assert_eq!(
+            calc("=TEXT(\"12.5\",\"0.0\")", &c),
+            Variant::Str("12.5".into())
+        );
+        assert_eq!(calc("=TEXT(\"ab\",\"0.0\")", &c), Variant::Str("ab".into()));
+        assert_eq!(calc("=TEXT(TRUE,\"0\")", &c), Variant::Str("TRUE".into()));
+        assert_eq!(
+            calc("=TEXT(1/0,\"0\")", &c),
+            Variant::Error(ExcelError::DivZero)
+        );
     }
 
     #[test]
