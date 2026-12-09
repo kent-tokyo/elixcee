@@ -6,8 +6,12 @@ The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
 The current branch may contain unreleased changes; the published 1.0.18
 contract ends at the `[1.0.18]` section of the changelog.
-The current Unreleased section records maintenance and validation changes that
-have not been included in a numbered release.
+The current Unreleased section records changes not yet in a numbered release:
+formula parsing and evaluation (`^`, `%`, error literals, array constants,
+`A:A` references, `TEXT` number formats, `INDIRECT` across sheets, spill
+references), newer functions saved with Excel's `_xlfn.` prefixes, faster
+saving, and the public Rust `reader::read_values` and
+`stream_writer::XlsxStreamWriter` APIs.
 Recent maintenance also keeps the Playground rendering and keyboard-binding
 layers separate from workbook and writer logic; this is an internal structure
 change, not an expansion of the native compatibility contract.
@@ -26,6 +30,7 @@ replacement.
 | Current priorities and remaining gates | [Roadmap](../ROADMAP.md) |
 | Headless file processing: VBA implementation phases and xlflow comparison protocol | [VBA strengthening plan](headless-vba-plan.md) (planned, not current API coverage) |
 | Roadmap dependency classification | [Dependency audit](roadmap-dependency-audit-2026-09-10.md) |
+| Will my VBA macro run? | [VBA at a glance](../FUNCTIONS.md#vba-at-a-glance) |
 | VBA and formula coverage | [FUNCTIONS](../FUNCTIONS.md) |
 | Formula argument/mode contracts | [formula-contracts.json](../compat/formula-contracts.json); validate with `python3 -B scripts/check-formula-dispatch.py --check-docs --check-contracts` |
 | Python signatures | [elixcee.pyi](../elixcee.pyi) |
@@ -46,6 +51,8 @@ replacement.
 
 - [Workbook benchmarks](benchmarks/README.md): fixed-library comparisons and
   incremental speedups, including withdrawn comparisons and unmet targets.
+  The latest cross-library run is [fastest-2026-12-09](benchmarks/fastest-2026-12-09.md),
+  which also lists where elixcee is not the fastest.
 - [Reader/VM measurements](measurements/README.md): dated calibration, raw samples,
   platform limits, and unfinished validation.
 - [Compatibility harnesses](../compat/README.md): oracle, differential, and fixture tests.

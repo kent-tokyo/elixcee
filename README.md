@@ -81,6 +81,9 @@ openpyxl `read_only` 3.9 s); turned into a polars or pandas DataFrame that is
 (2.1× and 2.6× faster than Java's FastExcel).
 `load_workbook` plus `get_range`, which keeps the whole workbook editable,
 takes 0.57 s.
+.NET libraries, the commercial Aspose.Cells, Excel itself, and workbooks heavy
+in styles or formulas are outside this benchmark, so we don't claim
+"world's fastest".
 
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and
@@ -119,6 +122,11 @@ Legacy `.xls` and `.xlsb` files can be read (values, formulas, dates, merges,
 sheet visibility) and saved as `.xlsx`. The Python wheel includes this; Rust
 users enable the `legacy-formats` feature. CSV import and export is in
 `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`).
+
+Before porting a macro, read [VBA at a glance](FUNCTIONS.md#vba-at-a-glance):
+which common idioms run today, which don't yet and what to write instead, and
+what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open`).
+`elixcee check Module1.bas` reports unsupported code before running it.
 
 See the [v1 support contract](docs/v1-support-contract.md),
 [formula list](FUNCTIONS.md), and [limits](docs/limits.md) before adoption.
