@@ -11896,7 +11896,11 @@ fn xlsx_cell_xml<W: XmlSink>(
     // file -- see WorkbookSheet::formulas' doc comment); a VBA-assigned formula
     // (Vm::set_cell_formula) may still carry one, so it's stripped here too rather than
     // trusting the source. Emitted before <v>, matching real Excel's own element order.
-    let f_tag = formula.map(|f| xml_escape(f.trim().trim_start_matches('=')));
+    let f_tag = formula.map(|f| {
+        xml_escape(&crate::formula::to_file_formula(
+            f.trim().trim_start_matches('='),
+        ))
+    });
     match v {
         Variant::Integer(n) => {
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), n)?;
@@ -12264,7 +12268,12 @@ fn render_conditional_formatting(
         .unwrap_or((1, 1));
     let mut buffer = [0u8; 17];
     let anchor = xlsx_cell_ref(top_left.0, top_left.1, &mut buffer).to_string();
-    let formula = |f: &str| format!("<formula>{}</formula>", xml_escape(f));
+    let formula = |f: &str| {
+        format!(
+            "<formula>{}</formula>",
+            xml_escape(&crate::formula::to_file_formula(f))
+        )
+    };
     let mut attrs = String::new();
     let mut body = String::new();
     let rule_type = match &rule.kind {
@@ -13150,10 +13159,16 @@ pub(crate) fn build_data_validation_span(
 
     let mut body = String::new();
     if let Some(f1) = &spec.formula1 {
-        body.push_str(&format!("<formula1>{}</formula1>", xml_escape(f1)));
+        body.push_str(&format!(
+            "<formula1>{}</formula1>",
+            xml_escape(&crate::formula::to_file_formula(f1))
+        ));
     }
     if let Some(f2) = &spec.formula2 {
-        body.push_str(&format!("<formula2>{}</formula2>", xml_escape(f2)));
+        body.push_str(&format!(
+            "<formula2>{}</formula2>",
+            xml_escape(&crate::formula::to_file_formula(f2))
+        ));
     }
     if body.is_empty() {
         format!("<dataValidation{attrs}/>")

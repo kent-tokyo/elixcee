@@ -31,6 +31,11 @@ All notable changes to this project are documented in this file, following the [
   `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
   rustpy-xlsxwriter and PyExcelerate. Results and their scope:
   [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).
+- Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
+  TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
+  (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in
+  cells, conditional formatting and data validation. They previously opened
+  in Excel as `#NAME?` until re-entered. Already-prefixed formulas are kept.
 - Formulas: whole-column and whole-row references (`A:A`, `$B:$D`, `2:5`,
   `Sheet2!A:C`) now parse and evaluate; they are evaluated over the used
   part of the sheet, so `SUM(A:A)` doesn't touch a million empty cells,
