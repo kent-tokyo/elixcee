@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use regex::Regex;
 
 use super::ast::{BinOpKind, FormulaExpr};
+use super::parser::ARRAY_LITERAL_FN;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
 use crate::vm::{CellContent, ExcelError, Variant};
 
@@ -149,6 +150,17 @@ pub fn evaluate(
         },
         FormulaExpr::BinOp { op, lhs, rhs } => eval_binop(op, lhs, rhs, cells),
         FormulaExpr::FuncCall { name, args } => {
+            // Parser-internal encodings (see `parser::ARRAY_LITERAL_FN` and
+            // `parser::ERROR_LITERALS`): no identifier starts with `#`/`{`.
+            if name.starts_with('#') && args.is_empty() {
+                return Ok(match name.parse::<ExcelError>() {
+                    Ok(error) => Variant::Error(error),
+                    Err(_) => Variant::Error(ExcelError::Name),
+                });
+            }
+            if name == ARRAY_LITERAL_FN {
+                return eval_array_literal(args, cells);
+            }
             // 0-arg "call" is a name reference (LET / LAMBDA parameter)
             if args.is_empty()
                 && let Some(v) = lookup_binding(name)
@@ -163,14 +175,63 @@ pub fn evaluate(
 
 // ── Binary operators ──────────────────────────────────────────────────────────
 
-fn eval_binop(
-    op: &BinOpKind,
+/// `{1,2;3,4}` (parsed into `ARRAY_LITERAL_FN` of `ARRAY_ROW_FN` rows): a
+/// flat row-major array; `array_shape_for_expr` reports its real shape. A
+/// 1x1 constant is a plain scalar, as in Excel.
+fn eval_array_literal(
+    rows: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    let mut values = Vec::new();
+    for row in rows {
+        let FormulaExpr::FuncCall { args, .. } = row else {
+            return Err("malformed array constant".into());
+        };
+        for item in args {
+            values.push(evaluate(item, cells)?);
+        }
+    }
+    Ok(wrap_array(values))
+}
+
+/// Shape of a parsed array constant, if `expr` is one.
+fn array_literal_shape(expr: &FormulaExpr) -> Option<(usize, usize)> {
+    match expr {
+        FormulaExpr::FuncCall { name, args } if name == ARRAY_LITERAL_FN => {
+            let cols = match args.first() {
+                Some(FormulaExpr::FuncCall { args: row, .. }) => row.len(),
+                _ => 0,
+            };
+            Some((args.len(), cols))
+        }
+        _ => None,
+    }
+}
+
+/// Evaluates an operand of an arithmetic/comparison operator: a range is
+/// lifted to its row-major array (Excel's array evaluation, e.g.
+/// `A1:A5*2` or `SUMPRODUCT((A1:A5>2)*A1:A5)`); everything else as usual.
+fn evaluate_operand(
+    expr: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    match expr {
+        FormulaExpr::Range { .. } => Ok(Variant::Array(collect_values(expr, cells)?)),
+        _ => evaluate(expr, cells),
+    }
+}
+
+/// Applies `f` element-wise with Excel's broadcasting rules (a 1-row/1-col
+/// side stretches; mismatched sizes are `#VALUE!`) when either side is an
+/// array, otherwise once on the two scalars.
+fn broadcast_binary(
     lhs: &FormulaExpr,
     rhs: &FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
+    f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
 ) -> Result<Variant, String> {
-    let l = evaluate(lhs, cells)?;
-    let r = evaluate(rhs, cells)?;
+    let l = evaluate_operand(lhs, cells)?;
+    let r = evaluate_operand(rhs, cells)?;
     // Propagate Excel error values through arithmetic
     if let Variant::Error(_) = &l {
         return Ok(l);
@@ -222,12 +283,47 @@ fn eval_binop(
                 let right_col = if r_shape.1 == 1 { 0 } else { col };
                 let left = &l_values[left_row * l_shape.1 + left_col];
                 let right = &r_values[right_row * r_shape.1 + right_col];
-                result.push(eval_scalar_binop(op, left, right)?);
+                result.push(f(left, right)?);
             }
         }
         return Ok(Variant::Array(result));
     }
-    eval_scalar_binop(op, &l, &r)
+    f(&l, &r)
+}
+
+fn eval_binop(
+    op: &BinOpKind,
+    lhs: &FormulaExpr,
+    rhs: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    broadcast_binary(lhs, rhs, cells, &|l, r| eval_scalar_binop(op, l, r))
+}
+
+/// Excel's `^`/`POWER` on two scalars: `0^0` and a negative base with a
+/// fractional exponent are `#NUM!`, `0^negative` is `#DIV/0!`, overflow is
+/// `#NUM!`, and text that isn't a number is `#VALUE!`.
+fn scalar_power(base: &Variant, exp: &Variant) -> Result<Variant, String> {
+    if let Variant::Error(error) = base {
+        return Ok(Variant::Error(error.clone()));
+    }
+    if let Variant::Error(error) = exp {
+        return Ok(Variant::Error(error.clone()));
+    }
+    let (Ok(b), Ok(e)) = (to_float(base), to_float(exp)) else {
+        return Ok(Variant::Error(ExcelError::Value));
+    };
+    if b == 0.0 && e == 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    if b == 0.0 && e < 0.0 {
+        return Ok(Variant::Error(ExcelError::DivZero));
+    }
+    let result = b.powf(e);
+    if !result.is_finite() {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    Ok(as_integer_if_whole(result))
 }
 
 fn broadcast_dimension(left: usize, right: usize) -> Option<usize> {
@@ -1455,9 +1551,9 @@ fn func_if(
         _ => None,
     };
     if let Some(condition_values) = condition_values {
-        let true_value = evaluate(&args[1], cells)?;
+        let true_value = evaluate_operand(&args[1], cells)?;
         let false_value = if args.len() == 3 {
-            evaluate(&args[2], cells)?
+            evaluate_operand(&args[2], cells)?
         } else {
             Variant::Boolean(false)
         };
@@ -1982,6 +2078,75 @@ fn apply_text_format(n: f64, fmt: &str) -> String {
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
 
+type RangeFn = fn(&[FormulaExpr], &HashMap<(u32, u32), CellContent>) -> Result<Variant, String>;
+
+/// Calls a range-only function `f` with `args[table]` given as an array
+/// constant: the constant is laid out in a private cell map at `A1` and
+/// replaced by that range, and every other argument is pre-evaluated in the
+/// caller's cells and passed as a literal, so `f` never reads the wrong map.
+fn with_materialized_table(
+    args: &[FormulaExpr],
+    table: usize,
+    cells: &HashMap<(u32, u32), CellContent>,
+    f: RangeFn,
+) -> Result<Variant, String> {
+    let (rows, cols) = array_literal_shape(&args[table]).unwrap_or((1, 1));
+    let values = match evaluate(&args[table], cells)? {
+        Variant::Array(values) => values,
+        scalar => vec![scalar],
+    };
+    let mut local = HashMap::with_capacity(values.len());
+    for (index, value) in values.into_iter().enumerate() {
+        let (row, col) = (
+            (index / cols.max(1)) as u32 + 1,
+            (index % cols.max(1)) as u32 + 1,
+        );
+        local.insert(
+            (row, col),
+            CellContent {
+                formula: None,
+                value,
+            },
+        );
+    }
+    let mut rewritten = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        if index == table {
+            rewritten.push(FormulaExpr::Range {
+                c1: 1,
+                r1: 1,
+                c2: cols.max(1) as u32,
+                r2: rows.max(1) as u32,
+                abs_c1: false,
+                abs_r1: false,
+                abs_c2: false,
+                abs_r2: false,
+                sheet: None,
+            });
+        } else {
+            rewritten.push(variant_to_literal(evaluate(arg, cells)?)?);
+        }
+    }
+    f(&rewritten, &local)
+}
+
+/// A scalar value back as a literal expression (see `with_materialized_table`).
+fn variant_to_literal(value: Variant) -> Result<FormulaExpr, String> {
+    Ok(match value {
+        Variant::Integer(n) => FormulaExpr::Number(n as f64),
+        Variant::Float(f) => FormulaExpr::Number(f),
+        Variant::Date(d) => FormulaExpr::Number(d as f64),
+        Variant::Str(s) => FormulaExpr::Str(s),
+        Variant::Boolean(b) => FormulaExpr::Bool(b),
+        Variant::Empty | Variant::Null => FormulaExpr::Omitted,
+        Variant::Error(e) => FormulaExpr::FuncCall {
+            name: e.as_str().to_string(),
+            args: vec![],
+        },
+        _ => return Err("array arguments are not supported here".into()),
+    })
+}
+
 fn require_range(expr: &FormulaExpr, fname: &str) -> Result<(u32, u32, u32, u32), String> {
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => Ok((*c1, *r1, *c2, *r2)),
@@ -2007,6 +2172,9 @@ fn func_vlookup(
 ) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("VLOOKUP requires 3 or 4 arguments".into());
+    }
+    if array_literal_shape(&args[1]).is_some() {
+        return with_materialized_table(args, 1, cells, func_vlookup);
     }
     let key = evaluate(&args[0], cells)?;
     let (c1, r1, c2, r2) = require_range(&args[1], "VLOOKUP")?;
@@ -2078,6 +2246,9 @@ fn func_hlookup(
 ) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("HLOOKUP requires 3 or 4 arguments".into());
+    }
+    if array_literal_shape(&args[1]).is_some() {
+        return with_materialized_table(args, 1, cells, func_hlookup);
     }
     let key = evaluate(&args[0], cells)?;
     let (c1, r1, c2, r2) = require_range(&args[1], "HLOOKUP")?;
@@ -3434,6 +3605,9 @@ fn formula_array_dimensions(
     expr: &FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Option<(u32, u32)>, String> {
+    if let Some((rows, cols)) = array_literal_shape(expr) {
+        return Ok(Some((rows as u32, cols as u32)));
+    }
     match expr {
         FormulaExpr::Range { r1, r2, c1, c2, .. } => Ok(Some((
             r2.saturating_sub(*r1).saturating_add(1),
@@ -10112,9 +10286,7 @@ fn func_power(
     if args.len() != 2 {
         return Err("POWER requires 2 arguments".into());
     }
-    let base = to_float(&evaluate(&args[0], cells)?)?;
-    let exp = to_float(&evaluate(&args[1], cells)?)?;
-    Ok(as_integer_if_whole(base.powf(exp)))
+    broadcast_binary(&args[0], &args[1], cells, &scalar_power)
 }
 
 fn func_exp(
@@ -17339,6 +17511,9 @@ fn array_shape_for_expr(
     cells: &HashMap<(u32, u32), CellContent>,
     value_len: usize,
 ) -> (usize, usize) {
+    if let Some(shape) = array_literal_shape(expr) {
+        return shape;
+    }
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => (
             (r1.max(r2) - r1.min(r2) + 1) as usize,
@@ -17435,6 +17610,17 @@ fn array_shape_for_expr(
                     array_shape_for_expr(arg, cells, values.len())
                 })
                 .unwrap_or((1, 1))
+        }
+        FormulaExpr::UnaryMinus(inner) => array_shape_for_expr(inner, cells, value_len),
+        FormulaExpr::FuncCall { name, args } if name == "POWER" && args.len() == 2 => {
+            let (lhs, rhs) = (&args[0], &args[1]);
+            let operand_shape = |operand: &FormulaExpr| {
+                let values = flatten_array_vals(collect_values(operand, cells).ok()?);
+                (values.len() > 1).then(|| array_shape_for_expr(operand, cells, values.len()))
+            };
+            operand_shape(lhs)
+                .or_else(|| operand_shape(rhs))
+                .unwrap_or((1, value_len))
         }
         FormulaExpr::BinOp { lhs, rhs, .. } => {
             let operand_shape = |operand: &FormulaExpr| {
