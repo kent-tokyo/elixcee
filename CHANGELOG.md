@@ -20,6 +20,15 @@ All notable changes to this project are documented in this file, following the [
   walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
   single value), and report their vertical/horizontal shape to `INDEX` and
   spills.
+- Formulas: `TEXT` now implements Excel number-format codes instead of a few
+  hard-coded patterns. Previously `TEXT(1234567.891,"#,##0.00")` returned
+  `1234567.89`, currency, negative and zero sections were ignored,
+  `"hh:mm"` printed `hh`, and `0.0E+00` printed a plain number. Supported:
+  up to four sections with `[>n]` conditions, `0 # ?`, grouping and `,`
+  scaling, `%`, scientific, fractions, quoted/escaped literals, `_x`,
+  `[$€-407]`, `@`, `General`, dates, times, `AM/PM`, elapsed `[h]`/`[m]`/`[s]`
+  and fractional seconds (en-US names). Rounding is half away from zero after
+  15 significant digits, so `TEXT(1.005,"0.00")` is `1.01` as in Excel.
 
 - Formulas: a formula that can't use its inputs (`="a"+1`, `=1/"x"`,
   `=-A1` on text, an unsupported argument shape) now evaluates to `#VALUE!`
