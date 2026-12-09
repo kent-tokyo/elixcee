@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: 3D references (`SUM(Jan:Mar!B2)`, `'Q1 Jan:Q1 Mar'!B2:B9`)
+  parse and evaluate in workbook recalculation as one reference per sheet of
+  the span, in the workbook's tab order. Outside an aggregate argument or
+  with a missing end sheet they give `#REF!`. Renaming either end sheet
+  updates the span. They previously failed to parse. `SHEET()` in workbook
+  recalculation now also uses tab order.
 - Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
   TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
   (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in

@@ -422,6 +422,19 @@ fn sheet_name_needs_quoting(name: &str) -> bool {
 /// `'`-escaping it only when required -- never preserves whatever quoting
 /// style the reference being replaced used, since that's the OLD name's
 /// business, not the new one's.
+/// `First:Last` for a 3D span, quoted as a whole when either name needs it.
+fn format_3d_qualifier(first: &str, last: &str) -> String {
+    if sheet_name_needs_quoting(first) || sheet_name_needs_quoting(last) {
+        format!(
+            "'{}:{}'",
+            first.replace('\'', "''"),
+            last.replace('\'', "''")
+        )
+    } else {
+        format!("{first}:{last}")
+    }
+}
+
 fn format_sheet_qualifier(name: &str) -> String {
     if sheet_name_needs_quoting(name) {
         format!("'{}'", name.replace('\'', "''"))
@@ -632,10 +645,24 @@ pub fn rename_sheet_references(
             RefOccurrence::Cell { sheet, .. } => sheet,
             RefOccurrence::Range { sheet, .. } => sheet,
         };
-        if let Some(q) = sheet
-            && q.normalized_name.to_lowercase() == old_sheet_key
-        {
+        let Some(q) = sheet else {
+            continue;
+        };
+        if q.normalized_name.to_lowercase() == old_sheet_key {
             patches.push((q.raw_span.0, q.raw_span.1, new_qualifier.clone()));
+        } else if let Some((first, last)) = q.normalized_name.split_once(':') {
+            // 3D span `Sheet1:Sheet3!`: rename whichever end matches.
+            let rename = |part: &str| {
+                if part.to_lowercase() == old_sheet_key {
+                    new_sheet_name.to_string()
+                } else {
+                    part.to_string()
+                }
+            };
+            let (a, b) = (rename(first), rename(last));
+            if a != first || b != last {
+                patches.push((q.raw_span.0, q.raw_span.1, format_3d_qualifier(&a, &b)));
+            }
         }
     }
 
@@ -1202,15 +1229,19 @@ mod tests {
 
     #[test]
     fn external_and_3d_references_are_left_completely_untouched() {
-        // External workbook references ([Book2.xlsx]Sheet1!A1) and 3D
-        // references (Sheet1:Sheet3!A1) aren't supported syntax -- the whole
-        // formula must fail to parse and be reported as Err, not partially
-        // rewritten. The caller (Vm::rewrite_formulas_for_structural_edit)
-        // is what actually leaves such formulas untouched on an Err.
+        // External workbook references ([Book2.xlsx]Sheet1!A1) aren't
+        // supported syntax -- the whole formula must fail to parse and be
+        // reported as Err, not partially rewritten. The caller
+        // (Vm::rewrite_formulas_for_structural_edit) is what actually leaves
+        // such formulas untouched on an Err.
         assert!(
             shift_references("=[Book2.xlsx]Sheet1!A1", S1, S1, RefAxis::Row, insert(1, 1)).is_err()
         );
-        assert!(shift_references("=Sheet1:Sheet3!A1", S1, S1, RefAxis::Row, insert(1, 1)).is_err());
+        // A 3D span parses, but an edit on one sheet doesn't move it.
+        assert_eq!(
+            shift_references("=SUM(Sheet1:Sheet3!A1)", S1, S1, RefAxis::Row, insert(1, 1)),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -1567,16 +1598,24 @@ mod tests {
 
     #[test]
     fn defined_name_unparseable_value_mentioning_the_renamed_sheet_is_dropped() {
-        // A 3D reference inside a function call -- not a bare reference list
-        // (rejected by the `(` inside it), and not parseable by
-        // `parse_with_refs` either. Mentions the renamed sheet, so it can't be
-        // confirmed safe to leave untouched.
+        // An external reference inside a function call -- not a bare
+        // reference list (rejected by the `(` inside it), and not parseable
+        // by `parse_with_refs` either. Mentions the renamed sheet, so it
+        // can't be confirmed safe to leave untouched.
+        assert_eq!(
+            rewrite_defined_name_for_renames(
+                "SUM([1]Sheet1!$A$1)",
+                &renames(&[("sheet1", "Data")])
+            ),
+            DefinedNameRewrite::Drop
+        );
+        // A 3D span parses, so the renamed end is rewritten instead.
         assert_eq!(
             rewrite_defined_name_for_renames(
                 "SUM(Sheet1:Sheet3!$A$1)",
                 &renames(&[("sheet1", "Data")])
             ),
-            DefinedNameRewrite::Drop
+            DefinedNameRewrite::Rewritten("SUM(Data:Sheet3!$A$1)".into())
         );
         // A dynamic range with a whole-column reference parses now, so it is
         // rewritten instead of dropped.

@@ -2651,9 +2651,10 @@ impl PyVm {
     ///   :meth:`recalculate`; :meth:`set_cell_formula` stores a qualified
     ///   formula with an Empty cached value until that recalculation runs
     /// - a formula that couldn't be parsed at all (external workbook
-    ///   references like ``[Book2.xlsx]Sheet1!A1``, 3D references like
-    ///   ``Sheet1:Sheet3!A1``, and anything else outside same-workbook `A1`
-    ///   syntax) is left exactly as-is rather than partially rewritten
+    ///   references like ``[Book2.xlsx]Sheet1!A1`` and anything else outside
+    ///   same-workbook `A1` syntax) is left exactly as-is rather than
+    ///   partially rewritten; 3D references (``Sheet1:Sheet3!A1``) are not
+    ///   moved by an edit on one sheet
     ///
     /// Also shifts merged ranges, hidden-row markers, per-cell
     /// styles/number formats, and row heights on *sheet* the same way real
@@ -15029,7 +15030,7 @@ mod tests {
     fn rewrite_defined_names_xml_drops_only_the_unconfirmable_name() {
         let xml = concat!(
             "<definedNames>",
-            "<definedName name=\"Dynamic\">SUM(Sheet1:Sheet3!$A$1)</definedName>",
+            "<definedName name=\"Dynamic\">SUM([1]Sheet1!$A$1)</definedName>",
             "<definedName name=\"Plain\">Sheet1!$B$1</definedName>",
             "</definedNames>",
         );
@@ -15046,7 +15047,7 @@ mod tests {
     fn rewrite_defined_names_xml_returns_none_when_every_name_is_dropped() {
         let xml = concat!(
             "<definedNames>",
-            "<definedName name=\"Dynamic\">SUM(Sheet1:Sheet3!$A$1)</definedName>",
+            "<definedName name=\"Dynamic\">SUM([1]Sheet1!$A$1)</definedName>",
             "</definedNames>",
         );
         let renames: std::collections::HashMap<String, String> =

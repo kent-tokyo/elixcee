@@ -161,13 +161,14 @@ pub(crate) fn formula_io_candidates(
 /// graph as authoritative.
 #[cfg(any(feature = "python", test))]
 pub(crate) fn formula_dependencies(sheets: &HashMap<String, SheetCells>) -> Vec<FormulaDependency> {
+    let order = tab_order(sheets, None);
     let mut edges = Vec::new();
     for (sheet, cells) in sheets {
         for (&(row, col), cell) in cells {
             let Some(source) = cell.formula.as_deref() else {
                 continue;
             };
-            let Ok(expr) = parse(source) else {
+            let Ok(expr) = parse_in_workbook(source, &order) else {
                 continue;
             };
             let mut refs = Vec::new();
@@ -239,13 +240,14 @@ pub(crate) fn formula_dependency_diagnostics(
         .keys()
         .map(|name| name.to_ascii_lowercase())
         .collect::<HashSet<_>>();
+    let order = tab_order(sheets, None);
     let mut diagnostics = Vec::new();
     for (sheet, cells) in sheets {
         for (&(row, col), cell) in cells {
             let Some(source) = cell.formula.as_deref() else {
                 continue;
             };
-            let Ok(expr) = parse(source) else {
+            let Ok(expr) = parse_in_workbook(source, &order) else {
                 diagnostics.push(FormulaDependencyDiagnostic {
                     source_sheet: sheet.clone(),
                     source_row: row,
@@ -318,7 +320,9 @@ pub(crate) fn recalculate(
     structured_ranges: &HashMap<String, String>,
     dirty_cells: Option<&HashMap<String, HashSet<Position>>>,
     force_full: bool,
+    sheet_order: Option<&[String]>,
 ) -> Result<bool, String> {
+    let order = tab_order(sheets, sheet_order);
     let mut parsed: HashMap<NodeKey, FormulaExpr> = HashMap::new();
     let mut needs_workbook_path = false;
     for (sheet, cells) in sheets.iter() {
@@ -332,7 +336,14 @@ pub(crate) fn recalculate(
             let Ok(raw_expr) = parse(&normalized_source) else {
                 continue;
             };
-            needs_workbook_path |= contains_qualified_ref(&raw_expr)
+            let has_3d = contains_3d(&raw_expr);
+            let raw_expr = if has_3d {
+                expand_3d(raw_expr, &order)
+            } else {
+                raw_expr
+            };
+            needs_workbook_path |= has_3d
+                || contains_qualified_ref(&raw_expr)
                 || contains_named_range(&raw_expr, named_ranges, local_names);
             let Ok(expr) = expand_named_ranges(raw_expr, named_ranges, local_names) else {
                 continue;
@@ -347,8 +358,8 @@ pub(crate) fn recalculate(
         return Ok(true);
     }
 
-    let mut names = sheets.keys().cloned().collect::<Vec<_>>();
-    names.sort_by_key(|name| name.to_ascii_lowercase());
+    // Tab order, so SHEET() and 3D spans agree with the workbook.
+    let names = order;
     let mut offsets = HashMap::new();
     for (index, name) in names.iter().enumerate() {
         let offset = (index as u32)
@@ -546,6 +557,7 @@ pub(crate) fn recalculate(
 /// This is intentionally diagnostic-only: recalculation keeps its historical
 /// best-effort behavior and evaluates cyclic nodes using their cached values.
 pub(crate) fn has_formula_cycle(sheets: &HashMap<String, SheetCells>) -> bool {
+    let order = tab_order(sheets, None);
     let mut formulas = HashMap::new();
     let mut nodes_by_sheet: HashMap<String, Vec<NodeKey>> = HashMap::new();
     for (sheet, cells) in sheets {
@@ -554,7 +566,7 @@ pub(crate) fn has_formula_cycle(sheets: &HashMap<String, SheetCells>) -> bool {
             let Some(source) = cell.formula.as_deref() else {
                 continue;
             };
-            let Ok(expr) = parse(source) else {
+            let Ok(expr) = parse_in_workbook(source, &order) else {
                 continue;
             };
             let key = (sheet_key.clone(), row, col);
@@ -812,6 +824,141 @@ fn expand_named_ranges(
     })
 }
 
+/// Sheet names in tab order: `order` when the host knows it (the VM), else
+/// alphabetical (a plain `HashMap` workbook has no tab order).
+fn tab_order(sheets: &HashMap<String, SheetCells>, order: Option<&[String]>) -> Vec<String> {
+    let mut names: Vec<String> = match order {
+        Some(order) => order
+            .iter()
+            .filter(|name| sheets.keys().any(|k| k.eq_ignore_ascii_case(name)))
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut rest: Vec<String> = sheets
+        .keys()
+        .filter(|k| !names.iter().any(|n| n.eq_ignore_ascii_case(k)))
+        .cloned()
+        .collect();
+    rest.sort_by_key(|name| name.to_ascii_lowercase());
+    names.extend(rest);
+    names
+}
+
+fn is_3d(qualifier: Option<&SheetQualifier>) -> bool {
+    qualifier.is_some_and(|q| q.normalized_name.contains(':'))
+}
+
+/// The sheets a 3D span `First:Last` covers, in tab order; `None` when an
+/// end isn't a sheet of this workbook.
+fn sheets_in_span(span: &str, order: &[String]) -> Option<Vec<String>> {
+    let (first, last) = span.split_once(':')?;
+    let a = order.iter().position(|n| n.eq_ignore_ascii_case(first))?;
+    let b = order.iter().position(|n| n.eq_ignore_ascii_case(last))?;
+    Some(order[a.min(b)..=a.max(b)].to_vec())
+}
+
+/// Rewrites 3D references (`SUM(Sheet1:Sheet3!A1)`) as one reference per
+/// sheet in the span, passed as separate arguments: Excel only accepts 3D
+/// references as arguments of aggregate functions, where that is exactly
+/// their meaning. A 3D reference anywhere else, or naming a missing sheet,
+/// becomes `#REF!`.
+fn expand_3d(expr: FormulaExpr, order: &[String]) -> FormulaExpr {
+    let ref_error = || FormulaExpr::FuncCall {
+        name: "#REF!".into(),
+        args: vec![],
+    };
+    let per_sheet = |expr: &FormulaExpr| -> Option<Vec<FormulaExpr>> {
+        let qualifier = match expr {
+            FormulaExpr::CellRef { sheet, .. } | FormulaExpr::Range { sheet, .. } => sheet.as_ref(),
+            _ => return None,
+        }?;
+        let names = sheets_in_span(&qualifier.normalized_name, order)?;
+        Some(
+            names
+                .into_iter()
+                .map(|name| {
+                    let single = SheetQualifier {
+                        raw_span: qualifier.raw_span,
+                        raw_text: name.clone(),
+                        normalized_name: name,
+                    };
+                    let mut copy = expr.clone();
+                    match &mut copy {
+                        FormulaExpr::CellRef { sheet, .. } | FormulaExpr::Range { sheet, .. } => {
+                            *sheet = Some(single)
+                        }
+                        _ => {}
+                    }
+                    copy
+                })
+                .collect(),
+        )
+    };
+    match expr {
+        FormulaExpr::CellRef { ref sheet, .. } | FormulaExpr::Range { ref sheet, .. }
+            if is_3d(sheet.as_ref()) =>
+        {
+            ref_error()
+        }
+        FormulaExpr::FuncCall { name, args } => {
+            let mut out = Vec::with_capacity(args.len());
+            for arg in args {
+                let three_d = matches!(
+                    &arg,
+                    FormulaExpr::CellRef { sheet, .. } | FormulaExpr::Range { sheet, .. }
+                        if is_3d(sheet.as_ref())
+                );
+                if three_d {
+                    match per_sheet(&arg) {
+                        Some(refs) => out.extend(refs),
+                        None => out.push(ref_error()),
+                    }
+                } else {
+                    out.push(expand_3d(arg, order));
+                }
+            }
+            FormulaExpr::FuncCall { name, args: out }
+        }
+        FormulaExpr::BinOp { op, lhs, rhs } => FormulaExpr::BinOp {
+            op,
+            lhs: Box::new(expand_3d(*lhs, order)),
+            rhs: Box::new(expand_3d(*rhs, order)),
+        },
+        FormulaExpr::UnaryMinus(inner) => {
+            FormulaExpr::UnaryMinus(Box::new(expand_3d(*inner, order)))
+        }
+        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
+            callee: Box::new(expand_3d(*callee, order)),
+            args: args.into_iter().map(|a| expand_3d(a, order)).collect(),
+        },
+        other => other,
+    }
+}
+
+fn contains_3d(expr: &FormulaExpr) -> bool {
+    match expr {
+        FormulaExpr::CellRef { sheet, .. } | FormulaExpr::Range { sheet, .. } => {
+            is_3d(sheet.as_ref())
+        }
+        FormulaExpr::FuncCall { args, .. } => args.iter().any(contains_3d),
+        FormulaExpr::BinOp { lhs, rhs, .. } => contains_3d(lhs) || contains_3d(rhs),
+        FormulaExpr::UnaryMinus(inner) => contains_3d(inner),
+        FormulaExpr::Call { callee, args } => contains_3d(callee) || args.iter().any(contains_3d),
+        _ => false,
+    }
+}
+
+/// Parses a cell formula with its 3D references expanded (see `expand_3d`).
+fn parse_in_workbook(source: &str, order: &[String]) -> Result<FormulaExpr, String> {
+    let expr = parse(source)?;
+    Ok(if contains_3d(&expr) {
+        expand_3d(expr, order)
+    } else {
+        expr
+    })
+}
+
 fn target_sheet(host: &str, qualifier: Option<&SheetQualifier>) -> String {
     qualifier
         .map(|sheet| sheet.normalized_name.to_ascii_lowercase())
@@ -979,7 +1126,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1011,7 +1159,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1038,7 +1187,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1070,7 +1220,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1100,7 +1251,18 @@ mod tests {
             String::from("sheet2"),
             HashMap::from([(String::from("myrange"), String::from("A2:A2"))]),
         )]);
-        assert!(recalculate(&mut sheets, &global, &local, &HashMap::new(), None, true).unwrap());
+        assert!(
+            recalculate(
+                &mut sheets,
+                &global,
+                &local,
+                &HashMap::new(),
+                None,
+                true,
+                None
+            )
+            .unwrap()
+        );
         assert_eq!(sheets["Sheet2"][&(1, 1)].value, Variant::Integer(9));
     }
 
@@ -1128,7 +1290,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1162,7 +1325,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1247,7 +1411,8 @@ mod tests {
                 &HashMap::new(),
                 &structured,
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1302,7 +1467,8 @@ mod tests {
                 &HashMap::new(),
                 &structured,
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1356,7 +1522,8 @@ mod tests {
                 &HashMap::new(),
                 &structured,
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );
@@ -1385,7 +1552,8 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
         );

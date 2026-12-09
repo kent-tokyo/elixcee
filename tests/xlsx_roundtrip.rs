@@ -4254,3 +4254,28 @@ fn a_type_error_formula_is_stored_as_value_error_and_recalc_succeeds() {
     assert_eq!(format!("{:?}", vm.get_cell(2, 1)), "Error(Value)");
     assert_eq!(format!("{:?}", vm.get_cell(3, 1)), "Integer(10)");
 }
+
+/// 3D references follow the workbook's tab order (not alphabetical), and a
+/// sheet rename updates either end of the span.
+#[test]
+fn three_d_reference_uses_tab_order_and_follows_renames() {
+    let mut vm = Vm::new();
+    for (name, value) in [("Zeta", 1), ("Alpha", 10), ("Mid", 100)] {
+        vm.ensure_sheet(name);
+        vm.set_active_sheet(name).unwrap();
+        run_vba(&mut vm, &format!("Range(\"A1\").Value = {value}")).unwrap();
+    }
+    vm.set_active_sheet("sheet1").unwrap();
+    // Tab order: Sheet1, Zeta, Alpha, Mid -- Zeta:Alpha covers only those two.
+    vm.set_cell_formula(1, 1, "=SUM(Zeta:Alpha!A1)").unwrap();
+    vm.set_cell_formula(2, 1, "=SUM(Zeta:Mid!A1)").unwrap();
+    vm.recalculate_all().unwrap();
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 1)].value, elixcee::vm::Variant::Integer(11));
+    assert_eq!(cells[&(2, 1)].value, elixcee::vm::Variant::Integer(111));
+
+    let renamed =
+        elixcee::formula::rename_sheet_references("=SUM(Zeta:Alpha!A1)", "zeta", "First Q")
+            .unwrap();
+    assert_eq!(renamed.as_deref(), Some("SUM('First Q:Alpha'!A1)"));
+}

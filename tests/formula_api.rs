@@ -298,3 +298,37 @@ fn type_errors_are_cell_values_and_comparisons_use_excel_ordering() {
     assert_eq!(s[&(8, 1)].value, Variant::Boolean(true));
     assert_eq!(s[&(9, 1)].value, Variant::Integer(42));
 }
+
+/// 3D references (`Sheet1:Sheet3!A1`) aggregate the same cell/range across
+/// every sheet in the span; outside an aggregate argument, or with a missing
+/// end sheet, they are `#REF!`.
+#[test]
+fn three_d_references_aggregate_across_the_sheet_span() {
+    use elixcee::types::ExcelError;
+    let cases: &[(&str, Variant)] = &[
+        ("=SUM(S1:S3!A1)", Variant::Integer(6)),
+        ("=SUM(S1:S3!A1:A2)", Variant::Integer(66)),
+        ("=AVERAGE(S1:S2!A1)", Variant::Float(1.5)),
+        ("=MAX('S2:S3'!A2)", Variant::Integer(30)),
+        ("=COUNT(S3:S1!A1)", Variant::Integer(3)),
+        ("=SUM(S1:Nope!A1)", Variant::Error(ExcelError::Ref)),
+        ("=S1:S3!A1+1", Variant::Error(ExcelError::Ref)),
+    ];
+    for (source, expected) in cases {
+        let sheet = |n: i64| {
+            vec![
+                ((1, 1), value(Variant::Integer(n))),
+                ((2, 1), value(Variant::Integer(n * 10))),
+            ]
+        };
+        // A plain map has no tab order: sheets are taken alphabetically.
+        let mut wb = book(vec![
+            ("S1", sheet(1)),
+            ("S2", sheet(2)),
+            ("S3", sheet(3)),
+            ("Total", vec![((1, 1), formula(source))]),
+        ]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Total"][&(1, 1)].value, expected, "{source}");
+    }
+}

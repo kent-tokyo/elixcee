@@ -672,6 +672,22 @@ impl FormulaParser {
             while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_') {
                 self.advance();
             }
+            // A 3D span `Sheet1:Sheet3!` (quoted spans `'Jan 1:Mar 3'!` are
+            // handled above: a sheet name can't contain `:`).
+            if self.peek() == Some(':') {
+                let colon = self.pos;
+                self.advance();
+                if matches!(self.peek(), Some(c) if c.is_alphabetic() || c == '_') {
+                    while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_') {
+                        self.advance();
+                    }
+                    if self.peek() != Some('!') {
+                        self.pos = colon;
+                    }
+                } else {
+                    self.pos = colon;
+                }
+            }
             if self.peek() == Some('!') {
                 let qualifier_end = self.pos;
                 self.advance(); // consume '!'
@@ -1674,8 +1690,25 @@ mod tests {
     }
 
     #[test]
-    fn test_3d_reference_is_a_parse_error() {
-        assert!(parse("=Sheet1:Sheet3!A1").is_err());
+    fn test_3d_reference_parses_as_a_span_qualifier() {
+        for (src, span) in [
+            ("=SUM(Sheet1:Sheet3!A1)", "Sheet1:Sheet3"),
+            ("=SUM('Jan 1:Mar 3'!B2:C4)", "Jan 1:Mar 3"),
+        ] {
+            let FormulaExpr::FuncCall { args, .. } = parse(src).unwrap() else {
+                panic!("{src}");
+            };
+            let (FormulaExpr::CellRef { sheet, .. } | FormulaExpr::Range { sheet, .. }) = &args[0]
+            else {
+                panic!("{src}");
+            };
+            assert_eq!(sheet.as_ref().unwrap().normalized_name, span, "{src}");
+        }
+        // `A1:B2` and a name followed by `:` without `!` are unaffected.
+        assert!(matches!(
+            parse("=A1:B2").unwrap(),
+            FormulaExpr::Range { sheet: None, .. }
+        ));
     }
 
     #[test]

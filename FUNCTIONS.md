@@ -221,6 +221,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | File prefixes | `=_xlfn.XLOOKUP(...)`, `=_xlfn._xlws.FILTER(...)`, `_xlpm.x` | How Excel stores newer functions and LAMBDA parameters in XLSX |
 | Whole columns / rows | `=SUM(A:A)`, `=VLOOKUP(x,Sheet2!$A:$C,3,0)`, `=SUM(2:5)` | Evaluated over the used part of the sheet; `ROWS`/`COLUMNS`/`INDEX`/`OFFSET` see the full grid. Row/column inserts keep the `A:A` form |
 | Sheet-qualified references | `=Sheet2!A1`, `='Sales 2026'!B2:B9` | Workbook recalculation only |
+| 3D references | `=SUM(Jan:Mar!B2)`, `=AVERAGE('Q1 Jan:Q1 Mar'!B2:B9)` | Arguments of aggregate functions; sheets in tab order (VM) or alphabetical (`calculate_workbook`, which has no tab order); `#REF!` elsewhere or for a missing end sheet. Renames update either end |
 
 ### Arithmetic & Statistical
 
