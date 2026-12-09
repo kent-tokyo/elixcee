@@ -4191,7 +4191,6 @@ fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
     assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
 
-<<<<<<< HEAD
 /// `A1#` in a VM workbook follows the anchor's spill both before and after
 /// spills are materialized into the neighbouring cells.
 #[test]
@@ -4204,7 +4203,8 @@ fn spill_reference_reads_the_anchor_formula_in_the_vm() {
     vm.recalculate_all_with_spills().unwrap();
     let cells = vm.get_sheet_cells("sheet1").unwrap();
     assert_eq!(cells[&(1, 2)].value, elixcee::vm::Variant::Integer(10));
-=======
+}
+
 /// Excel stores post-2007 functions as `_xlfn.NAME` (FILTER/SORT as
 /// `_xlfn._xlws.`, LET/LAMBDA parameters as `_xlpm.`). Writing them bare made
 /// Excel show `#NAME?` until each cell was re-entered. A save → load → save
@@ -4249,7 +4249,6 @@ fn newer_functions_are_written_with_their_xlfn_prefix() {
     assert!(!xml.contains("_xlpm._xlpm."), "{xml}");
     let _ = std::fs::remove_file(&first);
     let _ = std::fs::remove_file(&second);
->>>>>>> claude/formula-indirect-byrow-1796822824
 }
 
 /// `set_cell_formula` on a formula that can't use its inputs stores `#VALUE!`
