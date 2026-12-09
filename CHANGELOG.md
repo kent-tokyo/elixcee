@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Saving: `A1#` and `@x` are written as Excel stores them
+  (`_xlfn.ANCHORARRAY(A1)`, `_xlfn.SINGLE(x)`). A formula cell whose value is
+  an unspilled array (`=SEQUENCE(3)` without `recalculate_all_with_spills`)
+  was dropped from the saved sheet; its formula is now kept with the
+  top-left value cached.
 - Formulas: spill references (`A1#`, `Sheet2!B2#`, stored by Excel as
   `_xlfn.ANCHORARRAY`) evaluate to the anchor formula's array, including
   `ROWS`/`INDEX` shapes and across sheets; `#REF!` when the anchor has no
