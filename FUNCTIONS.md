@@ -504,7 +504,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `REPLACE` | Replace by position | Classic |
 | `REPLACEB` | Replace by DBCS byte position and length | Classic |
 | `CONCATENATE` | Concatenate strings (legacy) | Classic |
-| `TEXT` | Format number as string | Classic |
+| `TEXT` | Format a value with an Excel number-format code: sections (`pos;neg;zero;text`) and `[>n]` conditions, `0 # ?`, thousands separator and `,` scaling, `%`, `E+00`, fractions, literals, `[$€-407]`, dates, times, `AM/PM`, elapsed `[h]:mm`, fractional seconds (en-US names) | Classic |
 | `VALUE` | Parse string to number | Classic |
 | `EXACT` | Case-sensitive equality | Classic |
 | `CHAR` | Character from code point | Classic |
