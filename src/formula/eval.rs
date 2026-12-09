@@ -8,6 +8,7 @@ use super::ast::{BinOpKind, FormulaExpr};
 use super::parser::ARRAY_LITERAL_FN;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
 use crate::vm::{CellContent, ExcelError, Variant};
+use std::rc::Rc;
 
 // ── LET/LAMBDA name-binding stack ────────────────────────────────────────────
 // A stack of binding frames; each frame is pushed by LET or a lambda call.
@@ -23,20 +24,25 @@ thread_local! {
 #[derive(Clone)]
 struct IndirectSheets {
     host_offset: u32,
-    offsets: HashMap<String, u32>,
+    offsets: Rc<HashMap<String, u32>>,
+    /// Remapped formulas by stacked position, for `A1#` (ANCHORARRAY).
+    anchors: Rc<HashMap<(u32, u32), FormulaExpr>>,
 }
 
 /// Runs `f` with the row offset of every sheet (keyed by lower-case name)
-/// and of the formula's host sheet, so INDIRECT can resolve sheet names.
+/// and of the formula's host sheet, so INDIRECT can resolve sheet names, and
+/// with the workbook's remapped formulas for spill references.
 pub(crate) fn with_sheet_offsets<T>(
     host_offset: u32,
-    offsets: &HashMap<String, u32>,
+    offsets: &Rc<HashMap<String, u32>>,
+    anchors: &Rc<HashMap<(u32, u32), FormulaExpr>>,
     f: impl FnOnce() -> T,
 ) -> T {
     SHEET_OFFSETS.with(|context| {
         let previous = context.replace(Some(IndirectSheets {
             host_offset,
-            offsets: offsets.clone(),
+            offsets: Rc::clone(offsets),
+            anchors: Rc::clone(anchors),
         }));
         let result = f();
         *context.borrow_mut() = previous;
@@ -1106,6 +1112,7 @@ fn eval_func(
         "EXPAND" => func_expand(args, cells),
         "TRIMRANGE" => func_trimrange(args, cells),
         "SINGLE" => func_single(args, cells),
+        "ANCHORARRAY" => func_anchorarray(args, cells),
         "MAKEARRAY" => func_makearray(args, cells),
         // ── Math / Financial ─────────────────────────────────────────────────
         "COMBIN" => func_combin(args, cells),
@@ -3663,6 +3670,17 @@ fn formula_array_dimensions(
             if name.eq_ignore_ascii_case("TRANSPOSE") && args.len() == 1 =>
         {
             Ok(formula_array_dimensions(&args[0], cells)?.map(|(rows, columns)| (columns, rows)))
+        }
+        FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("ANCHORARRAY") => {
+            match anchor_formula(args, cells) {
+                Some(inner) if ANCHOR_DEPTH.with(|d| d.get()) < 16 => {
+                    ANCHOR_DEPTH.with(|d| d.set(d.get() + 1));
+                    let dims = formula_array_dimensions(&inner, cells);
+                    ANCHOR_DEPTH.with(|d| d.set(d.get() - 1));
+                    dims
+                }
+                _ => Ok(None),
+            }
         }
         FormulaExpr::FuncCall { name, args }
             if name.eq_ignore_ascii_case("BYROW") && !args.is_empty() =>
@@ -17485,13 +17503,60 @@ fn func_single(
     if args.len() != 1 {
         return Err("SINGLE requires 1 argument".into());
     }
-    match evaluate(&args[0], cells)? {
+    match evaluate_operand(&args[0], cells)? {
         Variant::Array(values) => values
             .into_iter()
             .next()
             .ok_or_else(|| "SINGLE: empty array".into()),
         value => Ok(value),
     }
+}
+
+// ── ANCHORARRAY (`A1#`) ───────────────────────────────────────────────────────
+
+thread_local! {
+    static ANCHOR_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The formula at the anchor cell of a spill reference, positioned for the
+/// current `cells` map (remapped during workbook recalculation).
+fn anchor_formula(
+    args: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Option<FormulaExpr> {
+    let [FormulaExpr::CellRef { row, col, .. }] = args else {
+        return None;
+    };
+    let from_context = SHEET_OFFSETS.with(|context| {
+        context
+            .borrow()
+            .as_ref()
+            .map(|ctx| ctx.anchors.get(&(*row, *col)).cloned())
+    });
+    match from_context {
+        Some(found) => found,
+        None => {
+            let text = cells.get(&(*row, *col))?.formula.as_deref()?;
+            crate::formula::parse(text).ok()
+        }
+    }
+}
+
+fn func_anchorarray(
+    args: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    let Some(expr) = anchor_formula(args, cells) else {
+        return Ok(Variant::Error(ExcelError::Ref));
+    };
+    let depth = ANCHOR_DEPTH.with(|d| d.get());
+    if depth >= 16 {
+        return Ok(Variant::Error(ExcelError::Ref));
+    }
+    ANCHOR_DEPTH.with(|d| d.set(depth + 1));
+    let result = evaluate(&expr, cells);
+    ANCHOR_DEPTH.with(|d| d.set(depth));
+    result
 }
 
 // ── TAKE / DROP ───────────────────────────────────────────────────────────────
@@ -17649,6 +17714,17 @@ fn array_shape_for_expr(
                     .max(1)
             };
             (dimension(args.first()), dimension(args.get(1)))
+        }
+        FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("ANCHORARRAY") => {
+            match anchor_formula(args, cells) {
+                Some(inner) if ANCHOR_DEPTH.with(|d| d.get()) < 16 => {
+                    ANCHOR_DEPTH.with(|d| d.set(d.get() + 1));
+                    let shape = array_shape_for_expr(&inner, cells, value_len);
+                    ANCHOR_DEPTH.with(|d| d.set(d.get() - 1));
+                    shape
+                }
+                _ => (1, value_len.max(1)),
+            }
         }
         FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("BYROW") => {
             (value_len.max(1), 1)

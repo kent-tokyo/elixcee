@@ -4190,3 +4190,17 @@ fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
     assert!(vm.delete_cols_on_sheet("sheet1", 1, 1).is_err());
     assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
+
+/// `A1#` in a VM workbook follows the anchor's spill both before and after
+/// spills are materialized into the neighbouring cells.
+#[test]
+fn spill_reference_reads_the_anchor_formula_in_the_vm() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 1, "=SEQUENCE(4)").unwrap();
+    vm.set_cell_formula(1, 2, "=SUM(A1#)").unwrap();
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 2)].value, elixcee::vm::Variant::Integer(10));
+    vm.recalculate_all_with_spills().unwrap();
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 2)].value, elixcee::vm::Variant::Integer(10));
+}

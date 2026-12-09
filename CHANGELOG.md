@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: spill references (`A1#`, `Sheet2!B2#`, stored by Excel as
+  `_xlfn.ANCHORARRAY`) evaluate to the anchor formula's array, including
+  `ROWS`/`INDEX` shapes and across sheets; `#REF!` when the anchor has no
+  formula. The `@` implicit-intersection prefix now parses (as `SINGLE`, which
+  also accepts ranges). Both shift correctly on row/column inserts.
 - Formulas: `INDIRECT` resolves sheet-qualified text (`INDIRECT("Data!A2")`,
   `'My Data'!B1`) during workbook recalculation and reads unqualified text
   from the formula's own sheet. It previously aborted the recalculation (and

@@ -281,6 +281,17 @@ impl FormulaParser {
 
     #[inline(never)]
     fn wrap_operand(&mut self, mut expr: FormulaExpr, negations: usize) -> FormulaExpr {
+        // `A1#`: the spill range anchored at A1 (Excel's `ANCHORARRAY(A1)`).
+        if matches!(expr, FormulaExpr::CellRef { .. })
+            && self.peek() == Some('#')
+            && !matches!(self.chars.get(self.pos + 1), Some(c) if c.is_ascii_alphanumeric() || *c == '/')
+        {
+            self.advance();
+            expr = FormulaExpr::FuncCall {
+                name: "ANCHORARRAY".into(),
+                args: vec![expr],
+            };
+        }
         loop {
             let save = self.pos;
             self.skip_ws();
@@ -421,6 +432,7 @@ impl FormulaParser {
             Some('"') => self.parse_string(),
             Some('#') => self.parse_error_literal(),
             Some('{') => self.parse_array_constant(),
+            Some('@') => self.parse_implicit_intersection(),
             Some(c) if c.is_ascii_digit() || c == '.' => self.parse_number(),
             Some(c) if c.is_ascii_alphabetic() => self.parse_ident_or_ref(),
             Some('_') => self.parse_ident_or_ref(),
@@ -428,6 +440,18 @@ impl FormulaParser {
             Some(c) => Err(format!("Unexpected character: '{}'", c)),
             None => Err("Unexpected end of formula".into()),
         }
+    }
+
+    /// `@expr` (implicit intersection) is Excel's `SINGLE(expr)`.
+    #[inline(never)]
+    fn parse_implicit_intersection(&mut self) -> Result<FormulaExpr, String> {
+        self.advance(); // @
+        self.skip_ws();
+        let inner = self.parse_atom()?;
+        Ok(FormulaExpr::FuncCall {
+            name: "SINGLE".into(),
+            args: vec![inner],
+        })
     }
 
     #[inline(never)]

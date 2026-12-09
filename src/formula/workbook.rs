@@ -497,6 +497,20 @@ pub(crate) fn recalculate(
         }
         selected
     };
+    let offsets = std::rc::Rc::new(offsets);
+    // `A1#` re-evaluates the anchor's formula, so keep every remapped
+    // formula by its stacked position (only when a spill reference exists).
+    let anchors = if parsed.values().any(contains_anchor_array) {
+        let mut anchors = HashMap::new();
+        for (key, expr) in &parsed {
+            let row = key.1 + offsets[&key.0.to_ascii_lowercase()];
+            anchors.insert((row, key.2), remap_expr(expr, &key.0, &offsets)?);
+        }
+        anchors
+    } else {
+        HashMap::new()
+    };
+    let anchors = std::rc::Rc::new(anchors);
     for key in order {
         if !selected.contains(&key) {
             continue;
@@ -509,7 +523,9 @@ pub(crate) fn recalculate(
             .map_or(1, |index| index + 1);
         let offset = offsets[&key.0.to_ascii_lowercase()];
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
-            eval::with_sheet_offsets(offset, &offsets, || eval::evaluate(&mapped, &merged))
+            eval::with_sheet_offsets(offset, &offsets, &anchors, || {
+                eval::evaluate(&mapped, &merged)
+            })
         })?;
         let mapped_row = key
             .1
@@ -620,6 +636,22 @@ pub(crate) fn has_formula_cycle(sheets: &HashMap<String, SheetCells>) -> bool {
         }
     }
     visited != formulas.len()
+}
+
+fn contains_anchor_array(expr: &FormulaExpr) -> bool {
+    match expr {
+        FormulaExpr::FuncCall { name, args } => {
+            name.eq_ignore_ascii_case("ANCHORARRAY") || args.iter().any(contains_anchor_array)
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            contains_anchor_array(lhs) || contains_anchor_array(rhs)
+        }
+        FormulaExpr::UnaryMinus(inner) => contains_anchor_array(inner),
+        FormulaExpr::Call { callee, args } => {
+            contains_anchor_array(callee) || args.iter().any(contains_anchor_array)
+        }
+        _ => false,
+    }
 }
 
 /// INDIRECT builds its reference from text, so its targets are not in the

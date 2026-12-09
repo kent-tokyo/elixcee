@@ -304,3 +304,35 @@ fn byrow_and_bycol_walk_array_constants_line_by_line() {
         assert_eq!(&wb["Sheet1"][&(1, 1)].value, expected, "{source}");
     }
 }
+
+/// `A1#` (Excel's ANCHORARRAY) is the array spilled by the formula in A1,
+/// also across sheets; `@expr` is implicit intersection (SINGLE).
+#[test]
+fn spill_references_and_implicit_intersection_evaluate() {
+    let cases: &[(&str, Variant)] = &[
+        ("=SUM(A1#)", Variant::Integer(6)),
+        ("=ROWS(A1#)", Variant::Integer(3)),
+        ("=INDEX(A1#,2)", Variant::Integer(2)),
+        ("=SUM(A1#*2)", Variant::Integer(12)),
+        ("=SUM(Data!B2#)", Variant::Integer(10)),
+        ("=COLUMNS(Data!B2#)", Variant::Integer(2)),
+        ("=@{5,6}", Variant::Integer(5)),
+        ("=@C1:C3+1", Variant::Integer(2)),
+        ("=SUM(C1#)", Variant::Error(elixcee::types::ExcelError::Ref)),
+    ];
+    for (source, expected) in cases {
+        let mut wb = book(vec![
+            (
+                "Sheet1",
+                vec![
+                    ((1, 1), formula("=SEQUENCE(3)")),
+                    ((1, 3), value(Variant::Integer(1))),
+                    ((5, 5), formula(source)),
+                ],
+            ),
+            ("Data", vec![((2, 2), formula("={1,2;3,4}"))]),
+        ]);
+        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(&wb["Sheet1"][&(5, 5)].value, expected, "{source}");
+    }
+}

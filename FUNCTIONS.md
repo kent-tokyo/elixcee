@@ -220,6 +220,8 @@ Per-function mode coverage and independent oracle tests are tracked in
 | Ranges as arrays | `=SUMPRODUCT((A1:A5>2)*A1:A5)`, `=MAX(IF(A1:A5<4,A1:A5))`, `=SUM(A1:A3^2)` | Element-wise with Excel's 1-row/1-column broadcasting |
 | File prefixes | `=_xlfn.XLOOKUP(...)`, `=_xlfn._xlws.FILTER(...)`, `_xlpm.x` | How Excel stores newer functions and LAMBDA parameters in XLSX |
 | Sheet-qualified references | `=Sheet2!A1`, `='Sales 2026'!B2:B9` | Workbook recalculation only |
+| Spill references | `=SUM(A1#)`, `=ROWS(Sheet2!B2#)` | The array returned by the anchor cell's formula (`ANCHORARRAY`); `#REF!` when the anchor holds no formula |
+| Implicit intersection | `=@A1:A9`, `=@{5,6}` | `SINGLE`: the first element (the formula's own row/column is not yet used to pick it) |
 
 ### Arithmetic & Statistical
 
