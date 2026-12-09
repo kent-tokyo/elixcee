@@ -60,6 +60,19 @@ JS_CASES = [
 ]
 JS_WORKER = HERE.parent / "js" / "bench.mjs"
 
+# Optional .NET libraries (compat/benchmarks/dotnet, `dotnet build -c Release` first).
+DOTNET_CASES = [
+    ("read", "sylvan"),
+    ("read", "miniexcel"),
+    ("read", "epplus"),
+    ("read", "closedxml"),
+    ("write", "spreadcheetah"),
+    ("write", "miniexcel"),
+    ("write", "epplus"),
+    ("write", "closedxml"),
+]
+DOTNET_DLL = HERE.parent / "dotnet" / "bin" / "Release" / "net10.0" / "DotnetBench.dll"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -69,6 +82,9 @@ def main() -> None:
     parser.add_argument("--skip", nargs="*", default=[], help="library names to skip")
     parser.add_argument("--jvm", action="store_true",
                         help="also run Apache POI and FastExcel (needs `mvn package` in ../jvm)")
+    parser.add_argument("--dotnet", default=None, metavar="DOTNET",
+                        help="also run .NET libraries with this dotnet executable "
+                             "(needs `dotnet build -c Release` in ../dotnet)")
     parser.add_argument("--js", action="store_true",
                         help="also run SheetJS and ExcelJS (needs `npm install` in ../js)")
     parser.add_argument("--json", type=Path)
@@ -81,6 +97,8 @@ def main() -> None:
         cases += [("jvm", *c) for c in JVM_CASES if c[1] not in args.skip]
     if args.js:
         cases += [("js", *c) for c in JS_CASES if c[1] not in args.skip]
+    if args.dotnet:
+        cases += [("dotnet", *c) for c in DOTNET_CASES if c[1] not in args.skip]
     classpath = f"{JVM_DIR / 'jvm-bench-0.jar'}:{JVM_DIR / 'lib'}/*"
     results: dict[tuple[str, str], dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -95,6 +113,7 @@ def main() -> None:
                     "rust": [str(worker)],
                     "jvm": ["java", "-Xmx8g", "-cp", classpath, "bench.Bench"],
                     "js": ["node", "--max-old-space-size=8192", "--expose-gc", str(JS_WORKER)],
+                    "dotnet": [str(args.dotnet), str(DOTNET_DLL)],
                 }[runtime]
                 done = subprocess.run(
                     command + [op, lib, str(args.rows), str(args.repeat), str(source), tmp],
@@ -102,7 +121,7 @@ def main() -> None:
                 )
                 sample = json.loads(done.stdout.strip().splitlines()[-1])
                 if runtime != "rust":
-                    # JVM/V8 heap sizing makes RSS incomparable; check the
+                    # JVM/V8/.NET heap sizing makes RSS incomparable; check the
                     # file with the Rust worker's calamine reader.
                     sample["peak_rss_kib"] = 0
                     if op == "write":
@@ -134,6 +153,10 @@ def main() -> None:
         "jvm": (
             subprocess.run(["java", "-version"], capture_output=True, text=True)
             .stderr.strip().splitlines()[-1] if args.jvm else None
+        ),
+        "dotnet": (
+            subprocess.run([str(args.dotnet), "--version"], capture_output=True, text=True).stdout.strip()
+            if args.dotnet else None
         ),
         "node": (
             subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
