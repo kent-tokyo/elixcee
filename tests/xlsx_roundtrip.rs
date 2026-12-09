@@ -4191,6 +4191,52 @@ fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
     assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
 
+/// Excel stores post-2007 functions as `_xlfn.NAME` (FILTER/SORT as
+/// `_xlfn._xlws.`, LET/LAMBDA parameters as `_xlpm.`). Writing them bare made
+/// Excel show `#NAME?` until each cell was re-entered. A save → load → save
+/// round trip must not double the prefixes and must still evaluate.
+#[test]
+fn newer_functions_are_written_with_their_xlfn_prefix() {
+    let first = tmp_path("xlfn_prefix_first.xlsx");
+    let second = tmp_path("xlfn_prefix_second.xlsx");
+    let mut vm = Vm::new();
+    run_vba(&mut vm, "Range(\"A1\").Value = 1\nRange(\"A2\").Value = 2\nRange(\"B1\").Value = 10\nRange(\"B2\").Value = 20").unwrap();
+    vm.set_cell_formula(1, 3, "=XLOOKUP(2,A1:A2,B1:B2)")
+        .unwrap();
+    vm.set_cell_formula(2, 3, "=SUM(SORT(A1:A2))+IFS(A1>0,1)")
+        .unwrap();
+    vm.set_cell_formula(3, 3, "=LET(x,A2,x*3)").unwrap();
+    vm.set_cell_formula(4, 3, "=SUM(A1:A2)").unwrap();
+    save_workbook(&vm, &first).expect("save should succeed");
+    let xml = sheet1_xml(&first);
+    for want in [
+        "_xlfn.XLOOKUP(2,A1:A2,B1:B2)",
+        "SUM(_xlfn._xlws.SORT(A1:A2))+_xlfn.IFS(A1&gt;0,1)",
+        "_xlfn.LET(_xlpm.x,A2,_xlpm.x*3)",
+        "<f>SUM(A1:A2)</f>",
+    ] {
+        assert!(xml.contains(want), "missing {want} in {xml}");
+    }
+
+    let mut reloaded = Vm::new();
+    reloaded.load_workbook_file(&first).expect("reload");
+    reloaded.recalculate_all().expect("recalc");
+    let cells = reloaded.get_sheet_cells("sheet1").unwrap();
+    let num = |r: u32| match &cells[&(r, 3)].value {
+        elixcee::vm::Variant::Float(d) => *d,
+        elixcee::vm::Variant::Integer(n) => *n as f64,
+        other => panic!("row {r}: {other:?}"),
+    };
+    assert_eq!((num(1), num(2), num(3)), (20.0, 4.0, 6.0));
+    save_workbook(&reloaded, &second).expect("second save");
+    let xml = sheet1_xml(&second);
+    assert!(xml.contains("_xlfn.XLOOKUP("), "{xml}");
+    assert!(!xml.contains("_xlfn._xlfn."), "{xml}");
+    assert!(!xml.contains("_xlpm._xlpm."), "{xml}");
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+}
+
 /// `set_cell_formula` on a formula that can't use its inputs stores `#VALUE!`
 /// (Excel's result) instead of refusing the edit, and a later recalculation
 /// of the sheet still succeeds.
