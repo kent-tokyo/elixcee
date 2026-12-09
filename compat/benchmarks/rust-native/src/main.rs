@@ -360,6 +360,13 @@ fn main() {
         println!("{out}");
         return;
     }
+    if args.len() == 4 && args[1] == "verify-file" {
+        // Check a file written by another worker (e.g. the JVM one).
+        let rows: u32 = args[2].parse().unwrap();
+        verify("write", rows, Digest::default(), Path::new(&args[3]));
+        println!("ok");
+        return;
+    }
     assert_eq!(
         args.len(),
         7,

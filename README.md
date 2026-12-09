@@ -67,16 +67,18 @@ Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `elixcee.pandas.read_excel`/`to_excel` replace `pd.read_excel`/`df.to_excel`
 without openpyxl ([guide](docs/pandas.md)).
 
-In our 1M-cell benchmark elixcee was the fastest Rust and Python library
-measured for reading values and for streaming writes
+In our 1M-cell benchmark elixcee was the fastest library measured (Rust,
+Python, Java and JavaScript libraries) for reading values and for streaming
+writes
 ([report](docs/benchmarks/fastest-2026-12-09.md), one shared 4-vCPU host):
 `elixcee.create_stream` writes 1M cells in 0.26 s (rustpy-xlsxwriter 0.67 s,
 XlsxWriter 3.5 s, openpyxl 6.0 s), and `elixcee.read_values("input.xlsx")`
 returns the sheet as a list of rows in 0.24 s (python-calamine 0.60 s,
 openpyxl `read_only` 3.9 s); turned into a polars or pandas DataFrame that is
 0.36–0.40 s against 0.43–0.45 s for fastexcel. In Rust,
-`elixcee::reader::read_values` is 2.2× faster than calamine and
-`elixcee::stream_writer::XlsxStreamWriter` 5.9× faster than rust_xlsxwriter.
+`elixcee::reader::read_values` is 2.0× faster than calamine and
+`elixcee::stream_writer::XlsxStreamWriter` 5.5× faster than rust_xlsxwriter
+(2.1× and 2.6× faster than Java's FastExcel).
 `load_workbook` plus `get_range`, which keeps the whole workbook editable,
 takes 0.57 s.
 

@@ -22,10 +22,12 @@ All notable changes to this project are documented in this file, following the [
   producing a file Excel cannot open.
 - New Rust API `elixcee::reader::read_values` (with `SheetValues`,
   `CellValueRef` and `read_sheet_values` for explicit limits): the
-  values-only reader behind Python's `read_values`, 2.2× faster than
+  values-only reader behind Python's `read_values`, 2.0× faster than
   calamine on 1M cells.
 - Benchmarks: `compat/benchmarks/rust-native` compares elixcee with
-  calamine, rust_xlsxwriter and umya-spreadsheet in Rust;
+  calamine, rust_xlsxwriter and umya-spreadsheet in Rust, and optionally
+  Apache POI and FastExcel (`compat/benchmarks/jvm`) and SheetJS and ExcelJS
+  (`compat/benchmarks/js`);
   `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
   rustpy-xlsxwriter and PyExcelerate. Results and their scope:
   [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).

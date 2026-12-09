@@ -40,6 +40,26 @@ CASES = [
     ("edit", "umya-spreadsheet"),
 ]
 
+# Optional JVM libraries (compat/benchmarks/jvm, `mvn package` first).
+JVM_CASES = [
+    ("read", "fastexcel-reader"),
+    ("read", "poi-event"),
+    ("read", "poi-xssf"),
+    ("write", "fastexcel"),
+    ("write", "poi-sxssf"),
+    ("write", "poi-xssf"),
+]
+JVM_DIR = HERE.parent / "jvm" / "target"
+
+# Optional JavaScript libraries (compat/benchmarks/js, `npm install` first).
+JS_CASES = [
+    ("read", "sheetjs"),
+    ("read", "exceljs-stream"),
+    ("write", "exceljs-stream"),
+    ("write", "sheetjs"),
+]
+JS_WORKER = HERE.parent / "js" / "bench.mjs"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -47,12 +67,21 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--skip", nargs="*", default=[], help="library names to skip")
+    parser.add_argument("--jvm", action="store_true",
+                        help="also run Apache POI and FastExcel (needs `mvn package` in ../jvm)")
+    parser.add_argument("--js", action="store_true",
+                        help="also run SheetJS and ExcelJS (needs `npm install` in ../js)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
 
     subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=HERE, check=True)
     worker = HERE / "target" / "release" / "elixcee-rust-native-bench"
-    cases = [c for c in CASES if c[1] not in args.skip]
+    cases = [("rust", *c) for c in CASES if c[1] not in args.skip]
+    if args.jvm:
+        cases += [("jvm", *c) for c in JVM_CASES if c[1] not in args.skip]
+    if args.js:
+        cases += [("js", *c) for c in JS_CASES if c[1] not in args.skip]
+    classpath = f"{JVM_DIR / 'jvm-bench-0.jar'}:{JVM_DIR / 'lib'}/*"
     results: dict[tuple[str, str], dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
         made = subprocess.run(
@@ -61,12 +90,25 @@ def main() -> None:
         )
         source = Path(tmp) / made.stdout.strip()
         for round_index in range(args.rounds):
-            for op, lib in cases:
+            for runtime, op, lib in cases:
+                command = {
+                    "rust": [str(worker)],
+                    "jvm": ["java", "-Xmx8g", "-cp", classpath, "bench.Bench"],
+                    "js": ["node", "--max-old-space-size=8192", "--expose-gc", str(JS_WORKER)],
+                }[runtime]
                 done = subprocess.run(
-                    [str(worker), op, lib, str(args.rows), str(args.repeat), str(source), tmp],
+                    command + [op, lib, str(args.rows), str(args.repeat), str(source), tmp],
                     check=True, capture_output=True, text=True,
                 )
-                sample = json.loads(done.stdout)
+                sample = json.loads(done.stdout.strip().splitlines()[-1])
+                if runtime != "rust":
+                    # JVM/V8 heap sizing makes RSS incomparable; check the
+                    # file with the Rust worker's calamine reader.
+                    sample["peak_rss_kib"] = 0
+                    if op == "write":
+                        subprocess.run([str(worker), "verify-file", str(args.rows), sample["output"]],
+                                       check=True, capture_output=True)
+                    Path(sample.pop("output")).unlink(missing_ok=True)
                 entry = results.setdefault((op, lib), {**sample, "samples_s": [], "peak_rss_kib": 0})
                 entry["samples_s"] += sample["samples_s"]
                 entry["peak_rss_kib"] = max(entry["peak_rss_kib"], sample["peak_rss_kib"])
@@ -89,6 +131,14 @@ def main() -> None:
         "rounds": args.rounds,
         "repeat": args.repeat,
         "results": list(results.values()),
+        "jvm": (
+            subprocess.run(["java", "-version"], capture_output=True, text=True)
+            .stderr.strip().splitlines()[-1] if args.jvm else None
+        ),
+        "node": (
+            subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
+            if args.js else None
+        ),
     }
     for entry in report["results"]:
         entry["median_s"] = statistics.median(entry["samples_s"])
@@ -101,7 +151,8 @@ def main() -> None:
     for entry in report["results"]:
         size = f"{entry['output_bytes'] / 1e6:.2f}" if entry["output_bytes"] else ""
         print(f"| {entry['op']} | {entry['library']} | {entry['median_s']:.3f} | "
-              f"{entry['best_s']:.3f} | {entry['peak_rss_kib'] / 1024:.0f} | {size} |")
+              f"{entry['best_s']:.3f} | {entry['peak_rss_kib'] / 1024:.0f} | {size} |"
+              .replace("| 0 |", "| n/a |"))
 
 
 if __name__ == "__main__":
