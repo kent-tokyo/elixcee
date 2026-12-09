@@ -17,7 +17,7 @@ on:
         type: choice
         options: [core, xlsx]
       ref:
-        description: "Tag to verify (e.g. v1.0.17 or xlsx-v0.1.2)"
+        description: "Tag to verify (e.g. v1.0.18 or xlsx-v0.1.2)"
         required: true
 
 permissions:

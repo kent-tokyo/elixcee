@@ -4,7 +4,7 @@ This document defines the v1 support policy for a headless Excel workbook
 automation runtime, not a promise to emulate the Excel desktop application.
 The runtime has three related surfaces on its workbook model: direct workbook
 editing, supported formula recalculation, and execution/diagnosis of the
-documented data-processing VBA subset. Current coverage is documented for **1.0.17**.
+documented data-processing VBA subset. Current coverage is documented for **1.0.18**.
 Use [CHANGELOG](../CHANGELOG.md) to identify changes by version.
 
 ## Supported contract

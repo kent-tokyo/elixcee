@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.0.18] - 2026-12-09
+
+- `elixcee-wasm` 0.1.5 tracks `elixcee` 1.0.18. `elixcee-types` stays at
+  0.4.2 and `@elixcee/xlsx` at 0.1.3 (no package changes in this release).
+- Dependencies: calamine 0.39 and serde_json 1.0.157 (RUSTSEC-2026-0628,
+  RUSTSEC-2026-0649/0650/0659). Unknown calamine error kinds now read as `#N/A`.
 - VBA: more row/column Delete/Insert forms now work instead of being silently
   ignored or rejected (follow-up to #7/#8): `Rows(n).EntireRow.Delete`,
   `Columns(n).EntireColumn.Insert`, string specs (`Rows("2:4")`, `Columns("B")`,
