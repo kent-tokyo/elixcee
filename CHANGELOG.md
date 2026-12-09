@@ -17,6 +17,18 @@ All notable changes to this project are documented in this file, following the [
   shifted by later row/column inserts and deletes. These forms are encoded
   with the existing public `FormulaExpr`/`BinOpKind` variants (`^` as
   `POWER(...)`, `%` as `/100`), so the AST enums are unchanged.
+- Row/column insert and delete now check Excel's grid limits before changing
+  anything. An insert that would push a value, formula, cell format, comment,
+  hyperlink, merge or table past row 1,048,576 or column `XFD` fails (Excel's
+  "would push non-empty cells off the end of the worksheet"), instead of
+  saving cells such as `XFE1` into the XLSX. Numeric and string indexes past
+  the grid (`Rows(1048577)`, `Columns(16385)`, `Rows("1048577")`) and delete
+  bands running off the sheet are rejected. Inserts that only push empty
+  lines off now clamp edge-spanning column widths/styles, formula ranges and
+  rules at the edge, and a single reference pushed off becomes `#REF!`.
+  Python `insert_rows`/`insert_cols`/`delete_rows`/`delete_cols` also refuse
+  a VBA-protected sheet. A fractional VBA `Rows(n)`/`Columns(n)` index is now
+  rounded like Excel instead of truncated.
 
 ## [1.0.18] - 2026-12-09
 

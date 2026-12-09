@@ -1765,7 +1765,7 @@ fn insert_rows_on_a_merged_and_hidden_row_sheet_shifts_the_merge_and_same_axis_h
     vm.load_workbook_file(&source_path)
         .expect("real fixture should load");
     let key = vm.resolve_sheet_key(None).unwrap();
-    vm.insert_rows_on_sheet(&key, 1, 1);
+    vm.insert_rows_on_sheet(&key, 1, 1).unwrap();
     save_workbook(&vm, &output_path).expect("save-as should succeed");
 
     let output_bytes = std::fs::read(&output_path).unwrap();
@@ -3624,7 +3624,7 @@ fn cross_sheet_formula_reference_survives_a_real_save_reload_round_trip() {
     vm.set_active_sheet("Sheet1").unwrap();
 
     // Insert 1 row before row 5 on sheet1 -- A10 (>= 5) must become A11.
-    vm.insert_rows_on_sheet("sheet1", 5, 1);
+    vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
     assert_eq!(
         vm.get_sheet_cells("sheet2")
             .unwrap()
@@ -3682,7 +3682,7 @@ fn cross_sheet_formula_reference_survives_a_real_save_reload_round_trip() {
     inplace_vm
         .load_workbook_file(&inplace_path)
         .expect("copy should reload");
-    inplace_vm.insert_rows_on_sheet("sheet1", 1, 1); // A11 (>=1) -> A12
+    inplace_vm.insert_rows_on_sheet("sheet1", 1, 1).unwrap(); // A11 (>=1) -> A12
     save_workbook(&inplace_vm, &inplace_path).expect("in-place save should succeed");
     let mut reloaded_inplace = Vm::new();
     reloaded_inplace
@@ -4020,4 +4020,173 @@ fn a_from_scratch_vm_emits_a_cell_styles_element() {
     );
 
     let _ = std::fs::remove_file(&output_path);
+}
+
+/// Runs `body` as a one-off VBA Sub against `vm`.
+fn run_vba(vm: &mut Vm, body: &str) -> Result<(), String> {
+    let src = format!("Sub T()\n{body}\nEnd Sub\n");
+    let prog = parser::parse(&src).expect("test macro should parse");
+    vm.run_sub(&prog, "T").map(|_| ())
+}
+
+fn sheet1_xml(path: &str) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let entries = read_all_zip_entries(&bytes);
+    String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap()
+}
+
+/// External-evaluation regression (v1.0.18): with a value in XFD1, inserting a
+/// column used to move it to XFE1 and save that out-of-grid cell into the XML.
+/// The insert must now fail BEFORE anything changes, and the saved/reloaded
+/// workbook must still hold the value in XFD1 and nothing past the grid.
+#[test]
+fn inserting_a_column_that_would_push_xfd_off_the_sheet_fails_without_changes() {
+    let source_path = real_fixture("fixture1_values_styles_merge_hidden.xlsm");
+    let output_path = tmp_path("insert_col_at_edge_output.xlsm");
+
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&source_path)
+        .expect("real fixture should load");
+    let key = vm.resolve_sheet_key(None).unwrap();
+    run_vba(
+        &mut vm,
+        "Cells(1, 16384).Value = \"edge\"\nCells(2, 1).Value = 7",
+    )
+    .unwrap();
+
+    let err = vm.insert_cols_on_sheet(&key, 1, 1).unwrap_err();
+    assert!(err.contains("XFD1"), "{err}");
+    let err = run_vba(&mut vm, "Columns(1).Insert").unwrap_err();
+    assert!(err.contains("off the end"), "{err}");
+    let err = run_vba(&mut vm, "Range(\"B1\").EntireColumn.Insert").unwrap_err();
+    assert!(err.contains("off the end"), "{err}");
+
+    // State after the error: nothing moved.
+    let cells = vm.get_sheet_cells(&key).unwrap();
+    assert!(cells.get(&(1, 16384)).is_some());
+    assert!(cells.keys().all(|&(r, c)| r <= 1_048_576 && c <= 16_384));
+    assert_eq!(
+        cells.get(&(2, 1)).map(|c| format!("{:?}", c.value)),
+        Some("Integer(7)".to_string())
+    );
+
+    save_workbook(&vm, &output_path).expect("save-as should succeed");
+    let xml = sheet1_xml(&output_path);
+    assert!(xml.contains(r#"r="XFD1""#), "{xml}");
+    assert!(!xml.contains("XFE"), "out-of-grid column saved: {xml}");
+
+    let mut reloaded = Vm::new();
+    reloaded.load_workbook_file(&output_path).unwrap();
+    let rkey = reloaded.resolve_sheet_key(None).unwrap();
+    assert!(
+        reloaded
+            .get_sheet_cells(&rkey)
+            .unwrap()
+            .contains_key(&(1, 16384))
+    );
+    let _ = std::fs::remove_file(&output_path);
+}
+
+#[test]
+fn inserting_a_row_that_would_push_the_last_row_off_the_sheet_fails() {
+    let mut vm = Vm::new();
+    run_vba(&mut vm, "Cells(1048576, 2).Value = 1").unwrap();
+    let err = run_vba(&mut vm, "Rows(3).Insert").unwrap_err();
+    assert!(err.contains("B1048576"), "{err}");
+    let err = vm.insert_rows_on_sheet("sheet1", 1, 1).unwrap_err();
+    assert!(err.contains("off the end"), "{err}");
+    assert!(
+        vm.get_sheet_cells("sheet1")
+            .unwrap()
+            .contains_key(&(1_048_576, 2))
+    );
+    // Inserting at the very last row is fine once that row is empty.
+    run_vba(&mut vm, "Range(\"B1048576\").ClearContents").unwrap();
+    run_vba(&mut vm, "Cells(1048575, 2).Value = 5").unwrap();
+    run_vba(&mut vm, "Rows(1048576).Insert").unwrap();
+    // Row 1048575's value may move down into the last row once...
+    run_vba(&mut vm, "Rows(1048575).Insert").unwrap();
+    assert!(
+        vm.get_sheet_cells("sheet1")
+            .unwrap()
+            .contains_key(&(1_048_576, 2))
+    );
+    // ...but not off the sheet.
+    assert!(run_vba(&mut vm, "Rows(1048575).Insert").is_err());
+}
+
+/// An insert that only pushes EMPTY lines off the end succeeds, and anything
+/// range-shaped that reaches the edge (a whole-sheet `<col>` width, a formula
+/// range to the last row) is clamped rather than written past the grid.
+#[test]
+fn inserting_at_the_edge_clamps_edge_spanning_metadata_and_formulas() {
+    let output_path = tmp_path("insert_edge_clamp_output.xlsx");
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 1, "=SUM(B1:B1048576)+C1048576")
+        .unwrap();
+    vm.set_column_width_on_sheet("sheet1", 1, 16_384, Some(12.0));
+    vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
+    vm.insert_rows_on_sheet("sheet1", 2, 3).unwrap();
+    let f = vm.get_sheet_cells("sheet1").unwrap()[&(1, 1)]
+        .formula
+        .clone()
+        .unwrap();
+    assert_eq!(f.trim_start_matches('='), "SUM(C1:C1048576)+#REF!");
+    save_workbook(&vm, &output_path).expect("save should succeed");
+    let xml = sheet1_xml(&output_path);
+    assert!(!xml.contains("max=\"16385\""), "{xml}");
+    assert!(!xml.contains("XFE"), "{xml}");
+    assert!(!xml.contains("1048577"), "{xml}");
+    let _ = std::fs::remove_file(&output_path);
+}
+
+#[test]
+fn out_of_range_numeric_and_string_row_col_indexes_are_rejected() {
+    let mut vm = Vm::new();
+    run_vba(&mut vm, "Cells(1, 1).Value = 1").unwrap();
+    for stmt in [
+        "Rows(1048577).Insert",
+        "Rows(1048577).Delete",
+        "Rows(\"1048577\").Delete",
+        "Rows(0).Delete",
+        "Columns(16385).Insert",
+        "Columns(16385).Delete",
+        "Columns(\"16385\").Delete",
+        "Columns(\"XFE\").Delete",
+        "Range(\"A1048577\").EntireRow.Delete",
+        "Worksheets(\"Sheet1\").Rows(1048577).Delete",
+        "Worksheets(\"Sheet1\").Columns(16385).Insert",
+    ] {
+        assert!(run_vba(&mut vm, stmt).is_err(), "{stmt} must be rejected");
+    }
+    // Deleting a band that runs past the last row is rejected, not truncated.
+    assert!(vm.delete_rows_on_sheet("sheet1", 1_048_576, 2).is_err());
+    assert!(vm.delete_cols_on_sheet("sheet1", 16_384, 2).is_err());
+    assert!(vm.insert_cols_on_sheet("sheet1", 0, 1).is_err());
+    assert!(vm.insert_cols_on_sheet("sheet1", 1, 0).is_err());
+    // Nothing above changed anything.
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells.len(), 1);
+    assert!(cells.contains_key(&(1, 1)));
+}
+
+#[test]
+fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
+    let mut vm = Vm::new();
+    run_vba(
+        &mut vm,
+        "Cells(2, 2).Value = 1\nWorksheets(\"Sheet1\").Protect",
+    )
+    .unwrap();
+    for stmt in [
+        "Rows(1).Insert",
+        "Columns(1).Delete",
+        "Worksheets(\"Sheet1\").Rows(1).Delete",
+    ] {
+        let err = run_vba(&mut vm, stmt).unwrap_err();
+        assert!(err.contains("protected"), "{stmt}: {err}");
+    }
+    assert!(vm.insert_rows_on_sheet("sheet1", 1, 1).is_err());
+    assert!(vm.delete_cols_on_sheet("sheet1", 1, 1).is_err());
+    assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
