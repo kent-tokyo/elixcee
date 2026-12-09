@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
+  TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
+  (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in
+  cells, conditional formatting and data validation. They previously opened
+  in Excel as `#NAME?` until re-entered. Already-prefixed formulas are kept.
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants

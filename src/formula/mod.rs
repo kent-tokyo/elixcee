@@ -3,6 +3,7 @@ pub mod eval;
 pub mod parser;
 pub mod rewrite;
 mod workbook;
+mod xlfn;
 
 pub use ast::{FormulaExpr, SheetQualifier};
 pub use eval::evaluate;
@@ -18,6 +19,7 @@ pub(crate) use workbook::recalculate as recalculate_workbook;
 pub(crate) use workbook::{
     formula_dependencies, formula_dependency_diagnostics, formula_io_candidates,
 };
+pub use xlfn::to_file_formula;
 
 /// Return whether a workbook's parsed formula dependency graph is cyclic.
 /// This is a diagnostic signal; it does not change best-effort calculation.
