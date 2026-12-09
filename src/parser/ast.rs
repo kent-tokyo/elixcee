@@ -505,6 +505,17 @@ pub enum Stmt {
         axis: Axis,
         index: Expr,
     },
+    /// Sheet-qualified row/column Delete/Insert: `Sheets(s).Rows(i).Delete`,
+    /// `ActiveSheet.Columns("B:C").Insert`, `ws.Range("A2").EntireRow.Delete`, ...
+    /// `index` is either `Rows`/`Columns`' own argument, or (for the `Range(addr)
+    /// .EntireRow/.EntireColumn` form) a `"first:last"` line spec the parser derived
+    /// from `addr`. These used to fall through to `Unsupported`, a silent no-op.
+    SheetRowColEdit {
+        sheet: Expr,
+        axis: Axis,
+        index: Expr,
+        delete: bool,
+    },
     RangeSort {
         addr: String,
         key_col: u32,
