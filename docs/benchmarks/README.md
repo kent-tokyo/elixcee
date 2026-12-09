@@ -6,7 +6,7 @@ validation, raw samples, and limitations. The current source may be newer.
 
 | Report (2026-12-09) | What it establishes |
 |---|---|
-| [Fastest Rust/Python/Java/JS libraries](fastest-2026-12-09.md) | 1M cells vs calamine, rust_xlsxwriter, umya-spreadsheet, Java FastExcel, Apache POI, SheetJS, ExcelJS (native) and python-calamine, fastexcel, polars, rustpy-xlsxwriter, XlsxWriter, PyExcelerate, openpyxl (Python): fastest values reader (2.0× calamine, 2.1× Java FastExcel, 2.5× python-calamine) and streaming writer (5.5× rust_xlsxwriter, 2.6× Java FastExcel, 2.6× rustpy-xlsxwriter); in-memory `Vm` write only level with rust_xlsxwriter; .NET not measured |
+| [Fastest Rust/Python/Java/.NET/JS libraries](fastest-2026-12-09.md) | 1M cells vs calamine, rust_xlsxwriter, umya-spreadsheet, Java FastExcel, Apache POI, SheetJS, ExcelJS (native) and python-calamine, fastexcel, polars, rustpy-xlsxwriter, XlsxWriter, PyExcelerate, openpyxl (Python): fastest values reader (2.0× calamine, 2.1× Java FastExcel, 2.5× python-calamine) and streaming writer (5.5× rust_xlsxwriter, 2.6× Java FastExcel, 2.6× rustpy-xlsxwriter); on an Apple M4 also 1.7× Sylvan (fastest .NET reader) and 3.2× MiniExcel; in-memory `Vm` write only level with rust_xlsxwriter on Linux (1.8× faster on M4) |
 
 | Report (2026-11-28) | What it establishes |
 |---|---|
