@@ -20,6 +20,16 @@ All notable changes to this project are documented in this file, following the [
   walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
   single value), and report their vertical/horizontal shape to `INDEX` and
   spills.
+
+- Formulas: a formula that can't use its inputs (`="a"+1`, `=1/"x"`,
+  `=-A1` on text, an unsupported argument shape) now evaluates to `#VALUE!`
+  in its own cell, as in Excel. Previously the evaluation error aborted the
+  whole recalculation (`Vm::recalculate_all`, `formula::calculate_workbook`)
+  and made `set_cell_formula` refuse the edit. Syntax errors are still
+  reported. `<`/`<=`/`>`/`>=` now use Excel's ordering (numbers < text <
+  logicals, text case-insensitive, blank as 0/""/FALSE) instead of failing
+  on text, and unary minus accepts numeric text and booleans (`-"3"`, `-TRUE`).
+
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants

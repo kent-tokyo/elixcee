@@ -524,7 +524,7 @@ pub(crate) fn recalculate(
         let offset = offsets[&key.0.to_ascii_lowercase()];
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
             eval::with_sheet_offsets(offset, &offsets, &anchors, || {
-                eval::evaluate(&mapped, &merged)
+                eval::evaluate_cell(&mapped, &merged)
             })
         })?;
         let mapped_row = key

@@ -179,7 +179,10 @@ pub fn evaluate(
                     })
                     .collect(),
             )),
-            other => Err(format!("Unary minus on non-numeric value: {}", other)),
+            Variant::Error(error) => Ok(Variant::Error(error)),
+            other => Ok(to_float(&other)
+                .map(|number| as_integer_if_whole(-number))
+                .unwrap_or(Variant::Error(ExcelError::Value))),
         },
         FormulaExpr::BinOp { op, lhs, rhs } => eval_binop(op, lhs, rhs, cells),
         FormulaExpr::FuncCall { name, args } => {
@@ -203,6 +206,21 @@ pub fn evaluate(
             eval_func(name, args, cells)
         }
         FormulaExpr::Call { callee, args } => evaluate_lambda_call(callee, args, cells),
+    }
+}
+
+/// Evaluates one cell's formula the way a worksheet does: if evaluation
+/// fails (a type the operation can't use, an unsupported argument shape, a
+/// size limit), that cell becomes `#VALUE!` -- one bad cell never aborts a
+/// whole recalculation, as in Excel. Only cancellation still propagates.
+pub(crate) fn evaluate_cell(
+    expr: &FormulaExpr,
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    match evaluate(expr, cells) {
+        Ok(value) => Ok(value),
+        Err(message) if message.starts_with("CANCELED") => Err(message),
+        Err(_) => Ok(Variant::Error(ExcelError::Value)),
     }
 }
 
@@ -380,8 +398,9 @@ fn eval_scalar_binop(op: &BinOpKind, l: &Variant, r: &Variant) -> Result<Variant
     }
     match op {
         BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div => {
-            let lf = to_float(l)?;
-            let rf = to_float(r)?;
+            let (Ok(lf), Ok(rf)) = (to_float(l), to_float(r)) else {
+                return Ok(Variant::Error(ExcelError::Value));
+            };
             let result = match op {
                 BinOpKind::Add => lf + rf,
                 BinOpKind::Sub => lf - rf,
@@ -399,10 +418,51 @@ fn eval_scalar_binop(op: &BinOpKind, l: &Variant, r: &Variant) -> Result<Variant
         BinOpKind::Concat => Ok(Variant::Str(format!("{}{}", l, r))),
         BinOpKind::Eq => Ok(Variant::Boolean(variant_eq(l, r))),
         BinOpKind::Ne => Ok(Variant::Boolean(!variant_eq(l, r))),
-        BinOpKind::Lt => Ok(Variant::Boolean(variant_cmp(l, r)? == Ordering::Less)),
-        BinOpKind::Le => Ok(Variant::Boolean(variant_cmp(l, r)? != Ordering::Greater)),
-        BinOpKind::Gt => Ok(Variant::Boolean(variant_cmp(l, r)? == Ordering::Greater)),
-        BinOpKind::Ge => Ok(Variant::Boolean(variant_cmp(l, r)? != Ordering::Less)),
+        BinOpKind::Lt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Less)),
+        BinOpKind::Le => Ok(Variant::Boolean(operator_cmp(l, r) != Ordering::Greater)),
+        BinOpKind::Gt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Greater)),
+        BinOpKind::Ge => Ok(Variant::Boolean(operator_cmp(l, r) != Ordering::Less)),
+    }
+}
+
+/// Excel's ordering for the `<`/`<=`/`>`/`>=` operators: numbers sort
+/// before text, text before logical values; text compares case-insensitively;
+/// a blank cell is 0 against a number, "" against text and FALSE against a
+/// logical. Never fails, unlike `variant_cmp` (used by functions with their
+/// own coercion rules).
+fn operator_cmp(l: &Variant, r: &Variant) -> Ordering {
+    #[derive(PartialEq, PartialOrd)]
+    enum Key {
+        Num(f64),
+        Text(String),
+        Bool(bool),
+    }
+    fn key(v: &Variant, other: &Variant) -> Key {
+        match v {
+            Variant::Integer(n) => Key::Num(*n as f64),
+            Variant::Float(f) => Key::Num(*f),
+            Variant::Date(d) => Key::Num(*d as f64),
+            Variant::Boolean(b) => Key::Bool(*b),
+            Variant::Str(s) => Key::Text(s.to_lowercase()),
+            Variant::Empty | Variant::Null => match other {
+                Variant::Str(_) => Key::Text(String::new()),
+                Variant::Boolean(_) => Key::Bool(false),
+                _ => Key::Num(0.0),
+            },
+            other => Key::Text(to_str(other).to_lowercase()),
+        }
+    }
+    let rank = |k: &Key| match k {
+        Key::Num(_) => 0,
+        Key::Text(_) => 1,
+        Key::Bool(_) => 2,
+    };
+    let (a, b) = (key(l, r), key(r, l));
+    match (&a, &b) {
+        (Key::Num(x), Key::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Key::Text(x), Key::Text(y)) => x.cmp(y),
+        (Key::Bool(x), Key::Bool(y)) => x.cmp(y),
+        _ => rank(&a).cmp(&rank(&b)),
     }
 }
 
