@@ -4,6 +4,33 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Performance: `save_workbook` builds worksheet XML in batches without the
+  formatting machinery, orders cells with a counting sort, and compresses
+  large worksheets (10,000+ cells) on a helper thread while their XML is
+  generated. Saving a 1M-cell sheet takes about 240 ms instead of 540 ms.
+  Worksheets now use Deflate level 3 (large) or 2 (other parts) instead of
+  level 1, which with zlib-rs makes files about 40% smaller (8.4 MB to
+  5.1 MB for 1M cells); large all-numeric sheets are compressed instead of
+  stored.
+- New Rust API `elixcee::stream_writer::XlsxStreamWriter`: a forward-only,
+  single-sheet writer (`create`, `append_row`, `finish`/`finish_fast`) that
+  compresses on a helper thread and keeps memory flat. Python
+  `create_stream`/`create_stream_bounded` now use it: writing 1.1M cells
+  takes 0.26 s instead of 2.6 s. The worksheet is now Deflate level 3
+  (was the zip default) and cells are the same XML as before. Rows past
+  Excel's 1,048,576-row or 16,384-column limit are now refused instead of
+  producing a file Excel cannot open.
+- New Rust API `elixcee::reader::read_values` (with `SheetValues`,
+  `CellValueRef` and `read_sheet_values` for explicit limits): the
+  values-only reader behind Python's `read_values`, 2.0× faster than
+  calamine on 1M cells.
+- Benchmarks: `compat/benchmarks/rust-native` compares elixcee with
+  calamine, rust_xlsxwriter and umya-spreadsheet in Rust, and optionally
+  Apache POI and FastExcel (`compat/benchmarks/jvm`) and SheetJS and ExcelJS
+  (`compat/benchmarks/js`);
+  `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
+  rustpy-xlsxwriter and PyExcelerate. Results and their scope:
+  [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).
 - Saving: `A1#` and `@x` are written as Excel stores them
   (`_xlfn.ANCHORARRAY(A1)`, `_xlfn.SINGLE(x)`). A formula cell whose value is
   an unspilled array (`=SEQUENCE(3)` without `recalculate_all_with_spills`)

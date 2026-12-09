@@ -4,6 +4,10 @@ These are dated local measurements, not universal library rankings.
 Each report records its own baseline, versions, timing/durability policy,
 validation, raw samples, and limitations. The current source may be newer.
 
+| Report (2026-12-09) | What it establishes |
+|---|---|
+| [Fastest Rust/Python/Java/JS libraries](fastest-2026-12-09.md) | 1M cells vs calamine, rust_xlsxwriter, umya-spreadsheet, Java FastExcel, Apache POI, SheetJS, ExcelJS (native) and python-calamine, fastexcel, polars, rustpy-xlsxwriter, XlsxWriter, PyExcelerate, openpyxl (Python): fastest values reader (2.0× calamine, 2.1× Java FastExcel, 2.5× python-calamine) and streaming writer (5.5× rust_xlsxwriter, 2.6× Java FastExcel, 2.6× rustpy-xlsxwriter); in-memory `Vm` write only level with rust_xlsxwriter; .NET not measured |
+
 | Report (2026-11-28) | What it establishes |
 |---|---|
 | [Python libraries](python-libraries-2026-11-28.md) | Python-level read/write vs openpyxl, XlsxWriter, python-calamine on 1.1M cells: fastest writer (3.4× XlsxWriter, 4.5–6.5× openpyxl); reads 2.7× faster than openpyxl `read_only`, 2× slower than calamine |

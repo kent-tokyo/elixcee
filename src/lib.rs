@@ -8,6 +8,8 @@ pub mod reader;
 pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
+#[cfg(not(target_family = "wasm"))]
+pub mod stream_writer;
 pub mod testworkbook;
 pub mod validate;
 pub mod vm;
@@ -5413,18 +5415,6 @@ fn write_output_atomically(path: &str, data: &[u8]) -> Result<(), String> {
     publish_atomic_output(path, &temporary)
 }
 
-/// Owns only a newly created temporary path, never the destination. Declare before
-/// file/ZIP handles so early-return cleanup happens after those handles close.
-#[cfg(feature = "python")]
-struct TemporaryOutput(std::path::PathBuf);
-
-#[cfg(feature = "python")]
-impl Drop for TemporaryOutput {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 fn create_atomic_output_temp(path: &str) -> Result<(std::path::PathBuf, std::fs::File), String> {
     use std::fs::OpenOptions;
 
@@ -8268,14 +8258,14 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             // Only strings need deterministic shared-string indices. Keep
             // their coordinate order without sorting/hash-looking-up every
             // numeric cell in the workbook.
-            let mut sorted: Vec<_> = cells
+            let mut sorted: Vec<(u64, &String)> = cells
                 .iter()
-                .filter_map(|(key, cell)| match &cell.value {
-                    Variant::Str(value) => Some((key, value)),
+                .filter_map(|(&(row, col), cell)| match &cell.value {
+                    Variant::Str(value) => Some(((u64::from(row) << 32) | u64::from(col), value)),
                     _ => None,
                 })
                 .collect();
-            sorted.sort_unstable_by_key(|(key, _)| *key);
+            sort_packed_cells(&mut sorted);
             for (_, value) in sorted {
                 // Variant::Error is deliberately excluded: a real error cell is written as
                 // t="e" with its literal error text in <v> (see xlsx_cell_xml below), never
@@ -9653,11 +9643,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // Data descriptors avoid seeking back to patch each local header, which
     // would otherwise flush BufWriter before the buffer is full.
     let mut zip = ZipWriter::new_stream(std::io::BufWriter::with_capacity(64 * 1024, file));
-    // Level 1 keeps the OOXML ZIP contract while reducing CPU cost for large
-    // streamed parts. The benchmark gate records output size as well as time.
+    // Level 2: with zlib-rs, level 1 (its "quick" strategy) costs nearly the
+    // same CPU but writes about 50% more bytes. Large worksheets use level 3
+    // on a helper thread (below).
     let deflated = zip::write::SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(1));
+        .compression_level(Some(2));
 
     if !defer_source_static_parts {
         zip.start_file("[Content_Types].xml", deflated)
@@ -10096,43 +10087,54 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             legacy_drawing: legacy_drawing.as_deref(),
         };
 
-        // For genuinely large generated worksheets, compression CPU dominates
-        // this save path and the durable write is already the expensive I/O
-        // barrier. Keep the compact Deflate output for small sheets, while
-        // using Stored for dense sheets where the measured throughput win is
-        // material. The threshold also prevents tiny workbooks from growing
-        // unnecessarily.
-        let worksheet_options =
-            if worksheet_prefers_stored_compression(vm.get_sheet_cells(sheet_name)) {
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(CompressionMethod::Stored)
-            } else {
-                deflated
-            };
+        // Large worksheets are compressed on a helper thread while their XML
+        // is generated (see `write_pipelined`), so they can afford a stronger
+        // level: level 3 roughly halves the output of level 1 and still keeps
+        // up with XML generation.
+        let large = vm
+            .get_sheet_cells(sheet_name)
+            .is_some_and(|cells| cells.len() >= PIPELINED_SHEET_MIN_CELLS);
+        let worksheet_options = if large {
+            zip::write::SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .compression_level(Some(3))
+        } else {
+            deflated
+        };
         zip.start_file(plan.output_part_name.as_str(), worksheet_options)
             .map_err(|e| e.to_string())?;
-        // Batch XML fragments before compression as well as compressed bytes
-        // before filesystem writes. Memory remains bounded for large sheets.
-        let sheet_writer = CancellableWriter {
-            cancellation: vm.cancellation_flag(),
-            inner: std::io::BufWriter::with_capacity(64 * 1024, &mut zip),
+        let write_sheet = |sink: &mut dyn std::io::Write| -> std::io::Result<()> {
+            // Batch XML fragments before compression as well as compressed
+            // bytes before filesystem writes. Memory remains bounded.
+            let sheet_writer = CancellableWriter {
+                cancellation: vm.cancellation_flag(),
+                inner: std::io::BufWriter::with_capacity(64 * 1024, sink),
+            };
+            let mut sheet_sink = ZipXmlSink(sheet_writer);
+            write_xlsx_sheet(
+                vm,
+                sheet_name,
+                &str_index,
+                &fragments,
+                style_override,
+                row_style_override,
+                column_style_override,
+                &mut sheet_sink,
+            )?;
+            // Unlike flush(), into_inner() drains our buffer without forcing
+            // a compressor sync-flush.
+            sheet_sink
+                .0
+                .inner
+                .into_inner()
+                .map_err(|e| e.into_error())?;
+            Ok(())
         };
-        let mut sheet_sink = ZipXmlSink(sheet_writer);
-        if let Err(error) = write_xlsx_sheet(
-            vm,
-            sheet_name,
-            &str_index,
-            &fragments,
-            style_override,
-            row_style_override,
-            column_style_override,
-            &mut sheet_sink,
-        ) {
-            return Err(error.to_string());
+        if large {
+            write_pipelined(&mut zip, write_sheet).map_err(|e| e.to_string())?;
+        } else {
+            write_sheet(&mut zip).map_err(|e| e.to_string())?;
         }
-        // Unlike flush(), into_inner() drains our buffer without forcing a
-        // compressor sync-flush. Propagate drain errors before starting a part.
-        sheet_sink.0.inner.into_inner().map_err(|e| e.to_string())?;
     }
 
     if !defer_source_shared_strings {
@@ -10260,33 +10262,6 @@ fn validate_xlsx_archive_before_publish(path: &std::path::Path) -> Result<(), St
         }
     }
     Ok(())
-}
-
-/// Return whether a generated worksheet is a good candidate for ZIP Stored.
-///
-/// Dense numeric sheets are dominated by XML serialization and compression
-/// CPU, while text-heavy sheets benefit much more from Deflate's size
-/// reduction. Keep the fast path deliberately conservative: the threshold and
-/// payload-shape guard are part of the performance/size trade-off and prevent
-/// a large text workbook from unexpectedly expanding just because it has many
-/// populated cells.
-fn worksheet_prefers_stored_compression(
-    cells: Option<&std::collections::HashMap<(u32, u32), types::CellContent>>,
-) -> bool {
-    let Some(cells) = cells else {
-        return false;
-    };
-    cells.len() >= 10_000
-        && cells.values().all(|cell| {
-            matches!(
-                cell.value,
-                Variant::Integer(_)
-                    | Variant::Float(_)
-                    | Variant::Boolean(_)
-                    | Variant::Date(_)
-                    | Variant::Empty
-            )
-        })
 }
 
 fn build_xlsx_root_rels(carried_root_rels: &[(String, String)]) -> String {
@@ -11504,9 +11479,19 @@ fn write_xlsx_sheet<W: XmlSink>(
                 ordered_cells.push(((r as u64) << 32, None));
             }
         }
-        ordered_cells.sort_unstable_by_key(|&(position, _)| position);
+        sort_packed_cells(&mut ordered_cells);
         let mut cell_ref_buffer = [0u8; 17];
+        // Rows are assembled in memory and handed to `out` in large batches:
+        // every `out` write passes through cancellation checks, a BufWriter
+        // and the zip compressor, which costs far more per call than the
+        // few bytes of one cell.
+        let mut buf = String::with_capacity(SHEET_XML_BATCH_BYTES + 4096);
         for row_cells in ordered_cells.chunk_by(|a, b| a.0 >> 32 == b.0 >> 32) {
+            if buf.len() >= SHEET_XML_BATCH_BYTES {
+                out.xml_str(&buf)?;
+                buf.clear();
+            }
+            let out = &mut buf;
             let row = (row_cells[0].0 >> 32) as u32;
             let row_hidden = hidden_rows
                 .iter()
@@ -11521,9 +11506,13 @@ fn write_xlsx_sheet<W: XmlSink>(
                 .map(|s| format!(" s=\"{s}\" customFormat=\"1\""))
                 .unwrap_or_default();
 
-            out.xml_fmt(format_args!(
-                "<row r=\"{row}\"{height_attr}{style_attr}{hidden_attr}>\n"
-            ))?;
+            out.push_str("<row r=\"");
+            push_u64(out, u64::from(row));
+            out.push('"');
+            out.push_str(&height_attr);
+            out.push_str(&style_attr);
+            out.push_str(hidden_attr);
+            out.push_str(">\n");
             for &(position, content) in row_cells {
                 let c = position as u32;
                 if c == 0 {
@@ -11532,6 +11521,18 @@ fn write_xlsx_sheet<W: XmlSink>(
                 let cell_ref = xlsx_cell_ref(row, c, &mut cell_ref_buffer);
                 let style_idx = style_indices.and_then(|m| m.get(&(row, c)).copied());
                 match content {
+                    Some(content)
+                        if content.formula.is_none()
+                            && push_plain_cell_xml(
+                                out,
+                                cell_ref,
+                                &content.value,
+                                str_index,
+                                style_idx,
+                            ) =>
+                    {
+                        out.push('\n');
+                    }
                     Some(content) => {
                         if xlsx_cell_xml(
                             out,
@@ -11555,6 +11556,7 @@ fn write_xlsx_sheet<W: XmlSink>(
             }
             out.xml_str("</row>\n")?;
         }
+        out.xml_str(&buf)?;
     }
 
     out.xml_str("</sheetData>\n")?;
@@ -11682,6 +11684,205 @@ fn write_xlsx_sheet<W: XmlSink>(
 // source (see `Vm::cell_style_indices`), `None` for a cell built purely in-VBA.
 // Always safe to re-emit unchanged: no VBA statement in this VM ever mutates a
 // cell's style (see `Vm::cell_style_indices`'s own doc comment).
+/// Worksheets with at least this many cells are compressed on a second
+/// thread while the XML is generated.
+const PIPELINED_SHEET_MIN_CELLS: usize = 10_000;
+
+/// Run `produce` (which writes one zip entry's uncompressed bytes) on this
+/// thread while a helper thread feeds those bytes to `zip`'s compressor, so
+/// XML generation and Deflate overlap. The bytes reach `zip` in the same
+/// order and chunking does not affect the output stream. Falls back to a
+/// plain sequential write where threads are unavailable.
+fn write_pipelined<Z, F>(zip: &mut Z, produce: F) -> std::io::Result<()>
+where
+    Z: std::io::Write + Send,
+    F: FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+{
+    #[cfg(target_family = "wasm")]
+    {
+        produce(zip)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use std::sync::mpsc;
+        const CHUNK: usize = 256 * 1024;
+        struct ChunkSender {
+            buf: Vec<u8>,
+            full: mpsc::SyncSender<Vec<u8>>,
+            empty: mpsc::Receiver<Vec<u8>>,
+        }
+        impl ChunkSender {
+            fn send(&mut self) -> std::io::Result<()> {
+                if self.buf.is_empty() {
+                    return Ok(());
+                }
+                let next = self
+                    .empty
+                    .try_recv()
+                    .unwrap_or_else(|_| Vec::with_capacity(CHUNK));
+                let chunk = std::mem::replace(&mut self.buf, next);
+                self.full
+                    .send(chunk)
+                    .map_err(|_| std::io::Error::other("compression thread stopped"))
+            }
+        }
+        impl std::io::Write for ChunkSender {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.buf.len() + bytes.len() > CHUNK && !self.buf.is_empty() {
+                    self.send()?;
+                }
+                self.buf.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut produce = Some(produce);
+        let outcome = std::thread::scope(|scope| {
+            let zip = &mut *zip;
+            let (full_tx, full_rx) = mpsc::sync_channel::<Vec<u8>>(4);
+            let (empty_tx, empty_rx) = mpsc::channel::<Vec<u8>>();
+            let consumer = std::thread::Builder::new()
+                .name("elixcee-deflate".into())
+                .spawn_scoped(scope, move || -> std::io::Result<()> {
+                    for mut chunk in full_rx {
+                        zip.write_all(&chunk)?;
+                        chunk.clear();
+                        let _ = empty_tx.send(chunk);
+                    }
+                    Ok(())
+                });
+            let Ok(consumer) = consumer else {
+                // No thread available: write sequentially below.
+                return None;
+            };
+            let produce = produce.take().expect("producer runs once");
+            let mut sender = ChunkSender {
+                buf: Vec::with_capacity(CHUNK),
+                full: full_tx,
+                empty: empty_rx,
+            };
+            let produced = produce(&mut sender).and_then(|()| sender.send());
+            drop(sender);
+            let consumed = consumer
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("compression thread panicked")));
+            // A consumer error explains a producer "thread stopped" error.
+            Some(consumed.and(produced))
+        });
+        match outcome {
+            Some(result) => result,
+            None => (produce.take().expect("producer not run yet"))(zip),
+        }
+    }
+}
+
+/// Size of the in-memory batches `write_xlsx_sheet` hands to its sink.
+const SHEET_XML_BATCH_BYTES: usize = 64 * 1024;
+
+/// Append the decimal form of `n` (same text as `Display`).
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&digits[start..]).expect("decimal digits are ASCII"));
+}
+
+/// Append the decimal form of `n` (same text as `Display`).
+fn push_i64(out: &mut String, n: i64) {
+    if n < 0 {
+        out.push('-');
+    }
+    push_u64(out, n.unsigned_abs());
+}
+
+/// Fast path of [`xlsx_cell_xml`] for a cell without a formula holding a
+/// number, string or boolean: the same XML, appended without the formatting
+/// machinery. Returns `false` (and appends nothing) for every other value,
+/// which the caller then writes with `xlsx_cell_xml`.
+fn push_plain_cell_xml(
+    out: &mut String,
+    cell_ref: &str,
+    v: &Variant,
+    str_index: &std::collections::HashMap<String, usize>,
+    style_idx: Option<u32>,
+) -> bool {
+    let (type_attr, write_value): (&str, &dyn Fn(&mut String)) = match v {
+        Variant::Integer(n) => ("", &move |out: &mut String| push_i64(out, *n)),
+        Variant::Float(f) => ("", &move |out: &mut String| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{f}");
+        }),
+        Variant::Str(text) => {
+            let idx = str_index[text.as_str()];
+            (" t=\"s\"", &move |out: &mut String| {
+                push_u64(out, idx as u64)
+            })
+        }
+        Variant::Boolean(b) => (" t=\"b\"", &move |out: &mut String| {
+            out.push(if *b { '1' } else { '0' })
+        }),
+        _ => return false,
+    };
+    out.push_str("<c r=\"");
+    out.push_str(cell_ref);
+    out.push('"');
+    if let Some(idx) = style_idx {
+        out.push_str(" s=\"");
+        push_u64(out, u64::from(idx));
+        out.push('"');
+    }
+    out.push_str(type_attr);
+    out.push_str("><v>");
+    write_value(out);
+    out.push_str("</v></c>");
+    true
+}
+
+/// Sort `(row << 32 | col, _)` keys ascending. Large sheets are bucketed by
+/// row first (a counting sort, linear and cache friendly), then each row's
+/// handful of cells is sorted by column; small inputs use a plain sort.
+fn sort_packed_cells<T: Copy>(cells: &mut Vec<(u64, T)>) {
+    let len = cells.len();
+    let max_row = cells.iter().map(|&(key, _)| key >> 32).max().unwrap_or(0) as usize;
+    // The bucket table must stay small next to the cells themselves.
+    if len < 4096 || max_row > len.saturating_mul(4) {
+        cells.sort_unstable_by_key(|&(key, _)| key);
+        return;
+    }
+    let mut starts = vec![0u32; max_row + 2];
+    for &(key, _) in cells.iter() {
+        starts[(key >> 32) as usize + 1] += 1;
+    }
+    for i in 1..starts.len() {
+        starts[i] += starts[i - 1];
+    }
+    let bounds = starts.clone();
+    // Every slot is overwritten below (each element gets a distinct slot).
+    let mut sorted: Vec<(u64, T)> = vec![cells[0]; len];
+    for &cell in cells.iter() {
+        let slot = &mut starts[(cell.0 >> 32) as usize];
+        sorted[*slot as usize] = cell;
+        *slot += 1;
+    }
+    for window in bounds.windows(2) {
+        let row = &mut sorted[window[0] as usize..window[1] as usize];
+        if row.len() > 1 {
+            row.sort_unstable_by_key(|&(key, _)| key);
+        }
+    }
+    *cells = sorted;
+}
+
 fn xlsx_cell_xml<W: XmlSink>(
     out: &mut W,
     cell_ref: &str,
@@ -13484,29 +13685,6 @@ mod elixcee {
 mod tests {
     use super::*;
     use calamine::{Reader, Xlsx, open_workbook};
-
-    #[test]
-    fn stored_worksheet_compression_is_limited_to_large_numeric_payloads() {
-        let mut numeric = std::collections::HashMap::new();
-        for row in 1..=10_000 {
-            numeric.insert(
-                (row, 1),
-                CellContent {
-                    formula: None,
-                    value: Variant::Integer(row as i64),
-                },
-            );
-        }
-        assert!(worksheet_prefers_stored_compression(Some(&numeric)));
-
-        let mut text = numeric.clone();
-        text.get_mut(&(10_000, 1)).unwrap().value = Variant::Str("text".into());
-        assert!(!worksheet_prefers_stored_compression(Some(&text)));
-
-        numeric.remove(&(10_000, 1));
-        assert!(!worksheet_prefers_stored_compression(Some(&numeric)));
-        assert!(!worksheet_prefers_stored_compression(None));
-    }
 
     #[test]
     fn structural_ooxml_reference_gate_detects_chart_and_pivot_packages() {

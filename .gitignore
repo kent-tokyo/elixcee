@@ -9,6 +9,7 @@ internal_docs/
 # Added by cargo
 /target
 fuzz/target/
+compat/benchmarks/rust-native/target/
 fuzz/corpus/
 fuzz/artifacts/
 
