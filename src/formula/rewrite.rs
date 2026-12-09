@@ -45,8 +45,45 @@ pub enum RefAxis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StructuralEdit {
-    Insert { at: u32, count: u32 },
-    Delete { at: u32, count: u32 },
+    /// `limit` is the last valid index on the edited axis (1,048,576 rows or
+    /// 16,384 columns): anything an insert would push past it falls off the
+    /// sheet -- a single coordinate becomes `Deleted` and a range's upper
+    /// bound clamps to `limit`, the way real Excel truncates `A1:A1048576`
+    /// rather than emitting `A1048577`. Callers must reject the insert first
+    /// if real cell content would be pushed off (`Vm::check_structural_edit`).
+    Insert {
+        at: u32,
+        count: u32,
+        limit: u32,
+    },
+    Delete {
+        at: u32,
+        count: u32,
+    },
+}
+
+impl StructuralEdit {
+    /// Last valid row index (Excel's grid limit).
+    pub const MAX_ROW: u32 = 1_048_576;
+    /// Last valid column index (`XFD`).
+    pub const MAX_COL: u32 = 16_384;
+
+    /// The grid limit for `axis`.
+    pub fn axis_limit(axis: RefAxis) -> u32 {
+        match axis {
+            RefAxis::Row => Self::MAX_ROW,
+            RefAxis::Col => Self::MAX_COL,
+        }
+    }
+
+    /// An insert of `count` lines at `at` on `axis`, bounded by that axis's grid limit.
+    pub fn insert(axis: RefAxis, at: u32, count: u32) -> Self {
+        StructuralEdit::Insert {
+            at,
+            count,
+            limit: Self::axis_limit(axis),
+        }
+    }
 }
 
 /// Generic outcome of shifting a single coordinate by a structural edit --
@@ -69,8 +106,11 @@ pub(crate) enum CellShift {
 /// range corner, there's no surviving neighbor for a single cell to clamp to.
 pub(crate) fn shift_cell_coord(idx: u32, edit: StructuralEdit) -> CellShift {
     match edit {
-        StructuralEdit::Insert { at, count } if count > 0 && idx >= at => {
-            CellShift::Moved(idx + count)
+        StructuralEdit::Insert { at, count, limit } if count > 0 && idx >= at => {
+            match idx.checked_add(count) {
+                Some(moved) if moved <= limit => CellShift::Moved(moved),
+                _ => CellShift::Deleted,
+            }
         }
         StructuralEdit::Delete { at, count } if count > 0 && idx >= at => {
             if idx < at + count {
@@ -88,9 +128,12 @@ pub(crate) fn shift_cell_coord(idx: u32, edit: StructuralEdit) -> CellShift {
 /// `pub(crate)`, same reuse reasoning as `CellShift`/`shift_cell_coord` above.
 pub(crate) fn shift_bound_low(idx: u32, edit: StructuralEdit) -> u32 {
     match edit {
-        StructuralEdit::Insert { at, count } => {
+        StructuralEdit::Insert { at, count, .. } => {
             if idx >= at {
-                idx + count
+                // May exceed the grid limit: the matching `shift_bound_high`
+                // clamps to it, so a range pushed entirely off the sheet reads
+                // as collapsed (`low > high`).
+                idx.saturating_add(count)
             } else {
                 idx
             }
@@ -115,9 +158,9 @@ pub(crate) fn shift_bound_low(idx: u32, edit: StructuralEdit) -> u32 {
 /// `pub(crate)`, same reuse reasoning as `CellShift`/`shift_cell_coord` above.
 pub(crate) fn shift_bound_high(idx: u32, edit: StructuralEdit) -> i64 {
     match edit {
-        StructuralEdit::Insert { at, count } => {
+        StructuralEdit::Insert { at, count, limit } => {
             if idx >= at {
-                (idx + count) as i64
+                (idx as i64 + count as i64).min(limit as i64)
             } else {
                 idx as i64
             }
@@ -789,7 +832,11 @@ mod tests {
     const S2: &str = "sheet2";
 
     fn insert(at: u32, count: u32) -> StructuralEdit {
-        StructuralEdit::Insert { at, count }
+        StructuralEdit::Insert {
+            at,
+            count,
+            limit: StructuralEdit::MAX_ROW,
+        }
     }
     fn delete(at: u32, count: u32) -> StructuralEdit {
         StructuralEdit::Delete { at, count }

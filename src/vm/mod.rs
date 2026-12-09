@@ -76,6 +76,14 @@ pub use crate::types::{
 /// `"B:D"`/`"$B:$D"` -> `(Column, 2, 3)`, and a bare column `"C"` -> `(Column, 3, 1)`
 /// (the form `Columns("C")` takes). A bare number is NOT accepted here (`Range("2")`
 /// isn't a valid address); `None` for anything else, including a reversed span.
+/// Excel's grid limit on `axis`: 1,048,576 rows or 16,384 columns (`XFD`).
+fn axis_limit(axis: Axis) -> u32 {
+    match axis {
+        Axis::Row => formula::StructuralEdit::MAX_ROW,
+        Axis::Column => formula::StructuralEdit::MAX_COL,
+    }
+}
+
 fn parse_whole_line_spec(addr: &str) -> Option<(Axis, u32, u32)> {
     fn line(part: &str) -> Option<(Axis, u32)> {
         let p = part.trim().trim_start_matches('$');
@@ -4109,6 +4117,121 @@ impl Vm {
         Ok(())
     }
 
+    /// Shared bounds check for every row/column insert and delete, run BEFORE
+    /// anything is mutated so a rejected edit leaves the workbook untouched.
+    ///
+    /// * `at`/`count` must be at least 1 and the edited band `at..at+count-1`
+    ///   must lie inside the grid (1,048,576 rows / 16,384 columns).
+    /// * An insert must not push content off the end of the sheet -- real
+    ///   Excel refuses with "can't insert new cells because it would push
+    ///   non-empty cells off the end of the worksheet". "Content" here is a
+    ///   cell value/formula, a per-cell style or number format, a hyperlink
+    ///   or comment, a merged range, or a table. Whole-row/-column metadata
+    ///   (heights, widths, row/column styles, hidden markers) and range-shaped
+    ///   rules (validation, conditional formatting, filters) are clamped or
+    ///   dropped at the edge by the bounded `StructuralEdit::Insert` instead,
+    ///   the way Excel truncates them.
+    pub fn check_structural_edit(
+        &self,
+        key: &str,
+        axis: formula::RefAxis,
+        edit: formula::StructuralEdit,
+    ) -> Result<(), String> {
+        let limit = formula::StructuralEdit::axis_limit(axis);
+        let (what, (at, count)) = match edit {
+            formula::StructuralEdit::Insert { at, count, .. } => ("insert", (at, count)),
+            formula::StructuralEdit::Delete { at, count } => ("delete", (at, count)),
+        };
+        let noun = match axis {
+            formula::RefAxis::Row => "rows",
+            formula::RefAxis::Col => "columns",
+        };
+        let last = at as u64 + count as u64 - 1;
+        if at == 0 || count == 0 || last > limit as u64 {
+            return Err(format!(
+                "cannot {what} {noun} {at}..{last}: outside the worksheet (1..{limit})",
+                last = if count == 0 { at as u64 } else { last },
+            ));
+        }
+        if matches!(edit, formula::StructuralEdit::Delete { .. }) {
+            return Ok(());
+        }
+        // Every line index `> threshold` and `>= at` would be pushed past `limit`.
+        let threshold = limit - count;
+        let pushed = |idx: u32| idx >= at && idx > threshold;
+        let pick = |(r, c): (u32, u32)| match axis {
+            formula::RefAxis::Row => r,
+            formula::RefAxis::Col => c,
+        };
+        let refuse = |row: u32, col: u32| -> Result<(), String> {
+            Err(format!(
+                "cannot insert {count} {noun} at {at}: it would push non-empty cell {}{row} off the end of the worksheet",
+                column_letters(col)
+            ))
+        };
+        if let Some(cells) = self.get_sheet_cells(key)
+            && let Some((&(r, c), _)) = cells.iter().find(|(pos, cell)| {
+                pushed(pick(**pos))
+                    && (cell.formula.is_some() || !matches!(cell.value, Variant::Empty))
+            })
+        {
+            return refuse(r, c);
+        }
+        let keyed: [Option<Vec<(u32, u32)>>; 7] = [
+            self.cell_style_indices
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.cell_number_formats
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.hyperlink_edits
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.source_comments
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.comment_edits
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.pending_number_formats
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+            self.pending_style_attrs
+                .get(key)
+                .map(|m| m.keys().copied().collect()),
+        ];
+        for (r, c) in keyed.into_iter().flatten().flatten() {
+            if pushed(pick((r, c))) {
+                return refuse(r, c);
+            }
+        }
+        // A merge or table whose far edge would cross the limit: Excel won't
+        // silently truncate either.
+        let rects = self
+            .merged_ranges
+            .get(key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(
+                self.tables
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .map(|t| t.ref_range),
+            );
+        for ((r1, c1), (r2, c2)) in rects {
+            let (hi, lo_r, lo_c) = match axis {
+                formula::RefAxis::Row => (r2.max(r1), r1.min(r2), c1.min(c2)),
+                formula::RefAxis::Col => (c2.max(c1), r1.min(r2), c1.min(c2)),
+            };
+            if pushed(hi) {
+                return refuse(lo_r, lo_c);
+            }
+        }
+        Ok(())
+    }
+
     /// `insert_rows`'s sheet-parameterized sibling (backs Python's
     /// `insert_rows(..., sheet=None)`). `insert_rows` below just forwards here with
     /// `key = active_sheet` -- VBA's `RowColInsert`/`RangeInsert` call sites don't
@@ -4118,10 +4241,17 @@ impl Vm {
     /// Tier 2 -- see `shift_row_heights_for_structural_edit`). Cached `.value`s are
     /// left stale, same as any other edit -- callers that need fresh values already call
     /// `recalculate_all()` themselves.
-    pub fn insert_rows_on_sheet(&mut self, key: &str, first: u32, count: u32) {
+    pub fn insert_rows_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        count: u32,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(key, key)?;
+        let edit = formula::StructuralEdit::insert(formula::RefAxis::Row, first, count);
+        self.check_structural_edit(key, formula::RefAxis::Row, edit)?;
         self.ooxml_structural_edit_dirty = true;
         self.sheet_rename_only = false;
-        let edit = formula::StructuralEdit::Insert { at: first, count };
         self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
@@ -4141,22 +4271,27 @@ impl Vm {
             .map(|((r, c), v)| ((*r, *c), v.clone()))
             .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
-            return;
+            return Ok(());
         };
         for ((r, c), _) in &to_move {
             cells.remove(&(*r, *c));
         }
+        // `check_structural_edit` already refused if real content would fall
+        // off the sheet; what's left past the limit is an empty placeholder.
         for ((r, c), v) in to_move {
-            cells.insert((r + count, c), v);
+            if r + count <= formula::StructuralEdit::MAX_ROW {
+                cells.insert((r + count, c), v);
+            }
         }
+        Ok(())
     }
 
     /// Inserts `count` blank rows at 1-based `first` on the active sheet, shifting
     /// `first` and everything below it down by `count`. Shared by
     /// `Stmt::RangeInsert`'s `Axis::Row` and `Stmt::RowColInsert` (`Rows(n).Insert`).
-    fn insert_rows(&mut self, first: u32, count: u32) {
+    fn insert_rows(&mut self, first: u32, count: u32) -> Result<(), String> {
         let key = self.active_sheet.clone();
-        self.insert_rows_on_sheet(&key, first, count);
+        self.insert_rows_on_sheet(&key, first, count)
     }
 
     /// `delete_rows`'s sheet-parameterized sibling. Single-pass `retain` that drops
@@ -4169,10 +4304,17 @@ impl Vm {
     /// regression test this exists to keep passing. Shifts same-sheet formula
     /// cell-references first (0.14.0-A -- see `rewrite_formulas_for_structural_edit`);
     /// a reference landing inside the deleted band becomes `#REF!`.
-    pub fn delete_rows_on_sheet(&mut self, key: &str, first: u32, count: u32) {
+    pub fn delete_rows_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        count: u32,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(key, key)?;
+        let edit = formula::StructuralEdit::Delete { at: first, count };
+        self.check_structural_edit(key, formula::RefAxis::Row, edit)?;
         self.ooxml_structural_edit_dirty = true;
         self.sheet_rename_only = false;
-        let edit = formula::StructuralEdit::Delete { at: first, count };
         self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
@@ -4193,12 +4335,13 @@ impl Vm {
             .map(|((r, c), v)| ((*r, *c), v.clone()))
             .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
-            return;
+            return Ok(());
         };
         cells.retain(|&(row, _), _| row < first);
         for ((r, c), v) in to_move {
             cells.insert((r - count, c), v);
         }
+        Ok(())
     }
 
     /// Deletes `count` rows starting at 1-based `first` (inclusive) on the active
@@ -4221,7 +4364,6 @@ impl Vm {
             (Axis::Row, false) => self.insert_rows(start, count),
             (Axis::Column, false) => self.insert_cols(start, count),
         }
-        Ok(())
     }
 
     /// Resolves `Rows(index)`/`Columns(index)`'s argument to `(start, count)`: a
@@ -4238,9 +4380,10 @@ impl Vm {
         if let Variant::Str(s) = &v {
             let t = s.trim();
             if let Ok(n) = t.parse::<u32>() {
-                if n >= 1 {
+                if (1..=axis_limit(axis)).contains(&n) {
                     return Ok((n, 1));
                 }
+                return Err(format!("{}: index {} is out of range", what, n));
             } else if let Some((spec_axis, start, count)) = parse_whole_line_spec(t)
                 && spec_axis == axis
             {
@@ -4249,15 +4392,17 @@ impl Vm {
             return Err(format!("{}: invalid index '{}'", what, s));
         }
         let n = to_f64(&v)?;
-        if !(1.0..=u32::MAX as f64).contains(&n) {
+        // VBA rounds a fractional index (banker's rounding) before range-checking it.
+        let n = n.round_ties_even();
+        if !(1.0..=axis_limit(axis) as f64).contains(&n) {
             return Err(format!("{}: index {} is out of range", what, n));
         }
         Ok((n as u32, 1))
     }
 
-    fn delete_rows(&mut self, first: u32, count: u32) {
+    fn delete_rows(&mut self, first: u32, count: u32) -> Result<(), String> {
         let key = self.active_sheet.clone();
-        self.delete_rows_on_sheet(&key, first, count);
+        self.delete_rows_on_sheet(&key, first, count)
     }
 
     /// `insert_cols_on_sheet`'s row-axis sibling is `insert_rows_on_sheet` above --
@@ -4266,10 +4411,17 @@ impl Vm {
     /// reasoning, on the column instead of the row). Shifts same-sheet formula
     /// cell-references first (0.14.0-A -- see `rewrite_formulas_for_structural_edit`);
     /// a reference landing inside the deleted band becomes `#REF!`.
-    pub fn delete_cols_on_sheet(&mut self, key: &str, first: u32, count: u32) {
+    pub fn delete_cols_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        count: u32,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(key, key)?;
+        let edit = formula::StructuralEdit::Delete { at: first, count };
+        self.check_structural_edit(key, formula::RefAxis::Col, edit)?;
         self.ooxml_structural_edit_dirty = true;
         self.sheet_rename_only = false;
-        let edit = formula::StructuralEdit::Delete { at: first, count };
         self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
@@ -4290,27 +4442,35 @@ impl Vm {
             .map(|((r, c), v)| ((*r, *c), v.clone()))
             .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
-            return;
+            return Ok(());
         };
         cells.retain(|&(_, col), _| col < first);
         for ((r, c), v) in to_move {
             cells.insert((r, c - count), v);
         }
+        Ok(())
     }
 
     /// `delete_rows`'s column-axis mirror -- deletes `count` columns starting at 1-based
     /// `first` on the active sheet, shifting every column to its right left by `count`.
-    fn delete_cols(&mut self, first: u32, count: u32) {
+    fn delete_cols(&mut self, first: u32, count: u32) -> Result<(), String> {
         let key = self.active_sheet.clone();
-        self.delete_cols_on_sheet(&key, first, count);
+        self.delete_cols_on_sheet(&key, first, count)
     }
 
     /// `insert_rows_on_sheet`'s column-axis mirror. Shifts same-sheet formula
     /// cell-references first (0.14.0-A -- see `rewrite_formulas_for_structural_edit`).
-    pub fn insert_cols_on_sheet(&mut self, key: &str, first: u32, count: u32) {
+    pub fn insert_cols_on_sheet(
+        &mut self,
+        key: &str,
+        first: u32,
+        count: u32,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(key, key)?;
+        let edit = formula::StructuralEdit::insert(formula::RefAxis::Col, first, count);
+        self.check_structural_edit(key, formula::RefAxis::Col, edit)?;
         self.ooxml_structural_edit_dirty = true;
         self.sheet_rename_only = false;
-        let edit = formula::StructuralEdit::Insert { at: first, count };
         self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
@@ -4330,22 +4490,25 @@ impl Vm {
             .map(|((r, c), v)| ((*r, *c), v.clone()))
             .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
-            return;
+            return Ok(());
         };
         for ((r, c), _) in &to_move {
             cells.remove(&(*r, *c));
         }
         for ((r, c), v) in to_move {
-            cells.insert((r, c + count), v);
+            if c + count <= formula::StructuralEdit::MAX_COL {
+                cells.insert((r, c + count), v);
+            }
         }
+        Ok(())
     }
 
     /// `insert_rows`'s column-axis mirror -- inserts `count` blank columns at 1-based
     /// `first` on the active sheet, shifting `first` and everything to its right right
     /// by `count`.
-    fn insert_cols(&mut self, first: u32, count: u32) {
+    fn insert_cols(&mut self, first: u32, count: u32) -> Result<(), String> {
         let key = self.active_sheet.clone();
-        self.insert_cols_on_sheet(&key, first, count);
+        self.insert_cols_on_sheet(&key, first, count)
     }
 
     fn rebuild_cell_index(&mut self) {
@@ -16399,8 +16562,8 @@ impl Vm {
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeDelete: invalid address '{}'", addr))?;
                 match axis {
-                    Axis::Row => self.delete_rows(r1, r2 - r1 + 1),
-                    Axis::Column => self.delete_cols(c1, c2 - c1 + 1),
+                    Axis::Row => self.delete_rows(r1, r2 - r1 + 1)?,
+                    Axis::Column => self.delete_cols(c1, c2 - c1 + 1)?,
                 }
             }
             Stmt::RangeInsert { addr, axis } => {
@@ -16413,8 +16576,8 @@ impl Vm {
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeInsert: invalid address '{}'", addr))?;
                 match axis {
-                    Axis::Row => self.insert_rows(r1, r2 - r1 + 1),
-                    Axis::Column => self.insert_cols(c1, c2 - c1 + 1),
+                    Axis::Row => self.insert_rows(r1, r2 - r1 + 1)?,
+                    Axis::Column => self.insert_cols(c1, c2 - c1 + 1)?,
                 }
             }
             Stmt::RowColDelete { axis, index } => {
@@ -16443,10 +16606,10 @@ impl Vm {
                 self.check_sheet_not_protected(&key, &display)?;
                 let (start, count) = self.resolve_row_col_index(*axis, index, "SheetRowColEdit")?;
                 match (axis, delete) {
-                    (Axis::Row, true) => self.delete_rows_on_sheet(&key, start, count),
-                    (Axis::Column, true) => self.delete_cols_on_sheet(&key, start, count),
-                    (Axis::Row, false) => self.insert_rows_on_sheet(&key, start, count),
-                    (Axis::Column, false) => self.insert_cols_on_sheet(&key, start, count),
+                    (Axis::Row, true) => self.delete_rows_on_sheet(&key, start, count)?,
+                    (Axis::Column, true) => self.delete_cols_on_sheet(&key, start, count)?,
+                    (Axis::Row, false) => self.insert_rows_on_sheet(&key, start, count)?,
+                    (Axis::Column, false) => self.insert_cols_on_sheet(&key, start, count)?,
                 }
             }
             Stmt::RangeSort {
@@ -27666,7 +27829,7 @@ mod tests {
             },
         );
 
-        vm.insert_rows_on_sheet("other", 1, 2);
+        vm.insert_rows_on_sheet("other", 1, 2).unwrap();
 
         assert_eq!(vm.active_sheet, "sheet1");
         assert_eq!(vm.get_cell(5, 1), Variant::Integer(1)); // active sheet untouched
@@ -27699,7 +27862,7 @@ mod tests {
             },
         );
 
-        vm.delete_rows_on_sheet("other", 1, 2);
+        vm.delete_rows_on_sheet("other", 1, 2).unwrap();
 
         assert_eq!(vm.active_sheet, "sheet1");
         assert_eq!(vm.get_cell(5, 1), Variant::Integer(1)); // active sheet untouched
@@ -27728,7 +27891,7 @@ mod tests {
                 value: Variant::Integer(7),
             },
         );
-        vm.delete_rows_on_sheet("sheet1", 1, 2);
+        vm.delete_rows_on_sheet("sheet1", 1, 2).unwrap();
         assert_eq!(vm.get_cell(10, 1), Variant::Empty); // stale pre-shift position is gone
         assert_eq!(vm.get_cell(8, 1), Variant::Integer(7)); // correct shifted position
     }
@@ -27752,7 +27915,7 @@ mod tests {
             },
         );
 
-        vm.insert_cols_on_sheet("other", 1, 2);
+        vm.insert_cols_on_sheet("other", 1, 2).unwrap();
 
         assert_eq!(vm.active_sheet, "sheet1");
         assert_eq!(vm.get_cell(1, 5), Variant::Integer(1));
@@ -27777,7 +27940,7 @@ mod tests {
                 value: Variant::Integer(7),
             },
         );
-        vm.delete_cols_on_sheet("sheet1", 1, 2);
+        vm.delete_cols_on_sheet("sheet1", 1, 2).unwrap();
         assert_eq!(vm.get_cell(1, 10), Variant::Empty);
         assert_eq!(vm.get_cell(1, 8), Variant::Integer(7));
     }
@@ -27790,7 +27953,7 @@ mod tests {
         // inside it, since row 10 is being pushed down by the insert.
         let mut vm = Vm::new();
         vm.set_cell_formula(1, 1, "=A10+1").unwrap();
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -27805,7 +27968,7 @@ mod tests {
     fn insert_rows_on_sheet_shifts_a_formula_that_itself_moves() {
         let mut vm = Vm::new();
         vm.set_cell_formula(10, 1, "=A1+1").unwrap();
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         let cells = vm.get_sheet_cells("sheet1").unwrap();
         assert!(!cells.contains_key(&(10, 1))); // moved away from its pre-shift position
         let moved = cells.get(&(12, 1)).unwrap();
@@ -27816,7 +27979,7 @@ mod tests {
     fn delete_rows_on_sheet_turns_a_reference_into_the_deleted_band_into_ref_error() {
         let mut vm = Vm::new();
         vm.set_cell_formula(1, 1, "=A5+1").unwrap();
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -27831,7 +27994,7 @@ mod tests {
     fn insert_cols_on_sheet_shifts_only_the_column_axis_of_a_formula() {
         let mut vm = Vm::new();
         vm.set_cell_formula(1, 1, "=C10+1").unwrap();
-        vm.insert_cols_on_sheet("sheet1", 2, 1);
+        vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -27846,7 +28009,7 @@ mod tests {
     fn delete_cols_on_sheet_shifts_a_formula_after_the_deleted_band() {
         let mut vm = Vm::new();
         vm.set_cell_formula(1, 1, "=J1+1").unwrap();
-        vm.delete_cols_on_sheet("sheet1", 2, 2);
+        vm.delete_cols_on_sheet("sheet1", 2, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -28256,7 +28419,7 @@ mod tests {
     fn insert_rows_on_sheet_shifts_a_merge_below_the_insertion_point() {
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 10, 1, 10, 2).unwrap(); // A10:B10
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.merged_ranges.get("sheet1").unwrap(),
             &vec![((12, 1), (12, 2))]
@@ -28267,7 +28430,7 @@ mod tests {
     fn insert_rows_on_sheet_grows_a_merge_the_insertion_lands_inside() {
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 3, 2, 6, 2).unwrap(); // B3:B6
-        vm.insert_rows_on_sheet("sheet1", 5, 1);
+        vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.merged_ranges.get("sheet1").unwrap(),
             &vec![((3, 2), (7, 2))]
@@ -28281,7 +28444,7 @@ mod tests {
         // Excel for this specific shape, design doc §5/§7).
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 3, 2, 6, 2).unwrap();
-        vm.delete_rows_on_sheet("sheet1", 4, 1);
+        vm.delete_rows_on_sheet("sheet1", 4, 1).unwrap();
         assert_eq!(
             vm.merged_ranges.get("sheet1").unwrap(),
             &vec![((3, 2), (5, 2))]
@@ -28292,7 +28455,7 @@ mod tests {
     fn delete_rows_on_sheet_drops_a_merge_shrunk_to_a_single_cell() {
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 3, 2, 4, 2).unwrap(); // B3:B4
-        vm.delete_rows_on_sheet("sheet1", 4, 1);
+        vm.delete_rows_on_sheet("sheet1", 4, 1).unwrap();
         assert_eq!(vm.merged_ranges.get("sheet1").unwrap(), &Vec::new());
     }
 
@@ -28300,7 +28463,7 @@ mod tests {
     fn delete_rows_on_sheet_drops_a_merge_entirely_covered_by_the_deleted_band() {
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 3, 2, 4, 2).unwrap(); // B3:B4
-        vm.delete_rows_on_sheet("sheet1", 1, 10);
+        vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
         assert_eq!(vm.merged_ranges.get("sheet1").unwrap(), &Vec::new());
     }
 
@@ -28308,7 +28471,7 @@ mod tests {
     fn insert_cols_on_sheet_shifts_a_merge_on_the_column_axis_only() {
         let mut vm = Vm::new();
         vm.merge_cells("sheet1", 1, 5, 2, 5).unwrap(); // E1:E2
-        vm.insert_cols_on_sheet("sheet1", 2, 1);
+        vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
         assert_eq!(
             vm.merged_ranges.get("sheet1").unwrap(),
             &vec![((1, 6), (2, 6))]
@@ -28321,7 +28484,7 @@ mod tests {
     fn insert_rows_on_sheet_shifts_a_hidden_row_at_or_after_the_insertion_point() {
         let mut vm = Vm::new();
         vm.set_row_hidden_on_sheet("sheet1", 10, true);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![12]);
     }
 
@@ -28329,7 +28492,7 @@ mod tests {
     fn insert_rows_on_sheet_does_not_shift_a_hidden_row_before_the_insertion_point() {
         let mut vm = Vm::new();
         vm.set_row_hidden_on_sheet("sheet1", 3, true);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![3]);
     }
 
@@ -28337,7 +28500,7 @@ mod tests {
     fn insert_rows_on_sheet_never_touches_hidden_columns() {
         let mut vm = Vm::new();
         vm.set_column_hidden_on_sheet("sheet1", 4, true);
-        vm.insert_rows_on_sheet("sheet1", 1, 5);
+        vm.insert_rows_on_sheet("sheet1", 1, 5).unwrap();
         assert_eq!(vm.hidden_columns_on_sheet("sheet1"), vec![4]);
     }
 
@@ -28345,7 +28508,7 @@ mod tests {
     fn delete_rows_on_sheet_shifts_a_hidden_row_after_the_deleted_band() {
         let mut vm = Vm::new();
         vm.set_row_hidden_on_sheet("sheet1", 10, true);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![8]);
     }
 
@@ -28353,7 +28516,7 @@ mod tests {
     fn delete_rows_on_sheet_drops_a_hidden_row_entirely_inside_the_deleted_band() {
         let mut vm = Vm::new();
         vm.set_row_hidden_on_sheet("sheet1", 5, true);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), Vec::<u32>::new());
     }
 
@@ -28363,7 +28526,7 @@ mod tests {
         for row in 3..=6 {
             vm.set_row_hidden_on_sheet("sheet1", row, true); // rows 3-6 hidden
         }
-        vm.delete_rows_on_sheet("sheet1", 4, 1); // delete row 4 only
+        vm.delete_rows_on_sheet("sheet1", 4, 1).unwrap(); // delete row 4 only
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![3, 4, 5]); // 3,5,6 shifted down by 1
     }
 
@@ -28372,7 +28535,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_column_hidden_on_sheet("sheet1", 10, true);
         vm.set_row_hidden_on_sheet("sheet1", 10, true);
-        vm.insert_cols_on_sheet("sheet1", 5, 2);
+        vm.insert_cols_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(vm.hidden_columns_on_sheet("sheet1"), vec![12]);
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![10]);
     }
@@ -28408,7 +28571,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert((10, 3), 5);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         let styles = vm.cell_style_indices.get("sheet1").unwrap();
         assert!(!styles.contains_key(&(10, 3)));
         assert_eq!(styles.get(&(12, 3)), Some(&5));
@@ -28421,7 +28584,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert((3, 3), 5);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.cell_style_indices.get("sheet1").unwrap().get(&(3, 3)),
             Some(&5)
@@ -28435,7 +28598,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert((6, 3), 5);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert!(
             !vm.cell_style_indices
                 .get("sheet1")
@@ -28451,7 +28614,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert((10, 3), "yyyy-mm-dd".to_string());
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         let formats = vm.cell_number_formats.get("sheet1").unwrap();
         assert!(!formats.contains_key(&(10, 3)));
         assert_eq!(formats.get(&(8, 3)), Some(&"yyyy-mm-dd".to_string()));
@@ -28464,7 +28627,7 @@ mod tests {
         // structural edit, or the wrong cell gets the format once resolved.
         let mut vm = Vm::new();
         vm.set_number_format_on_sheet("sheet1", 10, 3, 10, 3, "yyyy-mm-dd");
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         let pending = vm.pending_number_formats.get("sheet1").unwrap();
         assert!(!pending.contains_key(&(10, 3)));
         assert_eq!(pending.get(&(8, 3)), Some(&"yyyy-mm-dd".to_string()));
@@ -28614,7 +28777,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         let pending = vm.pending_style_attrs.get("sheet1").unwrap();
         assert!(!pending.contains_key(&(10, 3)));
         assert_eq!(pending[&(8, 3)].font.as_ref().unwrap().bold, Some(true));
@@ -28674,7 +28837,7 @@ mod tests {
         // Destination at row 10, source at row 20 -- both above the deleted band, both
         // must shift up by 2.
         vm.copy_style_on_sheet("sheet1", (20, 3), 10, 3, 10, 3);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         let pending = vm.pending_style_copies.get("sheet1").unwrap();
         assert!(!pending.contains_key(&(10, 3)));
         assert_eq!(pending[&(8, 3)], (18, 3));
@@ -28686,7 +28849,7 @@ mod tests {
         // Source sits INSIDE the deleted band -- the copy request has nothing left to
         // mean and must be dropped, not left pointing at a stale row.
         vm.copy_style_on_sheet("sheet1", (6, 3), 10, 3, 10, 3);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         let still_present = vm
             .pending_style_copies
             .get("sheet1")
@@ -28724,7 +28887,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert((5, 3), 7);
-        vm.insert_cols_on_sheet("sheet1", 2, 1);
+        vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
         let styles = vm.cell_style_indices.get("sheet1").unwrap();
         assert!(!styles.contains_key(&(5, 3)));
         assert_eq!(styles.get(&(5, 4)), Some(&7));
@@ -28842,7 +29005,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert(10, 30.5);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         let heights = vm.row_heights.get("sheet1").unwrap();
         assert!(!heights.contains_key(&10));
         assert_eq!(heights.get(&12), Some(&30.5));
@@ -28855,7 +29018,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert(5, 30.5);
-        vm.delete_rows_on_sheet("sheet1", 5, 2);
+        vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert!(!vm.row_heights.get("sheet1").unwrap().contains_key(&5));
     }
 
@@ -28866,7 +29029,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .insert(10, 30.5);
-        vm.insert_cols_on_sheet("sheet1", 1, 5);
+        vm.insert_cols_on_sheet("sheet1", 1, 5).unwrap();
         assert_eq!(vm.row_heights.get("sheet1").unwrap().get(&10), Some(&30.5));
     }
 
@@ -28877,7 +29040,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .push((10, 10, 12.5));
-        vm.insert_cols_on_sheet("sheet1", 5, 2);
+        vm.insert_cols_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.column_widths.get("sheet1").unwrap(),
             &vec![(12, 12, 12.5)]
@@ -28891,7 +29054,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .push((3, 6, 12.5)); // columns C:F
-        vm.delete_cols_on_sheet("sheet1", 4, 1); // delete column D only
+        vm.delete_cols_on_sheet("sheet1", 4, 1).unwrap(); // delete column D only
         assert_eq!(vm.column_widths.get("sheet1").unwrap(), &vec![(3, 5, 12.5)]);
     }
 
@@ -28902,7 +29065,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .push((3, 4, 12.5));
-        vm.delete_cols_on_sheet("sheet1", 1, 10);
+        vm.delete_cols_on_sheet("sheet1", 1, 10).unwrap();
         assert_eq!(vm.column_widths.get("sheet1").unwrap(), &Vec::new());
     }
 
@@ -28913,7 +29076,7 @@ mod tests {
             .entry("sheet1".to_string())
             .or_default()
             .push((3, 4, 12.5));
-        vm.insert_rows_on_sheet("sheet1", 1, 5);
+        vm.insert_rows_on_sheet("sheet1", 1, 5).unwrap();
         assert_eq!(vm.column_widths.get("sheet1").unwrap(), &vec![(3, 4, 12.5)]);
     }
 
@@ -28960,7 +29123,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -28976,7 +29139,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.ensure_sheet("Other");
         vm.set_cell_formula(1, 1, "=A10+1").unwrap(); // on "sheet1" (active)
-        vm.insert_rows_on_sheet("other", 5, 2);
+        vm.insert_rows_on_sheet("other", 5, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -29002,7 +29165,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -29032,7 +29195,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.insert_rows_on_sheet("sheet1", 5, 1);
+        vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("other")
                 .unwrap()
@@ -29050,7 +29213,7 @@ mod tests {
         vm.set_active_sheet("Other").unwrap();
         // A bare A10 here means Other!A10, not Sheet1!A10.
         vm.set_cell_formula(1, 1, "=A10+1").unwrap();
-        vm.insert_rows_on_sheet("sheet1", 5, 1);
+        vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("other")
                 .unwrap()
@@ -29074,7 +29237,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.insert_rows_on_sheet("sheet1", 5, 1);
+        vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sheet1")
                 .unwrap()
@@ -29096,7 +29259,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.insert_rows_on_sheet("sheet1", 5, 1);
+        vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("sales 2026")
                 .unwrap()
@@ -29118,7 +29281,7 @@ mod tests {
                 value: Variant::Empty,
             },
         );
-        vm.delete_rows_on_sheet("sheet1", 5, 1);
+        vm.delete_rows_on_sheet("sheet1", 5, 1).unwrap();
         assert_eq!(
             vm.get_sheet_cells("other")
                 .unwrap()
@@ -35658,7 +35821,7 @@ End Sub
         let mut vm = Vm::new();
         vm.tables
             .insert("sheet1".to_string(), vec![sample_table(((10, 1), (13, 3)))]);
-        vm.insert_rows_on_sheet("sheet1", 5, 2);
+        vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
         assert_eq!(
             vm.tables.get("sheet1").unwrap()[0].ref_range,
             ((12, 1), (15, 3))
@@ -35675,7 +35838,7 @@ End Sub
         let mut t = sample_table(((1, 1), (4, 3)));
         t.auto_filter_ref = Some(((1, 1), (4, 3)));
         vm.tables.insert("sheet1".to_string(), vec![t]);
-        vm.insert_rows_on_sheet("sheet1", 1, 2);
+        vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
         let shifted = &vm.tables.get("sheet1").unwrap()[0];
         assert_eq!(shifted.ref_range, ((3, 1), (6, 3)));
         assert_eq!(shifted.auto_filter_ref, Some(((3, 1), (6, 3))));
@@ -35692,7 +35855,7 @@ End Sub
         let mut t = sample_table(((1, 1), (4, 3)));
         t.auto_filter_ref = Some(((1, 1), (4, 3)));
         vm.tables.insert("sheet1".to_string(), vec![t]);
-        vm.insert_rows_on_sheet("sheet1", 1, 2);
+        vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
         let edits = &vm.tables.get("sheet1").unwrap()[0].pending_edits;
         assert!(
             edits
@@ -36065,7 +36228,7 @@ End Sub
         let mut vm = Vm::new();
         vm.tables
             .insert("sheet1".to_string(), vec![sample_table(((1, 5), (4, 7)))]);
-        vm.insert_cols_on_sheet("sheet1", 2, 1);
+        vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
         assert_eq!(
             vm.tables.get("sheet1").unwrap()[0].ref_range,
             ((1, 6), (4, 8))
@@ -36077,7 +36240,7 @@ End Sub
         let mut vm = Vm::new();
         vm.tables
             .insert("sheet1".to_string(), vec![sample_table(((3, 1), (4, 2)))]);
-        vm.delete_rows_on_sheet("sheet1", 1, 10);
+        vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
         assert!(vm.tables.get("sheet1").unwrap().is_empty());
     }
 
@@ -36087,7 +36250,7 @@ End Sub
         vm.ensure_sheet("Other");
         vm.tables
             .insert("other".to_string(), vec![sample_table(((10, 1), (13, 3)))]);
-        vm.insert_rows_on_sheet("sheet1", 1, 5);
+        vm.insert_rows_on_sheet("sheet1", 1, 5).unwrap();
         assert_eq!(
             vm.tables.get("other").unwrap()[0].ref_range,
             ((10, 1), (13, 3))
@@ -36321,7 +36484,7 @@ End Sub
             "sheet1".to_string(),
             vec![sample_dv_rule(vec![((10, 5), (10, 5))])],
         );
-        vm.insert_rows_on_sheet("sheet1", 1, 2);
+        vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
         let rules = vm.data_validations.get("sheet1").unwrap();
         assert_eq!(rules[0].sqref, vec![((12, 5), (12, 5))]);
         assert!(rules[0].dirty);
@@ -36338,7 +36501,7 @@ End Sub
             "sheet1".to_string(),
             vec![sample_dv_rule(vec![((1, 5), (1, 5))])],
         );
-        vm.insert_rows_on_sheet("sheet1", 100, 5);
+        vm.insert_rows_on_sheet("sheet1", 100, 5).unwrap();
         let rules = vm.data_validations.get("sheet1").unwrap();
         assert_eq!(rules[0].sqref, vec![((1, 5), (1, 5))]);
         assert!(!rules[0].dirty);
@@ -36353,7 +36516,7 @@ End Sub
             "sheet1".to_string(),
             vec![sample_dv_rule(vec![((3, 1), (4, 1))])],
         );
-        vm.delete_rows_on_sheet("sheet1", 1, 10);
+        vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
         assert!(vm.data_validations.get("sheet1").unwrap().is_empty());
         assert!(vm.data_validations_touched.contains("sheet1"));
     }
@@ -36365,7 +36528,7 @@ End Sub
             "sheet1".to_string(),
             vec![sample_dv_rule(vec![((1, 1), (1, 1)), ((3, 1), (4, 1))])],
         );
-        vm.delete_rows_on_sheet("sheet1", 3, 10);
+        vm.delete_rows_on_sheet("sheet1", 3, 10).unwrap();
         let rules = vm.data_validations.get("sheet1").unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].sqref, vec![((1, 1), (1, 1))]);
@@ -36633,7 +36796,7 @@ End Sub
         // Insert a column before B (at column 2) -- B's absolute column shifts right,
         // so its filter's relative offset should stay 1 relative to the unchanged ref
         // left edge, but the NEW column at offset 1 pushes the old B to offset 2.
-        vm.insert_cols_on_sheet("sheet1", 2, 1);
+        vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
         let cols = &vm.tables.get("sheet1").unwrap()[0].autofilter_columns;
         assert_eq!(cols.len(), 1);
         assert_eq!(cols[0].col_offset, 2);
@@ -36646,7 +36809,7 @@ End Sub
         t.auto_filter_ref = Some(((1, 1), (4, 3)));
         t.autofilter_columns = vec![values_filter_column(1, &["X"])]; // column "B"
         vm.tables.insert("sheet1".to_string(), vec![t]);
-        vm.delete_cols_on_sheet("sheet1", 2, 1); // delete column B itself
+        vm.delete_cols_on_sheet("sheet1", 2, 1).unwrap(); // delete column B itself
         assert!(
             vm.tables.get("sheet1").unwrap()[0]
                 .autofilter_columns
@@ -36859,7 +37022,7 @@ End Sub
         vm.shift_autofilters_for_structural_edit(
             "sheet1",
             formula::RefAxis::Row,
-            formula::StructuralEdit::Insert { at: 5, count: 2 },
+            formula::StructuralEdit::insert(formula::RefAxis::Row, 5, 2),
         );
         let af = vm.autofilters.get("sheet1").unwrap();
         assert_eq!(af.ref_range, ((1, 1), (12, 3)));
@@ -36884,7 +37047,7 @@ End Sub
         vm.shift_autofilters_for_structural_edit(
             "sheet1",
             formula::RefAxis::Col,
-            formula::StructuralEdit::Insert { at: 1, count: 2 },
+            formula::StructuralEdit::insert(formula::RefAxis::Col, 1, 2),
         );
         let af = vm.autofilters.get("sheet1").unwrap();
         assert_eq!(af.ref_range, ((1, 7), (10, 9)));
@@ -36907,7 +37070,7 @@ End Sub
         vm.shift_autofilters_for_structural_edit(
             "sheet1",
             formula::RefAxis::Col,
-            formula::StructuralEdit::Insert { at: 2, count: 1 },
+            formula::StructuralEdit::insert(formula::RefAxis::Col, 2, 1),
         );
         let af = vm.autofilters.get("sheet1").unwrap();
         assert_eq!(af.ref_range, ((1, 1), (10, 4)));

@@ -951,10 +951,11 @@ class Vm:
         and everything below it down. Mirrors openpyxl's
         ``Worksheet.insert_rows(idx, amount=1)``.
 
-        Does **not** shift merged ranges, hidden-row markers, cell
-        styles/number formats, or formula cell-reference text — a
-        pre-existing limitation of the underlying VBA engine, now reachable
-        from Python.
+        Shifts formula references workbook-wide, defined names, merged
+        ranges, tables, data validation, conditional formats, filters,
+        hidden-row markers, cell styles/number formats and row heights.
+        Anything reaching the last row (1,048,576) is clamped there, as in
+        Excel.
 
         Parameters
         ----------
@@ -966,8 +967,11 @@ class Vm:
             Sheet to modify. Defaults to the active sheet; never changes
             which sheet is active.
 
-        Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds 1,048,576, or
-        *sheet* is unknown.
+        Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs
+        past row 1,048,576, an insert would push non-empty cells (values,
+        formulas, cell formats, comments, hyperlinks, merges or tables) off
+        the end of the sheet, the sheet is protected, or *sheet* is unknown.
+        Nothing is changed when it raises.
         """
         ...
 
@@ -978,10 +982,13 @@ class Vm:
         everything below the deleted band up. Mirrors openpyxl's
         ``Worksheet.delete_rows(idx, amount=1)``.
 
-        Same fidelity gap as :meth:`insert_rows`.
+        Same shifting rules as :meth:`insert_rows`.
 
-        Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds 1,048,576, or
-        *sheet* is unknown.
+        Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs
+        past row 1,048,576, an insert would push non-empty cells (values,
+        formulas, cell formats, comments, hyperlinks, merges or tables) off
+        the end of the sheet, the sheet is protected, or *sheet* is unknown.
+        Nothing is changed when it raises.
         """
         ...
 
@@ -992,10 +999,12 @@ class Vm:
         shifting *idx* and everything to its right, right. Mirrors
         openpyxl's ``Worksheet.insert_cols(idx, amount=1)``.
 
-        Same fidelity gap as :meth:`insert_rows`.
+        Same shifting rules as :meth:`insert_rows`.
 
-        Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds 16,384
-        (``XFD``), or *sheet* is unknown.
+        Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs
+        past column 16,384 (``XFD``), an insert would push non-empty cells
+        off the end of the sheet, the sheet is protected, or *sheet* is
+        unknown. Nothing is changed when it raises.
         """
         ...
 
@@ -1006,10 +1015,12 @@ class Vm:
         shifting everything to the right of the deleted band left. Mirrors
         openpyxl's ``Worksheet.delete_cols(idx, amount=1)``.
 
-        Same fidelity gap as :meth:`insert_rows`.
+        Same shifting rules as :meth:`insert_rows`.
 
-        Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds 16,384
-        (``XFD``), or *sheet* is unknown.
+        Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs
+        past column 16,384 (``XFD``), an insert would push non-empty cells
+        off the end of the sheet, the sheet is protected, or *sheet* is
+        unknown. Nothing is changed when it raises.
         """
         ...
 

@@ -2676,8 +2676,11 @@ impl PyVm {
     ///     Sheet to modify. Defaults to the active sheet; never changes which
     ///     sheet is active.
     ///
-    /// Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds Excel's own grid
-    /// limit (1,048,576 rows), or *sheet* is unknown.
+    /// Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs past
+    /// Excel's own grid limit (1,048,576 rows), an insert would push
+    /// non-empty cells (values, formulas, cell formats, comments, hyperlinks,
+    /// merges or tables) off the end of the sheet, the sheet is protected, or
+    /// *sheet* is unknown. Nothing is changed when it raises.
     #[pyo3(signature = (idx, amount = 1, sheet = None))]
     fn insert_rows(&mut self, idx: u32, amount: u32, sheet: Option<&str>) -> PyResult<()> {
         const MAX_ROW: u32 = 1_048_576;
@@ -2690,8 +2693,9 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner.insert_rows_on_sheet(&key, idx, amount);
-        Ok(())
+        self.inner
+            .insert_rows_on_sheet(&key, idx, amount)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
     /// Delete *amount* rows starting at 1-based row *idx*, shifting everything
@@ -2717,8 +2721,11 @@ impl PyVm {
     ///     Sheet to modify. Defaults to the active sheet; never changes which
     ///     sheet is active.
     ///
-    /// Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds Excel's own grid
-    /// limit (1,048,576 rows), or *sheet* is unknown.
+    /// Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs past
+    /// Excel's own grid limit (1,048,576 rows), an insert would push
+    /// non-empty cells (values, formulas, cell formats, comments, hyperlinks,
+    /// merges or tables) off the end of the sheet, the sheet is protected, or
+    /// *sheet* is unknown. Nothing is changed when it raises.
     #[pyo3(signature = (idx, amount = 1, sheet = None))]
     fn delete_rows(&mut self, idx: u32, amount: u32, sheet: Option<&str>) -> PyResult<()> {
         const MAX_ROW: u32 = 1_048_576;
@@ -2731,8 +2738,9 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner.delete_rows_on_sheet(&key, idx, amount);
-        Ok(())
+        self.inner
+            .delete_rows_on_sheet(&key, idx, amount)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
     /// Insert *amount* blank columns before 1-based column *idx*, shifting *idx*
@@ -2757,8 +2765,11 @@ impl PyVm {
     ///     Sheet to modify. Defaults to the active sheet; never changes which
     ///     sheet is active.
     ///
-    /// Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds Excel's own grid
-    /// limit (16,384 columns, i.e. ``XFD``), or *sheet* is unknown.
+    /// Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs past
+    /// Excel's own grid limit (16,384 columns, i.e. ``XFD``), an insert would push
+    /// non-empty cells (values, formulas, cell formats, comments, hyperlinks,
+    /// merges or tables) off the end of the sheet, the sheet is protected, or
+    /// *sheet* is unknown. Nothing is changed when it raises.
     #[pyo3(signature = (idx, amount = 1, sheet = None))]
     fn insert_cols(&mut self, idx: u32, amount: u32, sheet: Option<&str>) -> PyResult<()> {
         const MAX_COL: u32 = 16_384;
@@ -2771,8 +2782,9 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner.insert_cols_on_sheet(&key, idx, amount);
-        Ok(())
+        self.inner
+            .insert_cols_on_sheet(&key, idx, amount)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
     /// Delete *amount* columns starting at 1-based column *idx*, shifting
@@ -2795,8 +2807,11 @@ impl PyVm {
     ///     Sheet to modify. Defaults to the active sheet; never changes which
     ///     sheet is active.
     ///
-    /// Raises ``ValueError`` if *idx*/*amount* is 0 or exceeds Excel's own grid
-    /// limit (16,384 columns, i.e. ``XFD``), or *sheet* is unknown.
+    /// Raises ``ValueError`` if *idx*/*amount* is 0, the edited band runs past
+    /// Excel's own grid limit (16,384 columns, i.e. ``XFD``), an insert would push
+    /// non-empty cells (values, formulas, cell formats, comments, hyperlinks,
+    /// merges or tables) off the end of the sheet, the sheet is protected, or
+    /// *sheet* is unknown. Nothing is changed when it raises.
     #[pyo3(signature = (idx, amount = 1, sheet = None))]
     fn delete_cols(&mut self, idx: u32, amount: u32, sheet: Option<&str>) -> PyResult<()> {
         const MAX_COL: u32 = 16_384;
@@ -2809,8 +2824,9 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner.delete_cols_on_sheet(&key, idx, amount);
-        Ok(())
+        self.inner
+            .delete_cols_on_sheet(&key, idx, amount)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
     /// Return every merged range on a sheet as A1-style strings (e.g.
@@ -16706,7 +16722,7 @@ mod tests {
             "sheet1".to_string(),
             std::collections::HashMap::from([(5u32, 3u32)]),
         );
-        vm.insert_rows_on_sheet("sheet1", 1, 2);
+        vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
         assert_eq!(vm.row_styles.get("sheet1").unwrap().get(&7), Some(&3));
         assert!(!vm.row_styles.get("sheet1").unwrap().contains_key(&5));
     }
@@ -16718,7 +16734,7 @@ mod tests {
             "sheet1".to_string(),
             std::collections::HashMap::from([(5u32, 3u32)]),
         );
-        vm.delete_rows_on_sheet("sheet1", 4, 3);
+        vm.delete_rows_on_sheet("sheet1", 4, 3).unwrap();
         assert!(vm.row_styles.get("sheet1").unwrap().is_empty());
     }
 
@@ -16727,7 +16743,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.column_styles
             .insert("sheet1".to_string(), vec![(3, 5, 3u32)]);
-        vm.insert_cols_on_sheet("sheet1", 1, 2);
+        vm.insert_cols_on_sheet("sheet1", 1, 2).unwrap();
         assert_eq!(vm.column_styles.get("sheet1").unwrap(), &vec![(5, 7, 3)]);
     }
 
@@ -17439,7 +17455,7 @@ mod diff_reader_tests {
         vm.load_workbook_file(source.to_str().unwrap()).unwrap();
         assert!(vm.remove_data_validation_on_sheet("sheet1", 5).is_err());
         vm.remove_data_validation_on_sheet("sheet1", 1).unwrap();
-        vm.insert_rows_on_sheet("sheet1", 1, 1);
+        vm.insert_rows_on_sheet("sheet1", 1, 1).unwrap();
 
         let saved = saved_sheet1(&vm, &dir.join("one.xlsx"));
         // Attribute order may change when an attribute is upserted; XML
