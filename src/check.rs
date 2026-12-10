@@ -250,7 +250,13 @@ fn is_resolvable(
                 | "__columns_address"
                 | "__rows_address"
                 | "__workbook_name"
+                | "__application_run"
+                | "__is_nothing"
         )
+        // `WorksheetFunction.X` / `Application.X`: resolved by the formula
+        // engine at run time.
+        || name.starts_with("wsf_")
+        || name.starts_with("app_")
         || vm::is_known_builtin_function(name)
 }
 
@@ -270,7 +276,9 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::SetAppProp { .. } => {}
             Stmt::RangeWrite { .. } => {}
             Stmt::RangeCopy { .. } => {}
-            Stmt::RangeObjectCopy { .. } => {}
+            Stmt::RangeObjectCopy { .. }
+            | Stmt::ObjectPropertySet { .. }
+            | Stmt::ObjectMethod { .. } => {}
             Stmt::CollectionAdd { .. } | Stmt::CollectionRemove { .. } => {}
             Stmt::Set { var, .. } => {
                 names.insert(var.clone());
@@ -450,6 +458,8 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::RangeWrite { .. }
         | Stmt::RangeCopy { .. }
         | Stmt::RangeObjectCopy { .. }
+        | Stmt::ObjectPropertySet { .. }
+        | Stmt::ObjectMethod { .. }
         | Stmt::CollectionAdd { .. }
         | Stmt::CollectionRemove { .. }
         | Stmt::Set { .. }
@@ -589,6 +599,14 @@ fn collect_func_calls<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         Expr::CollectionItem { index, .. } => collect_func_calls(index, out),
         Expr::ObjectMethodCall { args, .. } => {
             for arg in args {
+                collect_func_calls(arg, out);
+            }
+        }
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            for arg in parts {
                 collect_func_calls(arg, out);
             }
         }
@@ -953,6 +971,14 @@ fn find_undeclared_var<'a>(
                 args.iter()
                     .find_map(|arg| find_undeclared_var(arg, declared, prog, other_module_names))
             })
+        }
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            parts
+                .into_iter()
+                .find_map(|arg| find_undeclared_var(arg, declared, prog, other_module_names))
         }
         Expr::RangeOffsetRead {
             row_off, col_off, ..
@@ -1456,6 +1482,14 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         Stmt::RangeWrite { value, .. } => out.push(value),
         Stmt::RangeCopy { .. } => {}
         Stmt::RangeObjectCopy { .. } => {}
+        Stmt::ObjectPropertySet { object, value, .. } => {
+            collect_object_exprs(object, out);
+            out.push(value);
+        }
+        Stmt::ObjectMethod { object, args, .. } => {
+            collect_object_exprs(object, out);
+            out.extend(args);
+        }
         Stmt::CollectionAdd {
             item,
             key,
@@ -1708,17 +1742,21 @@ fn collect_object_exprs<'a>(object: &'a ObjectExpr, out: &mut Vec<&'a Expr>) {
         | ObjectExpr::RangeLit(_)
         | ObjectExpr::Var(_) => {}
         ObjectExpr::Member { .. } => {}
-        ObjectExpr::MethodCall { args, .. } => out.extend(args),
+        ObjectExpr::MethodCall { args, .. } | ObjectExpr::SheetsAdd(args) => out.extend(args),
         ObjectExpr::CollectionItem { index, .. } => out.push(index),
         ObjectExpr::ObjectArrayItem { indices, .. } => out.extend(indices),
         ObjectExpr::Area(base, index) => {
             collect_object_exprs(base, out);
             out.push(index);
         }
-        ObjectExpr::Union(parts) => {
+        ObjectExpr::Union(parts) | ObjectExpr::Intersect(parts) => {
             for part in parts {
                 collect_object_exprs(part, out);
             }
+        }
+        ObjectExpr::Nav { base, args, .. } => {
+            collect_object_exprs(base, out);
+            out.extend(args);
         }
         ObjectExpr::SpecialCells {
             base,
@@ -2034,6 +2072,23 @@ fn walk_expr(
             file,
             diags,
         ),
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            for arg in parts {
+                walk_expr(
+                    arg,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
         Expr::ObjectMethodCall { args, .. } => {
             for arg in args {
                 walk_expr(
@@ -2548,13 +2603,13 @@ mod tests {
     #[test]
     fn unrecognized_range_property_is_an_unsupported_construct_diagnostic() {
         let diags = run_check(
-            "Sub Main()\n    Range(\"A1\").NumberFormat = \"0.00\"\nEnd Sub\n",
+            "Sub Main()\n    Range(\"A1\").Interior.Color = 255\nEnd Sub\n",
             "f.bas",
             Some("Main"),
         );
         assert_eq!(codes(&diags), vec!["I1002"]);
         assert!(
-            diags[0].message.contains("numberformat"),
+            diags[0].message.contains("interior"),
             "{:?}",
             diags[0].message
         );

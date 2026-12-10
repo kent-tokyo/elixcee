@@ -21,6 +21,24 @@ All notable changes to this project are documented in this file, following the [
   `Columns(n)`, `Rows(n)`, `ws.Range(...)` and `ws.Cells`, with
   `Set r = ...`. `Set r = Range("A:A")` and other whole-column/row
   references can now be held in a variable.
+- VBA: `Offset`, `Resize`, `End`, `CurrentRegion`, `EntireRow`,
+  `EntireColumn`, `Cells`, `Rows`, `Columns` and `UsedRange` chain on any
+  Range, Range variable or `ws.Cells(...)` (for example
+  `ws.Cells(ws.Rows.Count, "A").End(xlUp).Row`,
+  `Set r = Range("A1").Offset(1)`, `For Each c In r.Resize(3)`).
+  `Intersect(...)` returns a Range; `Union(...).Areas.Count` works.
+- VBA: `Copy` with a positional destination, `Delete`/`Insert` with
+  `Shift:=` (shifting whole rows or columns), `Cells.ClearContents`,
+  `ws.Range(...).ClearContents`, and reading/writing `NumberFormat` on
+  chained ranges. Clearing a whole sheet no longer walks every grid cell.
+- VBA: `WorksheetFunction.X` calls any function in the formula engine
+  (`VLookup`, `SumIfs`, `CountIfs`, ...). `Application.X` does the same but
+  returns the error value instead of raising. `Application.Evaluate`,
+  `Application.Run` and `Application.Wait` (no wait) are supported.
+- VBA: `Worksheets.Add` honors `Before:=`/`After:=`, activates the new
+  sheet, and supports `Worksheets.Add.Name = "X"`. `Workbooks.Count` is 1.
+- VBA: new built-ins `Choose`, `Switch`, `Timer`, `IsError`, `StrReverse`;
+  `v = d.Items` / `v = d.Keys` return arrays.
 
 - Performance: `save_workbook` builds worksheet XML in batches without the
   formatting machinery, orders cells with a counting sort, and compresses

@@ -1086,7 +1086,7 @@ impl Parser {
             return Ok(Some(self.parse_while_wend()?));
         }
 
-        let s = self.parse_simple_stmt_no_eol()?;
+        let s = self.parse_simple_stmt_or_chain()?;
         self.eat_stmt_end()?;
         Ok(Some(s))
     }
@@ -1300,11 +1300,19 @@ impl Parser {
 
     fn parse_for_each_source(&mut self) -> Result<ForEachSource, String> {
         if self.is_ident("range") {
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
             self.advance();
             self.expect_tok(Tok::LParen)?;
             let addr = self.consume_range_addr()?.to_uppercase();
             self.expect_tok(Tok::RParen)?;
-            Ok(ForEachSource::Range(addr))
+            if self.is_stmt_end() {
+                return Ok(ForEachSource::Range(addr));
+            }
+            // `For Each c In Range("A1").Resize(n)`: an object expression.
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+            Ok(ForEachSource::Expr(self.parse_expr()?))
         } else if self.is_worksheets_collection() {
             if self.is_ident("thisworkbook") || self.is_ident("activeworkbook") {
                 self.advance();
@@ -1440,7 +1448,7 @@ impl Parser {
     /// The statement of one single-line `If` branch, without its span.
     fn parse_single_line_if_stmt(&mut self) -> Result<Stmt, String> {
         let stmt = if matches!(self.peek(), Tok::Ident(_)) {
-            self.parse_simple_stmt_no_eol()?
+            self.parse_simple_stmt_or_chain()?
         } else if *self.peek() == Tok::Dot {
             // A bare `.member` branch, e.g. `With Range("A1"): If x Then .Value = 1`.
             // parse_stmt gained an equivalent Tok::Dot arm when the runtime With stack
@@ -2304,16 +2312,84 @@ impl Parser {
                 });
                 self.parse_object_suffix(ObjectExpr::RangeLit(range_addr_slot(slot)))
             }
+            Tok::Ident(ref s)
+                if matches!(s.as_str(), "worksheets" | "sheets")
+                    && *self.peek_at(1) == Tok::Dot
+                    && self.is_ident_at(2, "add") =>
+            {
+                self.pos += 3;
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                self.parse_object_suffix(ObjectExpr::SheetsAdd(args))
+            }
             Tok::Ident(ref s) if matches!(s.as_str(), "worksheets" | "sheets") => {
                 let method = self.consume_ident()?;
                 self.expect_tok(Tok::LParen)?;
                 let sheet = self.parse_sheet_key()?;
                 self.expect_tok(Tok::RParen)?;
-                Ok(Some(ObjectExpr::MethodCall {
+                self.parse_object_suffix(ObjectExpr::MethodCall {
                     target: ObjectTarget::Variable("thisworkbook".to_string()),
                     method,
                     args: vec![sheet],
-                }))
+                })
+            }
+            // `Cells(r, c)` / `Rows(n)`-less `Rows` / `ActiveSheet` / the
+            // `ThisWorkbook.`/`Application.` qualifiers in object position.
+            Tok::Ident(ref s) if s == "cells" && *self.peek_at(1) == Tok::LParen => {
+                self.advance();
+                self.advance();
+                let args = self.parse_arg_list()?;
+                self.expect_tok(Tok::RParen)?;
+                self.parse_object_suffix(ObjectExpr::Nav {
+                    base: Box::new(active_sheet_object()),
+                    member: "cells".to_string(),
+                    args,
+                })
+            }
+            Tok::Ident(ref s) if s == "activesheet" => {
+                self.advance();
+                self.parse_object_suffix(active_sheet_object())
+            }
+            Tok::Ident(ref s)
+                if matches!(
+                    s.as_str(),
+                    "thisworkbook" | "activeworkbook" | "application"
+                ) && *self.peek_at(1) == Tok::Dot
+                    && (self.is_ident_at(2, "worksheets")
+                        || self.is_ident_at(2, "sheets")
+                        || self.is_ident_at(2, "activesheet")
+                        || self.is_ident_at(2, "union")
+                        || self.is_ident_at(2, "intersect")
+                        || self.is_ident_at(2, "range")
+                        || self.is_ident_at(2, "cells")) =>
+            {
+                self.advance();
+                self.advance();
+                self.parse_object_expr()
+            }
+            Tok::Ident(ref s) if s == "intersect" => {
+                self.advance();
+                self.expect_tok(Tok::LParen)?;
+                let mut parts = vec![];
+                loop {
+                    match self.parse_object_expr()? {
+                        Some(p) => parts.push(p),
+                        None => return Ok(None),
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_tok(Tok::RParen)?;
+                self.parse_object_suffix(ObjectExpr::Intersect(parts))
             }
             Tok::Ident(ref s) if s == "union" => {
                 self.advance();
@@ -2465,7 +2541,27 @@ impl Parser {
                 };
                 continue;
             }
-            let is_areas = self.is_ident_at(1, "areas");
+            if let Tok::Ident(member) = self.peek_at(1).clone()
+                && NAV_MEMBERS.contains(&member.as_str())
+            {
+                self.advance(); // '.'
+                self.advance(); // member
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                cur = ObjectExpr::Nav {
+                    base: Box::new(cur),
+                    member,
+                    args,
+                };
+                continue;
+            }
+            let is_areas = self.is_ident_at(1, "areas") && *self.peek_at(2) == Tok::LParen;
             let is_special = self.is_ident_at(1, "specialcells");
             if !is_areas && !is_special {
                 break;
@@ -3052,6 +3148,38 @@ impl Parser {
         let prop = self.consume_ident()?;
         match prop.as_str() {
             "worksheetfunction" => self.parse_wsf_call_stmt(None),
+            "run" => {
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::FuncCall {
+                        name: "__application_run".to_string(),
+                        args,
+                    },
+                })
+            }
+            // Pausing has no effect without a clock to wait on.
+            "wait" => {
+                self.skip_to_stmt_end();
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::Integer(0),
+                })
+            }
+            "ontime" => {
+                self.skip_to_stmt_end();
+                Ok(Stmt::Unsupported {
+                    reason: "Application.OnTime schedules a macro for later and is not modeled"
+                        .to_string(),
+                })
+            }
             "calculation" => {
                 self.expect_tok(Tok::Eq)?;
                 let val = self.consume_ident()?;
@@ -3322,8 +3450,36 @@ impl Parser {
             self.advance(); // dot
             let method = self.consume_ident()?;
             if method == "add" {
-                self.skip_to_stmt_end();
-                return Ok(Stmt::SheetsAdd);
+                // `Worksheets.Add`, `Worksheets.Add After:=ws`,
+                // `Worksheets.Add(Before:=Worksheets(1)).Name = "X"`.
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else if *self.peek() == Tok::Dot {
+                    Vec::new()
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                let object = ObjectExpr::SheetsAdd(args);
+                if *self.peek() == Tok::Dot
+                    && self.is_ident_at(1, "name")
+                    && *self.peek_at(2) == Tok::Eq
+                {
+                    self.pos += 3;
+                    let value = self.parse_expr()?;
+                    return Ok(Stmt::ObjectPropertySet {
+                        object,
+                        property: "name".to_string(),
+                        value,
+                    });
+                }
+                return Ok(Stmt::ObjectMethod {
+                    object,
+                    method: "activate".to_string(),
+                    args: Vec::new(),
+                });
             }
             // Leave the trailing newline for the caller's own `eat_stmt_end()`
             // (the "worksheets"/"sheets" dispatch arm) — see the identical
@@ -3831,6 +3987,24 @@ impl Parser {
             self.advance(); // 'nothing'
             lhs = Expr::IsNothing(name);
         }
+        // `Intersect(a, b) Is Nothing`, `r.Find("x") Is Nothing`: any object
+        // expression.
+        if self.is_ident("is")
+            && self.is_ident_at(1, "nothing")
+            && matches!(
+                &lhs,
+                Expr::ObjectRead { member, .. } if member.is_empty()
+            )
+            || matches!(&lhs, Expr::WithRangeAddrs { expr, .. }
+                if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty()))
+        {
+            self.advance(); // 'is'
+            self.advance(); // 'nothing'
+            lhs = Expr::FuncCall {
+                name: "__is_nothing".to_string(),
+                args: vec![lhs],
+            };
+        }
         loop {
             let op = match self.peek() {
                 Tok::Eq => VbaBinOp::Eq,
@@ -3982,8 +4156,169 @@ impl Parser {
         }
     }
 
+    /// `<object expression>[.<property>[(args)]]` as a read, or `None`
+    /// when the tokens don't start an object expression.
+    fn parse_object_chain_expr(&mut self) -> Result<Option<Expr>, String> {
+        // Only one workbook is ever loaded.
+        if self.is_ident("workbooks")
+            && *self.peek_at(1) == Tok::Dot
+            && self.is_ident_at(2, "count")
+        {
+            self.pos += 3;
+            return Ok(Some(Expr::Integer(1)));
+        }
+        let Some(object) = self.parse_object_expr()? else {
+            return Ok(None);
+        };
+        if *self.peek() != Tok::Dot {
+            return Ok(match object {
+                ObjectExpr::Nav { .. }
+                | ObjectExpr::Intersect(_)
+                | ObjectExpr::MethodCall { .. } => Some(Expr::ObjectRead {
+                    object: Box::new(object),
+                    member: String::new(),
+                    args: Vec::new(),
+                }),
+                _ => None,
+            });
+        }
+        self.advance();
+        let mut member = self.consume_ident()?;
+        let args = if *self.peek() == Tok::LParen {
+            self.advance();
+            let args = self.parse_arg_list()?;
+            self.expect_tok(Tok::RParen)?;
+            args
+        } else {
+            Vec::new()
+        };
+        // `.Areas.Count`
+        if member == "areas"
+            && args.is_empty()
+            && *self.peek() == Tok::Dot
+            && self.is_ident_at(1, "count")
+        {
+            self.pos += 2;
+            member = "areas.count".to_string();
+        }
+        Ok(Some(Expr::ObjectRead {
+            object: Box::new(object),
+            member,
+            args,
+        }))
+    }
+
+    /// `<object expression>.<path> = value` or `<object expression>.<path>
+    /// args`, or `None` when the tokens don't start an object expression.
+    fn parse_object_chain_stmt(&mut self) -> Result<Option<Stmt>, String> {
+        let Some(object) = self.parse_object_expr()? else {
+            return Ok(None);
+        };
+        if *self.peek() != Tok::Dot {
+            return Ok(None);
+        }
+        let mut path = Vec::new();
+        while *self.peek() == Tok::Dot {
+            self.advance();
+            path.push(self.consume_ident()?);
+        }
+        let path = path.join(".");
+        if *self.peek() == Tok::Eq {
+            self.advance();
+            let value = self.parse_expr()?;
+            if !CHAIN_PROPERTIES.contains(&path.as_str()) {
+                return Ok(Some(Stmt::Unsupported {
+                    reason: format!("Range property/method '{}' is not implemented", path),
+                }));
+            }
+            return Ok(Some(Stmt::ObjectPropertySet {
+                object,
+                property: path,
+                value,
+            }));
+        }
+        let args = self.parse_bare_call_args()?;
+        if !CHAIN_METHODS.contains(&path.as_str()) {
+            return Ok(Some(Stmt::Unsupported {
+                reason: format!("Range property/method '{}' is not implemented", path),
+            }));
+        }
+        Ok(Some(Stmt::ObjectMethod {
+            object,
+            method: path,
+            args,
+        }))
+    }
+
+    /// `parse_simple_stmt_no_eol`, retried as an object-chain statement
+    /// when the dedicated grammar fails or stops before the statement ends.
+    fn parse_simple_stmt_or_chain(&mut self) -> Result<Stmt, String> {
+        let start = self.pos;
+        let slots = self.range_addr_slots.len();
+        let first = self.parse_simple_stmt_no_eol();
+        let retry = match &first {
+            Err(_) | Ok(Stmt::Unsupported { .. }) => true,
+            Ok(_) => !self.is_stmt_end() && !self.is_ident("else"),
+        };
+        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_))) {
+            let after = self.pos;
+            let first_slots = self.range_addr_slots.split_off(slots);
+            self.pos = start;
+            if let Ok(Some(stmt)) = self.parse_object_chain_stmt()
+                && (self.is_stmt_end() || self.is_ident("else"))
+                // An unsupported chain is no better than the first parse.
+                && !(matches!(stmt, Stmt::Unsupported { .. }) && first.is_ok())
+            {
+                return Ok(stmt);
+            }
+            self.range_addr_slots.truncate(slots);
+            self.range_addr_slots.extend(first_slots);
+            self.pos = after;
+        }
+        first
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, String> {
-        let (expr, addrs) = self.with_addr_slots(Self::parse_primary_unwrapped)?;
+        let start = self.pos;
+        if (self.is_ident("intersect") || self.is_ident("union")) && *self.peek_at(1) == Tok::LParen
+        {
+            let (expr, addrs) = self.with_addr_slots(Self::parse_object_chain_expr)?;
+            let expr = expr.ok_or_else(|| "expected Range arguments".to_string())?;
+            return Ok(if addrs.is_empty() {
+                expr
+            } else {
+                Expr::WithRangeAddrs {
+                    addrs,
+                    expr: Box::new(expr),
+                }
+            });
+        }
+        let first = self.with_addr_slots(Self::parse_primary_unwrapped);
+        // A chain the dedicated grammar doesn't cover (`Range("A1").Offset(1,
+        // 0).Address`, `ws.Cells(r, 1).End(xlUp).Row`): parse it again as an
+        // object expression followed by one property.
+        let retry = match &first {
+            Err(_) => true,
+            Ok(_) => *self.peek() == Tok::Dot,
+        };
+        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_))) {
+            let after = self.pos;
+            self.pos = start;
+            if let Ok((Some(expr), addrs)) = self.with_addr_slots(Self::parse_object_chain_expr)
+                && *self.peek() != Tok::Dot
+            {
+                return Ok(if addrs.is_empty() {
+                    expr
+                } else {
+                    Expr::WithRangeAddrs {
+                        addrs,
+                        expr: Box::new(expr),
+                    }
+                });
+            }
+            self.pos = after;
+        }
+        let (expr, addrs) = first?;
         Ok(if addrs.is_empty() {
             expr
         } else {
@@ -4413,8 +4748,35 @@ impl Parser {
     fn parse_application_wsf_expr(&mut self) -> Result<Expr, String> {
         self.expect_ident("application")?;
         self.expect_tok(Tok::Dot)?;
-        self.expect_ident("worksheetfunction")?;
-        self.parse_wsf_expr()
+        if self.is_ident("worksheetfunction") {
+            return self.parse_wsf_expr();
+        }
+        // `Application.Match(...)`, `Application.VLookup(...)`,
+        // `Application.Evaluate(...)`: worksheet functions that return an
+        // error value instead of raising one. `Application.Run(...)` calls a
+        // procedure by name.
+        let name = self.consume_ident()?;
+        if matches!(
+            name.as_str(),
+            "union" | "intersect" | "range" | "cells" | "activesheet" | "worksheets" | "sheets"
+        ) || *self.peek() != Tok::LParen
+        {
+            return Err(format!(
+                "Application.{} is not supported in an expression",
+                name
+            ));
+        }
+        self.advance();
+        let args = self.parse_arg_list()?;
+        self.expect_tok(Tok::RParen)?;
+        Ok(Expr::FuncCall {
+            name: if name == "run" {
+                "__application_run".to_string()
+            } else {
+                format!("app_{}", name)
+            },
+            args,
+        })
     }
 
     fn parse_wsf_expr(&mut self) -> Result<Expr, String> {
@@ -4534,6 +4896,41 @@ impl Parser {
 /// 1-based column number -> A1 letters (`1` -> `"A"`, `28` -> `"AB"`).
 /// Every cell of a sheet, for `Cells.Find(...)`.
 const WHOLE_SHEET_ADDR: &str = "A1:XFD1048576";
+
+/// Properties a chained Range/Worksheet statement can set
+/// (`Stmt::ObjectPropertySet`); anything else stays `Unsupported`.
+const CHAIN_PROPERTIES: &[&str] = &[
+    "value",
+    "value2",
+    "formula",
+    "name",
+    "visible",
+    "numberformat",
+];
+
+/// Methods a chained Range/Worksheet statement can call
+/// (`Stmt::ObjectMethod`); anything else stays `Unsupported`.
+const CHAIN_METHODS: &[&str] = &[
+    "clearcontents",
+    "clear",
+    "copy",
+    "delete",
+    "insert",
+    "select",
+    "activate",
+    "paste",
+    "pastespecial",
+    "sort",
+    "autofilter",
+];
+
+/// `ActiveSheet` as an object expression.
+fn active_sheet_object() -> ObjectExpr {
+    ObjectExpr::Member {
+        target: ObjectTarget::Variable("thisworkbook".to_string()),
+        member: "activesheet".to_string(),
+    }
+}
 
 /// Placeholder text standing for computed `Range(...)` address number
 /// `index` of the enclosing statement's or expression's slot list.
@@ -6649,17 +7046,13 @@ mod tests {
 
     #[test]
     fn a_bare_activesheet_without_a_dot_is_not_captured_by_the_activesheet_grammar() {
-        // `Set ws = ActiveSheet` — a bare `ActiveSheet` with no `.property`
-        // suffix falls through to a plain identifier (harmless; the VM
-        // treats an unresolved bare object-variable reference as a no-op —
-        // see `Stmt::Set`'s doc comment). This just confirms the parser
-        // doesn't error out on it.
+        // `Set ws = ActiveSheet` binds the active Worksheet object.
         let body = parse_body("Sub MySub()\n    Set ws = ActiveSheet\nEnd Sub\n");
         assert_eq!(
             body,
             vec![Stmt::Set {
                 var: "ws".into(),
-                value: ObjectExpr::Var("activesheet".into())
+                value: active_sheet_object()
             }]
         );
     }

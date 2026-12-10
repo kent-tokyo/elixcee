@@ -6,11 +6,14 @@ use crate::check;
 use crate::formula;
 use crate::parser::ast::{
     AccessModifier, ArrayDim, Axis, CalcModeValue, CaseMatch, ClassFieldDef, CollectionTarget,
-    Expr, ForEachSource, FuncDef, ObjectExpr, ObjectTarget, OptionCompare, ParamMode, Program,
-    PropertyDef, PropertyKind, RANGE_ADDR_SLOT, SourceSpan, SpannedStmt, Stmt, SubDef, VbaBinOp,
-    WithMember, WithTarget, XlDir, XlEndProp,
+    Expr, ForEachSource, FuncDef, NAV_MEMBERS, ObjectExpr, ObjectTarget, OptionCompare, ParamMode,
+    Program, PropertyDef, PropertyKind, RANGE_ADDR_SLOT, SourceSpan, SpannedStmt, Stmt, SubDef,
+    VbaBinOp, WithMember, WithTarget, XlDir, XlEndProp,
 };
 use crate::parser::{self, EntrypointResolution};
+
+mod object_chain;
+mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
     ExternalLinksPolicy, FilterColumn, FilterCriteria, SheetCell, TableColumn, TableDef,
@@ -11654,6 +11657,12 @@ impl Vm {
                 }
                 self.object_array_item(name, indices)
             }
+            ObjectExpr::Nav { base, member, args } => {
+                let base = self.eval_object_expr(base)?;
+                self.object_nav(base, member, args)
+            }
+            ObjectExpr::Intersect(parts) => self.intersect_objects(parts),
+            ObjectExpr::SheetsAdd(args) => self.sheets_add(args),
             ObjectExpr::RangeLit(addr) => {
                 let areas = self
                     .resolve_multi_area_addr(addr)
@@ -11696,6 +11705,11 @@ impl Vm {
                 }
                 if reference == ObjectRef::Workbook && member == "activesheet" {
                     return Ok(ObjectRef::Worksheet(self.active_sheet.clone()));
+                }
+                if matches!(reference, ObjectRef::Range(_) | ObjectRef::Worksheet(_))
+                    && NAV_MEMBERS.contains(&member.as_str())
+                {
+                    return self.object_nav(reference, member, &[]);
                 }
                 let ObjectRef::Class(id) = reference else {
                     return Err(format!(
@@ -11745,19 +11759,7 @@ impl Vm {
                             Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
                         }
                         "cells" | "item" => match args.as_slice() {
-                            [row, col] => {
-                                let row = to_cell_index(self.eval_expr(row)?, "row")?;
-                                let col = to_cell_index(self.eval_expr(col)?, "col")?;
-                                Ok(ObjectRef::Range(RangeRef::single(
-                                    key.clone(),
-                                    Rect {
-                                        start_row: row,
-                                        start_col: col,
-                                        end_row: row,
-                                        end_col: col,
-                                    },
-                                )))
-                            }
+                            [_, _] => self.object_nav(reference.clone(), "cells", args),
                             _ => Err(format!("Worksheet.{} requires row and column", method)),
                         },
                         _ => Err(format!(
@@ -11775,6 +11777,9 @@ impl Vm {
                             let addr = self.range_args_addr(args, "Range.Range")?;
                             self.relative_address_ref(&range, &addr)
                                 .map(ObjectRef::Range)
+                        }
+                        _ if NAV_MEMBERS.contains(&method.as_str()) => {
+                            self.object_nav(ObjectRef::Range(range), method, args)
                         }
                         _ => Err(format!("Range method '{}' is not implemented", method)),
                     };
@@ -16242,6 +16247,20 @@ impl Vm {
 
     fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
+            Stmt::ObjectPropertySet {
+                object,
+                property,
+                value,
+            } => {
+                return self.exec_object_property_set(object, property, value);
+            }
+            Stmt::ObjectMethod {
+                object,
+                method,
+                args,
+            } => {
+                return self.exec_object_method(object, method, args);
+            }
             Stmt::DebugPrint { values } => {
                 let mut fields = Vec::with_capacity(values.len());
                 for value in values {
@@ -16378,6 +16397,42 @@ impl Vm {
                         .sheet_order
                         .iter()
                         .map(|key| CollectionValue::Object(ObjectRef::Worksheet(key.clone())))
+                        .collect();
+                    self.run_dictionary_for_each(var, values, body)?;
+                }
+                ForEachSource::Expr(source)
+                    if matches!(
+                        source,
+                        Expr::ObjectRead { member, .. } if member.is_empty()
+                    ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
+                        if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
+                {
+                    let ObjectRef::Range(range) = self.expr_to_object(source)? else {
+                        return Err("For Each over this object is not supported".to_string());
+                    };
+                    if range.cell_count() > 1_000_000 {
+                        return Err("For Each over more than 1,000,000 cells".to_string());
+                    }
+                    let values = range
+                        .areas
+                        .iter()
+                        .flat_map(|area| {
+                            let sheet = range.sheet.clone();
+                            (area.start_row..=area.end_row).flat_map(move |row| {
+                                let sheet = sheet.clone();
+                                (area.start_col..=area.end_col).map(move |col| {
+                                    CollectionValue::Object(ObjectRef::Range(RangeRef::single(
+                                        sheet.clone(),
+                                        Rect {
+                                            start_row: row,
+                                            start_col: col,
+                                            end_row: row,
+                                            end_col: col,
+                                        },
+                                    )))
+                                })
+                            })
+                        })
                         .collect();
                     self.run_dictionary_for_each(var, values, body)?;
                 }
@@ -18001,6 +18056,10 @@ impl Vm {
                     "xldown" => Variant::Integer(-4121),
                     "xltoleft" => Variant::Integer(-4159),
                     "xltoright" => Variant::Integer(-4161),
+                    "xlshiftup" => Variant::Integer(-4162),
+                    "xlshiftdown" => Variant::Integer(-4121),
+                    "xlshifttoleft" => Variant::Integer(-4159),
+                    "xlshifttoright" => Variant::Integer(-4161),
                     // Cursor
                     "xlwait" => Variant::Integer(2),
                     "xldefault" => Variant::Integer(1),
@@ -18062,7 +18121,7 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" => return self.eval_vba_func(name, &[]),
+                    "date" | "now" | "time" | "timer" => return self.eval_vba_func(name, &[]),
                     _ => return Err(format!("Undefined variable: '{}'", name)),
                 })
             }
@@ -18104,6 +18163,11 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 Ok(self.get_cell(r, c))
             }
+            Expr::ObjectRead {
+                object,
+                member,
+                args,
+            } => self.eval_object_read(object, member, args),
             Expr::WithRangeAddrs { addrs, expr } => {
                 let values = self.eval_range_addrs(addrs)?;
                 let mut expr = expr.as_ref().clone();
@@ -18146,6 +18210,26 @@ impl Vm {
                 }
                 if name == "__worksheets_count" {
                     return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                }
+                if let Some(func) = name.strip_prefix("wsf_")
+                    && !LEGACY_WSF.contains(&func)
+                {
+                    return self.eval_worksheet_function(func, args, true);
+                }
+                if name == "__is_nothing" {
+                    let [object] = args.as_slice() else {
+                        return Err("Is Nothing needs one object".to_string());
+                    };
+                    return Ok(Variant::Boolean(matches!(
+                        self.expr_to_object(object)?,
+                        ObjectRef::Nothing
+                    )));
+                }
+                if name == "__application_run" {
+                    return self.application_run(args);
+                }
+                if let Some(func) = name.strip_prefix("app_") {
+                    return self.eval_worksheet_function(func, args, false);
                 }
                 if name == "__workbook_name" {
                     if let Some(workbook) = args.first() {
@@ -18570,6 +18654,9 @@ impl Vm {
                     let item = self.range_default_item(range, args)?;
                     return self.read_range_ref_value(&item);
                 }
+                if let Some(object @ (ObjectRef::Range(_) | ObjectRef::Worksheet(_))) = reference {
+                    return self.object_member_value(object, method, args);
+                }
                 let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
                         "Object method '{}' requires a class-module instance",
@@ -18653,7 +18740,7 @@ impl Vm {
                         "column" => Ok(Variant::Integer(
                             r.single_rect().map_or(0, |area| area.start_col) as i64,
                         )),
-                        _ => Ok(Variant::Empty),
+                        other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
                 }
                 if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(var) {
@@ -18684,6 +18771,7 @@ impl Vm {
                                 .ok_or(OBJECT_NOT_SET)?
                                 .compare_mode,
                         )),
+                        "keys" | "items" => self.dictionary_property(id, field),
                         _ => Ok(Variant::Empty),
                     };
                 }
@@ -18722,7 +18810,28 @@ impl Vm {
                             _ => Ok(Variant::Empty),
                         };
                     }
-                    return Ok(Variant::Empty);
+                    let (last, path) = fields.split_last().expect("nested fields");
+                    let mut object = ObjectExpr::Var(var.clone());
+                    for member in path {
+                        object = ObjectExpr::Nav {
+                            base: Box::new(object),
+                            member: member.clone(),
+                            args: Vec::new(),
+                        };
+                    }
+                    return self.eval_object_read(&object, last, &[]);
+                }
+                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                    let (last, path) = fields.split_last().expect("nested fields");
+                    let mut object = ObjectExpr::Var(var.clone());
+                    for member in path {
+                        object = ObjectExpr::Nav {
+                            base: Box::new(object),
+                            member: member.clone(),
+                            args: Vec::new(),
+                        };
+                    }
+                    return self.eval_object_read(&object, last, &[]);
                 }
                 if (matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook"))
@@ -19243,6 +19352,45 @@ impl Vm {
                 let frac = unix_seconds_of_day() as f64 / 86400.0;
                 // Same TypeName caveat as "time" above.
                 Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
+            }
+            "timer" => {
+                if !vals.is_empty() {
+                    return Err("Timer takes no arguments".into());
+                }
+                Ok(Variant::Float(unix_seconds_of_day() as f64))
+            }
+            "choose" => {
+                if vals.len() < 2 {
+                    return Err("Choose requires an index and at least one choice".into());
+                }
+                let index = to_f64(&vals[0])?.trunc();
+                if index < 1.0 || index as usize >= vals.len() {
+                    return Ok(Variant::Null);
+                }
+                Ok(vals[index as usize].clone())
+            }
+            "switch" => {
+                if vals.is_empty() || !vals.len().is_multiple_of(2) {
+                    return Err("Switch requires condition/value pairs".into());
+                }
+                for pair in vals.chunks(2) {
+                    if is_truthy(&pair[0]) {
+                        return Ok(pair[1].clone());
+                    }
+                }
+                Ok(Variant::Null)
+            }
+            "iserror" => {
+                if vals.len() != 1 {
+                    return Err("IsError requires 1 argument".into());
+                }
+                Ok(Variant::Boolean(matches!(vals[0], Variant::Error(_))))
+            }
+            "strreverse" => {
+                if vals.len() != 1 {
+                    return Err("StrReverse requires 1 argument".into());
+                }
+                Ok(Variant::Str(vba_to_str(&vals[0]).chars().rev().collect()))
             }
             // ── Inline conditional ───────────────────────────────────────────
             "iif" => {
@@ -19805,10 +19953,37 @@ impl Vm {
         contents_only: bool,
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
+        // Only occupied cells need visiting: `Cells.ClearContents` must not
+        // walk all 17 billion cells of the grid. Metadata below is cleared
+        // by `area` itself.
+        let Some(cells) = self.get_sheet_cells(sheet) else {
+            return Err(format!("sheet '{}' not found", sheet));
+        };
+        let cell_area = cells
+            .keys()
+            .fold(None::<((u32, u32), (u32, u32))>, |bounds, &(r, c)| {
+                Some(match bounds {
+                    None => ((r, c), (r, c)),
+                    Some(((r1, c1), (r2, c2))) => ((r1.min(r), c1.min(c)), (r2.max(r), c2.max(c))),
+                })
+            })
+            .map(|((top, left), (bottom, right))| Rect {
+                start_row: area.start_row.max(top),
+                start_col: area.start_col.max(left),
+                end_row: area.end_row.min(bottom),
+                end_col: area.end_col.min(right),
+            })
+            .filter(|rect| rect.start_row <= rect.end_row && rect.start_col <= rect.end_col);
+        // An empty sheet has no cells to visit: `(1, 0)` gives an empty range.
+        let (row_lo, row_hi, col_lo, col_hi) = cell_area.map_or((1, 0, 1, 0), |rect| {
+            (rect.start_row, rect.end_row, rect.start_col, rect.end_col)
+        });
+        let cell_rows = row_lo..=row_hi;
+        let cell_cols = col_lo..=col_hi;
         self.record_edit_history();
         let mut spill_changed = Vec::new();
-        for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
                 self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
             }
         }
@@ -19817,8 +19992,8 @@ impl Vm {
         if self.sheet_cells_mut(sheet).is_none() {
             return Err(format!("sheet '{}' not found", sheet));
         }
-        for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
                 self.sheet_cells_mut(sheet)
                     .expect("sheet existence checked above")
                     .remove(&(row, col));
@@ -22348,6 +22523,30 @@ fn flat_all(vals: &[Variant]) -> Vec<Variant> {
         })
         .collect()
 }
+
+/// `WorksheetFunction` members evaluated by `eval_wsf` itself; every other
+/// name goes through the formula engine (`Vm::eval_worksheet_function`).
+const LEGACY_WSF: &[&str] = &[
+    "abs",
+    "average",
+    "count",
+    "counta",
+    "countblank",
+    "countif",
+    "index",
+    "log",
+    "match",
+    "max",
+    "min",
+    "power",
+    "round",
+    "sqrt",
+    "sum",
+    "sumif",
+    "textjoin",
+    "xlookup",
+    "xmatch",
+];
 
 fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> {
     match func {
