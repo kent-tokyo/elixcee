@@ -30,7 +30,8 @@ not a claim of Excel-equivalent results.
 
 This section answers "will my macro run?" before the detailed tables below.
 It was checked on 2026-12-09 by running one-line macros through the CLI built
-from `main` (1.0.18 plus unreleased changes). "Runs" means the macro finished
+from `main` (1.0.18 plus unreleased changes), and updated for the computed
+addresses, sheet indexes and `Find` added afterwards. "Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before
@@ -44,9 +45,11 @@ anything is executed.
 | Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys` |
 | Built-ins | `Split`, `Join`, `Format`, `IIf`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty` |
 | Cell values | `Range("A1").Value`, `Cells(r, c).Value`, `Range("A1:B2").Value = arr`, `v = Range("A1:A9").Value`, `.Value2`, `.Formula`, `.FormulaR1C1` |
+| Addresses | `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))`, `Range("A1", "C3")`, `ws.Range("A" & n)` |
 | Navigation | `Cells(Rows.Count, 1).End(xlUp).Row` (active sheet), `Range("A1").Offset(1, 0).Value`, `Range("A1").Resize(2, 2).Value`, `ActiveCell`, `Selection` |
+| Find | `Set r = Range("A:A").Find("x", LookAt:=xlWhole)`, `Cells.Find(...)`, `Columns(1).Find(...)`, `r.FindNext(r)`, `If r Is Nothing` |
 | Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.CurrentRegion.Address`; `Set r = ActiveSheet.UsedRange`; `If Not r Is Nothing` |
-| Sheet variables | `Set ws = Worksheets("Sheet1")`, then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`, `ws.ListObjects.Count`; `With Worksheets("Sheet1")` |
+| Sheet variables | `Set ws = Worksheets("Sheet1")` or `Worksheets(i)` (tab order), then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`, `ws.ListObjects.Count`; `With Worksheets(i)`; `For Each ws In Worksheets` |
 | Formatting | `NumberFormat`, `Font.Bold`, `Interior.Color`, `HorizontalAlignment`, `Borders.LineStyle`, `ColumnWidth`, `RowHeight`, `Hidden`, `AutoFit`, `Merge`/`UnMerge` |
 | Editing | `ClearContents`/`Clear`/`ClearFormats`, `Delete` (no arguments), `Insert xlShiftDown`, `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`/`EntireColumn.Delete`, `Copy Destination:=...`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
 | Workbook objects | `Range(...).Name = ...`, `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` |
@@ -58,13 +61,10 @@ anything is executed.
 
 | Idiom | Result today | Write instead |
 |---|---|---|
-| `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(2, 2))` | Parse error: `Range(...)` takes a string literal | `Cells(n, 1)`; a literal address |
-| `Worksheets(i)`, `Worksheets(name)` with a variable, `With Worksheets(1)` | Parse error | A literal name: `Worksheets("Sheet1")` |
-| `For Each ws In Worksheets` / `ThisWorkbook.Worksheets` / `Sheets` | Error | Name each sheet literally |
 | `Sheet1.Range(...)` (sheet code names) | Error | `Worksheets("Sheet1").Range(...)` |
-| `Set r = Range(...).Offset(...)` / `.Resize(...)` / `.Find(...)`; `r.Offset`/`r.Resize`/`r.Find` on a Range variable | Parse error or "Range method ... is not implemented" | Use `Offset`/`Resize` directly in `.Value` reads and writes; `WorksheetFunction.Match` instead of `Find` |
+| `Set r = Range(...).Offset(...)` / `.Resize(...)`; `r.Offset`/`r.Resize` on a Range variable | Parse error or "Range method ... is not implemented" | Use `Offset`/`Resize` directly in `.Value` reads and writes |
 | `.End(xlUp)` on a Range variable or `ws.Cells(...)` | Parse error | `Cells(Rows.Count, 1).End(xlUp).Row` on the active sheet (`ws.Activate` first) |
-| `Find`, `FindNext`, `Cells.Find` | Not implemented | `WorksheetFunction.Match` / `XMatch` |
+| `x = Range(...).Find(...).Row` (Find used without `Set`) | Parse error | `Set r = ...Find(...)`, then `r.Row` |
 | `Range("A1").Copy Range("C1")` (positional), `ws.Range(...).Copy` | Parse error | `Range("A1").Copy Destination:=Range("C1")`, or `dst.Value = src.Value` |
 | `.Delete Shift:=xlShiftUp`, `.Delete xlShiftUp` | Parse error | `.Delete` with no arguments |
 | `Cells.ClearContents`, `ws.Range(...).ClearContents` | Parse error | `Range("A1:Z100").ClearContents` on the active sheet, or `ws.Range(...).Value = ""` |

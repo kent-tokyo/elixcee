@@ -82,7 +82,7 @@ elixcee test-workbook fixture.toml [--json]
 Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXML 可能被保留、拒绝或丢失。
 浏览器 playground 会在无法保证无损保留时拒绝外部链接、PivotTable／PivotCache、嵌入媒体、threaded comments、slicer 和 custom XML。
 
-移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、`Workbooks.Open`）。例如 `Range("A" & n)` 目前还不支持，请写成 `Cells(n, 1)`。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
+移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、`Workbooks.Open`）。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
 
 请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)和[限制](docs/limits.md)。
 
