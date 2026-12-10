@@ -29,9 +29,8 @@ not a claim of Excel-equivalent results.
 ## VBA at a glance
 
 This section answers "will my macro run?" before the detailed tables below.
-It was checked on 2026-12-09 by running one-line macros through the CLI built
-from `main` (1.0.18 plus unreleased changes), and updated for the computed
-addresses, sheet indexes and `Find` added afterwards. "Runs" means the macro finished
+It was checked on 2026-12-10 by running one-line macros through the CLI built
+from `main` (1.0.18 plus unreleased changes). "Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before
@@ -42,19 +41,19 @@ anything is executed.
 | Area | Examples |
 |---|---|
 | Language | `Sub`/`Function`, `Dim`/`Const`/`Static`, `Type`, `Enum`, `Optional`/`ParamArray`/`ByRef`, `If`/`Select Case`/`For`/`For Each`/`Do`/`While`/`GoTo`, `On Error`, `ReDim Preserve`, class modules |
-| Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys` |
-| Built-ins | `Split`, `Join`, `Format`, `IIf`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty` |
+| Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys`, `v = d.Items` / `v = d.Keys` then `v(0)` |
+| Built-ins | `Split`, `Join`, `Format`, `IIf`, `Choose`, `Switch`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`/`StrReverse`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`Timer`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty`/`IsError` |
 | Cell values | `Range("A1").Value`, `Cells(r, c).Value`, `Range("A1:B2").Value = arr`, `v = Range("A1:A9").Value`, `.Value2`, `.Formula`, `.FormulaR1C1` |
 | Addresses | `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))`, `Range("A1", "C3")`, `ws.Range("A" & n)` |
-| Navigation | `Cells(Rows.Count, 1).End(xlUp).Row` (active sheet), `Range("A1").Offset(1, 0).Value`, `Range("A1").Resize(2, 2).Value`, `ActiveCell`, `Selection` |
-| Find | `Set r = Range("A:A").Find("x", LookAt:=xlWhole)`, `Cells.Find(...)`, `Columns(1).Find(...)`, `r.FindNext(r)`, `If r Is Nothing` |
-| Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.CurrentRegion.Address`; `Set r = ActiveSheet.UsedRange`; `If Not r Is Nothing` |
-| Sheet variables | `Set ws = Worksheets("Sheet1")` or `Worksheets(i)` (tab order), then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`, `ws.ListObjects.Count`; `With Worksheets(i)`; `For Each ws In Worksheets` |
-| Formatting | `NumberFormat`, `Font.Bold`, `Interior.Color`, `HorizontalAlignment`, `Borders.LineStyle`, `ColumnWidth`, `RowHeight`, `Hidden`, `AutoFit`, `Merge`/`UnMerge` |
-| Editing | `ClearContents`/`Clear`/`ClearFormats`, `Delete` (no arguments), `Insert xlShiftDown`, `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`/`EntireColumn.Delete`, `Copy Destination:=...`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
-| Workbook objects | `Range(...).Name = ...`, `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` |
-| Sheets | `Worksheets.Add [After:=...]`, `.Delete`, `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
-| `WorksheetFunction` | `Abs`, `Average`, `Count`, `CountA`, `CountBlank`, `CountIf`, `Index`, `Log`, `Match`, `Max`, `Min`, `Power`, `Round`, `Sqrt`, `Sum`, `SumIf`, `TextJoin`, `XLookup`, `XMatch` |
+| Navigation | `.Offset`, `.Resize`, `.End(xlUp)`, `.CurrentRegion`, `.EntireRow`, `.EntireColumn`, `.Cells(r, c)`, `.Rows`/`.Columns` chained on any Range, Range variable or `ws.Cells(...)`: `Set r = Range("A1").Offset(1, 0)`, `ws.Cells(ws.Rows.Count, "A").End(xlUp).Row`, `r.End(xlDown).Offset(1).Value = x`; `ActiveCell`, `Selection`, `Intersect(...)` as a Range |
+| Find | `Set r = Range("A:A").Find("x", LookAt:=xlWhole)`, `Cells.Find(...)`, `Columns(1).Find(...)`, `r.FindNext(r)`, `If r Is Nothing`, `Range("A:A").Find("x").Row` |
+| Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.NumberFormat`, `r.Areas.Count`; `Set r = ActiveSheet.UsedRange`; `For Each c In r.Offset(1).Resize(3)`; `If Not r Is Nothing` |
+| Sheet variables | `Set ws = Worksheets("Sheet1")` or `Worksheets(i)` (tab order), then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`; `With Worksheets(i)`; `For Each ws In Worksheets` |
+| Formatting | `NumberFormat` is read and written. `Font.Bold`, `Interior.Color`, `HorizontalAlignment`, `Borders.LineStyle`, `ColumnWidth`, `RowHeight`, `Hidden`, `AutoFit`, `Merge`/`UnMerge` statements run, but reading these properties back (`x = Range("A1").Font.Bold`) is not supported |
+| Editing | `ClearContents`/`Clear`/`ClearFormats` (also `Cells.ClearContents`, `ws.Range(...).ClearContents`), `Delete`/`Insert` with or without `Shift:=` (shifts whole rows or columns, not a partial block), `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`, `Copy Destination:=...` or positional `Copy Range("C1")`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
+| Workbook objects | `Range(...).Name = ...`, `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Workbooks.Count` (always 1) |
+| Sheets | `Worksheets.Add [Before:=/After:=...]` (activates the new sheet), `Worksheets.Add.Name = "X"`, `.Delete`, `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
+| `WorksheetFunction` / `Application` | Every function in the formula engine (see the tables below), for example `WorksheetFunction.VLookup`, `SumIfs`, `CountIfs`, `Max`; `Application.Match`/`VLookup` return an error value instead of raising (`If IsError(v)`); `Application.Evaluate("1+2")`, `Application.Run "Helper"`, `Application.Wait` (no wait) |
 | UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect |
 
 ### Common idioms that do not run yet
@@ -62,18 +61,11 @@ anything is executed.
 | Idiom | Result today | Write instead |
 |---|---|---|
 | `Sheet1.Range(...)` (sheet code names) | Error | `Worksheets("Sheet1").Range(...)` |
-| `Set r = Range(...).Offset(...)` / `.Resize(...)`; `r.Offset`/`r.Resize` on a Range variable | Parse error or "Range method ... is not implemented" | Use `Offset`/`Resize` directly in `.Value` reads and writes |
-| `.End(xlUp)` on a Range variable or `ws.Cells(...)` | Parse error | `Cells(Rows.Count, 1).End(xlUp).Row` on the active sheet (`ws.Activate` first) |
-| `x = Range(...).Find(...).Row` (Find used without `Set`) | Parse error | `Set r = ...Find(...)`, then `r.Row` |
-| `Range("A1").Copy Range("C1")` (positional), `ws.Range(...).Copy` | Parse error | `Range("A1").Copy Destination:=Range("C1")`, or `dst.Value = src.Value` |
-| `.Delete Shift:=xlShiftUp`, `.Delete xlShiftUp` | Parse error | `.Delete` with no arguments |
-| `Cells.ClearContents`, `ws.Range(...).ClearContents` | Parse error | `Range("A1:Z100").ClearContents` on the active sheet, or `ws.Range(...).Value = ""` |
-| `Intersect(...)` used as a Range | Error | Compare row/column numbers |
-| `Application.Match`, `Application.VLookup`, `Application.Max`, `Application.Evaluate`, `Application.Run`, `Application.Wait`, `Application.OnTime`, `Application.Union` | Parse error | `WorksheetFunction.Match` etc., `[1+2]` for Evaluate, `Call Helper` for Run |
-| `WorksheetFunction` members not in the list above (e.g. `VLookup`, `SumIfs`) | Not implemented | `WorksheetFunction.XLookup`, `Index` + `Match`, or a cell formula |
-| `Choose`, `Switch`, `Timer`, `StrReverse`, `InputBox`, `Dir` | Unknown function | `Select Case`, `Now` |
-| `v = d.Items` / `v = d.Keys` then `v(0)` | Error | `For Each k In d.Keys` |
-| `Workbooks.Count`, `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Parse error, or skipped and reported by `elixcee check` | Not modeled |
+| `x = Range("A1").Font.Bold`, `.Interior.Color`, `.ColumnWidth` reads | Error | Not modeled |
+| `InputBox`, `Dir` | Unknown function | Pass values in from the host |
+| `Application.OnTime` | Skipped and reported by `elixcee check` | Call the macro directly |
+| `ws.ListObjects.Count`, `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported by `elixcee check` | Not modeled |
+| Single-line `For Each c In r: ...: Next` | Parse error | Put `Next` on its own line |
 
 ### Blocked on purpose
 

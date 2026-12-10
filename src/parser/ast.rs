@@ -210,6 +210,15 @@ pub enum Expr {
         addrs: Vec<Expr>,
         expr: Box<Expr>,
     },
+    /// A property of an object expression: `Range("A1").Offset(1, 0).Address`,
+    /// `ws.Cells(ws.Rows.Count, 1).End(xlUp).Row`, `r.CurrentRegion.Rows.Count`.
+    /// An empty `member` reads the object's default value (`.Value` for a
+    /// Range). Resolved by `Vm::object_member_value`.
+    ObjectRead {
+        object: Box<ObjectExpr>,
+        member: String,
+        args: Vec<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -349,7 +358,43 @@ pub enum ObjectExpr {
         after: Option<Box<ObjectExpr>>,
         previous: bool,
     },
+    /// An object-returning member of a Range or Worksheet: `.Offset(r, c)`,
+    /// `.Resize(r, c)`, `.End(dir)`, `.CurrentRegion`, `.EntireRow`,
+    /// `.EntireColumn`, `.Cells(r, c)`, `.Range(addr)`, `.Rows(n)`,
+    /// `.Columns(n)`, `.UsedRange`, `.MergeArea`, `.Worksheet`/`.Parent`.
+    /// See `NAV_MEMBERS`. Resolved by `Vm::object_nav`.
+    Nav {
+        base: Box<ObjectExpr>,
+        member: String,
+        args: Vec<Expr>,
+    },
+    /// `Intersect(range1, range2, ...)`: the cells common to every
+    /// argument, or `Nothing`.
+    Intersect(Vec<ObjectExpr>),
+    /// `Worksheets.Add([Before], [After])`: adds a sheet, activates it and
+    /// evaluates to it, so `Worksheets.Add.Name = "X"` and
+    /// `Set ws = Worksheets.Add(After:=...)` work.
+    SheetsAdd(Vec<Expr>),
 }
+
+/// Members that return a Range/Worksheet and may be chained
+/// (`Range("A1").Offset(1, 0).Resize(2).Address`).
+pub const NAV_MEMBERS: &[&str] = &[
+    "offset",
+    "resize",
+    "end",
+    "currentregion",
+    "entirerow",
+    "entirecolumn",
+    "cells",
+    "range",
+    "rows",
+    "columns",
+    "usedrange",
+    "mergearea",
+    "worksheet",
+    "parent",
+];
 
 /// The optional settings of `Range.Find`. Each is evaluated at run time;
 /// `None` means the argument was left out.
@@ -824,6 +869,22 @@ pub enum Stmt {
     Unsupported {
         reason: String,
     },
+    /// `<object expression>.<property> = value` for an object reached by a
+    /// chain the literal-address statements don't cover, such as
+    /// `Range("A1").Offset(1, 0).Value = 5` or `ws.Cells(r, c).Resize(2).Value = x`.
+    ObjectPropertySet {
+        object: ObjectExpr,
+        property: String,
+        value: Expr,
+    },
+    /// `<object expression>.<method> args`, such as
+    /// `ws.Range("A1:B2").ClearContents` or
+    /// `Range("A1").Copy Range("C1")`. Resolved by `Vm::exec_object_method`.
+    ObjectMethod {
+        object: ObjectExpr,
+        method: String,
+        args: Vec<Expr>,
+    },
 }
 
 /// The iterable accepted by `For Each`. Range iteration retains its
@@ -1041,7 +1102,14 @@ impl ObjectExpr {
                     after.fill_range_addrs(values);
                 }
             }
+            ObjectExpr::Nav { base, .. } => base.fill_range_addrs(values),
+            ObjectExpr::Intersect(parts) => {
+                for part in parts {
+                    part.fill_range_addrs(values);
+                }
+            }
             ObjectExpr::NewCollection
+            | ObjectExpr::SheetsAdd(_)
             | ObjectExpr::NewDictionary
             | ObjectExpr::NewClass(_)
             | ObjectExpr::CollectionItem { .. }
@@ -1097,7 +1165,9 @@ impl Stmt {
             | Stmt::With {
                 target: WithTarget::Object(value),
                 ..
-            } => value.fill_range_addrs(values),
+            }
+            | Stmt::ObjectPropertySet { object: value, .. }
+            | Stmt::ObjectMethod { object: value, .. } => value.fill_range_addrs(values),
             _ => {}
         }
     }
@@ -1112,6 +1182,7 @@ impl Expr {
             Expr::RangeRead { addr }
             | Expr::RangeOffsetRead { addr, .. }
             | Expr::SheetRangeRead { addr, .. } => fill_addr(addr, values),
+            Expr::ObjectRead { object, .. } => object.fill_range_addrs(values),
             Expr::FuncCall { name, args } if name == "range" => {
                 if let Some(Expr::Str(addr)) = args.first_mut() {
                     fill_addr(addr, values);
