@@ -426,6 +426,10 @@ pub enum WithTarget {
     /// (`Vm::variables`). Same runtime-resolution precedent as
     /// `Expr::ObjectVarSheet`.
     Var(String),
+    /// `With Range("A1").Font` / `With r.Interior`: one formatting group of
+    /// a Range (`group` is "font" or "interior"); `.Bold = True` inside sets
+    /// `Font.Bold`.
+    Format { object: ObjectExpr, group: String },
     /// `With Application` and any other target elixcee doesn't model — the
     /// body still runs, and a bare `.member` inside it is a no-op, matching
     /// the previous behavior for an unrecognized `With` header.

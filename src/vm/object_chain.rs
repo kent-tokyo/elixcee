@@ -740,6 +740,10 @@ impl Vm {
                 Ok(Variant::Integer(first.start_col as i64))
             }
             "areas.count" => Ok(Variant::Integer(range.areas.len() as i64)),
+            _ if FORMAT_PROPERTIES.contains(&member) => {
+                no_args(args, "Range format property")?;
+                self.range_format_read(&range, member)
+            }
             "count" | "countlarge" => {
                 no_args(args, "Range.Count")?;
                 Ok(Variant::Integer(range.cell_count() as i64))
@@ -800,6 +804,10 @@ impl Vm {
                 "value" | "value2" | "formula" => {
                     let value = self.eval_expr(value)?;
                     self.write_range_ref_value(&range, property == "formula", &value)
+                }
+                _ if FORMAT_PROPERTIES.contains(&property) => {
+                    let value = self.eval_expr(value)?;
+                    self.range_format_write(&range, property, &value)
                 }
                 "name" => {
                     let name = vba_to_str(&self.eval_expr(value)?);
@@ -905,13 +913,7 @@ impl Vm {
                 };
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
-            // The selection itself isn't modeled; the sheet becomes active.
-            "select" | "activate" => {
-                let display = self.sheet_display_name(&range.sheet);
-                self.exec_stmt_inner(&Stmt::SheetActivate {
-                    sheet: Expr::Str(display),
-                })
-            }
+            "select" | "activate" => self.select_range(range),
             _ => {
                 // Hand everything else (ClearFormats, Merge, AutoFit,
                 // Font.Bold, Sort, ...) to the literal-address statement.
@@ -1426,12 +1428,13 @@ mod tests {
 
     #[test]
     fn unsupported_chained_members_stay_reported_not_silently_run() {
-        let program =
-            parser::parse("Sub M()\n    Range(\"A1\").Offset(1, 0).Font.Bold = True\nEnd Sub\n")
-                .unwrap();
+        let program = parser::parse(
+            "Sub M()\n    Range(\"A1\").Offset(1, 0).Borders.LineStyle = 1\nEnd Sub\n",
+        )
+        .unwrap();
         let body = &program.subs[0].body;
         assert!(
-            matches!(&body[0].stmt, Stmt::Unsupported { reason } if reason.contains("font.bold")),
+            matches!(&body[0].stmt, Stmt::Unsupported { reason } if reason.contains("borders.linestyle")),
             "{:?}",
             body[0].stmt
         );

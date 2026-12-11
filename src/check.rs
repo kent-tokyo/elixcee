@@ -257,12 +257,15 @@ fn is_resolvable(
             "__worksheet_name"
                 | "__worksheet_index"
                 | "__worksheet_visible"
+                | "__worksheet_codename"
+                | "__worksheet_listobjects_count"
                 | "__worksheets_count"
                 | "__cell_address"
                 | "__columns_address"
                 | "__rows_address"
                 | "__workbook_name"
                 | "__application_run"
+                | "__application_ontime"
                 | "__is_nothing"
         )
         // `WorksheetFunction.X` / `Application.X`: resolved by the formula
@@ -1857,6 +1860,15 @@ fn walk_expr(
                     location: Some(locate(source, file, stmt_span)),
                 });
             }
+            if name == "__application_ontime" {
+                diags.push(Diagnostic {
+                    severity: "info",
+                    code: "I1004",
+                    kind: "scheduled_call",
+                    message: "Application.OnTime: the procedure runs after the macro finishes, without waiting for the time".to_string(),
+                    location: Some(locate(source, file, stmt_span)),
+                });
+            }
             if !user_defined && name == "dir" {
                 diags.push(dir_diagnostic(source, file, stmt_span));
             }
@@ -2643,13 +2655,13 @@ mod tests {
     #[test]
     fn unrecognized_range_property_is_an_unsupported_construct_diagnostic() {
         let diags = run_check(
-            "Sub Main()\n    Range(\"A1\").Interior.Color = 255\nEnd Sub\n",
+            "Sub Main()\n    Range(\"A1\").Borders.LineStyle = 1\nEnd Sub\n",
             "f.bas",
             Some("Main"),
         );
         assert_eq!(codes(&diags), vec!["I1002"]);
         assert!(
-            diags[0].message.contains("interior"),
+            diags[0].message.contains("borders"),
             "{:?}",
             diags[0].message
         );
