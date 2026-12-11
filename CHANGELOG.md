@@ -57,6 +57,22 @@ All notable changes to this project are documented in this file, following the [
   `TypeName` reports `Worksheet`/`Range`/`Workbook`/`Collection`/
   `Dictionary` for object variables; `ws.Delete` works on sheet variables
   and code names.
+- VBA: formatting is read and written from macros and saved: `Font.Bold`,
+  `.Italic`, `.Underline`, `.Strikethrough`, `.Size`, `.Name`, `.Color`,
+  `Interior.Color`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`,
+  `ColumnWidth`, `RowHeight` and `Hidden`, including `With Range(...).Font`
+  blocks and reads of the loaded file's styles. These writes used to be
+  skipped. New `RGB`, `TimeValue`, `DateValue`, `vbRed`-style color and
+  `xlCenter`-style alignment constants.
+- VBA: `Selection` and `ActiveCell` follow `Range.Select`/`.Activate`
+  (they used to read as empty); `For Each c In r` works on Range variables
+  and `Selection`, also written on one line.
+- VBA: `ListObjects.Count`; `Application.OnTime` runs the procedure after
+  the macro finishes (earliest first, no waiting, at most 100 runs);
+  `TypeName` of a class instance keeps the class name's case.
+- Docs: FUNCTIONS.md no longer lists `Validation.Add`, `FormatConditions.Add`,
+  `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Borders`, `AutoFit` and
+  `Merge` as running; they are skipped and reported by `elixcee check`.
 - VBA: `Dir` is available when the host allows one directory (CLI
   `--allow-dir`, Rust `Vm::allow_dir`, Python `allow_dir`), with wildcards,
   `vbDirectory`/`vbHidden` and the `Dir()` continuation. It stays a blocked

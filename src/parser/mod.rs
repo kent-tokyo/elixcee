@@ -1643,6 +1643,11 @@ impl Parser {
     fn parse_with(&mut self) -> Result<Stmt, String> {
         self.expect_ident("with")?;
 
+        // ── <range>.Font / <range>.Interior ───────────────────────────────────
+        if let Some(stmt) = self.try_parse_with_format()? {
+            return Ok(stmt);
+        }
+
         // ── Sheets/Worksheets("name") ─────────────────────────────────────────
         if self.is_ident("sheets") || self.is_ident("worksheets") {
             self.advance();
@@ -1746,6 +1751,51 @@ impl Parser {
             target: WithTarget::Unmodeled,
             body,
         })
+    }
+
+    /// `With <object>.Font` / `With <object>.Interior` (the header must end
+    /// there). Restores the position and returns `None` otherwise.
+    fn try_parse_with_format(&mut self) -> Result<Option<Stmt>, String> {
+        let start = self.pos;
+        let mut end = start;
+        while !matches!(
+            self.tokens.get(end),
+            None | Some(Tok::Newline | Tok::Eof | Tok::Colon)
+        ) {
+            end += 1;
+        }
+        let group = match (end >= start + 3).then(|| (&self.tokens[end - 2], &self.tokens[end - 1]))
+        {
+            Some((Tok::Dot, Tok::Ident(name))) if name == "font" || name == "interior" => {
+                name.clone()
+            }
+            _ => return Ok(None),
+        };
+        // `With r.Font` on an object variable.
+        if end == start + 3
+            && let Tok::Ident(name) = self.tokens[start].clone()
+        {
+            self.pos = end;
+            return Ok(Some(self.finish_with(WithTarget::Format {
+                object: ObjectExpr::Var(name.to_lowercase()),
+                group,
+            })?));
+        }
+        let slots = self.range_addr_slots.len();
+        let parsed = self.parse_object_expr();
+        match parsed {
+            Ok(Some(object)) if self.pos == end - 2 => {
+                self.pos = end;
+                Ok(Some(
+                    self.finish_with(WithTarget::Format { object, group })?,
+                ))
+            }
+            _ => {
+                self.pos = start;
+                self.range_addr_slots.truncate(slots);
+                Ok(None)
+            }
+        }
     }
 
     /// Shared tail of every recognized `With` target: eat the header's
@@ -3185,10 +3235,20 @@ impl Parser {
                 })
             }
             "ontime" => {
-                self.skip_to_stmt_end();
-                Ok(Stmt::Unsupported {
-                    reason: "Application.OnTime schedules a macro for later and is not modeled"
-                        .to_string(),
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::FuncCall {
+                        name: "__application_ontime".to_string(),
+                        args,
+                    },
                 })
             }
             "calculation" => {
@@ -4203,6 +4263,15 @@ impl Parser {
         } else {
             Vec::new()
         };
+        // `.Font.Bold`, `.Interior.Color`
+        if matches!(member.as_str(), "font" | "interior")
+            && args.is_empty()
+            && *self.peek() == Tok::Dot
+            && matches!(self.peek_at(1), Tok::Ident(_))
+        {
+            self.advance();
+            member = format!("{}.{}", member, self.consume_ident()?);
+        }
         // `.Areas.Count`
         if member == "areas"
             && args.is_empty()
@@ -4237,7 +4306,9 @@ impl Parser {
         if *self.peek() == Tok::Eq {
             self.advance();
             let value = self.parse_expr()?;
-            if !CHAIN_PROPERTIES.contains(&path.as_str()) {
+            if !CHAIN_PROPERTIES.contains(&path.as_str())
+                && !crate::vm::FORMAT_PROPERTIES.contains(&path.as_str())
+            {
                 return Ok(Some(Stmt::Unsupported {
                     reason: format!("Range property/method '{}' is not implemented", path),
                 }));
@@ -4704,10 +4775,17 @@ impl Parser {
                     addr,
                 })
             }
-            "name" | "index" | "visible" => Ok(Expr::FuncCall {
+            "name" | "index" | "visible" | "codename" => Ok(Expr::FuncCall {
                 name: format!("__worksheet_{}", prop),
                 args: vec![sheet],
             }),
+            "listobjects" if *self.peek() == Tok::Dot && self.is_ident_at(1, "count") => {
+                self.pos += 2;
+                Ok(Expr::FuncCall {
+                    name: "__worksheet_listobjects_count".to_string(),
+                    args: vec![sheet],
+                })
+            }
             other => Err(format!(
                 "unexpected property after sheet reference: {}",
                 other
@@ -6365,11 +6443,11 @@ mod tests {
 
     #[test]
     fn test_range_unknown_property_reason() {
-        let body = parse_body("Sub MySub()\n    Range(\"A1\").Hidden = True\nEnd Sub\n");
+        let body = parse_body("Sub MySub()\n    Range(\"A1\").Foo = True\nEnd Sub\n");
         assert_eq!(
             body[0],
             Stmt::Unsupported {
-                reason: "Range property/method 'hidden' is not implemented".into()
+                reason: "Range property/method 'foo' is not implemented".into()
             }
         );
     }

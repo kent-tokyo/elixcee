@@ -435,3 +435,59 @@ fn sheet_code_names_input_box_and_dir_run_from_the_cli() {
     );
     let _ = fs::remove_dir_all(directory);
 }
+
+#[test]
+fn formatting_written_by_a_macro_is_saved_and_read_back_after_reload() {
+    let directory = std::env::temp_dir().join(format!("elixcee-cli-format-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("main.bas");
+    let saved = directory.join("styled.xlsx");
+    fs::write(
+        &source,
+        "Sub Style()\n\
+         \x20   Range(\"A1\").Value = \"x\"\n\
+         \x20   With Range(\"A1\").Font\n\
+         \x20       .Bold = True\n\
+         \x20       .Size = 14\n\
+         \x20   End With\n\
+         \x20   Range(\"A1\").Interior.Color = RGB(255, 255, 0)\n\
+         \x20   Columns(\"A\").ColumnWidth = 25\n\
+         End Sub\n\
+         Sub Check()\n\
+         \x20   Range(\"B1\").Value = Range(\"A1\").Font.Bold & \"|\" & Range(\"A1\").Font.Size & \"|\" & Range(\"A1\").Interior.Color & \"|\" & Range(\"A1\").ColumnWidth & \"|\" & Range(\"A2\").Font.Bold\n\
+         End Sub\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "stdout={stdout:?}");
+        stdout
+    };
+    run(&[
+        source.to_str().unwrap(),
+        "Style",
+        "--output",
+        saved.to_str().unwrap(),
+    ]);
+    let stdout = run(&[
+        source.to_str().unwrap(),
+        "Check",
+        "--file",
+        saved.to_str().unwrap(),
+        "--json",
+    ]);
+    let json: Value = serde_json::from_str(stdout.trim()).unwrap();
+    let b1 = json["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["address"] == "B1")
+        .unwrap();
+    assert_eq!(b1["value"], "True|14|65535|25|False", "{json}");
+    let _ = fs::remove_dir_all(directory);
+}

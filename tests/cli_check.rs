@@ -136,7 +136,7 @@ fn undefined_function_call_is_reported() {
 #[test]
 fn unsupported_construct_is_reported_as_info() {
     let (ok, v) = run_check_json(
-        "Sub Main()\n    Range(\"A1\").Interior.Color = 255\nEnd Sub\n",
+        "Sub Main()\n    Range(\"A1\").Borders.LineStyle = 1\nEnd Sub\n",
         Some("Main"),
         "unsupported_construct",
     );
