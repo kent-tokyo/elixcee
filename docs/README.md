@@ -1,17 +1,20 @@
 # Documentation map
 
-Documentation version: **1.0.18**. API/coverage pages describe this version;
+Documentation version: **1.0.19**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.0.18
-contract ends at the `[1.0.18]` section of the changelog.
-The current Unreleased section records changes not yet in a numbered release:
-formula parsing and evaluation (`^`, `%`, error literals, array constants,
-`A:A` references, `TEXT` number formats, `INDIRECT` across sheets, spill
-references), newer functions saved with Excel's `_xlfn.` prefixes, faster
-saving, and the public Rust `reader::read_values` and
-`stream_writer::XlsxStreamWriter` APIs.
+The current branch may contain unreleased changes; the published 1.0.19
+contract ends at the `[1.0.19]` section of the changelog.
+1.0.19 adds formula parsing and evaluation (`^`, `%`, error literals, array
+constants, `A:A` references, `TEXT` number formats, `INDIRECT` across sheets,
+spill references), newer functions saved with Excel's `_xlfn.` prefixes,
+faster saving, the public Rust `reader::read_values` and
+`stream_writer::XlsxStreamWriter` APIs, and much wider everyday VBA coverage
+(computed `Range` addresses, `Offset`/`End` chains, `Range.Find`,
+`WorksheetFunction`, sheet code names, host-answered `InputBox`, opt-in `Dir`,
+formatting, `Selection`/`ActiveCell`); see
+[VBA at a glance](../FUNCTIONS.md#vba-at-a-glance).
 Recent maintenance also keeps the Playground rendering and keyboard-binding
 layers separate from workbook and writer logic; this is an internal structure
 change, not an expansion of the native compatibility contract.

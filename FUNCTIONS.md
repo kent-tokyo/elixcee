@@ -29,8 +29,8 @@ not a claim of Excel-equivalent results.
 ## VBA at a glance
 
 This section answers "will my macro run?" before the detailed tables below.
-It was checked on 2026-12-10 by running one-line macros through the CLI built
-from `main` (1.0.18 plus unreleased changes). "Runs" means the macro finished
+It was checked on 2026-12-11 by running one-line macros through the CLI built
+from `main` (1.0.19). "Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before
