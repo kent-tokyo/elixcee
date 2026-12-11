@@ -4767,6 +4767,9 @@ impl Parser {
         // error value instead of raising one. `Application.Run(...)` calls a
         // procedure by name.
         let name = self.consume_ident()?;
+        if name == "pathseparator" {
+            return Ok(Expr::Str(std::path::MAIN_SEPARATOR.to_string()));
+        }
         if matches!(
             name.as_str(),
             "union" | "intersect" | "range" | "cells" | "activesheet" | "worksheets" | "sheets"

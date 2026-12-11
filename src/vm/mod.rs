@@ -7132,6 +7132,93 @@ impl Vm {
         Err(format!("Object variable '{}' is not set", name))
     }
 
+    /// `ThisWorkbook.Name` / `.Path` / `.FullName`. Path is the folder of the
+    /// file given to `--file` / `load_workbook` (absolute), or `""` when no
+    /// file was loaded, like an unsaved workbook in Excel.
+    pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
+        let path = self.loaded_workbook_path.as_deref().map(|path| {
+            std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
+        });
+        let name = self.loaded_workbook_name.clone().unwrap_or_default();
+        match field {
+            "name" => Ok(Variant::Str(name)),
+            "path" => Ok(Variant::Str(
+                path.as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default(),
+            )),
+            "fullname" => Ok(Variant::Str(
+                path.map(|path| path.display().to_string()).unwrap_or(name),
+            )),
+            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string())),
+            _ => Err(format!("Workbook property '{}' is not implemented", field)),
+        }
+    }
+
+    /// `TypeName` of an object-valued argument (`TypeName(ws)` is
+    /// "Worksheet", not the type of its default value), or `None` for a
+    /// scalar expression.
+    fn object_type_name(&mut self, arg: &Expr) -> Result<Option<String>, String> {
+        let reference = match arg {
+            Expr::Var(name) => match self.object_variable_ref(name) {
+                Some(reference) => reference,
+                None => {
+                    if self.variables.contains_key(name.as_str()) {
+                        return Ok(None);
+                    }
+                    match name.as_str() {
+                        "activesheet" => ObjectRef::Worksheet(self.active_sheet.clone()),
+                        "thisworkbook" | "activeworkbook" => ObjectRef::Workbook,
+                        "activecell" | "selection" => {
+                            return Ok(Some("Range".to_string()));
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            },
+            // `Range("A1")` and `Range("A1").Value` share one AST node, so
+            // a bare range literal keeps reporting its value's type.
+            Expr::ObjectRead { member, args, .. } if member.is_empty() && args.is_empty() => {
+                self.expr_to_object(arg)?
+            }
+            // `TypeName(r.Offset(1))`
+            Expr::ObjectMethodCall {
+                target: ObjectTarget::Variable(var),
+                method,
+                ..
+            } if NAV_MEMBERS.contains(&method.as_str())
+                && matches!(
+                    self.object_variable_ref(var),
+                    Some(ObjectRef::Range(_) | ObjectRef::Worksheet(_))
+                ) =>
+            {
+                let name = if matches!(method.as_str(), "worksheet" | "parent") {
+                    "Worksheet"
+                } else {
+                    "Range"
+                };
+                return Ok(Some(name.to_string()));
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(match reference {
+            ObjectRef::Range(_) => "Range".to_string(),
+            ObjectRef::Worksheet(_) => "Worksheet".to_string(),
+            ObjectRef::Workbook => "Workbook".to_string(),
+            ObjectRef::Collection(_) => "Collection".to_string(),
+            ObjectRef::Dictionary(_) => "Dictionary".to_string(),
+            ObjectRef::Nothing => "Nothing".to_string(),
+            ObjectRef::Class(id) => self
+                .class_instances
+                .get(&id)
+                .map(|instance| instance.class_name.clone())
+                .unwrap_or_else(|| "Object".to_string()),
+            #[allow(unreachable_patterns)]
+            _ => "Object".to_string(),
+        }))
+    }
+
     fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
         self.object_variables
             .get(name)
@@ -11887,10 +11974,8 @@ impl Vm {
                     && matches!(target, ObjectTarget::Variable(name) if name == "application")
                     && self.object_variable_ref("application").is_none()
                 {
-                    // `Set r = Application.InputBox(..., Type:=8)`: reports
-                    // that Range answers aren't supported.
-                    self.eval_input_box(args, true)?;
-                    return Err("Application.InputBox returns a value, not an object".to_string());
+                    // `Set r = Application.InputBox(..., Type:=8)`.
+                    return self.eval_input_box_range(args);
                 }
                 let reference = self
                     .object_target_ref(target)?
@@ -16845,6 +16930,10 @@ impl Vm {
                         "activate" | "select" => {
                             self.activate_worksheet(&Expr::Str(key))?;
                         }
+                        "delete" => {
+                            let display = self.sheet_display_name(&key);
+                            self.remove_sheet(&key, &display)?;
+                        }
                         _ => {
                             return Err(format!(
                                 "Worksheet method '{}' is not implemented",
@@ -18907,13 +18996,7 @@ impl Vm {
                 if matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook")
                 {
-                    return if field == "name" {
-                        Ok(Variant::Str(
-                            self.loaded_workbook_name.clone().unwrap_or_default(),
-                        ))
-                    } else {
-                        Err(format!("Workbook property '{}' is not implemented", field))
-                    };
+                    return self.workbook_property(field);
                 }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     return match field.as_str() {
@@ -19099,6 +19182,12 @@ impl Vm {
                 _ => false,
             };
             return Ok(Variant::Boolean(is_object));
+        }
+        if name == "typename"
+            && let [arg] = args
+            && let Some(type_name) = self.object_type_name(arg)?
+        {
+            return Ok(Variant::Str(type_name));
         }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()

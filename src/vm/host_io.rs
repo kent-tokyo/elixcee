@@ -33,6 +33,14 @@ pub enum InputBoxResponse {
 /// Host callback for `InputBox`. Shared so a cloned `Vm` keeps it.
 pub type InputBoxHandler = Arc<dyn Fn(&InputBoxRequest) -> InputBoxResponse + Send + Sync>;
 
+/// What an InputBox call ends with: typed text, the macro's own Default
+/// value, or Cancel.
+enum InputBoxAnswer {
+    Text(String),
+    Value(Variant),
+    Cancel,
+}
+
 /// The pending results of the last `Dir(pattern)` call, consumed by `Dir()`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DirListing {
@@ -70,12 +78,91 @@ impl Vm {
 
     /// `InputBox(Prompt, [Title], [Default], ...)` and
     /// `Application.InputBox(Prompt, [Title], [Default], [Left], [Top],
-    /// [HelpFile], [HelpContextID], [Type])`.
+    /// [HelpFile], [HelpContextID], [Type])` used as a value. `Type:=8`
+    /// yields the selected range's value here; `Set r = ...` goes through
+    /// `eval_input_box_range`.
     pub(super) fn eval_input_box(
         &mut self,
         args: &[Expr],
         application: bool,
     ) -> Result<Variant, String> {
+        let (request, answer) = self.input_box_answer(args, application)?;
+        if application && request.input_type & 8 != 0 {
+            return match answer {
+                InputBoxAnswer::Text(text) => {
+                    let range = self.input_box_range_ref(&text)?;
+                    self.read_range_ref_value(&range)
+                }
+                InputBoxAnswer::Value(value) => Ok(value),
+                InputBoxAnswer::Cancel => Ok(Variant::Boolean(false)),
+            };
+        }
+        match answer {
+            InputBoxAnswer::Cancel if application => Ok(Variant::Boolean(false)),
+            InputBoxAnswer::Cancel => Ok(Variant::Str(String::new())),
+            InputBoxAnswer::Value(value) if application => Ok(value),
+            InputBoxAnswer::Value(value) => Ok(Variant::Str(vba_to_str(&value))),
+            InputBoxAnswer::Text(text) if application => {
+                input_box_typed_value(&text, request.input_type)
+            }
+            InputBoxAnswer::Text(text) => Ok(Variant::Str(text)),
+        }
+    }
+
+    /// `Set r = Application.InputBox(..., Type:=8)`: the answer (or the
+    /// Default) is a reference such as `B2:C5`, `$A$1` or `Data!A1:A9`.
+    /// Cancel, or no answer and no Default, is Excel's "Object required".
+    pub(super) fn eval_input_box_range(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
+        let (request, answer) = self.input_box_answer(args, true)?;
+        if request.input_type & 8 == 0 {
+            return Err(
+                "Object required: Application.InputBox returns a Range only with Type:=8"
+                    .to_string(),
+            );
+        }
+        let text = match answer {
+            InputBoxAnswer::Text(text) => text,
+            InputBoxAnswer::Value(value) => vba_to_str(&value),
+            InputBoxAnswer::Cancel => {
+                return Err("Object required: Application.InputBox was cancelled".to_string());
+            }
+        };
+        self.input_box_range_ref(&text).map(ObjectRef::Range)
+    }
+
+    /// Parses `[Sheet!]A1[:B2][,C3]` (sheet optionally quoted) against the
+    /// active sheet.
+    fn input_box_range_ref(&mut self, text: &str) -> Result<RangeRef, String> {
+        let text = text.trim().trim_start_matches('=');
+        let (sheet, addr) = match text.rfind('!') {
+            Some(index) => {
+                let sheet = text[..index].trim();
+                let sheet = sheet
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .map(|s| s.replace("''", "'"))
+                    .unwrap_or_else(|| sheet.to_string());
+                let key = sheet.to_lowercase();
+                self.require_sheet_exists(&sheet, &key)?;
+                (key, &text[index + 1..])
+            }
+            None => (self.active_sheet.clone(), text),
+        };
+        let addr = addr.replace('$', "");
+        let areas = parse_multi_area_addr(&addr)
+            .or_else(|| whole_line_areas(&addr))
+            .ok_or_else(|| {
+                format!("Application.InputBox: '{text}' is not a valid range reference")
+            })?;
+        Ok(RangeRef { sheet, areas })
+    }
+
+    /// Collects the arguments and asks the host (handler, then queue).
+    fn input_box_answer(
+        &mut self,
+        args: &[Expr],
+        application: bool,
+    ) -> Result<(InputBoxRequest, InputBoxAnswer), String> {
         let name = if application {
             "Application.InputBox"
         } else {
@@ -130,18 +217,12 @@ impl Vm {
             }
         }
         let prompt = prompt.ok_or_else(|| format!("{name} requires a Prompt"))?;
-        let input_type = input_type.unwrap_or(2);
-        if application && input_type & 8 != 0 {
-            return Err(format!(
-                "{name}: Type:=8 (a Range) is not supported; ask for an address with Type:=2 and use Range(addr)"
-            ));
-        }
         let request = InputBoxRequest {
             prompt,
             title: title.unwrap_or_else(|| "Microsoft Excel".to_string()),
             default: default.as_ref().map(vba_to_str),
             application,
-            input_type,
+            input_type: input_type.unwrap_or(2),
         };
         let mut response = match &self.input_box_handler {
             Some(handler) => handler(&request),
@@ -152,27 +233,16 @@ impl Vm {
         {
             response = InputBoxResponse::Text(text);
         }
-        let text = match response {
-            InputBoxResponse::Text(text) => text,
-            InputBoxResponse::Cancel => {
-                return Ok(if application {
-                    Variant::Boolean(false)
-                } else {
-                    Variant::Str(String::new())
-                });
-            }
+        let answer = match response {
+            InputBoxResponse::Text(text) => InputBoxAnswer::Text(text),
+            InputBoxResponse::Cancel => InputBoxAnswer::Cancel,
+            // Headless and unanswered: the Default, else behave as Cancel.
             InputBoxResponse::Default => match default {
-                Some(value) if application => return Ok(value),
-                Some(value) => vba_to_str(&value),
-                // Headless and unanswered: behave as Cancel.
-                None if application => return Ok(Variant::Boolean(false)),
-                None => String::new(),
+                Some(value) => InputBoxAnswer::Value(value),
+                None => InputBoxAnswer::Cancel,
             },
         };
-        if !application {
-            return Ok(Variant::Str(text));
-        }
-        input_box_typed_value(&text, input_type)
+        Ok((request, answer))
     }
 
     /// `Dir(PathName, [Attributes])` starts a listing; `Dir()` continues it
@@ -431,7 +501,57 @@ mod tests {
         let err = messages(&mut vm, "x = Application.InputBox(\"n\", Type:=1)").unwrap_err();
         assert!(err.contains("not a valid number"), "{err}");
         let err = messages(&mut vm, "Set r = Application.InputBox(\"r\", Type:=8)").unwrap_err();
-        assert!(err.contains("Type:=8"), "{err}");
+        assert!(err.contains("Object required"), "{err}");
+        vm.input_box_responses = ["not a range".to_string()].into();
+        let err = messages(&mut vm, "Set r = Application.InputBox(\"r\", Type:=8)").unwrap_err();
+        assert!(err.contains("not a valid range"), "{err}");
+    }
+
+    #[test]
+    fn application_input_box_type_8_returns_a_range() {
+        let mut vm = Vm::new();
+        vm.ensure_sheet("sheet1");
+        vm.ensure_sheet("data");
+        vm.input_box_responses = ["'Data'!$B$2:$C$3".to_string(), "A1".to_string()].into();
+        let out = messages(
+            &mut vm,
+            "Worksheets(\"data\").Range(\"B2\").Value = 9\n\
+             Range(\"A1\").Value = 4\n\
+             Set r = Application.InputBox(\"Pick\", Type:=8)\n\
+             MsgBox r.Address & \" \" & r.Count & \" \" & r.Cells(1, 1).Value\n\
+             MsgBox Application.InputBox(\"Pick\", Type:=8)\n\
+             Set d = Application.InputBox(\"Pick\", Default:=\"C1\", Type:=8)\n\
+             MsgBox d.Address\n\
+             Dim n As Range\n\
+             On Error Resume Next\n\
+             Set n = Application.InputBox(\"Pick\", Type:=8)\n\
+             On Error GoTo 0\n\
+             If n Is Nothing Then MsgBox \"cancelled\"",
+        )
+        .unwrap();
+        assert_eq!(out, ["$B$2:$C$3 4 9", "4", "$C$1", "cancelled"]);
+    }
+
+    #[test]
+    fn type_name_of_objects_workbook_path_and_sheet_variable_delete() {
+        let mut vm = Vm::new();
+        vm.ensure_sheet("sheet1");
+        vm.ensure_sheet("data");
+        let out = messages(
+            &mut vm,
+            "Set ws = Worksheets(\"data\")\n\
+             Set r = Range(\"A1\")\n\
+             Range(\"A1\").Value = 1\n\
+             MsgBox TypeName(ws) & \" \" & TypeName(r) & \" \" & TypeName(ActiveSheet) & \" \" & TypeName(ThisWorkbook) & \" \" & TypeName(Range(\"A1\").Value) & \" \" & TypeName(r.Offset(1))\n\
+             MsgBox \"[\" & ThisWorkbook.Path & \"]\"\n\
+             ws.Delete\n\
+             MsgBox Worksheets.Count",
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            ["Worksheet Range Worksheet Workbook Long Range", "[]", "1"]
+        );
     }
 
     #[test]

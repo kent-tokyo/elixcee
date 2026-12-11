@@ -51,6 +51,12 @@ All notable changes to this project are documented in this file, following the [
   `Vm::input_box_handler`, Python `set_input_box_responses`); unanswered
   they return their Default, or `""` / `False`. `elixcee check` reports them
   as interactive calls.
+- VBA: `Application.InputBox(..., Type:=8)` returns a Range from the
+  answered reference (or the Default); Cancel raises "Object required".
+- VBA: `ThisWorkbook.Path`, `.FullName` and `Application.PathSeparator`;
+  `TypeName` reports `Worksheet`/`Range`/`Workbook`/`Collection`/
+  `Dictionary` for object variables; `ws.Delete` works on sheet variables
+  and code names.
 - VBA: `Dir` is available when the host allows one directory (CLI
   `--allow-dir`, Rust `Vm::allow_dir`, Python `allow_dir`), with wildcards,
   `vbDirectory`/`vbHidden` and the `Dir()` continuation. It stays a blocked
