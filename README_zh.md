@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.18/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.18-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.18)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.19/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.19-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.19)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -10,7 +10,7 @@ elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Mic
 即可编辑 `.xlsx`／`.xlsm`、重新计算受支持的公式，并运行或诊断数据处理 VBA。
 项目也提供 CLI 和实验性的 JavaScript/WASM 包。
 
-当前版本为 `1.0.18`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
+当前版本为 `1.0.19`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的
 数据处理子集，不保证任意 VBA 或原生 PivotTable 的编辑。
 
@@ -81,6 +81,8 @@ elixcee test-workbook fixture.toml [--json]
 这不是 Excel 桌面应用的完整替代品。UI 操作会被跳过、简化建模或报告错误。
 Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXML 可能被保留、拒绝或丢失。
 浏览器 playground 会在无法保证无损保留时拒绝外部链接、PivotTable／PivotCache、嵌入媒体、threaded comments、slicer 和 custom XML。
+
+`Range("A" & n)`、`Cells(Rows.Count, "A").End(xlUp).Row`、`Offset`/`Resize`、`Range.Find`、`WorksheetFunction.VLookup`、工作表代码名、`Font`/`Interior` 格式以及 `Selection`/`ActiveCell` 等常用写法均可运行。
 
 移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、`Workbooks.Open`）。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
 

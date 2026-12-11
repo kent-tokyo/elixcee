@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.0.19] - 2026-12-11
+
+- `elixcee-wasm` 0.1.6 tracks `elixcee` 1.0.19. `elixcee-types` stays at
+  0.4.2 and `@elixcee/xlsx` at 0.1.3 (no package changes in this release).
 - VBA: `Range(...)` accepts a computed address, not just a string literal:
   `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))` and
   `Range("A1", "C3")`, everywhere a literal address worked (reads, writes,
@@ -70,14 +74,10 @@ All notable changes to this project are documented in this file, following the [
 - VBA: `ListObjects.Count`; `Application.OnTime` runs the procedure after
   the macro finishes (earliest first, no waiting, at most 100 runs);
   `TypeName` of a class instance keeps the class name's case.
-- Docs: FUNCTIONS.md no longer lists `Validation.Add`, `FormatConditions.Add`,
-  `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Borders`, `AutoFit` and
-  `Merge` as running; they are skipped and reported by `elixcee check`.
 - VBA: `Dir` is available when the host allows one directory (CLI
   `--allow-dir`, Rust `Vm::allow_dir`, Python `allow_dir`), with wildcards,
   `vbDirectory`/`vbHidden` and the `Dir()` continuation. It stays a blocked
   external effect by default and is never available in WebAssembly.
-
 - Performance: `save_workbook` builds worksheet XML in batches without the
   formatting machinery, orders cells with a counting sort, and compresses
   large worksheets (10,000+ cells) on a helper thread while their XML is
@@ -149,7 +149,6 @@ All notable changes to this project are documented in this file, following the [
   `[$€-407]`, `@`, `General`, dates, times, `AM/PM`, elapsed `[h]`/`[m]`/`[s]`
   and fractional seconds (en-US names). Rounding is half away from zero after
   15 significant digits, so `TEXT(1.005,"0.00")` is `1.01` as in Excel.
-
 - Formulas: a formula that can't use its inputs (`="a"+1`, `=1/"x"`,
   `=-A1` on text, an unsupported argument shape) now evaluates to `#VALUE!`
   in its own cell, as in Excel. Previously the evaluation error aborted the
@@ -158,7 +157,6 @@ All notable changes to this project are documented in this file, following the [
   reported. `<`/`<=`/`>`/`>=` now use Excel's ordering (numbers < text <
   logicals, text case-insensitive, blank as 0/""/FALSE) instead of failing
   on text, and unary minus accepts numeric text and booleans (`-"3"`, `-TRUE`).
-
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants
@@ -184,6 +182,13 @@ All notable changes to this project are documented in this file, following the [
   Python `insert_rows`/`insert_cols`/`delete_rows`/`delete_cols` also refuse
   a VBA-protected sheet. A fractional VBA `Rows(n)`/`Columns(n)` index is now
   rounded like Excel instead of truncated.
+- Docs: FUNCTIONS.md "VBA at a glance" answers "will my macro run?" with
+  the idioms that run, those that don't yet and what to write instead, and
+  what is blocked on purpose. It no longer lists `Validation.Add`, `FormatConditions.Add`,
+  `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Borders`, `AutoFit` and
+  `Merge` as running; they are skipped and reported by `elixcee check`.
+- Docs: the CLI agent contract documents `--input`, `--allow-dir` and the
+  `I1003` (`file_system_access`) check diagnostic.
 
 ## [1.0.18] - 2026-12-09
 

@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.18/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.18-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.18)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.19/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.19-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.19)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -11,7 +11,7 @@ files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
 
-The current release is `1.0.18`. The browser playground demonstrates range
+The current release is `1.0.19`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
@@ -108,6 +108,10 @@ file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for au
 
 The runtime covers common data-processing VBA (`If`, `For`, `Do`, `Select Case`,
 `With`, arrays, multiple sheets, `Range`/`Cells`, and selected collections),
+including everyday idioms such as `Range("A" & n)`,
+`Cells(Rows.Count, "A").End(xlUp).Row`, `Offset`/`Resize`, `Range.Find`,
+`WorksheetFunction.VLookup`, sheet code names, `Font`/`Interior` formatting
+and `Selection`/`ActiveCell`,
 plus arithmetic, lookup, text, logical, date/time, statistical, financial,
 reference, and dynamic-array formulas.
 
