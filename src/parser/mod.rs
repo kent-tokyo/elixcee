@@ -2247,16 +2247,27 @@ impl Parser {
                     self.advance();
                     let args = self.parse_arg_list()?;
                     self.expect_tok(Tok::RParen)?;
-                    Ok(Some(ObjectExpr::MethodCall {
+                    let call = ObjectExpr::MethodCall {
                         target: ObjectTarget::CurrentWith,
-                        method: member,
+                        method: member.clone(),
                         args,
-                    }))
+                    };
+                    // `.Range("A1").Offset(1)`, `.Cells(r, 1).End(xlUp)`
+                    if NAV_MEMBERS.contains(&member.as_str()) {
+                        self.parse_object_suffix(call)
+                    } else {
+                        Ok(Some(call))
+                    }
                 } else {
-                    Ok(Some(ObjectExpr::Member {
+                    let read = ObjectExpr::Member {
                         target: ObjectTarget::CurrentWith,
-                        member,
-                    }))
+                        member: member.clone(),
+                    };
+                    if NAV_MEMBERS.contains(&member.as_str()) {
+                        self.parse_object_suffix(read)
+                    } else {
+                        Ok(Some(read))
+                    }
                 }
             }
             Tok::Ident(ref s) if s == "new" => {
@@ -4301,7 +4312,7 @@ impl Parser {
             Err(_) => true,
             Ok(_) => *self.peek() == Tok::Dot,
         };
-        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_))) {
+        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_) | Tok::Dot)) {
             let after = self.pos;
             self.pos = start;
             if let Ok((Some(expr), addrs)) = self.with_addr_slots(Self::parse_object_chain_expr)

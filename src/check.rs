@@ -173,6 +173,18 @@ fn unsupported_diagnostic_kind(reason: &str) -> (&'static str, &'static str, &'s
     }
 }
 
+fn dir_diagnostic(source: &str, file: &str, span: SourceSpan) -> Diagnostic {
+    Diagnostic {
+        severity: "info",
+        code: "I1003",
+        kind: "file_system_access",
+        message:
+            "Dir reads the file system; it fails unless the host allows a directory (--allow-dir)"
+                .to_string(),
+        location: Some(locate(source, file, span)),
+    }
+}
+
 /// Every name in scope for one Sub/Function: its own name (for recursion),
 /// its parameters, and every variable/array/record name declared or
 /// assigned anywhere in its body (VBA scoping is procedure-level, not
@@ -1834,6 +1846,20 @@ fn walk_expr(
             }
         }
         Expr::FuncCall { name, args } => {
+            let user_defined = prog.funcs.iter().any(|f| f.name == *name)
+                || other_module_names.contains(name.as_str());
+            if !user_defined && matches!(name.as_str(), "inputbox" | "app_inputbox") {
+                diags.push(Diagnostic {
+                    severity: "info",
+                    code: "I1001",
+                    kind: "interactive_call",
+                    message: "InputBox asks the user; headless runs return its Default (or \"\" / False) unless the host answers (--input)".to_string(),
+                    location: Some(locate(source, file, stmt_span)),
+                });
+            }
+            if !user_defined && name == "dir" {
+                diags.push(dir_diagnostic(source, file, stmt_span));
+            }
             if !is_resolvable(name, prog, local_names, other_module_names) {
                 diags.push(Diagnostic {
                     severity: "error",
@@ -2115,6 +2141,9 @@ fn walk_expr(
                 diags,
             );
         }
+        Expr::Var(name) if name == "dir" && !local_names.contains(name.as_str()) => {
+            diags.push(dir_diagnostic(source, file, stmt_span));
+        }
         Expr::Integer(_)
         | Expr::Float(_)
         | Expr::Str(_)
@@ -2259,6 +2288,17 @@ mod tests {
     fn no_macro_name_skips_entrypoint_check() {
         let diags = run_check("Sub Main()\n    x = 1\nEnd Sub\n", "f.bas", None);
         assert!(diags.is_empty());
+    }
+
+    #[test]
+    fn input_box_and_dir_are_reported_as_info() {
+        let diags = run_check(
+            "Sub Main()\n    x = InputBox(\"a\")\n    y = Application.InputBox(\"b\", Type:=1)\n    f = Dir(\"*.csv\")\n    f = Dir\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&diags), vec!["I1001", "I1001", "I1003", "I1003"]);
+        assert!(all_ok(&diags));
     }
 
     #[test]

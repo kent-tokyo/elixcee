@@ -505,6 +505,7 @@ impl Vm {
             name = format!("sheet{n}");
         }
         self.ensure_sheet_at(&name, before.or(after));
+        self.assign_new_sheet_code_name(&name);
         self.active_sheet = name.clone();
         self.cell_index_dirty = true;
         Ok(ObjectRef::Worksheet(name))
@@ -563,7 +564,7 @@ impl Vm {
         match object {
             ObjectRef::Range(range) => self.range_property(range, member, args),
             ObjectRef::Worksheet(key) => match member {
-                "name" | "index" | "visible" => {
+                "name" | "index" | "visible" | "codename" => {
                     let display = self.sheet_display_name(&key);
                     self.eval_worksheet_property(&Expr::Str(display), member)
                 }

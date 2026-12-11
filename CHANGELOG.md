@@ -39,6 +39,22 @@ All notable changes to this project are documented in this file, following the [
   sheet, and supports `Worksheets.Add.Name = "X"`. `Workbooks.Count` is 1.
 - VBA: new built-ins `Choose`, `Switch`, `Timer`, `IsError`, `StrReverse`;
   `v = d.Items` / `v = d.Keys` return arrays.
+- VBA: sheet code names (`Sheet1.Range("A1")`, `shData.Cells(r, c)`,
+  `With shData`, `Set ws = shData`, `ws.CodeName`) resolve to their
+  worksheet, using the workbook's `codeName`s; `Worksheets.Add` assigns the
+  next free `SheetN`. Code names are read from just the start of each
+  worksheet part.
+- VBA: inside `With`, `.Range(...)`/`.Cells(...)` can be read and chained
+  (`.Cells(.Rows.Count, 1).End(xlUp).Row`, `x = .Range("A1").Value`).
+- VBA: `InputBox` and `Application.InputBox` (`Type:=1/2/4`) are answered by
+  the host (CLI `--input`, Rust `Vm::input_box_responses` /
+  `Vm::input_box_handler`, Python `set_input_box_responses`); unanswered
+  they return their Default, or `""` / `False`. `elixcee check` reports them
+  as interactive calls.
+- VBA: `Dir` is available when the host allows one directory (CLI
+  `--allow-dir`, Rust `Vm::allow_dir`, Python `allow_dir`), with wildcards,
+  `vbDirectory`/`vbHidden` and the `Dir()` continuation. It stays a blocked
+  external effect by default and is never available in WebAssembly.
 
 - Performance: `save_workbook` builds worksheet XML in batches without the
   formatting machinery, orders cells with a counting sort, and compresses

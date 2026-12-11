@@ -914,6 +914,26 @@ impl PyVm {
         Ok(())
     }
 
+    /// Queue answers for ``InputBox`` / ``Application.InputBox``, used in
+    /// order. Without an answer, ``InputBox`` returns its ``Default`` (or
+    /// ``""``) and ``Application.InputBox`` its ``Default`` (or ``False``).
+    fn set_input_box_responses(&mut self, responses: Vec<String>) {
+        self.inner.input_box_responses = responses.into();
+    }
+
+    /// Let ``Dir`` list files under ``path`` only. ``Dir`` is disabled by
+    /// default and raises a ``SECURITY: blocked external VBA effect`` error.
+    fn allow_dir(&mut self, path: &str) -> PyResult<()> {
+        self.inner
+            .allow_dir(path)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// Disable ``Dir`` again (the default).
+    fn disallow_dir(&mut self) {
+        self.inner.disallow_dir();
+    }
+
     /// Drain the redaction-safe execution trace as a list of dictionaries.
     fn take_trace(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let events = PyList::empty(py);

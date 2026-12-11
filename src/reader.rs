@@ -2443,6 +2443,39 @@ pub(crate) fn read_raw_zip_entry_if_present(
     Ok(Some(buf))
 }
 
+/// Read at most `limit` leading bytes of each named ZIP entry from one open
+/// archive. Used for metadata that the schema places at the very start of a
+/// part (a worksheet's `<sheetPr>`), so large sheets aren't fully inflated.
+/// Missing entries yield `None`; legacy (`.xls`/`.xlsb`) sources yield all
+/// `None`.
+pub(crate) fn read_raw_zip_entry_prefixes(
+    path: &str,
+    names: &[&str],
+    limit: u64,
+) -> Result<Vec<Option<Vec<u8>>>, String> {
+    if is_legacy_path(path) {
+        return Ok(vec![None; names.len()]);
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    validate_zip_archive(&mut archive)?;
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let Ok(mut entry) = archive.by_name(name) else {
+            out.push(None);
+            continue;
+        };
+        let mut buf = Vec::with_capacity(entry.size().min(limit) as usize);
+        entry
+            .by_ref()
+            .take(limit)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        out.push(Some(buf));
+    }
+    Ok(out)
+}
+
 /// Copy one deferred passthrough entry directly from an open source archive to
 /// the destination writer. It never allocates a buffer proportional to the
 /// entry payload.
