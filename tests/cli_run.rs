@@ -389,6 +389,7 @@ fn sheet_code_names_input_box_and_dir_run_from_the_cli() {
          \x20   shData.Cells(n + 1, 1).Value = InputBox(\"Value?\")\n\
          \x20   Sheet1.Range(\"A1\").Value = shData.Name & \"/\" & Sheet1.Name\n\
          \x20   Sheet1.Range(\"A2\").Value = Dir(\"*.csv\")\n\
+         \x20   Sheet1.Range(\"A3\").Value = ThisWorkbook.Name & \"|\" & (ThisWorkbook.FullName = ThisWorkbook.Path & Application.PathSeparator & ThisWorkbook.Name)\n\
          End Sub\n",
     )
     .unwrap();
@@ -413,6 +414,7 @@ fn sheet_code_names_input_box_and_dir_run_from_the_cli() {
     let json: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(json["cells"][0]["value"], "Data/Main", "{json}");
     assert_eq!(json["cells"][1]["value"], "in.csv", "{json}");
+    assert_eq!(json["cells"][2]["value"], "book.xlsx|True", "{json}");
 
     // Without --allow-dir, Dir is a blocked external effect.
     let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
