@@ -49,6 +49,10 @@ anything is executed.
 | Find | `Set r = Range("A:A").Find("x", LookAt:=xlWhole)`, `Cells.Find(...)`, `Columns(1).Find(...)`, `r.FindNext(r)`, `If r Is Nothing`, `Range("A:A").Find("x").Row` |
 | Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.NumberFormat`, `r.Areas.Count`; `Set r = ActiveSheet.UsedRange`; `For Each c In r.Offset(1).Resize(3)`; `If Not r Is Nothing` |
 | Sheet variables | `Set ws = Worksheets("Sheet1")` or `Worksheets(i)` (tab order), then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`; `With Worksheets(i)`; `For Each ws In Worksheets` |
+| Sheet code names | `Sheet1.Range("A1").Value`, `shData.Cells(r, c)`, `With shData`, `Set ws = shData`, `ws.CodeName`. Names come from the workbook's code names (`<sheetPr codeName>`, kept when a tab is renamed); a workbook without code names maps `SheetN` to a tab named `SheetN`. `Worksheets.Add` assigns the next free `SheetN` |
+| `With` reads | `.Cells(.Rows.Count, 1).End(xlUp).Row`, `x = .Range("A1").Value`, `.Range("A1").Offset(1).Address` inside `With ws` / `With Range(...)` |
+| `InputBox` | `InputBox(prompt, [title], [default])` and `Application.InputBox(..., Type:=1/2/4)` never open a dialog. The host answers them in order (CLI `--input <text>`, repeatable; Rust `Vm::input_box_responses` or `Vm::input_box_handler`; Python `set_input_box_responses`). Unanswered, `InputBox` returns its Default or `""`, and `Application.InputBox` its Default or `False` (Cancel). `elixcee check` lists each call |
+| `Dir` | Off by default (a `SECURITY: blocked external VBA effect` error). With CLI `--allow-dir <dir>` (Rust `Vm::allow_dir`, Python `allow_dir`) `Dir("*.csv")`, `Dir("sub\*.xlsx")`, `Dir(path, vbDirectory)` and the `f = Dir` continuation list names inside that directory only; paths that leave it are refused. Not available in WebAssembly |
 | Formatting | `NumberFormat` is read and written. `Font.Bold`, `Interior.Color`, `HorizontalAlignment`, `Borders.LineStyle`, `ColumnWidth`, `RowHeight`, `Hidden`, `AutoFit`, `Merge`/`UnMerge` statements run, but reading these properties back (`x = Range("A1").Font.Bold`) is not supported |
 | Editing | `ClearContents`/`Clear`/`ClearFormats` (also `Cells.ClearContents`, `ws.Range(...).ClearContents`), `Delete`/`Insert` with or without `Shift:=` (shifts whole rows or columns, not a partial block), `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`, `Copy Destination:=...` or positional `Copy Range("C1")`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
 | Workbook objects | `Range(...).Name = ...`, `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Workbooks.Count` (always 1) |
@@ -60,9 +64,8 @@ anything is executed.
 
 | Idiom | Result today | Write instead |
 |---|---|---|
-| `Sheet1.Range(...)` (sheet code names) | Error | `Worksheets("Sheet1").Range(...)` |
 | `x = Range("A1").Font.Bold`, `.Interior.Color`, `.ColumnWidth` reads | Error | Not modeled |
-| `InputBox`, `Dir` | Unknown function | Pass values in from the host |
+| `Application.InputBox(..., Type:=8)` (pick a Range) | Error | Ask for an address with `Type:=2`, then `Range(addr)` |
 | `Application.OnTime` | Skipped and reported by `elixcee check` | Call the macro directly |
 | `ws.ListObjects.Count`, `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported by `elixcee check` | Not modeled |
 | Single-line `For Each c In r: ...: Next` | Parse error | Put `Next` on its own line |
@@ -73,7 +76,8 @@ The VM never touches files, processes, the network or COM. These stop the
 run with a `SECURITY: blocked external VBA effect` error instead of being
 emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`; use
 `New Scripting.Dictionary` for dictionaries), `Shell`, `Open ... For Output`,
-`Workbooks.Open`, `ThisWorkbook.Save`/`SaveAs`. Load and save workbooks from
+`Workbooks.Open`, `ThisWorkbook.Save`/`SaveAs`, and `Dir` unless the host
+allows a directory (`--allow-dir`, read-only listing of names). Load and save workbooks from
 the host instead (`elixcee.load_workbook`/`save_workbook`, or the CLI's
 `--file`/`--output`).
 

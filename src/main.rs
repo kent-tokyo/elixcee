@@ -101,6 +101,9 @@ fn usage() -> ! {
            --trace <id>     Enable bounded redaction-safe execution trace\n\
            --cancel-file <path>  Cancel the run when this host-owned file exists\n\
            --debug-assert <ignore|error>  Headless Debug.Assert policy (default: ignore)\n\
+           --input <text>   Answer the next InputBox (repeatable, used in order; unanswered\n\
+         \x20                InputBox returns its Default, or \"\" / False)\n\
+           --allow-dir <dir>  Let Dir() list files under <dir> only (off by default)\n\
            --json           Emit a single JSON object (result or error) instead of plain text\n\
            --version, -V    Print the version number and exit\n\
          \n\
@@ -1147,6 +1150,8 @@ fn main() {
     let mut cancel_file: Option<String> = None;
     let mut debug_assert_policy = DebugAssertPolicy::Ignore;
     let mut external_links = reader::ExternalLinksPolicy::Preserve;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut allow_dir: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1204,6 +1209,22 @@ fn main() {
                     _ => die("--debug-assert requires ignore or error"),
                 };
             }
+            "--input" => {
+                i += 1;
+                inputs.push(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--input requires a value")),
+                );
+            }
+            "--allow-dir" => {
+                i += 1;
+                allow_dir = Some(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--allow-dir requires a directory")),
+                );
+            }
             "--help" | "-h" => usage(),
             arg if arg.starts_with('-') => die(&format!("unknown option: {}", arg)),
             _ => positionals.push(args[i].clone()),
@@ -1229,6 +1250,12 @@ fn main() {
     let mut vm = Vm::new();
     vm.print_msgbox = !json;
     vm.debug_assert_policy = debug_assert_policy;
+    vm.input_box_responses = inputs.into();
+    if let Some(dir) = allow_dir.as_deref()
+        && let Err(err) = vm.allow_dir(dir)
+    {
+        die(&err);
+    }
     if let Some(execution_id) = trace_id.as_deref() {
         vm.enable_trace(execution_id, source_bundle_hash(&modules), 4096);
     }

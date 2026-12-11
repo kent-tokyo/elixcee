@@ -331,3 +331,105 @@ fn headless_workflow_fixture_runs_against_its_declared_workbook() {
     assert!(output_path.is_file());
     let _ = fs::remove_file(output_path);
 }
+
+/// A two-sheet workbook whose second tab ("Data") has the VBA code name
+/// `shData`, written the way Excel stores it (`<sheetPr codeName=...>`).
+fn write_code_name_workbook(path: &std::path::Path) {
+    use std::io::{Cursor, Write};
+    use zip::write::{SimpleFileOptions, ZipWriter};
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    let parts: [(&str, &str); 6] = [
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Main" sheetId="1" r:id="rId1"/><sheet name="Data" sheetId="2" r:id="rId2"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr codeName="Sheet1"/><sheetData/></worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr codeName="shData"><tabColor rgb="FF00FF00"/></sheetPr><sheetData><row r="1"><c r="A1"><v>3</v></c></row></sheetData></worksheet>"#,
+        ),
+    ];
+    for (name, body) in parts {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+#[test]
+fn sheet_code_names_input_box_and_dir_run_from_the_cli() {
+    let directory =
+        std::env::temp_dir().join(format!("elixcee-cli-codename-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(directory.join("files")).unwrap();
+    fs::write(directory.join("files").join("in.csv"), "").unwrap();
+    let workbook = directory.join("book.xlsx");
+    write_code_name_workbook(&workbook);
+    let source = directory.join("main.bas");
+    fs::write(
+        &source,
+        "Sub Main()\n\
+         \x20   n = shData.Cells(shData.Rows.Count, 1).End(xlUp).Row\n\
+         \x20   shData.Cells(n + 1, 1).Value = InputBox(\"Value?\")\n\
+         \x20   Sheet1.Range(\"A1\").Value = shData.Name & \"/\" & Sheet1.Name\n\
+         \x20   Sheet1.Range(\"A2\").Value = Dir(\"*.csv\")\n\
+         End Sub\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+        .args([
+            source.to_str().unwrap(),
+            "Main",
+            "--file",
+            workbook.to_str().unwrap(),
+            "--sheet",
+            "Main",
+            "--input",
+            "typed",
+            "--allow-dir",
+            directory.join("files").to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "stdout={stdout:?}");
+    let json: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(json["cells"][0]["value"], "Data/Main", "{json}");
+    assert_eq!(json["cells"][1]["value"], "in.csv", "{json}");
+
+    // Without --allow-dir, Dir is a blocked external effect.
+    let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+        .args([
+            source.to_str().unwrap(),
+            "Main",
+            "--file",
+            workbook.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("blocked external VBA effect: Dir"),
+        "{stdout}"
+    );
+    let _ = fs::remove_dir_all(directory);
+}

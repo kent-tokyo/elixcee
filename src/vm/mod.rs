@@ -12,6 +12,7 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
+mod host_io;
 mod object_chain;
 mod worksheet_function;
 use crate::reader::{
@@ -19,6 +20,7 @@ use crate::reader::{
     ExternalLinksPolicy, FilterColumn, FilterCriteria, SheetCell, TableColumn, TableDef,
     TableEditOp, WorkbookSheet,
 };
+pub use host_io::{InputBoxHandler, InputBoxRequest, InputBoxResponse};
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can
 /// opt out with `Vm::max_instructions = None` when the source is trusted.
@@ -1746,6 +1748,8 @@ pub struct Vm {
     /// from the visible tab name; they are used only for deterministic
     /// Worksheet_Change owner selection.
     sheet_code_names: HashMap<String, String>,
+    /// Whether `sheet_code_names` reflects the loaded workbook yet.
+    sheet_code_names_loaded: bool,
     pub variables: HashMap<String, Variant>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
@@ -2010,6 +2014,17 @@ pub struct Vm {
     /// Reject unsupported statements that are known to represent external
     /// effects. Ordinary unsupported statements remain no-ops.
     pub reject_blocked_external_effects: bool,
+    /// Answers for `InputBox` / `Application.InputBox`, used in order when
+    /// `input_box_handler` is unset or returns `InputBoxResponse::Default`.
+    /// With neither, `InputBox` returns its `Default` argument (or `""`) and
+    /// `Application.InputBox` returns its `Default` (or `False`, as Cancel).
+    pub input_box_responses: VecDeque<String>,
+    /// Host callback asked for each `InputBox` before `input_box_responses`.
+    pub input_box_handler: Option<InputBoxHandler>,
+    /// Canonical directory `Dir` may list (see `Vm::allow_dir`). `None`, the
+    /// default, makes `Dir` a blocked external effect.
+    dir_base: Option<std::path::PathBuf>,
+    dir_listing: Option<host_io::DirListing>,
     /// Counts outer-loop iterations across `For`/`ForEach`/`DoLoop` so the
     /// deadline is only actually checked (a real `Instant::now()` call)
     /// every 256th iteration, not every one.
@@ -2423,6 +2438,7 @@ impl Vm {
             last_find: None,
             active_sheet: "sheet1".into(),
             sheet_code_names: HashMap::new(),
+            sheet_code_names_loaded: false,
             variables: HashMap::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
@@ -2520,6 +2536,10 @@ impl Vm {
             max_array_elements: Some(DEFAULT_MAX_VBA_ARRAY_ELEMENTS),
             max_cells: Some(DEFAULT_MAX_VBA_CELLS),
             reject_blocked_external_effects: true,
+            input_box_responses: VecDeque::new(),
+            input_box_handler: None,
+            dir_base: None,
+            dir_listing: None,
             loop_iters: 0,
             strict_resolution: false,
             last_resolution_failure: None,
@@ -4652,6 +4672,7 @@ impl Vm {
     /// for round-trip preservation.
     pub(crate) fn load_sheet_code_names(&mut self, path: &str) -> Result<(), String> {
         self.sheet_code_names.clear();
+        self.sheet_code_names_loaded = true;
         let is_ooxml = std::path::Path::new(path)
             .extension()
             .and_then(|value| value.to_str())
@@ -4661,17 +4682,38 @@ impl Vm {
         if !is_ooxml {
             return Ok(());
         }
-        for (sheet, origin) in &self.worksheet_origins {
-            let Some(part) = origin.original_part_name.as_deref() else {
+        let parts: Vec<(String, String)> = self
+            .worksheet_origins
+            .iter()
+            .filter_map(|(sheet, origin)| {
+                origin
+                    .original_part_name
+                    .clone()
+                    .map(|part| (sheet.clone(), part))
+            })
+            .collect();
+        let names: Vec<&str> = parts.iter().map(|(_, part)| part.as_str()).collect();
+        // `<sheetPr>` is the first child of `<worksheet>`, so a short prefix
+        // holds it without inflating the whole sheet.
+        let prefixes = reader::read_raw_zip_entry_prefixes(path, &names, 64 * 1024)?;
+        for ((sheet, _), bytes) in parts.iter().zip(prefixes) {
+            let Some(bytes) = bytes else {
                 continue;
             };
-            let Some(bytes) = reader::read_raw_zip_entry_if_present(path, part)? else {
-                continue;
+            let xml = match std::str::from_utf8(&bytes) {
+                Ok(xml) => xml,
+                Err(err) => match std::str::from_utf8(&bytes[..err.valid_up_to()]) {
+                    Ok(xml) => xml,
+                    Err(_) => continue,
+                },
             };
-            let Ok(xml) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let Some(sheet_pr) = reader::extract_raw_element(xml, "sheetPr") else {
+            let Some(sheet_pr) = reader::extract_raw_element(xml, "sheetPr").or_else(|| {
+                // A non-self-closing `<sheetPr>` whose end tag lies past the
+                // prefix: the start tag alone carries `codeName`.
+                let start = xml.find("<sheetPr")?;
+                let end = start + xml[start..].find('>')?;
+                Some(xml[start..=end].to_string())
+            }) else {
                 continue;
             };
             let code_name = xml_attr_value(&sheet_pr, "codeName").or_else(|| {
@@ -4683,6 +4725,90 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// Load code names from the source workbook once per loaded file. Kept
+    /// lazy so plain workbook editing never reopens the package for them.
+    fn ensure_sheet_code_names_loaded(&mut self) -> Result<(), String> {
+        if self.sheet_code_names_loaded {
+            return Ok(());
+        }
+        match self.loaded_workbook_path.clone() {
+            Some(path) => self.load_sheet_code_names(&path),
+            None => {
+                self.sheet_code_names_loaded = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolve a VBA sheet code name (`Sheet1` in `Sheet1.Range("A1")`) to
+    /// the worksheet's lowercase key. Code names come from
+    /// `<sheetPr codeName=...>` (kept across renames) and from
+    /// `Worksheets.Add`. A workbook without any code names (e.g. one built by
+    /// elixcee or saved without a VBA project) falls back to Excel's default
+    /// only when it is unambiguous: a tab literally named `SheetN`.
+    pub(crate) fn sheet_key_for_code_name(&self, name: &str) -> Option<String> {
+        if let Some((key, _)) = self.sheet_code_names.iter().find(|(key, code_name)| {
+            code_name.eq_ignore_ascii_case(name) && self.sheets.contains_key(*key)
+        }) {
+            return Some(key.clone());
+        }
+        let lower = name.to_ascii_lowercase();
+        let is_default_shape = lower
+            .strip_prefix("sheet")
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        if is_default_shape
+            && self.sheets.contains_key(&lower)
+            && !self.sheet_code_names.contains_key(&lower)
+            && !self
+                .sheet_code_names
+                .values()
+                .any(|code_name| code_name.eq_ignore_ascii_case(name))
+        {
+            return Some(lower);
+        }
+        None
+    }
+
+    /// A sheet's `CodeName`: its recorded code name, or the tab name when it
+    /// has the default `SheetN` shape and no code name is recorded, else "".
+    pub(crate) fn sheet_code_name(&self, key: &str) -> String {
+        if let Some(code_name) = self.sheet_code_names.get(key) {
+            return code_name.clone();
+        }
+        let display = self.sheet_display_name(key);
+        if self.sheet_key_for_code_name(&display).as_deref() == Some(key) {
+            format!("Sheet{}", &display["sheet".len()..])
+        } else {
+            String::new()
+        }
+    }
+
+    /// The code name for a sheet created by `Worksheets.Add`: Excel's
+    /// `SheetN` with the smallest N not already used as a code name.
+    pub(super) fn assign_new_sheet_code_name(&mut self, key: &str) {
+        let _ = self.ensure_sheet_code_names_loaded();
+        if self.sheet_code_names.contains_key(key) {
+            return;
+        }
+        let taken = |n: usize, vm: &Self| {
+            let candidate = format!("Sheet{n}");
+            vm.sheet_code_names
+                .values()
+                .any(|code_name| code_name.eq_ignore_ascii_case(&candidate))
+                || (vm.sheets.contains_key(&candidate.to_ascii_lowercase())
+                    && candidate.to_ascii_lowercase() != key
+                    && !vm
+                        .sheet_code_names
+                        .contains_key(&candidate.to_ascii_lowercase()))
+        };
+        let mut n = 1;
+        while taken(n, self) {
+            n += 1;
+        }
+        self.sheet_code_names
+            .insert(key.to_string(), format!("Sheet{n}"));
     }
 
     pub fn get_sheet_cells(&self, name: &str) -> Option<&HashMap<(u32, u32), CellContent>> {
@@ -7000,14 +7126,27 @@ impl Vm {
         {
             return Ok(value);
         }
+        if let Some(key) = self.sheet_key_for_code_name(name) {
+            return Ok(ObjectRef::Worksheet(key));
+        }
         Err(format!("Object variable '{}' is not set", name))
     }
 
     fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
-        self.object_variables.get(name).cloned().or_else(|| {
-            self.module_object_key(name)
-                .and_then(|key| self.module_object_variables.get(&key).cloned())
-        })
+        self.object_variables
+            .get(name)
+            .cloned()
+            .or_else(|| {
+                self.module_object_key(name)
+                    .and_then(|key| self.module_object_variables.get(&key).cloned())
+            })
+            .or_else(|| {
+                // A declared variable of the same name shadows a code name.
+                if self.variables.contains_key(name) {
+                    return None;
+                }
+                self.sheet_key_for_code_name(name).map(ObjectRef::Worksheet)
+            })
     }
 
     fn object_target_static_type(&self, target: &ObjectTarget) -> Option<String> {
@@ -9049,6 +9188,7 @@ impl Vm {
                     SheetState::VeryHidden => 2,
                 },
             )),
+            "codename" => Ok(Variant::Str(self.sheet_code_name(&key))),
             _ => Err(format!(
                 "Worksheet property '{}' is not implemented",
                 property
@@ -11743,6 +11883,15 @@ impl Vm {
                 method,
                 args,
             } => {
+                if method == "inputbox"
+                    && matches!(target, ObjectTarget::Variable(name) if name == "application")
+                    && self.object_variable_ref("application").is_none()
+                {
+                    // `Set r = Application.InputBox(..., Type:=8)`: reports
+                    // that Range answers aren't supported.
+                    self.eval_input_box(args, true)?;
+                    return Err("Application.InputBox returns a value, not an object".to_string());
+                }
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object method '{}' requires an object", method))?;
@@ -12751,6 +12900,7 @@ impl Vm {
             .file_name()
             .map(|n| n.to_string_lossy().to_string());
         self.loaded_workbook_path = Some(path.to_string());
+        self.sheet_code_names_loaded = false;
         self.external_links_policy = options.external_links;
         let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
             if error.starts_with("unsupported input extension") {
@@ -13561,9 +13711,7 @@ impl Vm {
         // Sheet code names are only consulted when selecting an automatic
         // worksheet event handler. Defer loading them until event dispatch so
         // ordinary workbook editing does not reopen every worksheet XML part.
-        if let Some(path) = self.loaded_workbook_path.clone() {
-            self.load_sheet_code_names(&path)?;
-        }
+        self.ensure_sheet_code_names_loaded()?;
         let previous = self.auto_event_program.replace(program.clone());
         let result = (|| {
             if program
@@ -13662,6 +13810,10 @@ impl Vm {
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.dir_listing = None;
+        // Best effort: a source file that vanished after load only loses
+        // code-name lookups, not the run.
+        let _ = self.ensure_sheet_code_names_loaded();
         // Each run starts with a clean message log — otherwise a Vm reused
         // across multiple run_sub calls (e.g. from the Python bindings)
         // would leak the previous run's MsgBox text into this run's result.
@@ -13827,6 +13979,10 @@ impl Vm {
         allow_worksheet_change_collision: bool,
     ) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.dir_listing = None;
+        // Best effort: a source file that vanished after load only loses
+        // code-name lookups, not the run.
+        let _ = self.ensure_sheet_code_names_loaded();
         self.last_runtime_failure = None;
         let sub_collisions = parser::find_cross_module_sub_collisions(modules);
         if let Some((name, mods)) = sub_collisions
@@ -17432,6 +17588,7 @@ impl Vm {
                     new_name = format!("sheet{n}");
                 }
                 self.ensure_sheet(&new_name);
+                self.assign_new_sheet_code_name(&new_name);
             }
             Stmt::SheetsDelete { sheet } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
@@ -18098,6 +18255,14 @@ impl Vm {
                     "xlerrnum" => Variant::Integer(2036),
                     "xlerrna" => Variant::Integer(2042),
                     // VB boolean constants (in addition to True/False literals)
+                    // Dir/GetAttr file attributes
+                    "vbnormal" => Variant::Integer(0),
+                    "vbreadonly" => Variant::Integer(1),
+                    "vbhidden" => Variant::Integer(2),
+                    "vbsystem" => Variant::Integer(4),
+                    "vbvolume" => Variant::Integer(8),
+                    "vbdirectory" => Variant::Integer(16),
+                    "vbarchive" => Variant::Integer(32),
                     "vbtrue" => Variant::Boolean(true),
                     "vbfalse" => Variant::Boolean(false),
                     // VB MsgBox return values
@@ -18121,7 +18286,9 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" | "timer" => return self.eval_vba_func(name, &[]),
+                    "date" | "now" | "time" | "timer" | "dir" => {
+                        return self.eval_vba_func(name, &[]);
+                    }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
                 })
             }
@@ -18227,6 +18394,9 @@ impl Vm {
                 }
                 if name == "__application_run" {
                     return self.application_run(args);
+                }
+                if name == "app_inputbox" {
+                    return self.eval_input_box(args, true);
                 }
                 if let Some(func) = name.strip_prefix("app_") {
                     return self.eval_worksheet_function(func, args, false);
@@ -18565,10 +18735,25 @@ impl Vm {
                 // same `Empty` an unmodeled `<var>.<field>` read already
                 // gives, rather than a new error condition.
                 WithValue::Sheet(key) => {
-                    let property = fields
-                        .first()
-                        .ok_or_else(|| "Worksheet member name is empty".to_string())?;
-                    self.eval_worksheet_property(&Expr::Str(key), property)
+                    match fields.as_slice() {
+                        // `.Rows.Count` / `.Columns.Count` inside `With ws`.
+                        [lines, count]
+                            if count == "count" && (lines == "rows" || lines == "columns") =>
+                        {
+                            Ok(Variant::Integer(if lines == "rows" {
+                                MAX_WORKSHEET_ROW as i64
+                            } else {
+                                MAX_WORKSHEET_COLUMN as i64
+                            }))
+                        }
+                        [property] => {
+                            self.object_member_value(ObjectRef::Worksheet(key), property, &[])
+                        }
+                        _ => Err(format!(
+                            "Worksheet property '{}' is not implemented",
+                            fields.join(".")
+                        )),
+                    }
                 }
                 WithValue::Unmodeled => Ok(Variant::Empty),
             },
@@ -18886,6 +19071,13 @@ impl Vm {
     }
 
     fn eval_vba_func(&mut self, name: &str, args: &[Expr]) -> Result<Variant, String> {
+        if name == "inputbox" {
+            if args.is_empty() {
+                // Zero-argument probe from `is_known_builtin_function`.
+                return Err("InputBox requires a Prompt".to_string());
+            }
+            return self.eval_input_box(args, false);
+        }
         if name == "isobject" {
             if args.len() != 1 {
                 return Err("IsObject requires 1 argument".to_string());
@@ -18934,6 +19126,7 @@ impl Vm {
             .map(|a| self.eval_expr(a))
             .collect::<Result<_, _>>()?;
         match name {
+            "dir" => self.eval_dir(&vals),
             "int" => {
                 let f = to_f64(vals.first().ok_or("INT requires 1 argument")?)?;
                 Ok(as_int_if_whole(f.floor()))
