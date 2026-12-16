@@ -164,6 +164,9 @@ impl Vm {
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
         match (table, member) {
+            (TableRef::ListObject { sheet, name }, "autofilter") if args.is_empty() => {
+                Ok(self.autofilter_object(&sheet, Some(name)))
+            }
             (TableRef::ListObjects(sheet), "item") => {
                 let [item] = args else {
                     return Err("ListObjects.Item takes one name or index".to_string());

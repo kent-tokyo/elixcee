@@ -1579,16 +1579,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             out.push(index);
         }
         Stmt::RangeSort { .. } => {}
-        Stmt::RangeAutoFilter {
-            field, criteria1, ..
-        } => {
-            if let Some(e) = field {
-                out.push(e);
-            }
-            if let Some(e) = criteria1 {
-                out.push(e);
-            }
-        }
+        Stmt::RangeAutoFilter { args, .. } => out.extend(args),
         Stmt::RangeName { .. } => {}
         Stmt::SheetCellWrite {
             sheet,

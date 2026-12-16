@@ -406,6 +406,7 @@ pub const NAV_MEMBERS: &[&str] = &[
     "totalsrowrange",
     "validation",
     "formatconditions",
+    "autofilter",
 ];
 
 /// Members of [`NAV_MEMBERS`] that always start a navigation chain after an
@@ -649,18 +650,13 @@ pub enum Stmt {
         /// modeled -- no fixture/report evidence either way) both mean `false`.
         header: bool,
     },
-    /// `Range(addr).AutoFilter [Field:=n, Criteria1:=v]` (GitHub #5). VM-side only:
-    /// `addr`'s first row is always the header (never hidden); when `field`/`criteria1`
-    /// are given, a data row is hidden (via the same `Vm.sheet_visibility` a loaded
-    /// file's own hidden rows already round-trip through) when its `field`'th column
-    /// (1-based, relative to `addr`'s own left edge -- real VBA's own convention)
-    /// doesn't match `criteria1`'s string form. The VM records the standalone
-    /// `autoFilter` state and composes successive field criteria over the same range;
-    /// a bare `.AutoFilter` creates the state without hiding rows.
+    /// `Range(addr).AutoFilter [Field], [Criteria1], [Operator], [Criteria2],
+    /// ...` (GitHub #5), positional or `Name:=`. The VM (`vm/filters.rs`)
+    /// turns the criteria into the same `FilterCriteria` model the Python
+    /// filter API uses; a bare `.AutoFilter` toggles the sheet's filter.
     RangeAutoFilter {
         addr: String,
-        field: Option<Expr>,
-        criteria1: Option<Expr>,
+        args: Vec<Expr>,
     },
     RangeName {
         addr: String,

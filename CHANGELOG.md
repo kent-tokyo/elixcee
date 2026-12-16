@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA filtering: `Range.AutoFilter` now understands comparison criteria
+  (`">5"`, `"<>x"`), wildcards, blanks/non-blanks, `Criteria2` with
+  `Operator:=xlAnd`/`xlOr`, value lists (`Array(...)` with
+  `xlFilterValues`), date groups and the top/bottom-N operators. Before, any
+  criteria was compared as plain text, so `">5"` hid every row. It works on
+  `ws.Range(...)`, Range variables, `With` blocks and tables
+  (`lo.Range.AutoFilter`), and a filter on another sheet reads that sheet's
+  cells (it read the active sheet). Also new: `ws.ShowAllData`,
+  `ws.AutoFilterMode`, `ws.FilterMode`, the `AutoFilter` object
+  (`ws.AutoFilter.Range`, `.ShowAllData`), `Range.AdvancedFilter` (in place
+  or copied, with `Unique:=True`), and copying `SpecialCells(xlCellTypeVisible)`
+  of a filtered list as one block. A bare `.AutoFilter` on a filtered sheet
+  now turns the filter off, as in Excel.
+- Formulas: `SUBTOTAL` leaves out rows a filter hides (101–111 also rows
+  hidden by hand), and `AGGREGATE` options 1, 3, 5 and 7 leave out hidden
+  rows. Before, hidden rows were always counted.
+- Filters compare text without regard to case, as Excel does (`"apple"`
+  matched only `apple`, not `Apple`); this also applies to filters set from
+  Python.
+
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename

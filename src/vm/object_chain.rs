@@ -68,6 +68,7 @@ impl Vm {
             }
             ObjectRef::Table(table) => self.table_nav(table, member, args),
             ObjectRef::Rule(rule) => self.rule_nav(rule, member, args),
+            ObjectRef::AutoFilter(filter) => self.autofilter_nav(filter, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
                 "Object member '{}' requires a Range or Worksheet",
@@ -245,6 +246,7 @@ impl Vm {
                 Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
             }
             "listobjects" => self.worksheet_list_objects(key, args),
+            "autofilter" if args.is_empty() => Ok(self.autofilter_object(&key, None)),
             "cells" if args.is_empty() => Ok(whole(key)),
             "cells" => match args {
                 [row, col] => {
@@ -373,7 +375,7 @@ impl Vm {
 
     /// `Range.CurrentRegion`: grows `start` while any cell touching its
     /// border (diagonals included) is filled.
-    fn current_region(&self, sheet: &str, start: Rect) -> Rect {
+    pub(super) fn current_region(&self, sheet: &str, start: Rect) -> Rect {
         let Some(cells) = self.sheets.get(sheet) else {
             return start;
         };
@@ -576,6 +578,8 @@ impl Vm {
                 "name" | "index" | "visible" | "codename" => {
                     self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
+                "autofiltermode" => Ok(Variant::Boolean(self.autofilters.contains_key(&key))),
+                "filtermode" => Ok(Variant::Boolean(self.worksheet_filter_mode(&key))),
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
                     self.object_member_value(next, "", &[])
@@ -585,6 +589,7 @@ impl Vm {
                     member
                 )),
             },
+            ObjectRef::AutoFilter(filter) => self.autofilter_member_value(filter, member),
             ObjectRef::Rule(rule) => {
                 if member.starts_with("add") || member == "item" {
                     let next = self.rule_nav(rule, member, args)?;
@@ -865,6 +870,10 @@ impl Vm {
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
                 self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
+            ObjectRef::Worksheet(key) if property == "autofiltermode" => {
+                let value = self.eval_expr(value)?;
+                self.set_worksheet_autofilter_mode(&key, &value)
+            }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!("Object property '{}' can't be set here", property)),
         }
@@ -888,9 +897,11 @@ impl Vm {
                     "delete" => self.exec_stmt_inner(&Stmt::SheetsDelete {
                         sheet: Vm::sheet_key_expr(&key),
                     }),
+                    "showalldata" if args.is_empty() => self.worksheet_show_all_data(&key),
                     other => Err(format!("Worksheet method '{}' is not implemented", other)),
                 };
             }
+            ObjectRef::AutoFilter(filter) => return self.autofilter_method(filter, method, args),
             ObjectRef::Table(table) => return self.table_method(table, method, args),
             ObjectRef::Rule(rule) => return self.rule_method(rule, method, args),
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
@@ -954,6 +965,8 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            "autofilter" => self.range_autofilter(range, args),
+            "advancedfilter" => self.range_advanced_filter(range, args),
             _ => {
                 // Hand everything else (ClearFormats, Merge, AutoFit,
                 // Font.Bold, Sort, ...) to the literal-address statement.
