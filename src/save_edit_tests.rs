@@ -1,0 +1,268 @@
+//! Saving refuses a queued chart, pivot or drawing edit whose target part is
+//! missing from the source workbook, instead of writing a broken package.
+
+use super::*;
+
+type Edit = fn(&mut Vm) -> Result<(), String>;
+
+const EDITS: &[(&str, Edit)] = &[
+    ("chart series", |vm| {
+        vm.set_chart_series_marker_size("xl/charts/chart9.xml", 0, 5)
+    }),
+    ("chart title", |vm| {
+        vm.set_chart_title("xl/charts/chart9.xml", "T")
+    }),
+    ("chart labels", |vm| {
+        vm.set_chart_data_labels_show_value("xl/charts/chart9.xml", true)
+    }),
+    ("pivot source", |vm| {
+        vm.set_pivot_cache_refresh_on_load("xl/pivotCache/pivotCacheDefinition9.xml", true)
+    }),
+    ("anchor", |vm| {
+        vm.set_drawing_anchor("xl/drawings/drawing9.xml", 0, 1, 1, 4, 4)
+    }),
+    ("name", |vm| {
+        vm.set_drawing_shape_name("xl/drawings/drawing9.xml", 0, "N")
+    }),
+    ("description", |vm| {
+        vm.set_drawing_shape_description("xl/drawings/drawing9.xml", 0, "D")
+    }),
+    ("title", |vm| {
+        vm.set_drawing_shape_title("xl/drawings/drawing9.xml", 0, "T")
+    }),
+    ("text", |vm| {
+        vm.set_drawing_shape_text("xl/drawings/drawing9.xml", 0, "x")
+    }),
+    ("text run", |vm| {
+        vm.set_drawing_shape_text_run("xl/drawings/drawing9.xml", 0, 0, "x")
+    }),
+    ("hidden", |vm| {
+        vm.set_drawing_shape_hidden("xl/drawings/drawing9.xml", 0, true)
+    }),
+    ("rotation", |vm| {
+        vm.set_drawing_shape_rotation("xl/drawings/drawing9.xml", 0, 30)
+    }),
+    ("flip", |vm| {
+        vm.set_drawing_shape_flip("xl/drawings/drawing9.xml", 0, Some(true), None)
+    }),
+    ("fill", |vm| {
+        vm.set_drawing_shape_fill("xl/drawings/drawing9.xml", 0, "112233")
+    }),
+    ("line color", |vm| {
+        vm.set_drawing_shape_line_color("xl/drawings/drawing9.xml", 0, "112233")
+    }),
+    ("line width", |vm| {
+        vm.set_drawing_shape_line_width("xl/drawings/drawing9.xml", 0, 2.0)
+    }),
+    ("line dash", |vm| {
+        vm.set_drawing_shape_line_dash("xl/drawings/drawing9.xml", 0, "dash")
+    }),
+    ("geometry", |vm| {
+        vm.set_drawing_shape_geometry("xl/drawings/drawing9.xml", 0, "ellipse")
+    }),
+    ("new chart", |vm| {
+        vm.add_chart(
+            "xl/drawings/drawing9.xml",
+            "bar",
+            "Sheet1!$A$1:$A$2",
+            "Sheet1!$B$1:$B$2",
+            None,
+            1,
+            1,
+            4,
+            4,
+        )
+        .map(|_| ())
+    }),
+];
+
+#[test]
+fn saving_rejects_edits_to_parts_the_source_lacks() {
+    let dir = std::env::temp_dir().join(format!("elixcee-save-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("plain.xlsx");
+    let source = source.to_str().unwrap();
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
+    save_workbook(&vm, source).unwrap();
+
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().unwrap();
+    for (name, edit) in EDITS {
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source).unwrap();
+        edit(&mut vm).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let err = save_workbook(&vm, out).expect_err(name);
+        assert!(err.contains("rejected"), "{name}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn read_part(path: &str, part: &str) -> String {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(part).unwrap(), &mut xml).unwrap();
+    xml
+}
+
+/// The fixture's chart as Excel writes it: with the `c:` prefix (openpyxl
+/// uses a default namespace, which the series rewriter does not address).
+fn prefix_chart_namespace(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len() + 1024);
+    let mut rest = xml;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        out.push('<');
+        let closing = rest.starts_with('/');
+        if closing {
+            out.push('/');
+            rest = &rest[1..];
+        }
+        let name_end = rest.find([' ', '>', '/']).unwrap_or(rest.len());
+        if !rest[..name_end].contains(':') && !rest.starts_with('?') {
+            out.push_str("c:");
+        }
+    }
+    out.push_str(rest);
+    out.replace(
+        "xmlns=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"",
+        "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"",
+    )
+}
+
+fn copy_with_prefixed_chart(source: &str, dest: &std::path::Path) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(source).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        if name == "xl/charts/chart1.xml" {
+            bytes = prefix_chart_namespace(std::str::from_utf8(&bytes).unwrap()).into_bytes();
+        }
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn saving_applies_every_queued_chart_edit_to_a_real_chart() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/elixcee-wasm/tests/fixtures/features.xlsx"
+    );
+    let dir = std::env::temp_dir().join(format!("elixcee-chart-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.xlsx");
+    copy_with_prefixed_chart(fixture, &source);
+    let source = source.to_str().unwrap();
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().unwrap();
+    let chart = "xl/charts/chart1.xml";
+
+    let mut vm = Vm::new();
+    vm.load_workbook_file(source).unwrap();
+    vm.set_chart_series_name_formula(chart, 0, "Data!$B$1")
+        .unwrap();
+    vm.set_chart_title(chart, "Edited title").unwrap();
+    vm.set_chart_legend_position(chart, "t").unwrap();
+    vm.set_chart_legend_overlay(chart, true).unwrap();
+    vm.set_chart_style(chart, 7).unwrap();
+    vm.set_chart_axis_title(chart, 0, "Axis A").unwrap();
+    save_workbook(&vm, out).unwrap();
+    let xml = read_part(out, chart);
+    for expected in [
+        "Edited title",
+        "Axis A",
+        "Data!$B$1",
+        "<c:legendPos val=\"t\"/>",
+        "<c:style val=\"7\"/>",
+    ] {
+        assert!(xml.contains(expected), "{expected} missing from {xml}");
+    }
+
+    // Edits whose target element the chart lacks are refused, not invented.
+    let refused: &[(Edit, &str)] = &[
+        (
+            |vm| vm.set_chart_series_invert_if_negative("xl/charts/chart1.xml", 0, true),
+            "marker is missing",
+        ),
+        (
+            |vm| vm.set_chart_series_marker_size("xl/charts/chart1.xml", 0, 9),
+            "marker is missing",
+        ),
+        (
+            |vm| vm.set_chart_series_line_color("xl/charts/chart1.xml", 0, "FF0000"),
+            "solidFill",
+        ),
+        (
+            |vm| vm.set_chart_series_fill_color("xl/charts/chart1.xml", 0, "00FF00"),
+            "solidFill",
+        ),
+        (
+            |vm| vm.set_chart_series_smooth("xl/charts/chart1.xml", 3, true),
+            "out of range",
+        ),
+        (
+            |vm| vm.set_chart_axis_title("xl/charts/chart1.xml", 5, "x"),
+            "out of range",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_value("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_category("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_percent("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_series_name("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_leader_lines("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_bubble_size("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_show_legend_key("xl/charts/chart1.xml", true),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_position("xl/charts/chart1.xml", "outEnd"),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_number_format("xl/charts/chart1.xml", "0.0"),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_chart_data_labels_separator("xl/charts/chart1.xml", "; "),
+            "data-labels",
+        ),
+        (
+            |vm| vm.set_drawing_anchor("xl/drawings/drawing1.xml", 0, 2, 2, 9, 9),
+            "out of range",
+        ),
+    ];
+    for (i, (edit, expected)) in refused.iter().enumerate() {
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source).unwrap();
+        edit(&mut vm).unwrap();
+        let err = save_workbook(&vm, out).expect_err(&format!("refused case {i}"));
+        assert!(err.contains(expected), "case {i}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

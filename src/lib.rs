@@ -8595,6 +8595,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 ));
             }
         }
+        for drawing_part in vm.drawing_shape_geometry_edits.keys() {
+            if !raw_entries.contains_key(drawing_part) {
+                return Err(format!(
+                    "drawing shape geometry edit rejected: source workbook has no {drawing_part}"
+                ));
+            }
+        }
         if let Some(source_archive) = source_archive_for_save.as_mut()
             && let Ok(mut entry) = source_archive.by_name("xl/sharedStrings.xml")
         {
@@ -17246,6 +17253,8 @@ mod tests {
 }
 
 // ── Differential read tests: calamine (oracle) vs hand-written reader ─────────
+#[cfg(test)]
+mod save_edit_tests;
 #[cfg(test)]
 mod diff_reader_tests {
     use super::*;

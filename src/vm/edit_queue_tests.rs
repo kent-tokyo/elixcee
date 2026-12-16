@@ -438,11 +438,14 @@ fn add_chart_checks_its_arguments() {
             "Sheet1!$A$1:$A$3",
             "Sheet1!$B$1:$B$3",
             Some("T"),
-            0,
-            0,
+            1,
+            1,
             5,
             5,
         );
+        if kind == "bar" {
+            assert!(r.is_ok(), "{r:?}");
+        }
         if let Ok(part) = r {
             assert!(part.starts_with("xl/charts/"), "{part}");
             vm.add_chart_series(&part, "Sheet1!$A$1:$A$3", "Sheet1!$C$1:$C$3", Some("C"))
