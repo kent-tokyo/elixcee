@@ -4064,9 +4064,7 @@ impl Parser {
         // `<var> Is Nothing` — an object-identity comparison, at the same
         // precedence tier as the value comparisons below (Microsoft's own
         // comparison-operators reference lists `result = object1 Is object2`
-        // alongside them). Only the `Is Nothing` right-hand side is modeled;
-        // a general `a Is b` is left unparsed rather than guessed at, and
-        // `Case Is > 5` never reaches here (parse_case_match consumes its own
+        // alongside them). A general `a Is b` is handled below; `Case Is > 5` never reaches here (parse_case_match consumes its own
         // `Is` before ever calling parse_expr).
         if self.is_ident("is")
             && self.is_ident_at(1, "nothing")
@@ -4093,6 +4091,15 @@ impl Parser {
             lhs = Expr::FuncCall {
                 name: "__is_nothing".to_string(),
                 args: vec![lhs],
+            };
+        }
+        // `a Is b`: object identity between two object expressions
+        if self.is_ident("is") && !self.is_ident_at(1, "nothing") {
+            self.advance(); // 'is'
+            let rhs = self.parse_concat()?;
+            lhs = Expr::FuncCall {
+                name: "__is_same".to_string(),
+                args: vec![lhs, rhs],
             };
         }
         loop {

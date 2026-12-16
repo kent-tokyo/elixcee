@@ -566,3 +566,122 @@ fn out_of_range_dates_and_repeat_counts_raise_instead_of_panicking() {
         ],
     );
 }
+
+const OBJECT_FUNCS: &str = "Function Build(ParamArray items()) As Collection
+    Dim c As New Collection
+    Dim v
+    For Each v In items
+        c.Add v
+    Next
+    Set Build = c
+End Function
+
+Function Pick(Optional a As Long = 7, Optional b, Optional c As Collection) As Collection
+    Dim r As New Collection
+    r.Add a
+    r.Add IsMissing(b)
+    r.Add (c Is Nothing)
+    Set Pick = r
+End Function
+
+Function Need(x As Long) As Collection
+    Set Need = New Collection
+    Need.Add x
+End Function
+";
+
+const THING_OBJECT_METHODS: &str = "Public Function Build(ParamArray items()) As Collection
+    Dim c As New Collection
+    Dim v
+    For Each v In items
+        c.Add v
+    Next
+    Set Build = c
+End Function
+
+Public Function Pick(Optional a As Long = 7, Optional b, Optional c As Collection) As Collection
+    Dim r As New Collection
+    r.Add a
+    r.Add IsMissing(b)
+    r.Add (c Is Nothing)
+    Set Pick = r
+End Function
+
+Public Function Need(x As Long) As Collection
+    Set Need = New Collection
+    Need.Add x
+End Function
+
+Public Function Echo() As Thing
+    Set Echo = Me
+End Function
+";
+
+#[test]
+fn object_returning_functions_bind_optional_and_param_array_arguments() {
+    let body = "Dim c As Collection
+    Set c = Build(1, \"a\", 3)
+    MsgBox c.Count & \" \" & c(2)
+    Set c = Build()
+    MsgBox c.Count
+    Set c = Pick()
+    MsgBox c(1) & \" \" & c(2) & \" \" & c(3)
+    Set c = Pick(, 5)
+    MsgBox c(1) & \" \" & c(2)
+    Set c = Pick(b:=1, a:=2)
+    MsgBox c(1) & \" \" & c(2)
+    Set c = Pick(1, 2, Build(9))
+    MsgBox c(3)
+    On Error Resume Next
+    Set c = Need()
+    MsgBox \"E1 \" & Err.Description: Err.Clear
+    Set c = Need(1, 2)
+    MsgBox \"E2 \" & Err.Description: Err.Clear
+    Set c = Pick(zz:=1)
+    MsgBox \"E3 \" & Err.Description: Err.Clear";
+    let expected = [
+        "3 a",
+        "0",
+        "7 True True",
+        "7 False",
+        "2 False",
+        "False",
+        "E1 'need' expects at least 1 argument(s), got 0",
+        "E2 'need' expects at least 1 argument(s), got 2",
+        "E3 unknown named argument 'zz'",
+    ];
+    let program = format!("{OBJECT_FUNCS}\nSub T()\n{body}\nEnd Sub\n");
+    let mut vm = run(&program, "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.take_messages(), expected);
+
+    let class_body = body
+        .replace("Build(", "t.Build(")
+        .replace("Pick(", "t.Pick(")
+        .replace("Need(", "t.Need(")
+        .replace("t.Pick(1, 2, t.Build(9))", "t.Pick(1, 2, k)")
+        .replace("Dim c As Collection", "Dim c As Collection\n    Dim k As New Collection\n    Dim t As New Thing\n    Dim u As Thing\n    Set u = t.Echo()\n    MsgBox (u Is t)");
+    let program = format!("Sub T()\n{class_body}\nEnd Sub\n");
+    let mut vm = run(&program, THING_OBJECT_METHODS).unwrap_or_else(|e| panic!("{e}"));
+    let mut class_expected = vec!["True"];
+    class_expected.extend(&expected[..8]);
+    class_expected.push("E3 Function 'pick': unknown named argument 'zz'");
+    assert_eq!(vm.take_messages(), class_expected);
+}
+
+#[test]
+fn is_compares_object_identity() {
+    says(
+        "Dim a As Collection, b As Collection, c As Collection
+Set a = New Collection
+Set b = a
+Set c = New Collection
+MsgBox (a Is b) & \" \" & (a Is c)
+If a Is b Then MsgBox \"same\"
+If Not a Is c Then MsgBox \"differ\"
+Select Case 3
+Case Is > 2
+MsgBox \"case\"
+End Select",
+        &["True False", "same", "differ", "case"],
+    );
+}

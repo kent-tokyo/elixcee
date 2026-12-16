@@ -7166,6 +7166,15 @@ impl Vm {
                 Expr::FuncCall { name, args } if self.object_arrays.contains_key(name) => {
                     self.object_array_item(name, args)?
                 }
+                Expr::FuncCall { name, args }
+                    if self
+                        .user_funcs
+                        .get(name)
+                        .is_some_and(|f| self.is_object_type_name(f.return_type.as_deref())) =>
+                {
+                    let function = self.user_funcs[name].clone();
+                    self.call_func_object_expr(&function, args)?
+                }
                 _ => {
                     return Err(
                         "Object parameter requires an object variable or object item".to_string(),
@@ -18745,6 +18754,14 @@ impl Vm {
                         self.expr_to_object(object)?,
                         ObjectRef::Nothing
                     )));
+                }
+                if name == "__is_same" {
+                    let [lhs, rhs] = args.as_slice() else {
+                        return Err("Is needs two objects".to_string());
+                    };
+                    let lhs = self.expr_to_object(lhs)?;
+                    let rhs = self.expr_to_object(rhs)?;
+                    return Ok(Variant::Boolean(lhs == rhs));
                 }
                 if name == "__application_run" {
                     return self.application_run(args);

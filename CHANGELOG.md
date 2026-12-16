@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `a Is b` compares object identity (only `Is Nothing` parsed before),
+  and a Function returning an object can be passed straight to an object
+  parameter (`Pick(1, 2, Build(9))` raised "Object parameter requires an
+  object variable").
 - Formulas: a LET name or LAMBDA argument bound to a range now stands for
   the range (`=LET(x,A1:A3,SUM(x))`, `=LAMBDA(x,ROWS(x))(A1:B3)`); it gave
   #VALUE!. Later LET bindings can use earlier names (`=LET(x,1,y,x+1,y)`).

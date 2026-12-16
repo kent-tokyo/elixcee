@@ -267,6 +267,7 @@ fn is_resolvable(
                 | "__application_run"
                 | "__application_ontime"
                 | "__is_nothing"
+                | "__is_same"
         )
         // `WorksheetFunction.X` / `Application.X`: resolved by the formula
         // engine at run time.
