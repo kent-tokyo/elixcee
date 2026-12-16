@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file, following the [
   writing; `TextOptions` gains `encoding`. Python `read_csv`/`read_tsv`
   default to `encoding=None`, which reads UTF-16 (BOM), UTF-8 or else
   Shift_JIS; they used to fail on Shift_JIS files.
+- Release CLI binaries are built with `legacy-formats`, so they read
+  `.xls`/`.xlsb` and Shift_JIS/GBK/Big5/EUC-KR text like the Python wheel.
 - Docs: [docs/cjk.md](docs/cjk.md) lists the Japanese, Chinese and Korean
   support and its gaps.
 - Reader: the text of a shared string's phonetic (furigana) runs
