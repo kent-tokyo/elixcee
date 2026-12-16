@@ -20199,14 +20199,14 @@ impl Vm {
                 }))
             }
             "space" => {
-                let n = vba_length_arg(vals.first().ok_or("Space requires 1 argument")?)?;
+                let n = vba_repeat_count(vals.first().ok_or("Space requires 1 argument")?)?;
                 Ok(Variant::Str(" ".repeat(n)))
             }
             "string" => {
                 if vals.len() < 2 {
                     return Err("String requires 2 arguments".into());
                 }
-                let n = vba_length_arg(&vals[0])?;
+                let n = vba_repeat_count(&vals[0])?;
                 let c = match &vals[1] {
                     Variant::Str(s) => s
                         .chars()
@@ -23672,6 +23672,18 @@ fn vba_length_arg(v: &Variant) -> Result<usize, String> {
     Ok(f as usize)
 }
 
+/// The count for `Space`/`String`: a Long, and small enough to allocate.
+fn vba_repeat_count(v: &Variant) -> Result<usize, String> {
+    let n = vba_length_arg(v)?;
+    if n > i32::MAX as usize {
+        return Err("Overflow".into());
+    }
+    if n > 1 << 28 {
+        return Err("Out of memory".into());
+    }
+    Ok(n)
+}
+
 /// A 1-based start position (`Mid`, `InStr`, `Replace`): below 1 is error 5.
 fn vba_start_arg(v: &Variant) -> Result<usize, String> {
     let f = to_f64(v)?.round_ties_even();
@@ -23797,14 +23809,19 @@ fn vba_date_variant(serial: f64) -> Result<Variant, String> {
 /// The date serial a date function reads from its argument: a number is used
 /// as is, a string must parse as a date or time.
 fn vba_date_value(v: &Variant) -> Result<f64, String> {
-    match v {
+    let serial = match v {
         Variant::Str(s) => match s.trim().parse::<f64>() {
-            Ok(f) => Ok(f),
-            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string()),
+            Ok(f) => f,
+            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string())?,
         },
-        Variant::Null => Err("Invalid use of Null".into()),
-        other => to_f64(other),
+        Variant::Null => return Err("Invalid use of Null".into()),
+        other => to_f64(other)?,
+    };
+    // VBA dates run from 100-01-01 to 9999-12-31; anything else overflows
+    if !(-657434.0..2958466.0).contains(&serial) {
+        return Err("Overflow".into());
     }
+    Ok(serial)
 }
 
 /// Parses the date and time strings that `CDate`/`IsDate` accept, in

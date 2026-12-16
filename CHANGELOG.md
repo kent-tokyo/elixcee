@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Year`/`Month`/`Day`/`DateAdd`/`DateDiff` with a serial outside
+  100-01-01..9999-12-31 raise Overflow, and `Space`/`String` with a huge
+  count raise Overflow or Out of memory; they panicked.
 - Workbook recalculation: a defined name passed to a called LAMBDA
   (`=LAMBDA(x,x+1)(Data)`) now resolves; it gave #NAME?.
 - VBA: numeric literals in scientific notation (`1E+3`, `1.5E-2`, `2e3`)

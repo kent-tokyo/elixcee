@@ -545,3 +545,24 @@ fn worksheet_function_argument_shapes() {
         "omitted argument",
     );
 }
+
+#[test]
+fn out_of_range_dates_and_repeat_counts_raise_instead_of_panicking() {
+    says(
+        "On Error Resume Next\n\
+         x = Space(1E+300): MsgBox Err.Description: Err.Clear\n\
+         x = String(3E+9, \"a\"): MsgBox Err.Description: Err.Clear\n\
+         x = String(1E+9, \"a\"): MsgBox Err.Description: Err.Clear\n\
+         x = Day(1E+300): MsgBox Err.Description: Err.Clear\n\
+         x = Year(-700000): MsgBox Err.Description: Err.Clear\n\
+         MsgBox Year(2958465) & \" \" & Year(-657434) & \" \" & Len(Space(3))",
+        &[
+            "Overflow",
+            "Overflow",
+            "Out of memory",
+            "Overflow",
+            "Overflow",
+            "9999 100 3",
+        ],
+    );
+}
