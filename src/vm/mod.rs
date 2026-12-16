@@ -15,6 +15,8 @@ use crate::parser::{self, EntrypointResolution};
 mod formatting;
 mod host_io;
 pub(crate) use formatting::FORMAT_PROPERTIES;
+#[cfg(test)]
+mod builtin_sweep_tests;
 mod object_chain;
 mod worksheet_function;
 use crate::reader::{
