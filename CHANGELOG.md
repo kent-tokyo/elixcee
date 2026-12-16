@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Compatibility metrics: `scripts/compat-metrics.py` turns the compat result
+  files into four published rates (parse success, run completion, same
+  result as Excel, Excel reopens saved files), plus how many runs skipped an
+  unmodeled statement; CI prints them and `docs/compat-metrics.md` holds the
+  current numbers.
+
 - VBA: `Range.Validation` and `Range.FormatConditions` run instead of being
   skipped: `Validation.Add` / `.Delete` / `.Modify` and its message and
   alert properties, `FormatConditions.Add` (cell value, expression, text),

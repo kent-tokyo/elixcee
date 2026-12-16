@@ -178,6 +178,9 @@ jobs:
         working-directory: compat
         run: npm run semantics:report
 
+      - name: compat — compatibility metrics (parse / run / Excel match / reopen)
+        run: python3 -B scripts/compat-metrics.py
+
 
       # elixcee-types only, matching the standing policy that root crate's
       # pre-existing clippy warnings aren't a release blocker (tracked
