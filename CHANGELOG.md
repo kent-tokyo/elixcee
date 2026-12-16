@@ -27,6 +27,17 @@ All notable changes to this project are documented in this file, following the [
 - Formulas: a reference to a sheet whose name has non-ASCII capital
   letters (`=Расходы!A1`) failed recalculation with "unknown worksheet";
   sheet names are now compared case-insensitively in Unicode.
+- VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
+  (`lo.ListRows.Add` then failed with "the table would overlap another
+  table"). Table objects now track the table's internal name, which a rename
+  never changes; a rename to a name another table uses internally is refused.
+- VBA tables: `Range("C1").Formula = "=SUM(Sales[Amount])"` is accepted and
+  calculated (it raised "Expected ')' after arguments"), and renaming a table
+  rewrites `Sales[...]` in every formula, as Excel does.
+- Formulas: structured references to tables whose names differ only in
+  digits or non-ASCII text (`Table1`/`Table2`, `売上`/`費用`) resolved to the
+  same table.
+
 - Reader: a small workbook whose cells all point at one huge shared string
   (Apache POI's `poc-shared-strings.xlsx`: 110 KB, one 1 MB string, 12,000
   cells) used up all memory while every cell got its own copy and the

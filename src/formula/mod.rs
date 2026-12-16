@@ -24,6 +24,7 @@ pub use rewrite::{
     MoveRect, MoveRewrite, RefAxis, StructuralEdit, rename_sheet_references, shift_references,
     translate_references_for_move,
 };
+pub(crate) use workbook::normalize_structured_refs;
 pub(crate) use workbook::recalculate as recalculate_workbook;
 #[cfg(feature = "python")]
 pub(crate) use workbook::{

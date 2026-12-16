@@ -4076,6 +4076,9 @@ impl Vm {
         }
     }
 
+    /// Maps table structured references (`Sales[Amount]`) to stand-in defined
+    /// names the formula parser accepts. Each stand-in is letters only and
+    /// unique per table, column and specifier (see `structured_token_part`).
     fn structured_formula_ranges(&self) -> (HashMap<String, String>, HashMap<String, String>) {
         let mut ranges = HashMap::new();
         let mut named_ranges = HashMap::new();
@@ -4117,10 +4120,7 @@ impl Vm {
                 };
                 let table_names = [&table.name, &table.display_name];
                 for table_name in table_names {
-                    let base_token = format!("ElixceeTable{}", table_name)
-                        .chars()
-                        .filter(|ch| ch.is_ascii_alphabetic())
-                        .collect::<String>();
+                    let base_token = format!("elixceetable{}qz", structured_token_part(table_name));
                     register(
                         format!("{}[#Headers]", table_name),
                         format!("{}Headers", base_token).to_ascii_lowercase(),
@@ -4148,10 +4148,8 @@ impl Vm {
                     for (index, column) in table.columns.iter().enumerate() {
                         let col = table.ref_range.0.1 + index as u32;
                         let col_letter = crate::formula::eval::col_to_letter(col);
-                        let token_base = format!("{}{}", base_token, column.name)
-                            .chars()
-                            .filter(|ch| ch.is_ascii_alphabetic())
-                            .collect::<String>();
+                        let token_base =
+                            format!("{}{}qz", base_token, structured_token_part(&column.name));
                         register(
                             format!("{}[{}]", table_name, column.name),
                             token_base.clone().to_ascii_lowercase(),
@@ -4205,10 +4203,12 @@ impl Vm {
                             let right_col = table.ref_range.0.1 + right_index as u32;
                             let left_name = &table.columns[left_index].name;
                             let right_name = &table.columns[right_index].name;
-                            let token_base = format!("{}{}{}", base_token, left_name, right_name)
-                                .chars()
-                                .filter(|ch| ch.is_ascii_alphanumeric())
-                                .collect::<String>();
+                            let token_base = format!(
+                                "{}{}qz{}qz",
+                                base_token,
+                                structured_token_part(left_name),
+                                structured_token_part(right_name)
+                            );
                             register(
                                 format!("{}[[{}]:[{}]]", table_name, left_name, right_name),
                                 format!("{}Range", token_base).to_ascii_lowercase(),
@@ -21506,26 +21506,50 @@ impl Vm {
             .map(String::as_str)
     }
 
+    /// The value a formula shows right after it is written: evaluated on the
+    /// active sheet, or `Empty` until the next workbook recalculation when it
+    /// reads another sheet (reading the active sheet would mislead).
+    fn formula_initial_value(
+        &self,
+        expr: &formula::FormulaExpr,
+        row: u32,
+        col: u32,
+    ) -> Result<Variant, String> {
+        if formula::references_another_sheet(expr) {
+            return Ok(Variant::Empty);
+        }
+        let sheet_number = self
+            .sheet_order
+            .iter()
+            .position(|name| name == &self.active_sheet)
+            .map_or(1, |index| index + 1);
+        formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+            formula::with_caller_cell(row, col, || formula::evaluate_formula(expr, self.cells()))
+        })
+    }
+
     pub fn set_cell_formula(&mut self, row: u32, col: u32, formula: &str) -> Result<(), String> {
         validate_cell_coordinates(row, col)?;
         let active = self.active_sheet.clone();
         self.check_sheet_not_protected(&active, &active)?;
-        let expr = formula::parse(formula)?;
-        let value = if formula::references_another_sheet(&expr) {
-            // Workbook-wide evaluation runs on the next explicit recalculate;
-            // do not read the active sheet as a misleading initial value.
-            Variant::Empty
+        let (expr, structured) = match formula::parse(formula) {
+            Ok(expr) => (Some(expr), false),
+            // `=SUM(Sales[Amount])`: table syntax the cell parser doesn't
+            // read. Accept it when it resolves against this workbook's tables
+            // and let workbook recalculation (which rewrites it) compute it.
+            Err(error) => {
+                let (ranges, _) = self.structured_formula_ranges();
+                let normalized = formula::normalize_structured_refs(formula, &ranges, &active, row);
+                if normalized == formula || formula::parse(&normalized).is_err() {
+                    return Err(error);
+                }
+                (None, true)
+            }
+        };
+        let value = if let Some(expr) = expr.as_ref().filter(|_| !structured) {
+            self.formula_initial_value(expr, row, col)?
         } else {
-            let sheet_number = self
-                .sheet_order
-                .iter()
-                .position(|name| name == &self.active_sheet)
-                .map_or(1, |index| index + 1);
-            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::with_caller_cell(row, col, || {
-                    formula::evaluate_formula(&expr, self.cells())
-                })
-            })?
+            Variant::Empty
         };
         self.check_variant_budget(&value)?;
         self.record_cell_edit_history(
@@ -21552,7 +21576,7 @@ impl Vm {
         self.formula_ast_cache
             .entry(active)
             .or_default()
-            .insert((row, col), (source, Some(expr)));
+            .insert((row, col), (source, expr));
         self.workbook_formula_dirty
             .entry(self.active_sheet.clone())
             .or_default()
@@ -21571,7 +21595,11 @@ impl Vm {
                 end_row: row,
                 end_col: col,
             },
-        )
+        )?;
+        if structured {
+            self.recalculate_all()?;
+        }
+        Ok(())
     }
 
     /// Register a simple A1 range scoped to one worksheet for workbook formula evaluation.
@@ -25506,6 +25534,28 @@ fn vba_like(text: &[char], pattern: &[char], compare: OptionCompare) -> Result<b
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+/// Encodes a table or column name as letters only, without collisions, for
+/// the stand-in names of structured references: ASCII letters other than `q`
+/// stay (lower-cased); every other character, `q` included, becomes `q` and
+/// six letters `a`-`p` spelling its code point in hex. Names that differ only
+/// in digits (`Table1`, `Table2`), in non-ASCII text (`売上`, `費用`) or in where
+/// the table name ends and the column name starts can't share a stand-in; the
+/// separator `qz` never occurs inside an encoded part.
+fn structured_token_part(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphabetic() && !ch.eq_ignore_ascii_case(&'q') {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('q');
+            let code = ch as u32;
+            for shift in (0..6).rev() {
+                out.push((b'a' + ((code >> (shift * 4)) & 0xf) as u8) as char);
+            }
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
