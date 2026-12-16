@@ -78,7 +78,7 @@ elixcee test-workbook fixture.toml [--json]
 支持常见数据处理 VBA（`If`、`For`、`Do`、数组、多工作表、`Range`／`Cells`等），
 以及算术、查找、文本、逻辑、日期、统计、财务和动态数组公式。
 
-这不是 Excel 桌面应用的完整替代品。UI 操作会被跳过、简化建模或报告错误。
+这不是 Excel 桌面应用的完整替代品。UI 操作会被简化建模或跳过，每条被跳过的语句都会在运行结果中报告（`--fail-on-unsupported` 可将其改为错误）。
 Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXML 可能被保留、拒绝或丢失。
 浏览器 playground 会在无法保证无损保留时拒绝外部链接、PivotTable／PivotCache、嵌入媒体、threaded comments、slicer 和 custom XML。
 

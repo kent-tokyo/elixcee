@@ -67,9 +67,14 @@ anything is executed.
 
 | Idiom | Result today | Write instead |
 |---|---|---|
-| `Borders.LineStyle`, `Interior.ColorIndex`, `Font.ColorIndex`, `AutoFit`, `Merge`/`UnMerge` | Skipped (no effect) and reported by `elixcee check` | Set the formatting from the host, or use `Interior.Color` / `Font.Color` |
-| `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` | Skipped (no effect) and reported by `elixcee check` | Add them from the host (Python `add_data_validation`, `add_conditional_format`, `set_comment`, `set_hyperlink`, `create_table`) |
-| `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported by `elixcee check` | Not modeled |
+| `Borders.LineStyle`, `Interior.ColorIndex`, `Font.ColorIndex`, `AutoFit`, `Merge`/`UnMerge` | Skipped (no effect), reported by `elixcee check` and in the run's `skipped` list | Set the formatting from the host, or use `Interior.Color` / `Font.Color` |
+| `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` | Skipped (no effect), reported by `elixcee check` and in the run's `skipped` list | Add them from the host (Python `add_data_validation`, `add_conditional_format`, `set_comment`, `set_hyperlink`, `create_table`) |
+| `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported (`elixcee check`, the run's `skipped` list) | Not modeled |
+
+A skipped statement is never silent: each run lists them (CLI `warning:`
+lines on stderr, `"skipped"` in `--json`, Python `vm.skipped`), and
+`--fail-on-unsupported` (Python `vm.fail_on_unsupported = True`) stops the run
+on the first one instead (error E1013).
 
 ### Blocked on purpose
 

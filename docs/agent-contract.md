@@ -51,7 +51,8 @@ additional fields and must not parse human-readable messages to identify a categ
   "entrypoint": "Main",
   "duration_ms": 0,
   "cells": [{"address": "A1", "value": 42}],
-  "messages": []
+  "messages": [],
+  "skipped": []
 }
 ```
 
@@ -68,6 +69,14 @@ additional fields and must not parse human-readable messages to identify a categ
 - `messages` records attempted MsgBox calls in order, including a call that fails
   under blocking policy. It is cleared per run and retained on execution failure.
   It does not imply a GUI was shown; Debug.Print is not this log.
+- `skipped` lists statements the run reached but elixcee does not model, so
+  they had no effect: `{"code": "I1002", "reason": ..., "location": {...} | null,
+  "count": N}`, one entry per statement in first-reached order (at most 1000,
+  then one summary entry). An empty array means no effect was dropped. Without
+  `--json` each entry is a `warning:` line on stderr. With
+  `--fail-on-unsupported` the first such statement fails the run with E1013
+  instead; `On Error` cannot catch that failure. Python: `vm.skipped`,
+  `vm.fail_on_unsupported`.
 
 ## Error shape
 
@@ -110,6 +119,7 @@ can locate the offending source. I/O/setup errors have null locations.
 | E1004 | msgbox_blocked | Interactive call blocked |
 | E1007 | object_variable_not_set | Unset/Nothing object reference |
 | E1011 | security_blocked_external_effect | Blocked external VBA effect |
+| E1013 | unsupported_construct | Unmodeled statement under `--fail-on-unsupported` |
 | E1099 | runtime_error | Other runtime failure |
 | E2001 | parse_error | Invalid VBA source |
 | E3001 | io_error | Source/workbook read or output failure |

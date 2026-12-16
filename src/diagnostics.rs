@@ -330,6 +330,9 @@ fn classify_runtime_error(msg: &str) -> (&'static str, &'static str) {
     if msg.starts_with("MsgBox: ") {
         return ("E1004", "msgbox_blocked");
     }
+    if msg.starts_with(crate::vm::UNSUPPORTED_PREFIX) {
+        return ("E1013", "unsupported_construct");
+    }
     // Real VBA's error 91, raised by the VM through the single
     // `vm::OBJECT_NOT_SET` constant — an exact match, not a prefix, because
     // that constant is the whole message and nothing else produces it.
@@ -351,6 +354,7 @@ fn runtime_failure_fields(failure: crate::vm::RuntimeFailureKind) -> (&'static s
         crate::vm::RuntimeFailureKind::SecurityBlockedExternalEffect => {
             ("E1011", "security_blocked_external_effect")
         }
+        crate::vm::RuntimeFailureKind::UnsupportedConstruct => ("E1013", "unsupported_construct"),
         crate::vm::RuntimeFailureKind::Generic => ("E1099", "runtime_error"),
     }
 }

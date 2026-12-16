@@ -115,8 +115,9 @@ and `Selection`/`ActiveCell`,
 plus arithmetic, lookup, text, logical, date/time, statistical, financial,
 reference, and dynamic-array formulas.
 
-It is not a full Excel desktop replacement. UI operations are skipped,
-modeled, or reported. Chart/Drawing/Pivot editing and formula compatibility
+It is not a full Excel desktop replacement. UI operations are modeled or
+skipped, and every skipped statement is reported with the run's result
+(`--fail-on-unsupported` makes it an error instead). Chart/Drawing/Pivot editing and formula compatibility
 remain bounded features; unsupported OOXML parts may be preserved, lost, or
 rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
