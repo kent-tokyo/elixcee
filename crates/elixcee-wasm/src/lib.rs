@@ -132,8 +132,14 @@ impl WorkbookEditor {
     }
 
     pub fn recalculate(&mut self) -> Result<String, JsValue> {
-        elixcee::formula::calculate_workbook(&mut self.sheets, &HashMap::new())
-            .map_err(|e| JsValue::from_str(&e))?;
+        elixcee::formula::calculate_workbook_with_sheet_order(
+            &mut self.sheets,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &sheet_tab_order(&self.workbook),
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
         Ok(self.json_snapshot())
     }
 
@@ -343,11 +349,12 @@ pub fn calculate_workbook(bytes: &[u8]) -> Result<String, JsValue> {
     // `Table[Column]` form to an A1 range per host before entering the shared evaluator;
     // this also keeps same-sheet references on the fast, unqualified path.
     rewrite_table_structured_formulas(&mut sheets, &wb);
-    elixcee::formula::calculate_workbook_with_context(
+    elixcee::formula::calculate_workbook_with_sheet_order(
         &mut sheets,
         &named_ranges,
         &scoped_named_ranges,
         &HashMap::new(),
+        &sheet_tab_order(&wb),
     )
     .map_err(|e| JsValue::from_str(&e))?;
     materialize_formula_array_spills(&mut sheets).map_err(|e| JsValue::from_str(&e))?;
@@ -743,7 +750,10 @@ pub fn diagnose_workbook(bytes: &[u8]) -> String {
         formula_count,
         qualified_formula_count,
         formula_parse_errors,
-        if elixcee::formula::workbook_has_formula_cycle(&calculation_sheets) {
+        if elixcee::formula::workbook_has_formula_cycle_with_sheet_order(
+            &calculation_sheets,
+            &sheet_tab_order(&wb),
+        ) {
             "true"
         } else {
             "false"
@@ -778,6 +788,16 @@ fn sheet_cell_to_variant(cell: &SheetCell) -> Variant {
         SheetCell::Bool(value) => Variant::Boolean(*value),
         SheetCell::Error(value) => Variant::Error(value.clone()),
     }
+}
+
+/// Calculation-map keys (lower-cased sheet names) in workbook tab order, so 3D
+/// references (`SUM(Jan:Mar!A1)`) span the sheets Excel would.
+fn sheet_tab_order(workbook: &BufferWorkbook) -> Vec<String> {
+    workbook
+        .sheets
+        .iter()
+        .map(|bs| bs.sheet.name.to_ascii_lowercase())
+        .collect()
 }
 
 fn calculation_sheets(
@@ -1933,6 +1953,26 @@ mod fixture_tests {
         ] {
             assert!(json.contains(needle), "missing {needle} in {json}");
         }
+    }
+
+    /// Tabs Jan, Feb, Mar, Jun: `Jan:Mar` follows tab order (1+2+3), never
+    /// sheet-name order (Jan, Jun, Mar = 1+4+3).
+    #[test]
+    fn three_d_references_follow_tab_order_not_sheet_names() {
+        const THREE_D: &[u8] = include_bytes!("../tests/fixtures/three_d.xlsx");
+        let json = calculate_workbook(THREE_D).unwrap();
+        for needle in [
+            r#""A1":{"t":"n","v":6,"f":"SUM(Jan:Mar!A1)"}"#,
+            r#""A2":{"t":"n","v":66,"f":"SUM(Jan:Mar!A1:A2)"}"#,
+            r#""A3":{"t":"n","v":6,"f":"SUM(Mar:Jan!A1)"}"#,
+        ] {
+            assert!(json.contains(needle), "missing {needle} in {json}");
+        }
+        let mut editor = WorkbookEditor::new(THREE_D).unwrap();
+        editor.set_number("Feb", 1, 1, 20.0).unwrap();
+        let json = editor.recalculate().unwrap();
+        assert!(json.contains(r#""v":24"#), "{json}");
+        assert!(!json.contains(r#""v":8,"#), "{json}");
     }
 
     #[test]

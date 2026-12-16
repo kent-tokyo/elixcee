@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
+  `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
+  sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
+  Jan, Jun and Mar (8 instead of 6) with no error. New
+  `formula::calculate_workbook_with_sheet_order` takes the tab order; the
+  WASM bridge passes the workbook's own. `calculate_workbook` on a plain map
+  has no tab order, so a span over several sheets is now `#REF!` there
+  rather than a guess.
+- Formulas: moving, inserting, copying or deleting a sheet recalculates 3D
+  references in the VM (`move_sheet` left `SUM(Jan:Mar!A1)` at its old value).
+  Python's dependency graph and cycle check also follow the tab order.
+
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

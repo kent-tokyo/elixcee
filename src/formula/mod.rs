@@ -39,7 +39,19 @@ pub fn workbook_has_formula_cycle(
         std::collections::HashMap<(u32, u32), crate::types::CellContent>,
     >,
 ) -> bool {
-    workbook::has_formula_cycle(sheets)
+    workbook::has_formula_cycle(sheets, None)
+}
+
+/// [`workbook_has_formula_cycle`] for a workbook whose sheet tab order is
+/// known, so 3D references (`Jan:Mar!A1`) contribute their dependency edges.
+pub fn workbook_has_formula_cycle_with_sheet_order(
+    sheets: &std::collections::HashMap<
+        String,
+        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
+    >,
+    sheet_order: &[String],
+) -> bool {
+    workbook::has_formula_cycle(sheets, Some(sheet_order))
 }
 
 /// Recalculate a complete workbook through the shared Rust formula runtime.
@@ -88,6 +100,10 @@ pub fn calculate_workbook_with_scoped_names(
 /// `structured_ranges` maps normalized table syntax (for example `Sales[Amount]`) to
 /// ordinary A1 references. The map is intentionally supplied by the host reader so the
 /// formula module remains independent of any OOXML representation.
+///
+/// A `HashMap` has no sheet tab order, so a 3D reference spanning more than one
+/// sheet (`SUM(Jan:Mar!A1)`) evaluates to `#REF!` here; pass the tab order to
+/// [`calculate_workbook_with_sheet_order`] to resolve it as Excel does.
 pub fn calculate_workbook_with_context(
     sheets: &mut std::collections::HashMap<
         String,
@@ -100,6 +116,55 @@ pub fn calculate_workbook_with_context(
     >,
     structured_ranges: &std::collections::HashMap<String, String>,
 ) -> Result<bool, String> {
+    calculate_workbook_in_order(
+        sheets,
+        named_ranges,
+        scoped_named_ranges,
+        structured_ranges,
+        None,
+    )
+}
+
+/// [`calculate_workbook_with_context`] for a workbook whose sheet tab order is
+/// known. `sheet_order` lists sheet names (case-insensitive) left to right as
+/// the tabs appear; 3D references (`SUM(Jan:Mar!A1)`) cover every sheet from
+/// the first to the last tab of the span, as in Excel. A span that reaches a
+/// sheet missing from `sheet_order` evaluates to `#REF!`.
+pub fn calculate_workbook_with_sheet_order(
+    sheets: &mut std::collections::HashMap<
+        String,
+        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
+    >,
+    named_ranges: &std::collections::HashMap<String, String>,
+    scoped_named_ranges: &std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, String>,
+    >,
+    structured_ranges: &std::collections::HashMap<String, String>,
+    sheet_order: &[String],
+) -> Result<bool, String> {
+    calculate_workbook_in_order(
+        sheets,
+        named_ranges,
+        scoped_named_ranges,
+        structured_ranges,
+        Some(sheet_order),
+    )
+}
+
+fn calculate_workbook_in_order(
+    sheets: &mut std::collections::HashMap<
+        String,
+        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
+    >,
+    named_ranges: &std::collections::HashMap<String, String>,
+    scoped_named_ranges: &std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, String>,
+    >,
+    structured_ranges: &std::collections::HashMap<String, String>,
+    sheet_order: Option<&[String]>,
+) -> Result<bool, String> {
     if workbook::recalculate(
         sheets,
         named_ranges,
@@ -107,7 +172,7 @@ pub fn calculate_workbook_with_context(
         structured_ranges,
         None,
         true,
-        None,
+        sheet_order,
     )? {
         return Ok(true);
     }
