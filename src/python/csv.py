@@ -1,4 +1,4 @@
-"""CSV import and export for elixcee workbooks.
+"""CSV and TSV import and export for elixcee workbooks.
 
 ::
 
@@ -9,6 +9,12 @@
 
     xcsv.write_csv("report.xlsx", "report.csv", sheet="Data")
     xcsv.csv_to_xlsx("input.csv", "output.xlsx")
+
+    xcsv.tsv_to_xlsx("input.tsv", "output.xlsx")  # tab-separated
+    xcsv.xlsx_to_tsv("report.xlsx", "report.tsv", sheet="Data")
+
+A path ending in ``.tsv`` or ``.tab`` is read and written tab-separated
+unless *delimiter* is given, so ``csv_to_xlsx("in.tsv", ...)`` also works.
 
 Reading keeps what a spreadsheet user expects to survive the trip. Numbers
 become numbers, but ``007``, ``+81 3``, ``1e5`` and similar codes stay text.
@@ -29,7 +35,29 @@ from typing import Any, Iterable
 _native: Any = None
 _compat: Any = None
 
-__all__ = ["read_csv", "write_csv", "csv_to_xlsx", "xlsx_to_csv"]
+__all__ = [
+    "read_csv",
+    "write_csv",
+    "csv_to_xlsx",
+    "xlsx_to_csv",
+    "read_tsv",
+    "write_tsv",
+    "tsv_to_xlsx",
+    "xlsx_to_tsv",
+]
+
+_TAB_SUFFIXES = (".tsv", ".tab")
+
+
+def _delimiter_for(path: Any, delimiter: str | None) -> str:
+    """Use *delimiter* if given, else a tab for ``.tsv``/``.tab`` paths, else a comma."""
+    if delimiter is not None:
+        return delimiter
+    if isinstance(path, (str, bytes, _os.PathLike)):
+        name = _os.fsdecode(_os.fspath(path)).lower()
+        if name.endswith(_TAB_SUFFIXES):
+            return "\t"
+    return ","
 
 # Plain decimal numbers only: an optional minus sign, no leading zeros on the
 # integer part (so "007" and zip codes stay text), and an optional fraction.
@@ -65,7 +93,7 @@ def read_csv(
     source: Any,
     *,
     sheet: str = "Sheet1",
-    delimiter: str = ",",
+    delimiter: str | None = None,
     encoding: str = "utf-8-sig",
     convert: bool = True,
     vm: Any = None,
@@ -75,8 +103,10 @@ def read_csv(
     *convert* turns plain decimal numbers into numbers (see the module doc).
     With ``convert=False`` every cell is text. Pass *vm* to add the sheet to
     an existing workbook. A new workbook is created otherwise. Returns the Vm.
+    *delimiter* defaults to a tab for ``.tsv``/``.tab`` paths and a comma
+    otherwise.
     """
-    rows = _read_rows(source, delimiter, encoding)
+    rows = _read_rows(source, _delimiter_for(source, delimiter), encoding)
     while rows and not any(rows[-1]):
         rows.pop()
     if vm is None:
@@ -136,7 +166,7 @@ def write_csv(
     dest: Any,
     *,
     sheet: str | None = None,
-    delimiter: str = ",",
+    delimiter: str | None = None,
     encoding: str = "utf-8",
     recalculate: bool = False,
 ) -> None:
@@ -144,8 +174,10 @@ def write_csv(
 
     *sheet* defaults to the active sheet. *dest* is a path or a text file
     object. Use ``encoding="utf-8-sig"`` when the CSV will be opened in
-    Excel on Windows, which needs the BOM to detect UTF-8.
+    Excel on Windows, which needs the BOM to detect UTF-8. *delimiter*
+    defaults to a tab for ``.tsv``/``.tab`` paths and a comma otherwise.
     """
+    delimiter = _delimiter_for(dest, delimiter)
     rows = [[_format(v) for v in row] for row in _rows_of(source, sheet, recalculate)]
     while rows and not any(rows[-1]):
         rows.pop()
@@ -165,3 +197,25 @@ def xlsx_to_csv(source: Any, dest: Any, **options: Any) -> None:
     """Convert a workbook sheet to CSV. Options are those of ``write_csv``."""
     write_csv(source, dest, **options)
 
+
+
+def read_tsv(source: Any, **options: Any) -> Any:
+    """Read a tab-separated file into a sheet. Options are those of ``read_csv``."""
+    options.setdefault("delimiter", "\t")
+    return read_csv(source, **options)
+
+
+def write_tsv(source: Any, dest: Any, **options: Any) -> None:
+    """Write one sheet as tab-separated text. Options are those of ``write_csv``."""
+    options.setdefault("delimiter", "\t")
+    write_csv(source, dest, **options)
+
+
+def tsv_to_xlsx(source: Any, dest: str, **options: Any) -> None:
+    """Convert a TSV file to ``.xlsx``. Options are those of ``read_csv``."""
+    read_tsv(source, **options).save_workbook(_os.fspath(dest))
+
+
+def xlsx_to_tsv(source: Any, dest: Any, **options: Any) -> None:
+    """Convert a workbook sheet to TSV. Options are those of ``write_csv``."""
+    write_tsv(source, dest, **options)

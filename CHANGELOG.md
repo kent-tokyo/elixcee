@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Python: `elixcee.csv` converts TSV as well as CSV. New `read_tsv`,
+  `write_tsv`, `tsv_to_xlsx` and `xlsx_to_tsv`, and the CSV functions use a
+  tab for `.tsv`/`.tab` paths when no `delimiter` is given.
+- CLI: `elixcee convert <input> <output>` converts CSV/TSV to `.xlsx` and a
+  workbook sheet (`.xlsx`/`.xlsm`/`.ods`) to CSV/TSV, with the same rules as
+  `elixcee.csv` (`--sheet`, `--delimiter`, `--no-convert`, `--bom`). Also
+  available to Rust callers as `elixcee::delimited`.
+
 ## [1.0.19] - 2026-12-11
 
 - `elixcee-wasm` 0.1.6 tracks `elixcee` 1.0.19. `elixcee-types` stays at
