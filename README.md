@@ -104,6 +104,20 @@ elixcee test-workbook fixture.toml [--json]
 file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
 
+## MCP server
+
+`elixcee-mcp` lets AI assistants such as Claude open workbooks, read and write
+cells and formulas, recalculate, run or check VBA, and save — over the
+[Model Context Protocol](https://modelcontextprotocol.io). Files stay inside
+the folders you allow, and VBA runs in elixcee's sandboxed VM.
+
+```bash
+cargo install elixcee-mcp
+claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+See [crates/elixcee-mcp](crates/elixcee-mcp/README.md) for the tools and other clients.
+
 ## Supported scope
 
 The runtime covers common data-processing VBA (`If`, `For`, `Do`, `Select Case`,

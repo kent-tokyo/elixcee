@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- New `elixcee-mcp` crate: an MCP (Model Context Protocol) server over
+  stdio, so AI assistants such as Claude can open workbooks, read and write
+  cells and formulas, recalculate, run or check VBA in the sandboxed VM, and
+  save. File access is limited to the `--root` folders; a macro or write
+  changes the open workbook only if it fully succeeds; saving never replaces
+  a file unless asked. Install with `cargo install elixcee-mcp`; release
+  binaries are named `elixcee-mcp-<platform>`.
 - Reader: a small workbook whose cells all point at one huge shared string
   (Apache POI's `poc-shared-strings.xlsx`: 110 KB, one 1 MB string, 12,000
   cells) used up all memory while every cell got its own copy and the

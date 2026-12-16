@@ -73,6 +73,17 @@ elixcee test-workbook fixture.toml [--json]
 
 自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
 
+## MCP 服务器
+
+`elixcee-mcp` 让 Claude 等 AI 助手通过 [Model Context Protocol](https://modelcontextprotocol.io) 打开工作簿、读写单元格和公式、重新计算、运行或检查 VBA 并保存。文件只能位于你允许的文件夹内，VBA 在 elixcee 的沙箱 VM 中运行。
+
+```bash
+cargo install elixcee-mcp
+claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+工具列表及其他客户端的配置见 [crates/elixcee-mcp](crates/elixcee-mcp/README.md)。
+
 ## 支持范围
 
 支持常见数据处理 VBA（`If`、`For`、`Do`、数组、多工作表、`Range`／`Cells`等），

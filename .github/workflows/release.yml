@@ -52,21 +52,29 @@ jobs:
       - name: Build CLI binary
         run: cargo build --release --bin elixcee --features legacy-formats --target ${{ matrix.target }}
 
-      - name: Prepare artifact
-        shell: bash
-        run: cp target/${{ matrix.target }}/release/elixcee${{ matrix.bin_suffix }} ${{ matrix.artifact }}
+      # The MCP server (crates/elixcee-mcp) ships next to the CLI, named
+      # elixcee-mcp-<platform>, so MCP clients can use it without Rust.
+      - name: Build MCP server binary
+        run: cargo build --release -p elixcee-mcp --features legacy-formats --target ${{ matrix.target }}
 
-      - name: Keep artifact for checksums
+      - name: Prepare artifacts
+        shell: bash
+        run: |
+          cp target/${{ matrix.target }}/release/elixcee${{ matrix.bin_suffix }} ${{ matrix.artifact }}
+          artifact='${{ matrix.artifact }}'
+          cp target/${{ matrix.target }}/release/elixcee-mcp${{ matrix.bin_suffix }} "${artifact/elixcee-/elixcee-mcp-}"
+
+      - name: Keep artifacts for checksums
         uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          path: elixcee-*
           if-no-files-found: error
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.artifact }}
+          files: elixcee-*
 
   # One SHA256SUMS file covering every binary, plus a GitHub build-provenance
   # attestation so users can run `gh attestation verify <file> -R kent-tokyo/elixcee`.

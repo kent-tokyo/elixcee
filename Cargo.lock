@@ -302,6 +302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elixcee-mcp"
+version = "0.1.0"
+dependencies = [
+ "elixcee",
+ "serde_json",
+]
+
+[[package]]
 name = "elixcee-types"
 version = "0.4.3"
 
