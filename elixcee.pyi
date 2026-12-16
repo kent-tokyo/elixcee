@@ -241,6 +241,24 @@ class Vm:
         """
         ...
 
+    @property
+    def skipped(self) -> list[dict[str, Any]]:
+        """Statements the most recent run reached but elixcee does not model.
+
+        They had no effect. Each entry has ``code`` (``"I1002"``), ``reason``,
+        ``line``/``column`` (1-based, or ``None``) and ``count``. An empty list
+        means no effect was dropped.
+        """
+        ...
+
+    @property
+    def fail_on_unsupported(self) -> bool:
+        """Fail with ``RuntimeError`` (E1013) on an unmodeled statement instead of skipping it."""
+        ...
+
+    @fail_on_unsupported.setter
+    def fail_on_unsupported(self, value: bool) -> None: ...
+
     def run_and_save(
         self,
         vba_code: str,

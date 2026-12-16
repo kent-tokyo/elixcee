@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA run: statements elixcee does not model are no longer skipped
+  silently. Every run records them (reason, location, how often), the CLI
+  prints a `warning:` line per statement on stderr and adds a `"skipped"`
+  array to `--json` results, and Python exposes `Vm.skipped`. The new
+  `--fail-on-unsupported` CLI flag / `Vm.fail_on_unsupported` (Rust and
+  Python) stops the run instead with error `E1013 unsupported_construct`,
+  which `On Error` handlers cannot swallow. Rust: `Vm::skipped_statements()`.
 - Reader: the text of a shared string's phonetic (furigana) runs
   (`<rPh>`) is no longer appended to the value: `得意先` instead of
   `得意先トクイサキ` (#107). Inline strings concatenate all their rich-text

@@ -104,6 +104,9 @@ fn usage() -> ! {
            --input <text>   Answer the next InputBox (repeatable, used in order; unanswered\n\
          \x20                InputBox returns its Default, or \"\" / False)\n\
            --allow-dir <dir>  Let Dir() list files under <dir> only (off by default)\n\
+           --fail-on-unsupported  Fail (E1013) on the first statement elixcee does not\n\
+         \x20                model instead of skipping it; skipped statements are\n\
+         \x20                otherwise reported (stderr, or \"skipped\" with --json)\n\
            --json           Emit a single JSON object (result or error) instead of plain text\n\
            --version, -V    Print the version number and exit\n\
          \n\
@@ -1188,6 +1191,74 @@ fn cells_to_json(vm: &Vm) -> String {
     format!("[{}]", items.join(","))
 }
 
+/// Location of a skipped statement. Spans carry no module id, so a
+/// multi-module run reports none (same rule as runtime errors).
+fn skipped_location(
+    span: Option<elixcee::parser::SourceSpan>,
+    modules: &[LoadedModule],
+) -> Option<diagnostics::SourceLocation> {
+    match (span, modules) {
+        (Some(span), [module]) => Some(diagnostics::locate(&module.source, &module.path, span)),
+        _ => None,
+    }
+}
+
+/// The `"skipped"` JSON array: statements the run reached but elixcee does
+/// not model, so they had no effect. Empty means nothing was dropped.
+fn skipped_to_json(vm: &Vm, modules: &[LoadedModule]) -> String {
+    let mut items: Vec<String> = vm
+        .skipped_statements()
+        .iter()
+        .map(|s| {
+            let location = match skipped_location(s.span, modules) {
+                Some(loc) => format!(
+                    "{{\"file\":{},\"line\":{},\"column\":{}}}",
+                    diagnostics::json_string(&loc.file),
+                    loc.line,
+                    loc.column
+                ),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"code\":\"I1002\",\"reason\":{},\"location\":{},\"count\":{}}}",
+                diagnostics::json_string(&s.reason),
+                location,
+                s.count
+            )
+        })
+        .collect();
+    if vm.skipped_overflow() > 0 {
+        items.push(format!(
+            "{{\"code\":\"I1002\",\"reason\":\"more skipped statements not listed\",\"location\":null,\"count\":{}}}",
+            vm.skipped_overflow()
+        ));
+    }
+    format!("[{}]", items.join(","))
+}
+
+/// Plain-text mode: warn on stderr about every skipped statement so a
+/// partial result is never silent.
+fn report_skipped_to_stderr(vm: &Vm, modules: &[LoadedModule]) {
+    for s in vm.skipped_statements() {
+        let place = match skipped_location(s.span, modules) {
+            Some(loc) => format!("{}:{}:{}: ", loc.file, loc.line, loc.column),
+            None => String::new(),
+        };
+        let times = if s.count > 1 {
+            format!(" ({} times)", s.count)
+        } else {
+            String::new()
+        };
+        eprintln!("warning: {}skipped (I1002): {}{}", place, s.reason, times);
+    }
+    if vm.skipped_overflow() > 0 {
+        eprintln!(
+            "warning: {} more skipped statements not listed",
+            vm.skipped_overflow()
+        );
+    }
+}
+
 fn messages_to_json(messages: &[String]) -> String {
     let items: Vec<String> = messages
         .iter()
@@ -1242,6 +1313,7 @@ fn main() {
     let mut debug_assert_policy = DebugAssertPolicy::Ignore;
     let mut external_links = reader::ExternalLinksPolicy::Preserve;
     let mut inputs: Vec<String> = Vec::new();
+    let mut fail_on_unsupported = false;
     let mut allow_dir: Option<String> = None;
 
     let mut i = 1;
@@ -1316,6 +1388,9 @@ fn main() {
                         .unwrap_or_else(|| die("--allow-dir requires a directory")),
                 );
             }
+            "--fail-on-unsupported" => {
+                fail_on_unsupported = true;
+            }
             "--help" | "-h" => usage(),
             arg if arg.starts_with('-') => die(&format!("unknown option: {}", arg)),
             _ => positionals.push(args[i].clone()),
@@ -1341,6 +1416,7 @@ fn main() {
     let mut vm = Vm::new();
     vm.print_msgbox = !json;
     vm.debug_assert_policy = debug_assert_policy;
+    vm.fail_on_unsupported = fail_on_unsupported;
     vm.input_box_responses = inputs.into();
     if let Some(dir) = allow_dir.as_deref()
         && let Err(err) = vm.allow_dir(dir)
@@ -1496,15 +1572,18 @@ fn main() {
             format!(",\"trace\":{}", trace_events_to_json(&trace))
         };
         println!(
-            "{{\"schema_version\":1,\"ok\":true,\"termination_class\":\"success\",\"entrypoint\":{entrypoint},\"duration_ms\":{duration_ms:.3},\"cells\":{cells},\"messages\":{messages}{trace_field}}}",
+            "{{\"schema_version\":1,\"ok\":true,\"termination_class\":\"success\",\"entrypoint\":{entrypoint},\"duration_ms\":{duration_ms:.3},\"cells\":{cells},\"messages\":{messages},\"skipped\":{skipped}{trace_field}}}",
             entrypoint = diagnostics::json_string(&macro_name),
             duration_ms = duration_ms,
             cells = cells_to_json(&vm),
             messages = messages_to_json(&messages),
+            skipped = skipped_to_json(&vm, &modules),
             trace_field = trace_field,
         );
         return;
     }
+
+    report_skipped_to_stderr(&vm, &modules);
 
     // Print non-empty cells sorted by (row, col)
     let mut cells: Vec<_> = vm

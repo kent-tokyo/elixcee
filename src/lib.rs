@@ -805,6 +805,55 @@ impl PyVm {
         self.last_termination_class.clone()
     }
 
+    /// Statements the most recent run reached but elixcee does not model, so
+    /// they had no effect. Each is a dict with ``code`` (``"I1002"``),
+    /// ``reason``, ``line``/``column`` (1-based, or ``None``) and ``count``.
+    /// An empty list means no effect was dropped.
+    #[getter]
+    fn skipped(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let list = PyList::empty(py);
+        let source = self
+            .program_cache
+            .as_ref()
+            .map(|(source, _)| source.as_str());
+        let push = |reason: &str, span: Option<parser::SourceSpan>, count: u64| -> PyResult<()> {
+            let item = PyDict::new(py);
+            item.set_item("code", "I1002")?;
+            item.set_item("reason", reason)?;
+            let location = match (span, source) {
+                (Some(span), Some(source)) => Some(diagnostics::locate(source, "", span)),
+                _ => None,
+            };
+            item.set_item("line", location.as_ref().map(|l| l.line))?;
+            item.set_item("column", location.as_ref().map(|l| l.column))?;
+            item.set_item("count", count)?;
+            list.append(item)
+        };
+        for s in self.inner.skipped_statements() {
+            push(&s.reason, s.span, s.count)?;
+        }
+        if self.inner.skipped_overflow() > 0 {
+            push(
+                "more skipped statements not listed",
+                None,
+                self.inner.skipped_overflow(),
+            )?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    /// When true, a run fails with ``RuntimeError`` (code E1013) on the first
+    /// statement elixcee does not model instead of skipping it. Default false.
+    #[getter]
+    fn fail_on_unsupported(&self) -> bool {
+        self.inner.fail_on_unsupported
+    }
+
+    #[setter]
+    fn set_fail_on_unsupported(&mut self, value: bool) {
+        self.inner.fail_on_unsupported = value;
+    }
+
     #[new]
     #[pyo3(signature = (on_msgbox = "skip", timeout_ms = None))]
     fn new(on_msgbox: &str, timeout_ms: Option<u64>) -> PyResult<Self> {
