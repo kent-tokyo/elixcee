@@ -66,6 +66,26 @@ def main() -> None:
         vm = xcsv.read_csv(io.StringIO("a,b\n"), sheet="One")
         xcsv.read_csv(io.StringIO("1,2\n"), sheet="Two", vm=vm)
         assert vm.sheet_titles() == ["One", "Two"], vm.sheet_titles()
+
+        # TSV: explicit functions, and .tsv paths picked up by the CSV functions.
+        tsv_text = "code\tname\tqty\r\n007\tpear, green\t3\r\n"
+        tsv = os.path.join(tmp, "in.tsv")
+        with open(tsv, "w", encoding="utf-8", newline="") as handle:
+            handle.write(tsv_text)
+        for vm in (xcsv.read_tsv(tsv), xcsv.read_csv(tsv), xcsv.read_tsv(io.StringIO(tsv_text))):
+            assert vm.get_range("A1:C2") == [["code", "name", "qty"], ["007", "pear, green", 3]]
+        tsv_xlsx = os.path.join(tmp, "tsv.xlsx")
+        xcsv.tsv_to_xlsx(tsv, tsv_xlsx)
+        for convert, name in ((xcsv.xlsx_to_tsv, "a.txt"), (xcsv.xlsx_to_csv, "b.tsv")):
+            path = os.path.join(tmp, name)
+            convert(tsv_xlsx, path)
+            with open(path, encoding="utf-8", newline="") as handle:
+                assert handle.read() == tsv_text, name
+        # An explicit delimiter still wins over the .tsv suffix.
+        semi = os.path.join(tmp, "semi.tsv")
+        xcsv.write_csv(tsv_xlsx, semi, delimiter=";")
+        with open(semi, encoding="utf-8", newline="") as handle:
+            assert handle.read().startswith("code;name;qty"), semi
     print("csv ok")
 
 

@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.0.18"
+version = "1.0.19"
 dependencies = [
  "elixcee-types",
  "libc",

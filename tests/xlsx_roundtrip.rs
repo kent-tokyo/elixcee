@@ -4191,6 +4191,20 @@ fn row_col_insert_and_delete_on_a_protected_sheet_fail_without_changes() {
     assert!(vm.get_sheet_cells("sheet1").unwrap().contains_key(&(2, 2)));
 }
 
+/// `A1#` in a VM workbook follows the anchor's spill both before and after
+/// spills are materialized into the neighbouring cells.
+#[test]
+fn spill_reference_reads_the_anchor_formula_in_the_vm() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 1, "=SEQUENCE(4)").unwrap();
+    vm.set_cell_formula(1, 2, "=SUM(A1#)").unwrap();
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 2)].value, elixcee::vm::Variant::Integer(10));
+    vm.recalculate_all_with_spills().unwrap();
+    let cells = vm.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 2)].value, elixcee::vm::Variant::Integer(10));
+}
+
 /// Excel stores post-2007 functions as `_xlfn.NAME` (FILTER/SORT as
 /// `_xlfn._xlws.`, LET/LAMBDA parameters as `_xlpm.`). Writing them bare made
 /// Excel show `#NAME?` until each cell was re-entered. A save → load → save
@@ -4278,4 +4292,30 @@ fn three_d_reference_uses_tab_order_and_follows_renames() {
         elixcee::formula::rename_sheet_references("=SUM(Zeta:Alpha!A1)", "zeta", "First Q")
             .unwrap();
     assert_eq!(renamed.as_deref(), Some("SUM('First Q:Alpha'!A1)"));
+}
+
+/// `A1#` and `@x` are saved the way Excel stores them
+/// (`_xlfn.ANCHORARRAY(A1)`, `_xlfn.SINGLE(x)`) and still evaluate after a
+/// reload.
+#[test]
+fn spill_and_intersection_operators_are_saved_in_excel_file_form() {
+    let path = tmp_path("anchorarray_single.xlsx");
+    let mut vm = Vm::new();
+    run_vba(&mut vm, "Range(\"B1\").Value = 7").unwrap();
+    vm.set_cell_formula(1, 1, "=SEQUENCE(3)").unwrap();
+    vm.set_cell_formula(1, 3, "=SUM(A1#)").unwrap();
+    vm.set_cell_formula(2, 3, "=@B1:B3*2").unwrap();
+    save_workbook(&vm, &path).expect("save");
+    let xml = sheet1_xml(&path);
+    assert!(xml.contains("SUM(_xlfn.ANCHORARRAY(A1))"), "{xml}");
+    assert!(xml.contains("_xlfn.SINGLE(B1:B3)*2"), "{xml}");
+    // The unspilled array formula itself is kept (it used to be dropped).
+    assert!(xml.contains("<f>_xlfn.SEQUENCE(3)</f><v>1</v>"), "{xml}");
+    let mut reloaded = Vm::new();
+    reloaded.load_workbook_file(&path).expect("reload");
+    reloaded.recalculate_all().expect("recalc");
+    let cells = reloaded.get_sheet_cells("sheet1").unwrap();
+    assert_eq!(cells[&(1, 3)].value, elixcee::vm::Variant::Integer(6));
+    assert_eq!(cells[&(2, 3)].value, elixcee::vm::Variant::Integer(14));
+    let _ = std::fs::remove_file(&path);
 }

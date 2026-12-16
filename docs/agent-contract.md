@@ -1,13 +1,13 @@
 # elixcee CLI Agent Contract
 
-Schema version: `1`, elixcee version **1.0.18**. See
+Schema version: `1`, elixcee version **1.0.19**. See
 [CHANGELOG](../CHANGELOG.md) for released versus Unreleased changes.
 VBA/API coverage belongs in [FUNCTIONS](../FUNCTIONS.md), not this wire-format reference.
 
 ## Invocation
 
 ```text
-elixcee <vba_file>... <MacroName> [--file <workbook>] [--sheet <name>] [--output <path>] [--json]
+elixcee <vba_file>... <MacroName> [--file <workbook>] [--sheet <name>] [--output <path>] [--input <text>]... [--allow-dir <dir>] [--json]
 elixcee check <vba_file>... [--entry <MacroName>] [--json]
 elixcee snapshot <workbook> [--json] [--max-work-units <N>] [--timeout-ms <N>] [--cancel-file <path>]
 elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]
@@ -19,6 +19,11 @@ Run-mode's last positional argument is the macro name. Source is UTF-8 text;
 exported `.cls` files are class modules, alongside standard `.bas` sources
 (and plain `.vbs`/`.txt`). Workbook input is `.xlsx`, `.xlsm`, or `.ods`.
 Loading a workbook does not extract and execute its embedded VBA automatically.
+
+`--input <text>` answers the next `InputBox`/`Application.InputBox` call; repeat
+it to answer several calls in order. Unanswered calls return their Default, or
+`""` / `False`. `--allow-dir <dir>` lets `Dir()` list names inside that one
+directory; without it `Dir` is a blocked external effect.
 
 Run-mode `--file` uses the default reader budget and cooperative signal cancellation.
 Only `snapshot` exposes the explicit work-budget, timeout, and cancel-file flags above.
@@ -161,6 +166,7 @@ alone does not fail the check. Parse failure prevents analysis of that module.
 | E3001 | io_error | error |
 | I1001 | interactive_call | info |
 | I1002 | unsupported_construct | info |
+| I1003 | file_system_access | info |
 
 A clean check is not proof that execution succeeds. This is not complete type
 inference or whole-program verification: dynamic object/member resolution,

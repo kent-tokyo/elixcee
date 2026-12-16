@@ -1,0 +1,18 @@
+[package]
+name = "elixcee-rust-native-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Native Rust XLSX benchmark: elixcee vs calamine, rust_xlsxwriter, umya-spreadsheet"
+
+# Standalone: not part of the elixcee workspace, so the competitors never
+# enter elixcee's own dependency graph.
+[workspace]
+
+[dependencies]
+elixcee = { path = "../../.." }
+calamine = "0.40"
+rust_xlsxwriter = { version = "0.105", features = ["constant_memory", "zmij"] }
+umya-spreadsheet = "3.1"
+libc = "0.2"
+

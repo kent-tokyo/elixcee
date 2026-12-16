@@ -310,6 +310,13 @@ struct Parser {
     /// Parallel to `tokens`: (start, end) char-offset span of each token.
     spans: Vec<(u32, u32)>,
     pos: usize,
+    /// Computed `Range(...)` addresses (`Range("A" & n)`, `Range(addr)`,
+    /// `Range(Cells(1, 1), Cells(n, 2))`) collected for the statement or
+    /// primary expression currently being parsed. Each one leaves a
+    /// `RANGE_ADDR_SLOT` placeholder in the AST's address string; the
+    /// enclosing `SpannedStmt::range_addrs`/`Expr::WithRangeAddrs` carries the
+    /// expressions so the VM can evaluate them and fill the slots in.
+    range_addr_slots: Vec<Expr>,
     // No With-target state lives here any more. `With` targets used to be
     // resolved by a parse-time textual rewrite (a literal `Range("...")`
     // address or a bare UDT variable name substituted into every statement
@@ -323,6 +330,7 @@ impl Parser {
             tokens,
             spans,
             pos: 0,
+            range_addr_slots: Vec::new(),
         }
     }
 
@@ -385,6 +393,51 @@ impl Parser {
             Tok::Ident(s) => Ok(s),
             t => Err(format!("expected identifier, got {:?}", t)),
         }
+    }
+
+    /// The address inside `Range(...)`. A lone string literal stays a
+    /// literal address, exactly as before. Anything else — `"A" & n`, a
+    /// variable, `Cells(r1, c1), Cells(r2, c2)`, `"A1", "B2"` — is parsed as
+    /// an expression and stored as a slot; the returned string is the slot's
+    /// placeholder (see `range_addr_slot`). Leaves the closing `)` for the
+    /// caller, like `consume_str`.
+    fn consume_range_addr(&mut self) -> Result<String, String> {
+        if matches!(self.peek(), Tok::Str(_)) && *self.peek_at(1) == Tok::RParen {
+            return self.consume_str();
+        }
+        let first = range_addr_part(self.parse_expr()?);
+        let addr = if *self.peek() == Tok::Comma {
+            self.advance();
+            let second = range_addr_part(self.parse_expr()?);
+            Expr::BinOp {
+                op: VbaBinOp::Concat,
+                lhs: Box::new(Expr::BinOp {
+                    op: VbaBinOp::Concat,
+                    lhs: Box::new(first),
+                    rhs: Box::new(Expr::Str(":".to_string())),
+                }),
+                rhs: Box::new(second),
+            }
+        } else {
+            first
+        };
+        let index = self.range_addr_slots.len();
+        self.range_addr_slots.push(addr);
+        Ok(range_addr_slot(index))
+    }
+
+    /// Runs `parse` with a fresh slot list and returns its result together
+    /// with the computed addresses it registered. Nested statements and
+    /// primary expressions open their own lists, so each list holds only
+    /// the addresses its own statement or expression owns.
+    fn with_addr_slots<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<(T, Vec<Expr>), String> {
+        let outer = std::mem::take(&mut self.range_addr_slots);
+        let result = parse(self);
+        let slots = std::mem::replace(&mut self.range_addr_slots, outer);
+        Ok((result?, slots))
     }
 
     fn consume_str(&mut self) -> Result<String, String> {
@@ -491,11 +544,12 @@ impl Parser {
                 break;
             }
             let start = self.peek_span().start;
-            if let Some(s) = self.parse_stmt()? {
+            if let (Some(s), range_addrs) = self.with_addr_slots(Self::parse_stmt)? {
                 let end = self.peek_span().start;
                 stmts.push(SpannedStmt {
                     stmt: s,
                     span: SourceSpan { start, end },
+                    range_addrs,
                 });
             }
         }
@@ -1032,7 +1086,7 @@ impl Parser {
             return Ok(Some(self.parse_while_wend()?));
         }
 
-        let s = self.parse_simple_stmt_no_eol()?;
+        let s = self.parse_simple_stmt_or_chain()?;
         self.eat_stmt_end()?;
         Ok(Some(s))
     }
@@ -1230,13 +1284,42 @@ impl Parser {
         Ok(Stmt::ForEach { var, source, body })
     }
 
+    /// At `Worksheets`/`Sheets` (or `ThisWorkbook.Worksheets`, ...) used as
+    /// a whole collection, ending the `For Each` header.
+    fn is_worksheets_collection(&self) -> bool {
+        let at = if (self.is_ident("thisworkbook") || self.is_ident("activeworkbook"))
+            && *self.peek_at(1) == Tok::Dot
+        {
+            2
+        } else {
+            0
+        };
+        (self.is_ident_at(at, "worksheets") || self.is_ident_at(at, "sheets"))
+            && matches!(self.peek_at(at + 1), Tok::Newline | Tok::Eof | Tok::Colon)
+    }
+
     fn parse_for_each_source(&mut self) -> Result<ForEachSource, String> {
         if self.is_ident("range") {
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
             self.advance();
             self.expect_tok(Tok::LParen)?;
-            let addr = self.consume_str()?.to_uppercase();
+            let addr = self.consume_range_addr()?.to_uppercase();
             self.expect_tok(Tok::RParen)?;
-            Ok(ForEachSource::Range(addr))
+            if self.is_stmt_end() {
+                return Ok(ForEachSource::Range(addr));
+            }
+            // `For Each c In Range("A1").Resize(n)`: an object expression.
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+            Ok(ForEachSource::Expr(self.parse_expr()?))
+        } else if self.is_worksheets_collection() {
+            if self.is_ident("thisworkbook") || self.is_ident("activeworkbook") {
+                self.advance();
+                self.advance(); // '.'
+            }
+            self.advance(); // 'worksheets' | 'sheets'
+            Ok(ForEachSource::Worksheets)
         } else if !matches!(self.peek(), Tok::Ident(_)) {
             Ok(ForEachSource::Expr(self.parse_expr()?))
         } else {
@@ -1353,8 +1436,19 @@ impl Parser {
     /// fallback.
     fn parse_single_line_if_branch(&mut self) -> Result<SpannedStmt, String> {
         let start = self.peek_span().start;
+        let (stmt, range_addrs) = self.with_addr_slots(Self::parse_single_line_if_stmt)?;
+        let end = self.peek_span().start;
+        Ok(SpannedStmt {
+            stmt,
+            span: SourceSpan { start, end },
+            range_addrs,
+        })
+    }
+
+    /// The statement of one single-line `If` branch, without its span.
+    fn parse_single_line_if_stmt(&mut self) -> Result<Stmt, String> {
         let stmt = if matches!(self.peek(), Tok::Ident(_)) {
-            self.parse_simple_stmt_no_eol()?
+            self.parse_simple_stmt_or_chain()?
         } else if *self.peek() == Tok::Dot {
             // A bare `.member` branch, e.g. `With Range("A1"): If x Then .Value = 1`.
             // parse_stmt gained an equivalent Tok::Dot arm when the runtime With stack
@@ -1376,11 +1470,7 @@ impl Parser {
                     .to_string(),
             }
         };
-        let end = self.peek_span().start;
-        Ok(SpannedStmt {
-            stmt,
-            span: SourceSpan { start, end },
-        })
+        Ok(stmt)
     }
 
     fn parse_elseif_chain(&mut self) -> Result<Vec<SpannedStmt>, String> {
@@ -1409,6 +1499,7 @@ impl Parser {
         Ok(vec![SpannedStmt {
             stmt,
             span: SourceSpan { start, end },
+            range_addrs: Vec::new(),
         }])
     }
 
@@ -1552,12 +1643,27 @@ impl Parser {
     fn parse_with(&mut self) -> Result<Stmt, String> {
         self.expect_ident("with")?;
 
+        // ── <range>.Font / <range>.Interior ───────────────────────────────────
+        if let Some(stmt) = self.try_parse_with_format()? {
+            return Ok(stmt);
+        }
+
         // ── Sheets/Worksheets("name") ─────────────────────────────────────────
         if self.is_ident("sheets") || self.is_ident("worksheets") {
             self.advance();
             if *self.peek() == Tok::LParen {
                 self.advance();
-                let name = self.consume_str()?.to_lowercase();
+                // A literal name, or a computed key (`With Worksheets(i)`)
+                // left as a slot for the VM to resolve on block entry.
+                let name = if matches!(self.peek(), Tok::Str(_)) && *self.peek_at(1) == Tok::RParen
+                {
+                    self.consume_str()?.to_lowercase()
+                } else {
+                    let key = self.parse_expr()?;
+                    let index = self.range_addr_slots.len();
+                    self.range_addr_slots.push(key);
+                    range_addr_slot(index)
+                };
                 self.expect_tok(Tok::RParen)?;
                 self.eat_stmt_end()?;
                 let body = self.parse_with_body()?;
@@ -1647,6 +1753,51 @@ impl Parser {
         })
     }
 
+    /// `With <object>.Font` / `With <object>.Interior` (the header must end
+    /// there). Restores the position and returns `None` otherwise.
+    fn try_parse_with_format(&mut self) -> Result<Option<Stmt>, String> {
+        let start = self.pos;
+        let mut end = start;
+        while !matches!(
+            self.tokens.get(end),
+            None | Some(Tok::Newline | Tok::Eof | Tok::Colon)
+        ) {
+            end += 1;
+        }
+        let group = match (end >= start + 3).then(|| (&self.tokens[end - 2], &self.tokens[end - 1]))
+        {
+            Some((Tok::Dot, Tok::Ident(name))) if name == "font" || name == "interior" => {
+                name.clone()
+            }
+            _ => return Ok(None),
+        };
+        // `With r.Font` on an object variable.
+        if end == start + 3
+            && let Tok::Ident(name) = self.tokens[start].clone()
+        {
+            self.pos = end;
+            return Ok(Some(self.finish_with(WithTarget::Format {
+                object: ObjectExpr::Var(name.to_lowercase()),
+                group,
+            })?));
+        }
+        let slots = self.range_addr_slots.len();
+        let parsed = self.parse_object_expr();
+        match parsed {
+            Ok(Some(object)) if self.pos == end - 2 => {
+                self.pos = end;
+                Ok(Some(
+                    self.finish_with(WithTarget::Format { object, group })?,
+                ))
+            }
+            _ => {
+                self.pos = start;
+                self.range_addr_slots.truncate(slots);
+                Ok(None)
+            }
+        }
+    }
+
     /// Shared tail of every recognized `With` target: eat the header's
     /// terminator, parse the body, consume `End With`.
     fn finish_with(&mut self, target: WithTarget) -> Result<Stmt, String> {
@@ -1707,7 +1858,7 @@ impl Parser {
                     fields,
                 }
             } else {
-                let addr = self.consume_str()?;
+                let addr = self.consume_range_addr()?;
                 self.expect_tok(Tok::RParen)?;
                 let fields = self.parse_dot_field_chain()?;
                 WithMember::Range { addr, fields }
@@ -2146,16 +2297,27 @@ impl Parser {
                     self.advance();
                     let args = self.parse_arg_list()?;
                     self.expect_tok(Tok::RParen)?;
-                    Ok(Some(ObjectExpr::MethodCall {
+                    let call = ObjectExpr::MethodCall {
                         target: ObjectTarget::CurrentWith,
-                        method: member,
+                        method: member.clone(),
                         args,
-                    }))
+                    };
+                    // `.Range("A1").Offset(1)`, `.Cells(r, 1).End(xlUp)`
+                    if NAV_MEMBERS.contains(&member.as_str()) {
+                        self.parse_object_suffix(call)
+                    } else {
+                        Ok(Some(call))
+                    }
                 } else {
-                    Ok(Some(ObjectExpr::Member {
+                    let read = ObjectExpr::Member {
                         target: ObjectTarget::CurrentWith,
-                        member,
-                    }))
+                        member: member.clone(),
+                    };
+                    if NAV_MEMBERS.contains(&member.as_str()) {
+                        self.parse_object_suffix(read)
+                    } else {
+                        Ok(Some(read))
+                    }
                 }
             }
             Tok::Ident(ref s) if s == "new" => {
@@ -2178,20 +2340,117 @@ impl Parser {
             Tok::Ident(ref s) if s == "range" => {
                 self.advance();
                 self.expect_tok(Tok::LParen)?;
-                let addr = self.consume_str()?.to_uppercase();
+                let addr = self.consume_range_addr()?.to_uppercase();
                 self.expect_tok(Tok::RParen)?;
                 self.parse_object_suffix(ObjectExpr::RangeLit(addr))
+            }
+            // `Cells.Find(...)` / `Columns(1).Find(...)` / `Rows(2).Find(...)`
+            // on the active sheet.
+            Tok::Ident(ref s)
+                if s == "cells"
+                    && *self.peek_at(1) == Tok::Dot
+                    && matches!(self.peek_at(2), Tok::Ident(_)) =>
+            {
+                self.advance();
+                self.parse_object_suffix(ObjectExpr::RangeLit(WHOLE_SHEET_ADDR.to_string()))
+            }
+            Tok::Ident(ref s)
+                if (s == "columns" || s == "rows") && *self.peek_at(1) == Tok::LParen =>
+            {
+                let helper = if s == "columns" {
+                    "__columns_address"
+                } else {
+                    "__rows_address"
+                };
+                self.advance();
+                self.advance();
+                let index = self.parse_expr()?;
+                self.expect_tok(Tok::RParen)?;
+                let slot = self.range_addr_slots.len();
+                self.range_addr_slots.push(Expr::FuncCall {
+                    name: helper.to_string(),
+                    args: vec![index],
+                });
+                self.parse_object_suffix(ObjectExpr::RangeLit(range_addr_slot(slot)))
+            }
+            Tok::Ident(ref s)
+                if matches!(s.as_str(), "worksheets" | "sheets")
+                    && *self.peek_at(1) == Tok::Dot
+                    && self.is_ident_at(2, "add") =>
+            {
+                self.pos += 3;
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                self.parse_object_suffix(ObjectExpr::SheetsAdd(args))
             }
             Tok::Ident(ref s) if matches!(s.as_str(), "worksheets" | "sheets") => {
                 let method = self.consume_ident()?;
                 self.expect_tok(Tok::LParen)?;
                 let sheet = self.parse_sheet_key()?;
                 self.expect_tok(Tok::RParen)?;
-                Ok(Some(ObjectExpr::MethodCall {
+                self.parse_object_suffix(ObjectExpr::MethodCall {
                     target: ObjectTarget::Variable("thisworkbook".to_string()),
                     method,
                     args: vec![sheet],
-                }))
+                })
+            }
+            // `Cells(r, c)` / `Rows(n)`-less `Rows` / `ActiveSheet` / the
+            // `ThisWorkbook.`/`Application.` qualifiers in object position.
+            Tok::Ident(ref s) if s == "cells" && *self.peek_at(1) == Tok::LParen => {
+                self.advance();
+                self.advance();
+                let args = self.parse_arg_list()?;
+                self.expect_tok(Tok::RParen)?;
+                self.parse_object_suffix(ObjectExpr::Nav {
+                    base: Box::new(active_sheet_object()),
+                    member: "cells".to_string(),
+                    args,
+                })
+            }
+            Tok::Ident(ref s) if s == "activesheet" => {
+                self.advance();
+                self.parse_object_suffix(active_sheet_object())
+            }
+            Tok::Ident(ref s)
+                if matches!(
+                    s.as_str(),
+                    "thisworkbook" | "activeworkbook" | "application"
+                ) && *self.peek_at(1) == Tok::Dot
+                    && (self.is_ident_at(2, "worksheets")
+                        || self.is_ident_at(2, "sheets")
+                        || self.is_ident_at(2, "activesheet")
+                        || self.is_ident_at(2, "union")
+                        || self.is_ident_at(2, "intersect")
+                        || self.is_ident_at(2, "range")
+                        || self.is_ident_at(2, "cells")) =>
+            {
+                self.advance();
+                self.advance();
+                self.parse_object_expr()
+            }
+            Tok::Ident(ref s) if s == "intersect" => {
+                self.advance();
+                self.expect_tok(Tok::LParen)?;
+                let mut parts = vec![];
+                loop {
+                    match self.parse_object_expr()? {
+                        Some(p) => parts.push(p),
+                        None => return Ok(None),
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_tok(Tok::RParen)?;
+                self.parse_object_suffix(ObjectExpr::Intersect(parts))
             }
             Tok::Ident(ref s) if s == "union" => {
                 self.advance();
@@ -2263,27 +2522,38 @@ impl Parser {
                         }))
                     }
                 } else if *self.peek() == Tok::Dot
-                    && (self.is_ident_at(1, "areas") || self.is_ident_at(1, "specialcells"))
+                    && ["areas", "specialcells", "find", "findnext", "findprevious"]
+                        .iter()
+                        .any(|member| self.is_ident_at(1, member))
                 {
                     self.parse_object_suffix(ObjectExpr::Var(name))
                 } else if *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
                     self.advance();
                     let member = self.consume_ident()?;
-                    if *self.peek() == Tok::LParen {
+                    let object = if *self.peek() == Tok::LParen {
                         self.advance();
                         let args = self.parse_arg_list()?;
                         self.expect_tok(Tok::RParen)?;
-                        Ok(Some(ObjectExpr::MethodCall {
+                        ObjectExpr::MethodCall {
                             target: ObjectTarget::Variable(name),
                             method: member,
                             args,
-                        }))
+                        }
+                    } else if member == "cells" {
+                        // `ws.Cells` as a whole: every cell of the sheet.
+                        ObjectExpr::MethodCall {
+                            target: ObjectTarget::Variable(name),
+                            method: "range".to_string(),
+                            args: vec![Expr::Str(WHOLE_SHEET_ADDR.to_string())],
+                        }
                     } else {
-                        Ok(Some(ObjectExpr::Member {
+                        ObjectExpr::Member {
                             target: ObjectTarget::Variable(name),
                             member,
-                        }))
-                    }
+                        }
+                    };
+                    // `ws.Range("A:A").Find(...)`, `ws.Cells.Find(...)`.
+                    self.parse_object_suffix(object)
                 } else {
                     self.parse_object_suffix(ObjectExpr::Var(name))
                 }
@@ -2303,7 +2573,56 @@ impl Parser {
             if *self.peek() != Tok::Dot {
                 break;
             }
-            let is_areas = self.is_ident_at(1, "areas");
+            if self.is_ident_at(1, "find") && *self.peek_at(2) == Tok::LParen {
+                self.advance(); // '.'
+                self.advance(); // 'find'
+                cur = self.parse_find_args(cur)?;
+                continue;
+            }
+            if (self.is_ident_at(1, "findnext") || self.is_ident_at(1, "findprevious"))
+                && *self.peek_at(2) == Tok::LParen
+            {
+                self.advance(); // '.'
+                let previous = self.consume_ident()? == "findprevious";
+                self.advance(); // '('
+                if self.is_ident("after") && *self.peek_at(1) == Tok::ColonEq {
+                    self.advance();
+                    self.advance();
+                }
+                let after = if *self.peek() == Tok::RParen {
+                    None
+                } else {
+                    Some(Box::new(self.parse_find_after()?))
+                };
+                self.expect_tok(Tok::RParen)?;
+                cur = ObjectExpr::FindNext {
+                    base: Box::new(cur),
+                    after,
+                    previous,
+                };
+                continue;
+            }
+            if let Tok::Ident(member) = self.peek_at(1).clone()
+                && NAV_MEMBERS.contains(&member.as_str())
+            {
+                self.advance(); // '.'
+                self.advance(); // member
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                cur = ObjectExpr::Nav {
+                    base: Box::new(cur),
+                    member,
+                    args,
+                };
+                continue;
+            }
+            let is_areas = self.is_ident_at(1, "areas") && *self.peek_at(2) == Tok::LParen;
             let is_special = self.is_ident_at(1, "specialcells");
             if !is_areas && !is_special {
                 break;
@@ -2341,6 +2660,88 @@ impl Parser {
             }
         }
         Ok(Some(cur))
+    }
+
+    /// The argument list of `.Find(...)`, with `.Find` already consumed.
+    fn parse_find_args(&mut self, base: ObjectExpr) -> Result<ObjectExpr, String> {
+        const POSITIONS: [&str; 7] = [
+            "what",
+            "after",
+            "lookin",
+            "lookat",
+            "searchorder",
+            "searchdirection",
+            "matchcase",
+        ];
+        self.expect_tok(Tok::LParen)?;
+        let mut what = None;
+        let mut after = None;
+        let mut options = FindOptions::default();
+        let mut position = 0;
+        while *self.peek() != Tok::RParen {
+            let name = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::ColonEq {
+                let name = self.consume_ident()?;
+                self.advance(); // ':='
+                name
+            } else {
+                POSITIONS.get(position).copied().unwrap_or("").to_string()
+            };
+            position += 1;
+            if *self.peek() == Tok::Comma {
+                // An empty positional argument: `.Find("x", , xlValues)`.
+                self.advance();
+                continue;
+            }
+            match name.as_str() {
+                "after" => after = Some(Box::new(self.parse_find_after()?)),
+                other => {
+                    let value = Box::new(self.parse_expr()?);
+                    match other {
+                        "what" => what = Some(value),
+                        "lookin" => options.look_in = Some(value),
+                        "lookat" => options.look_at = Some(value),
+                        "searchorder" => options.search_order = Some(value),
+                        "searchdirection" => options.search_direction = Some(value),
+                        "matchcase" => options.match_case = Some(value),
+                        // MatchByte:=, SearchFormat:= have no effect here.
+                        _ => {}
+                    }
+                }
+            }
+            if *self.peek() == Tok::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_tok(Tok::RParen)?;
+        let what = what.ok_or_else(|| "Find requires a What argument".to_string())?;
+        Ok(ObjectExpr::Find {
+            base: Box::new(base),
+            what,
+            after,
+            options,
+        })
+    }
+
+    /// The `After` cell of `Find`/`FindNext`: a Range object expression.
+    fn parse_find_after(&mut self) -> Result<ObjectExpr, String> {
+        if self.is_ident("cells") && *self.peek_at(1) == Tok::LParen {
+            self.advance();
+            self.advance();
+            let row = self.parse_expr()?;
+            self.expect_tok(Tok::Comma)?;
+            let col = self.parse_expr()?;
+            self.expect_tok(Tok::RParen)?;
+            let index = self.range_addr_slots.len();
+            self.range_addr_slots.push(range_addr_part(Expr::CellRead {
+                row: Box::new(row),
+                col: Box::new(col),
+            }));
+            return Ok(ObjectExpr::RangeLit(range_addr_slot(index)));
+        }
+        self.parse_object_expr()?
+            .ok_or_else(|| "Find: After must be a Range".to_string())
     }
 
     /// `Erase <name>` — real VBA's comma-separated `Erase a, b` form isn't
@@ -2459,7 +2860,7 @@ impl Parser {
     fn parse_range_stmt(&mut self) -> Result<Stmt, String> {
         self.expect_ident("range")?;
         self.expect_tok(Tok::LParen)?;
-        let addr = self.consume_str()?;
+        let addr = self.consume_range_addr()?;
         self.expect_tok(Tok::RParen)?;
         if *self.peek() == Tok::Eq {
             self.advance();
@@ -2492,7 +2893,7 @@ impl Parser {
                     self.expect_tok(Tok::ColonEq)?;
                     self.expect_ident("range")?;
                     self.expect_tok(Tok::LParen)?;
-                    let d = self.consume_str()?;
+                    let d = self.consume_range_addr()?;
                     self.expect_tok(Tok::RParen)?;
                     Some(d)
                 } else {
@@ -2808,6 +3209,48 @@ impl Parser {
         let prop = self.consume_ident()?;
         match prop.as_str() {
             "worksheetfunction" => self.parse_wsf_call_stmt(None),
+            "run" => {
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::FuncCall {
+                        name: "__application_run".to_string(),
+                        args,
+                    },
+                })
+            }
+            // Pausing has no effect without a clock to wait on.
+            "wait" => {
+                self.skip_to_stmt_end();
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::Integer(0),
+                })
+            }
+            "ontime" => {
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::FuncCall {
+                        name: "__application_ontime".to_string(),
+                        args,
+                    },
+                })
+            }
             "calculation" => {
                 self.expect_tok(Tok::Eq)?;
                 let val = self.consume_ident()?;
@@ -2848,13 +3291,10 @@ impl Parser {
         })
     }
 
-    /// A sheet key inside `Sheets(...)`/`Worksheets(...)`: either a string
-    /// literal name (the common case) or a 1-based numeric index
-    /// (Milestone B6a — lets `diagnose` classify an out-of-range index).
-    /// elixcee doesn't track real workbook tab order, so a numeric index
-    /// resolves against `Vm::sheet_names()`'s alphabetical order at
-    /// runtime, not Excel's left-to-right tab order — an honest fidelity
-    /// gap, documented in `docs/agent-contract.md`.
+    /// A sheet key inside `Sheets(...)`/`Worksheets(...)`: any expression.
+    /// A string is a sheet name; a number is a 1-based index in tab order
+    /// (`Vm::resolve_sheet_expr`, which also records `diagnose` evidence for
+    /// an out-of-range index).
     ///
     /// Unlike the pre-B6a `.Cells(...)` path, a string name is kept in its
     /// as-written case here (not lowercased at parse time) — resolution
@@ -2863,12 +3303,11 @@ impl Parser {
     /// the name the macro actually wrote.
     fn parse_sheet_key(&mut self) -> Result<Expr, String> {
         match self.peek().clone() {
-            Tok::Str(_) => Ok(Expr::Str(self.consume_str()?)),
-            Tok::Int(n) => {
-                self.advance();
-                Ok(Expr::Integer(n))
-            }
-            other => Err(format!("expected a sheet name or index, got {:?}", other)),
+            Tok::RParen => Err("expected a sheet name or index, got RParen".to_string()),
+            // A literal (`"Data"`, `2`) or a computed key (`Worksheets(i)`,
+            // `Worksheets("Data" & n)`), evaluated at run time; a number is
+            // a 1-based tab index.
+            _ => self.parse_expr(),
         }
     }
 
@@ -2914,7 +3353,7 @@ impl Parser {
             }
             "range" => {
                 self.expect_tok(Tok::LParen)?;
-                let addr = self.consume_str()?;
+                let addr = self.consume_range_addr()?;
                 self.expect_tok(Tok::RParen)?;
                 let is_formula = if *self.peek() == Tok::Dot {
                     self.advance();
@@ -2952,7 +3391,7 @@ impl Parser {
                 self.expect_tok(Tok::ColonEq)?;
                 self.expect_ident("range")?;
                 self.expect_tok(Tok::LParen)?;
-                let dest_addr = self.consume_str()?;
+                let dest_addr = self.consume_range_addr()?;
                 self.expect_tok(Tok::RParen)?;
                 Ok(Stmt::SheetRangePaste { sheet, dest_addr })
             }
@@ -3052,10 +3491,14 @@ impl Parser {
         }
         let Some(((r1, c1), (r2, c2))) = crate::types::parse_range_addr(&addr) else {
             return Ok(Stmt::Unsupported {
-                reason: format!(
-                    "Sheets(...).Range(\"{}\").Entire* needs an A1 address",
-                    addr
-                ),
+                reason: if addr.contains(RANGE_ADDR_SLOT) {
+                    "Sheets(...).Range(...).Entire* needs a literal A1 address".to_string()
+                } else {
+                    format!(
+                        "Sheets(...).Range(\"{}\").Entire* needs an A1 address",
+                        addr
+                    )
+                },
             });
         };
         let spec = match axis {
@@ -3078,8 +3521,36 @@ impl Parser {
             self.advance(); // dot
             let method = self.consume_ident()?;
             if method == "add" {
-                self.skip_to_stmt_end();
-                return Ok(Stmt::SheetsAdd);
+                // `Worksheets.Add`, `Worksheets.Add After:=ws`,
+                // `Worksheets.Add(Before:=Worksheets(1)).Name = "X"`.
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else if *self.peek() == Tok::Dot {
+                    Vec::new()
+                } else {
+                    self.parse_bare_call_args()?
+                };
+                let object = ObjectExpr::SheetsAdd(args);
+                if *self.peek() == Tok::Dot
+                    && self.is_ident_at(1, "name")
+                    && *self.peek_at(2) == Tok::Eq
+                {
+                    self.pos += 3;
+                    let value = self.parse_expr()?;
+                    return Ok(Stmt::ObjectPropertySet {
+                        object,
+                        property: "name".to_string(),
+                        value,
+                    });
+                }
+                return Ok(Stmt::ObjectMethod {
+                    object,
+                    method: "activate".to_string(),
+                    args: Vec::new(),
+                });
             }
             // Leave the trailing newline for the caller's own `eat_stmt_end()`
             // (the "worksheets"/"sheets" dispatch arm) — see the identical
@@ -3207,7 +3678,7 @@ impl Parser {
                 self.expect_tok(Tok::ColonEq)?;
                 self.expect_ident("range")?;
                 self.expect_tok(Tok::LParen)?;
-                let d = self.consume_str()?;
+                let d = self.consume_range_addr()?;
                 self.expect_tok(Tok::RParen)?;
                 Some(d)
             } else {
@@ -3587,6 +4058,24 @@ impl Parser {
             self.advance(); // 'nothing'
             lhs = Expr::IsNothing(name);
         }
+        // `Intersect(a, b) Is Nothing`, `r.Find("x") Is Nothing`: any object
+        // expression.
+        if self.is_ident("is")
+            && self.is_ident_at(1, "nothing")
+            && matches!(
+                &lhs,
+                Expr::ObjectRead { member, .. } if member.is_empty()
+            )
+            || matches!(&lhs, Expr::WithRangeAddrs { expr, .. }
+                if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty()))
+        {
+            self.advance(); // 'is'
+            self.advance(); // 'nothing'
+            lhs = Expr::FuncCall {
+                name: "__is_nothing".to_string(),
+                args: vec![lhs],
+            };
+        }
         loop {
             let op = match self.peek() {
                 Tok::Eq => VbaBinOp::Eq,
@@ -3738,7 +4227,191 @@ impl Parser {
         }
     }
 
+    /// `<object expression>[.<property>[(args)]]` as a read, or `None`
+    /// when the tokens don't start an object expression.
+    fn parse_object_chain_expr(&mut self) -> Result<Option<Expr>, String> {
+        // Only one workbook is ever loaded.
+        if self.is_ident("workbooks")
+            && *self.peek_at(1) == Tok::Dot
+            && self.is_ident_at(2, "count")
+        {
+            self.pos += 3;
+            return Ok(Some(Expr::Integer(1)));
+        }
+        let Some(object) = self.parse_object_expr()? else {
+            return Ok(None);
+        };
+        if *self.peek() != Tok::Dot {
+            return Ok(match object {
+                ObjectExpr::Nav { .. }
+                | ObjectExpr::Intersect(_)
+                | ObjectExpr::MethodCall { .. } => Some(Expr::ObjectRead {
+                    object: Box::new(object),
+                    member: String::new(),
+                    args: Vec::new(),
+                }),
+                _ => None,
+            });
+        }
+        self.advance();
+        let mut member = self.consume_ident()?;
+        let args = if *self.peek() == Tok::LParen {
+            self.advance();
+            let args = self.parse_arg_list()?;
+            self.expect_tok(Tok::RParen)?;
+            args
+        } else {
+            Vec::new()
+        };
+        // `.Font.Bold`, `.Interior.Color`
+        if matches!(member.as_str(), "font" | "interior")
+            && args.is_empty()
+            && *self.peek() == Tok::Dot
+            && matches!(self.peek_at(1), Tok::Ident(_))
+        {
+            self.advance();
+            member = format!("{}.{}", member, self.consume_ident()?);
+        }
+        // `.Areas.Count`
+        if member == "areas"
+            && args.is_empty()
+            && *self.peek() == Tok::Dot
+            && self.is_ident_at(1, "count")
+        {
+            self.pos += 2;
+            member = "areas.count".to_string();
+        }
+        Ok(Some(Expr::ObjectRead {
+            object: Box::new(object),
+            member,
+            args,
+        }))
+    }
+
+    /// `<object expression>.<path> = value` or `<object expression>.<path>
+    /// args`, or `None` when the tokens don't start an object expression.
+    fn parse_object_chain_stmt(&mut self) -> Result<Option<Stmt>, String> {
+        let Some(object) = self.parse_object_expr()? else {
+            return Ok(None);
+        };
+        if *self.peek() != Tok::Dot {
+            return Ok(None);
+        }
+        let mut path = Vec::new();
+        while *self.peek() == Tok::Dot {
+            self.advance();
+            path.push(self.consume_ident()?);
+        }
+        let path = path.join(".");
+        if *self.peek() == Tok::Eq {
+            self.advance();
+            let value = self.parse_expr()?;
+            if !CHAIN_PROPERTIES.contains(&path.as_str())
+                && !crate::vm::FORMAT_PROPERTIES.contains(&path.as_str())
+            {
+                return Ok(Some(Stmt::Unsupported {
+                    reason: format!("Range property/method '{}' is not implemented", path),
+                }));
+            }
+            return Ok(Some(Stmt::ObjectPropertySet {
+                object,
+                property: path,
+                value,
+            }));
+        }
+        let args = self.parse_bare_call_args()?;
+        if !CHAIN_METHODS.contains(&path.as_str()) {
+            return Ok(Some(Stmt::Unsupported {
+                reason: format!("Range property/method '{}' is not implemented", path),
+            }));
+        }
+        Ok(Some(Stmt::ObjectMethod {
+            object,
+            method: path,
+            args,
+        }))
+    }
+
+    /// `parse_simple_stmt_no_eol`, retried as an object-chain statement
+    /// when the dedicated grammar fails or stops before the statement ends.
+    fn parse_simple_stmt_or_chain(&mut self) -> Result<Stmt, String> {
+        let start = self.pos;
+        let slots = self.range_addr_slots.len();
+        let first = self.parse_simple_stmt_no_eol();
+        let retry = match &first {
+            Err(_) | Ok(Stmt::Unsupported { .. }) => true,
+            Ok(_) => !self.is_stmt_end() && !self.is_ident("else"),
+        };
+        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_))) {
+            let after = self.pos;
+            let first_slots = self.range_addr_slots.split_off(slots);
+            self.pos = start;
+            if let Ok(Some(stmt)) = self.parse_object_chain_stmt()
+                && (self.is_stmt_end() || self.is_ident("else"))
+                // An unsupported chain is no better than the first parse.
+                && !(matches!(stmt, Stmt::Unsupported { .. }) && first.is_ok())
+            {
+                return Ok(stmt);
+            }
+            self.range_addr_slots.truncate(slots);
+            self.range_addr_slots.extend(first_slots);
+            self.pos = after;
+        }
+        first
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, String> {
+        let start = self.pos;
+        if (self.is_ident("intersect") || self.is_ident("union")) && *self.peek_at(1) == Tok::LParen
+        {
+            let (expr, addrs) = self.with_addr_slots(Self::parse_object_chain_expr)?;
+            let expr = expr.ok_or_else(|| "expected Range arguments".to_string())?;
+            return Ok(if addrs.is_empty() {
+                expr
+            } else {
+                Expr::WithRangeAddrs {
+                    addrs,
+                    expr: Box::new(expr),
+                }
+            });
+        }
+        let first = self.with_addr_slots(Self::parse_primary_unwrapped);
+        // A chain the dedicated grammar doesn't cover (`Range("A1").Offset(1,
+        // 0).Address`, `ws.Cells(r, 1).End(xlUp).Row`): parse it again as an
+        // object expression followed by one property.
+        let retry = match &first {
+            Err(_) => true,
+            Ok(_) => *self.peek() == Tok::Dot,
+        };
+        if retry && matches!(self.tokens.get(start), Some(Tok::Ident(_) | Tok::Dot)) {
+            let after = self.pos;
+            self.pos = start;
+            if let Ok((Some(expr), addrs)) = self.with_addr_slots(Self::parse_object_chain_expr)
+                && *self.peek() != Tok::Dot
+            {
+                return Ok(if addrs.is_empty() {
+                    expr
+                } else {
+                    Expr::WithRangeAddrs {
+                        addrs,
+                        expr: Box::new(expr),
+                    }
+                });
+            }
+            self.pos = after;
+        }
+        let (expr, addrs) = first?;
+        Ok(if addrs.is_empty() {
+            expr
+        } else {
+            Expr::WithRangeAddrs {
+                addrs,
+                expr: Box::new(expr),
+            }
+        })
+    }
+
+    fn parse_primary_unwrapped(&mut self) -> Result<Expr, String> {
         match self.peek().clone() {
             Tok::LParen => {
                 self.advance();
@@ -3976,6 +4649,14 @@ impl Parser {
         self.expect_tok(Tok::Comma)?;
         let col = self.parse_expr()?;
         self.expect_tok(Tok::RParen)?;
+        // A bare `Cells(r, c)` reads its default `.Value` (and inside
+        // `Range(Cells(...), Cells(...))` names that cell's address).
+        if *self.peek() != Tok::Dot {
+            return Ok(Expr::CellRead {
+                row: Box::new(row),
+                col: Box::new(col),
+            });
+        }
         self.expect_tok(Tok::Dot)?;
         let prop = self.consume_ident()?;
         match prop.as_str() {
@@ -4015,7 +4696,7 @@ impl Parser {
     fn parse_range_expr(&mut self) -> Result<Expr, String> {
         self.expect_ident("range")?;
         self.expect_tok(Tok::LParen)?;
-        let addr = self.consume_str()?.to_uppercase();
+        let addr = self.consume_range_addr()?.to_uppercase();
         self.expect_tok(Tok::RParen)?;
         // Without '.value': used as a Range object arg to WSF (e.g. WorksheetFunction.Sum(Range("A1:A3")))
         if *self.peek() != Tok::Dot {
@@ -4077,7 +4758,7 @@ impl Parser {
             }
             "range" => {
                 self.expect_tok(Tok::LParen)?;
-                let addr = self.consume_str()?.to_uppercase();
+                let addr = self.consume_range_addr()?.to_uppercase();
                 self.expect_tok(Tok::RParen)?;
                 if *self.peek() == Tok::Dot {
                     self.advance();
@@ -4094,10 +4775,17 @@ impl Parser {
                     addr,
                 })
             }
-            "name" | "index" | "visible" => Ok(Expr::FuncCall {
+            "name" | "index" | "visible" | "codename" => Ok(Expr::FuncCall {
                 name: format!("__worksheet_{}", prop),
                 args: vec![sheet],
             }),
+            "listobjects" if *self.peek() == Tok::Dot && self.is_ident_at(1, "count") => {
+                self.pos += 2;
+                Ok(Expr::FuncCall {
+                    name: "__worksheet_listobjects_count".to_string(),
+                    args: vec![sheet],
+                })
+            }
             other => Err(format!(
                 "unexpected property after sheet reference: {}",
                 other
@@ -4149,8 +4837,38 @@ impl Parser {
     fn parse_application_wsf_expr(&mut self) -> Result<Expr, String> {
         self.expect_ident("application")?;
         self.expect_tok(Tok::Dot)?;
-        self.expect_ident("worksheetfunction")?;
-        self.parse_wsf_expr()
+        if self.is_ident("worksheetfunction") {
+            return self.parse_wsf_expr();
+        }
+        // `Application.Match(...)`, `Application.VLookup(...)`,
+        // `Application.Evaluate(...)`: worksheet functions that return an
+        // error value instead of raising one. `Application.Run(...)` calls a
+        // procedure by name.
+        let name = self.consume_ident()?;
+        if name == "pathseparator" {
+            return Ok(Expr::Str(std::path::MAIN_SEPARATOR.to_string()));
+        }
+        if matches!(
+            name.as_str(),
+            "union" | "intersect" | "range" | "cells" | "activesheet" | "worksheets" | "sheets"
+        ) || *self.peek() != Tok::LParen
+        {
+            return Err(format!(
+                "Application.{} is not supported in an expression",
+                name
+            ));
+        }
+        self.advance();
+        let args = self.parse_arg_list()?;
+        self.expect_tok(Tok::RParen)?;
+        Ok(Expr::FuncCall {
+            name: if name == "run" {
+                "__application_run".to_string()
+            } else {
+                format!("app_{}", name)
+            },
+            args,
+        })
     }
 
     fn parse_wsf_expr(&mut self) -> Result<Expr, String> {
@@ -4268,6 +4986,62 @@ impl Parser {
 // ── Utility ───────────────────────────────────────────────────────────────────
 
 /// 1-based column number -> A1 letters (`1` -> `"A"`, `28` -> `"AB"`).
+/// Every cell of a sheet, for `Cells.Find(...)`.
+const WHOLE_SHEET_ADDR: &str = "A1:XFD1048576";
+
+/// Properties a chained Range/Worksheet statement can set
+/// (`Stmt::ObjectPropertySet`); anything else stays `Unsupported`.
+const CHAIN_PROPERTIES: &[&str] = &[
+    "value",
+    "value2",
+    "formula",
+    "name",
+    "visible",
+    "numberformat",
+];
+
+/// Methods a chained Range/Worksheet statement can call
+/// (`Stmt::ObjectMethod`); anything else stays `Unsupported`.
+const CHAIN_METHODS: &[&str] = &[
+    "clearcontents",
+    "clear",
+    "copy",
+    "delete",
+    "insert",
+    "select",
+    "activate",
+    "paste",
+    "pastespecial",
+    "sort",
+    "autofilter",
+];
+
+/// `ActiveSheet` as an object expression.
+fn active_sheet_object() -> ObjectExpr {
+    ObjectExpr::Member {
+        target: ObjectTarget::Variable("thisworkbook".to_string()),
+        member: "activesheet".to_string(),
+    }
+}
+
+/// Placeholder text standing for computed `Range(...)` address number
+/// `index` of the enclosing statement's or expression's slot list.
+fn range_addr_slot(index: usize) -> String {
+    format!("{}{}", RANGE_ADDR_SLOT, index)
+}
+
+/// One argument of `Range(...)`. `Cells(r, c)` (or `ws.Cells(r, c)`) means
+/// that cell's address there, not its value.
+pub(crate) fn range_addr_part(expr: Expr) -> Expr {
+    match expr {
+        Expr::CellRead { row, col } | Expr::SheetCellRead { row, col, .. } => Expr::FuncCall {
+            name: "__cell_address".to_string(),
+            args: vec![*row, *col],
+        },
+        other => other,
+    }
+}
+
 fn col_letters(mut col: u32) -> String {
     let mut out = Vec::new();
     while col > 0 {
@@ -5669,11 +6443,11 @@ mod tests {
 
     #[test]
     fn test_range_unknown_property_reason() {
-        let body = parse_body("Sub MySub()\n    Range(\"A1\").Hidden = True\nEnd Sub\n");
+        let body = parse_body("Sub MySub()\n    Range(\"A1\").Foo = True\nEnd Sub\n");
         assert_eq!(
             body[0],
             Stmt::Unsupported {
-                reason: "Range property/method 'hidden' is not implemented".into()
+                reason: "Range property/method 'foo' is not implemented".into()
             }
         );
     }
@@ -6364,17 +7138,13 @@ mod tests {
 
     #[test]
     fn a_bare_activesheet_without_a_dot_is_not_captured_by_the_activesheet_grammar() {
-        // `Set ws = ActiveSheet` — a bare `ActiveSheet` with no `.property`
-        // suffix falls through to a plain identifier (harmless; the VM
-        // treats an unresolved bare object-variable reference as a no-op —
-        // see `Stmt::Set`'s doc comment). This just confirms the parser
-        // doesn't error out on it.
+        // `Set ws = ActiveSheet` binds the active Worksheet object.
         let body = parse_body("Sub MySub()\n    Set ws = ActiveSheet\nEnd Sub\n");
         assert_eq!(
             body,
             vec![Stmt::Set {
                 var: "ws".into(),
-                value: ObjectExpr::Var("activesheet".into())
+                value: active_sheet_object()
             }]
         );
     }

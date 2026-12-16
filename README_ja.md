@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.18/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.18-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.18)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.19/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.19-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.19)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -10,7 +10,7 @@ Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
 CLIと実験的なJavaScript/WASMパッケージも提供します。
 
-現行リリースは`1.0.18`です。ブラウザーplaygroundでは、範囲選択、セル編集、
+現行リリースは`1.0.19`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
 試せます。限定されたVBAの実行と診断も確認できます。ブラウザー版のVBAは限定された
 データ処理サブセットであり、任意のVBAや
@@ -58,7 +58,7 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
-openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。Pythonから110万セルを書き出す時間は、elixcee 1.2秒、XlsxWriter 4.6秒、openpyxl 7.6秒です。値だけを読む場合は `elixcee.read_values("input.xlsx")` がシートを行のリストで返し、110万セルを0.24秒で読みます（python-calamine 0.80秒、openpyxl `read_only` 5.4秒）。編集可能なブックとして読む `load_workbook` + `get_range` も約0.8秒で、python-calamineとほぼ同等です（[ベンチマーク](docs/benchmarks/python-libraries-2026-11-28.md)）。
+openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。100万セルのベンチマーク（[レポート](docs/benchmarks/fastest-2026-12-09.md)、共有の4 vCPUホスト1台）では、計測したRust・Python・Java・JavaScriptのライブラリの中で、値の読み込みとストリーミング書き出しはelixceeが最速でした。`elixcee.create_stream`は100万セルを0.26秒で書き出し（rustpy-xlsxwriter 0.67秒、XlsxWriter 3.5秒、openpyxl 6.0秒）、`elixcee.read_values("input.xlsx")`はシートを行のリストとして0.24秒で返します（python-calamine 0.60秒、openpyxl `read_only` 3.9秒）。polars／pandasのDataFrameにすると0.36〜0.40秒で、fastexcelは0.43〜0.45秒です。Rustでは`elixcee::reader::read_values`がcalamineの2.0倍、`elixcee::stream_writer::XlsxStreamWriter`がrust_xlsxwriterの5.5倍速く、JavaのFastExcelと比べてもそれぞれ2.1倍・2.6倍です。ブック全体を編集可能なまま読む`load_workbook` + `get_range`は0.57秒です。.NETのライブラリ、商用のAspose、Excel本体、書式・数式の多いブックは計測範囲外なので、「世界最速」とは書いていません。
 
 範囲、スタイル、テーブル、検証、Undo/Redo、イベント、ストリーミング入出力にも対応します。
 APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
@@ -84,6 +84,10 @@ elixcee test-workbook fixture.toml [--json]
 Excelデスクトップの完全な代替ではありません。UI操作はスキップ、簡易モデル化、または報告されます。
 Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは操作により保持・拒否・欠落する場合があります。
 ブラウザーplaygroundでは、完全保持できない外部リンク、PivotTable／PivotCache、埋め込みmedia、threaded comments、slicer、custom XMLを入力時に拒否します。
+
+`Range("A" & n)`、`Cells(Rows.Count, "A").End(xlUp).Row`、`Offset`/`Resize`、`Range.Find`、`WorksheetFunction.VLookup`、シートのコード名、`Font`/`Interior`の書式、`Selection`/`ActiveCell`など、よく使う書き方が動きます。
+
+マクロを移植する前に[VBA at a glance](FUNCTIONS.md#vba-at-a-glance)を確認してください。いま動く書き方、まだ動かない書き方とその代替、意図的に禁止している操作（ファイル、`Shell`、`CreateObject`、`Workbooks.Open`）を一覧にしています。`elixcee check Module1.bas`で、実行前に未対応のコードを行番号付きで確認できます。
 
 [v1サポート契約](docs/v1-support-contract.md)、[関数一覧](FUNCTIONS.md)、[制限](docs/limits.md)を確認してください。
 

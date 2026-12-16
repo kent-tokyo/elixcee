@@ -17,7 +17,21 @@ pub struct SourceSpan {
 pub struct SpannedStmt {
     pub stmt: Stmt,
     pub span: SourceSpan,
+    /// Computed `Range(...)` addresses (and computed `With Worksheets(...)`
+    /// keys) that `stmt` itself uses, such as the `"A" & n` in
+    /// `Range("A" & n).Value = 1`. `stmt` holds `RANGE_ADDR_SLOT`
+    /// placeholders where they go; the VM evaluates these first and runs a
+    /// copy of `stmt` with the placeholders filled in. Statements nested in
+    /// a block body, and expressions (`Expr::WithRangeAddrs`), keep their
+    /// own lists. Empty for almost every statement.
+    pub range_addrs: Vec<Expr>,
 }
+
+/// Marks a computed `Range(...)` address in an AST address string: the
+/// placeholder is this character followed by the slot's index in the
+/// enclosing `SpannedStmt::range_addrs`/`Expr::WithRangeAddrs`. A private-use
+/// character, so it never collides with a real A1 address or sheet name.
+pub const RANGE_ADDR_SLOT: char = '\u{E000}';
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum XlDir {
@@ -188,6 +202,23 @@ pub enum Expr {
     ErrHelpFile,
     /// `Err.HelpContext` — 0 unless set by `Err.Raise` with a HelpContext argument.
     ErrHelpContext,
+    /// An expression that uses computed `Range(...)` addresses, such as
+    /// `Range("A" & n).Value`. `expr` holds `RANGE_ADDR_SLOT` placeholders
+    /// where the addresses go; the VM evaluates `addrs` first, then `expr`
+    /// with the placeholders filled in.
+    WithRangeAddrs {
+        addrs: Vec<Expr>,
+        expr: Box<Expr>,
+    },
+    /// A property of an object expression: `Range("A1").Offset(1, 0).Address`,
+    /// `ws.Cells(ws.Rows.Count, 1).End(xlUp).Row`, `r.CurrentRegion.Rows.Count`.
+    /// An empty `member` reads the object's default value (`.Value` for a
+    /// Range). Resolved by `Vm::object_member_value`.
+    ObjectRead {
+        object: Box<ObjectExpr>,
+        member: String,
+        args: Vec<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -310,6 +341,70 @@ pub enum ObjectExpr {
         cell_type: Box<Expr>,
         value: Option<Box<Expr>>,
     },
+    /// `<range>.Find(What, [After], [LookIn], [LookAt], [SearchOrder],
+    /// [SearchDirection], [MatchCase])`, positional or `Name:=`. Evaluates
+    /// to the first matching cell, or `Nothing`.
+    Find {
+        base: Box<ObjectExpr>,
+        what: Box<Expr>,
+        after: Option<Box<ObjectExpr>>,
+        options: FindOptions,
+    },
+    /// `<range>.FindNext([After])` / `.FindPrevious([After])`: repeats the
+    /// last `Find` (its What/LookIn/LookAt/SearchOrder/MatchCase) forward
+    /// or backward from `After`.
+    FindNext {
+        base: Box<ObjectExpr>,
+        after: Option<Box<ObjectExpr>>,
+        previous: bool,
+    },
+    /// An object-returning member of a Range or Worksheet: `.Offset(r, c)`,
+    /// `.Resize(r, c)`, `.End(dir)`, `.CurrentRegion`, `.EntireRow`,
+    /// `.EntireColumn`, `.Cells(r, c)`, `.Range(addr)`, `.Rows(n)`,
+    /// `.Columns(n)`, `.UsedRange`, `.MergeArea`, `.Worksheet`/`.Parent`.
+    /// See `NAV_MEMBERS`. Resolved by `Vm::object_nav`.
+    Nav {
+        base: Box<ObjectExpr>,
+        member: String,
+        args: Vec<Expr>,
+    },
+    /// `Intersect(range1, range2, ...)`: the cells common to every
+    /// argument, or `Nothing`.
+    Intersect(Vec<ObjectExpr>),
+    /// `Worksheets.Add([Before], [After])`: adds a sheet, activates it and
+    /// evaluates to it, so `Worksheets.Add.Name = "X"` and
+    /// `Set ws = Worksheets.Add(After:=...)` work.
+    SheetsAdd(Vec<Expr>),
+}
+
+/// Members that return a Range/Worksheet and may be chained
+/// (`Range("A1").Offset(1, 0).Resize(2).Address`).
+pub const NAV_MEMBERS: &[&str] = &[
+    "offset",
+    "resize",
+    "end",
+    "currentregion",
+    "entirerow",
+    "entirecolumn",
+    "cells",
+    "range",
+    "rows",
+    "columns",
+    "usedrange",
+    "mergearea",
+    "worksheet",
+    "parent",
+];
+
+/// The optional settings of `Range.Find`. Each is evaluated at run time;
+/// `None` means the argument was left out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FindOptions {
+    pub look_in: Option<Box<Expr>>,
+    pub look_at: Option<Box<Expr>>,
+    pub search_order: Option<Box<Expr>>,
+    pub search_direction: Option<Box<Expr>>,
+    pub match_case: Option<Box<Expr>>,
 }
 
 /// What a `With` block targets, kept unevaluated so the VM can resolve it
@@ -331,6 +426,10 @@ pub enum WithTarget {
     /// (`Vm::variables`). Same runtime-resolution precedent as
     /// `Expr::ObjectVarSheet`.
     Var(String),
+    /// `With Range("A1").Font` / `With r.Interior`: one formatting group of
+    /// a Range (`group` is "font" or "interior"); `.Bold = True` inside sets
+    /// `Font.Bold`.
+    Format { object: ObjectExpr, group: String },
     /// `With Application` and any other target elixcee doesn't model — the
     /// body still runs, and a bare `.member` inside it is a no-op, matching
     /// the previous behavior for an unrecognized `With` header.
@@ -774,6 +873,22 @@ pub enum Stmt {
     Unsupported {
         reason: String,
     },
+    /// `<object expression>.<property> = value` for an object reached by a
+    /// chain the literal-address statements don't cover, such as
+    /// `Range("A1").Offset(1, 0).Value = 5` or `ws.Cells(r, c).Resize(2).Value = x`.
+    ObjectPropertySet {
+        object: ObjectExpr,
+        property: String,
+        value: Expr,
+    },
+    /// `<object expression>.<method> args`, such as
+    /// `ws.Range("A1:B2").ClearContents` or
+    /// `Range("A1").Copy Range("C1")`. Resolved by `Vm::exec_object_method`.
+    ObjectMethod {
+        object: ObjectExpr,
+        method: String,
+        args: Vec<Expr>,
+    },
 }
 
 /// The iterable accepted by `For Each`. Range iteration retains its
@@ -785,6 +900,9 @@ pub enum ForEachSource {
     ObjectVar(String),
     DictionaryKeys(String),
     DictionaryItems(String),
+    /// `Worksheets` / `Sheets` (optionally `ThisWorkbook.`/`ActiveWorkbook.`
+    /// qualified): each sheet in tab order, bound as a Worksheet object.
+    Worksheets,
     /// Any other source expression, evaluated once to a Variant array.
     Expr(Expr),
 }
@@ -955,4 +1073,126 @@ pub struct Program {
     /// Module-level string comparison mode. Absent declarations retain the
     /// legacy case-insensitive compatibility profile.
     pub option_compare: OptionCompare,
+}
+
+/// Replaces `RANGE_ADDR_SLOT` placeholders in `addr` with the computed
+/// addresses in `values`. Leaves `addr` alone when it has none.
+fn fill_addr(addr: &mut String, values: &[String]) {
+    if let Some(index) = addr.strip_prefix(RANGE_ADDR_SLOT)
+        && let Ok(index) = index.parse::<usize>()
+        && let Some(value) = values.get(index)
+    {
+        *addr = value.clone();
+    }
+}
+
+impl ObjectExpr {
+    /// Fills computed-address placeholders in this object expression (see
+    /// `SpannedStmt::range_addrs`). Argument expressions are left alone:
+    /// they carry their own `Expr::WithRangeAddrs`.
+    pub fn fill_range_addrs(&mut self, values: &[String]) {
+        match self {
+            ObjectExpr::RangeLit(addr) => fill_addr(addr, values),
+            ObjectExpr::Union(parts) => {
+                for part in parts {
+                    part.fill_range_addrs(values);
+                }
+            }
+            ObjectExpr::Area(base, _) => base.fill_range_addrs(values),
+            ObjectExpr::SpecialCells { base, .. } => base.fill_range_addrs(values),
+            ObjectExpr::Find { base, after, .. } | ObjectExpr::FindNext { base, after, .. } => {
+                base.fill_range_addrs(values);
+                if let Some(after) = after {
+                    after.fill_range_addrs(values);
+                }
+            }
+            ObjectExpr::Nav { base, .. } => base.fill_range_addrs(values),
+            ObjectExpr::Intersect(parts) => {
+                for part in parts {
+                    part.fill_range_addrs(values);
+                }
+            }
+            ObjectExpr::NewCollection
+            | ObjectExpr::SheetsAdd(_)
+            | ObjectExpr::NewDictionary
+            | ObjectExpr::NewClass(_)
+            | ObjectExpr::CollectionItem { .. }
+            | ObjectExpr::ObjectArrayItem { .. }
+            | ObjectExpr::Var(_)
+            | ObjectExpr::Member { .. }
+            | ObjectExpr::MethodCall { .. } => {}
+        }
+    }
+}
+
+impl Stmt {
+    /// Fills the computed-address placeholders this statement owns (see
+    /// `SpannedStmt::range_addrs`) with `values`, already evaluated to
+    /// address text. Nested bodies and expressions are not touched: they
+    /// carry their own lists. `WithSheet`'s computed key is resolved by the
+    /// VM itself, since a number there is a sheet index, not a name.
+    pub fn fill_range_addrs(&mut self, values: &[String]) {
+        match self {
+            Stmt::RangeWrite { addr, .. }
+            | Stmt::RangeClear { addr, .. }
+            | Stmt::RangeOffsetWrite { addr, .. }
+            | Stmt::RangeDelete { addr, .. }
+            | Stmt::RangeInsert { addr, .. }
+            | Stmt::RangeSort { addr, .. }
+            | Stmt::RangeAutoFilter { addr, .. }
+            | Stmt::RangeName { addr, .. }
+            | Stmt::SheetRangeWrite { addr, .. }
+            | Stmt::RangePaste {
+                dest_addr: addr, ..
+            }
+            | Stmt::SheetRangePaste {
+                dest_addr: addr, ..
+            }
+            | Stmt::ForEach {
+                source: ForEachSource::Range(addr),
+                ..
+            }
+            | Stmt::WithDot {
+                member: WithMember::Range { addr, .. },
+                ..
+            } => fill_addr(addr, values),
+            Stmt::RangeCopy { src, dst } => {
+                fill_addr(src, values);
+                if let Some(dst) = dst {
+                    fill_addr(dst, values);
+                }
+            }
+            Stmt::RangeObjectCopy { dst: Some(dst), .. } => fill_addr(dst, values),
+            Stmt::Set { value, .. }
+            | Stmt::SetObjectMember { value, .. }
+            | Stmt::SetObjectArray { value, .. }
+            | Stmt::With {
+                target: WithTarget::Object(value),
+                ..
+            }
+            | Stmt::ObjectPropertySet { object: value, .. }
+            | Stmt::ObjectMethod { object: value, .. } => value.fill_range_addrs(values),
+            _ => {}
+        }
+    }
+}
+
+impl Expr {
+    /// Fills the computed-address placeholders of an `Expr::WithRangeAddrs`
+    /// body (see `Stmt::fill_range_addrs`). Only this node's own address
+    /// is touched; sub-expressions carry their own lists.
+    pub fn fill_range_addrs(&mut self, values: &[String]) {
+        match self {
+            Expr::RangeRead { addr }
+            | Expr::RangeOffsetRead { addr, .. }
+            | Expr::SheetRangeRead { addr, .. } => fill_addr(addr, values),
+            Expr::ObjectRead { object, .. } => object.fill_range_addrs(values),
+            Expr::FuncCall { name, args } if name == "range" => {
+                if let Some(Expr::Str(addr)) = args.first_mut() {
+                    fill_addr(addr, values);
+                }
+            }
+            _ => {}
+        }
+    }
 }

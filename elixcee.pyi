@@ -216,6 +216,21 @@ class Vm:
         """Set ``Debug.Assert`` policy to ``"ignore"`` or ``"error"``."""
         ...
 
+    def set_input_box_responses(self, responses: list[str]) -> None:
+        """Queue answers for ``InputBox``/``Application.InputBox``, used in order.
+
+        Unanswered, ``InputBox`` returns its ``Default`` (or ``""``) and
+        ``Application.InputBox`` its ``Default`` (or ``False``)."""
+        ...
+
+    def allow_dir(self, path: str) -> None:
+        """Let ``Dir`` list files under ``path`` only (disabled by default)."""
+        ...
+
+    def disallow_dir(self) -> None:
+        """Disable ``Dir`` again (the default)."""
+        ...
+
     @property
     def last_termination_class(self) -> str | None:
         """Stable category for the most recent execution, or ``None`` initially.

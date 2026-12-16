@@ -6,16 +6,23 @@ use crate::check;
 use crate::formula;
 use crate::parser::ast::{
     AccessModifier, ArrayDim, Axis, CalcModeValue, CaseMatch, ClassFieldDef, CollectionTarget,
-    Expr, ForEachSource, FuncDef, ObjectExpr, ObjectTarget, OptionCompare, ParamMode, Program,
-    PropertyDef, PropertyKind, SourceSpan, SpannedStmt, Stmt, SubDef, VbaBinOp, WithMember,
-    WithTarget, XlDir, XlEndProp,
+    Expr, ForEachSource, FuncDef, NAV_MEMBERS, ObjectExpr, ObjectTarget, OptionCompare, ParamMode,
+    Program, PropertyDef, PropertyKind, RANGE_ADDR_SLOT, SourceSpan, SpannedStmt, Stmt, SubDef,
+    VbaBinOp, WithMember, WithTarget, XlDir, XlEndProp,
 };
 use crate::parser::{self, EntrypointResolution};
+
+mod formatting;
+mod host_io;
+pub(crate) use formatting::FORMAT_PROPERTIES;
+mod object_chain;
+mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
     ExternalLinksPolicy, FilterColumn, FilterCriteria, SheetCell, TableColumn, TableDef,
     TableEditOp, WorkbookSheet,
 };
+pub use host_io::{InputBoxHandler, InputBoxRequest, InputBoxResponse};
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can
 /// opt out with `Vm::max_instructions = None` when the source is trusted.
@@ -34,6 +41,34 @@ const MAX_DEBUG_OUTPUT_BYTES: usize = 1 << 20;
 const DEFAULT_MAX_TRACE_EVENTS: usize = 4_096;
 const MAX_WORKSHEET_ROW: u32 = 1_048_576;
 const MAX_WORKSHEET_COLUMN: u32 = 16_384;
+
+/// Every cell of `range` as a one-cell Range, rows first, for `For Each`.
+fn range_cell_objects(range: &RangeRef) -> Result<Vec<CollectionValue>, String> {
+    if range.cell_count() > 1_000_000 {
+        return Err("For Each over more than 1,000,000 cells".to_string());
+    }
+    Ok(range
+        .areas
+        .iter()
+        .flat_map(|area| {
+            let sheet = range.sheet.clone();
+            (area.start_row..=area.end_row).flat_map(move |row| {
+                let sheet = sheet.clone();
+                (area.start_col..=area.end_col).map(move |col| {
+                    CollectionValue::Object(ObjectRef::Range(RangeRef::single(
+                        sheet.clone(),
+                        Rect {
+                            start_row: row,
+                            start_col: col,
+                            end_row: row,
+                            end_col: col,
+                        },
+                    )))
+                })
+            })
+        })
+        .collect())
+}
 
 fn validate_cell_coordinates(row: u32, col: u32) -> Result<(), String> {
     if !(1..=MAX_WORKSHEET_ROW).contains(&row) || !(1..=MAX_WORKSHEET_COLUMN).contains(&col) {
@@ -1364,6 +1399,8 @@ enum WithValue {
     /// `With Worksheets("X")`, or a `Set`-assigned Worksheet object
     /// variable. Holds the lowercase sheet key.
     Sheet(String),
+    /// `With Range(...).Font` / `.Interior`: the range and the group name.
+    Format(RangeRef, String),
     /// `With p` where `p` is a UDT record — `.field` resolves against
     /// `Vm::variables`, not `object_variables`.
     Record(String),
@@ -1658,6 +1695,56 @@ struct LocalFrame {
     object_arrays: HashMap<String, ObjectArray>,
 }
 
+/// The search settings of one `Range.Find`, kept for `FindNext`.
+#[derive(Clone, Debug)]
+struct FindSettings {
+    what: String,
+    formulas: bool,
+    whole: bool,
+    by_columns: bool,
+    match_case: bool,
+}
+
+impl FindSettings {
+    fn matches(&self, content: &CellContent) -> bool {
+        let text = match (&content.formula, self.formulas) {
+            (Some(formula), true) => formula.clone(),
+            _ => match &content.value {
+                Variant::Empty => return false,
+                value => vba_to_str(value),
+            },
+        };
+        let fold = |text: &str| -> Vec<char> {
+            if self.match_case {
+                text.chars().collect()
+            } else {
+                text.to_lowercase().chars().collect()
+            }
+        };
+        let text = fold(&text);
+        let mut pattern = fold(&self.what);
+        if !self.whole {
+            pattern.insert(0, '*');
+            pattern.push('*');
+        }
+        find_wildcard_match(&text, &pattern)
+    }
+}
+
+/// Excel's Find/Replace wildcards: `*` any run, `?` one character, `~`
+/// escapes the next character.
+fn find_wildcard_match(text: &[char], pattern: &[char]) -> bool {
+    match pattern.split_first() {
+        None => text.is_empty(),
+        Some(('*', rest)) => (0..=text.len()).any(|skip| find_wildcard_match(&text[skip..], rest)),
+        Some(('?', rest)) => !text.is_empty() && find_wildcard_match(&text[1..], rest),
+        Some(('~', rest)) if !rest.is_empty() => {
+            text.first() == rest.first() && find_wildcard_match(&text[1..], &rest[1..])
+        }
+        Some((c, rest)) => text.first() == Some(c) && find_wildcard_match(&text[1..], rest),
+    }
+}
+
 #[derive(Clone)]
 pub struct Vm {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
@@ -1679,11 +1766,13 @@ pub struct Vm {
     /// exists so `save_xlsx_impl` can write sheets back in their original
     /// tab order (0.10.0 "Lossless Worksheet Preservation": found via a
     /// synthetic "Zebra"/"Alpha" fixture that round-tripped as "Alpha"/
-    /// "Zebra"). `sheet_names()`'s alphabetical order is a separate,
-    /// already-documented VBA-runtime fidelity gap (`Sheets(i)`/
-    /// `Worksheets(i)` numeric indexing, `docs/agent-contract.md`) —
-    /// changing that is a distinct decision, not made here.
+    /// "Zebra"). `Sheets(i)`/`Worksheets(i)` and `For Each ws In
+    /// Worksheets` use this order too, as Excel does; `sheet_names()` stays
+    /// alphabetical.
     pub(crate) sheet_order: Vec<String>,
+    /// The settings of the last `Range.Find`, reused by `FindNext` /
+    /// `FindPrevious` as in Excel.
+    last_find: Option<FindSettings>,
     /// Currently active sheet name (lowercase).
     pub active_sheet: String,
     /// Excel worksheet `sheetPr@codeName` values, keyed by the lowercase
@@ -1691,6 +1780,8 @@ pub struct Vm {
     /// from the visible tab name; they are used only for deterministic
     /// Worksheet_Change owner selection.
     sheet_code_names: HashMap<String, String>,
+    /// Whether `sheet_code_names` reflects the loaded workbook yet.
+    sheet_code_names_loaded: bool,
     pub variables: HashMap<String, Variant>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
@@ -1955,6 +2046,32 @@ pub struct Vm {
     /// Reject unsupported statements that are known to represent external
     /// effects. Ordinary unsupported statements remain no-ops.
     pub reject_blocked_external_effects: bool,
+    /// Answers for `InputBox` / `Application.InputBox`, used in order when
+    /// `input_box_handler` is unset or returns `InputBoxResponse::Default`.
+    /// With neither, `InputBox` returns its `Default` argument (or `""`) and
+    /// `Application.InputBox` returns its `Default` (or `False`, as Cancel).
+    pub input_box_responses: VecDeque<String>,
+    /// Host callback asked for each `InputBox` before `input_box_responses`.
+    pub input_box_handler: Option<InputBoxHandler>,
+    /// Canonical directory `Dir` may list (see `Vm::allow_dir`). `None`, the
+    /// default, makes `Dir` a blocked external effect.
+    dir_base: Option<std::path::PathBuf>,
+    dir_listing: Option<host_io::DirListing>,
+    /// The loaded workbook's cell formats, parsed on the first formatting
+    /// read (see `formatting.rs`).
+    loaded_formats: Option<Arc<formatting::LoadedFormats>>,
+    /// Each sheet's selection (`Range.Select`), keyed like `sheets`. A
+    /// sheet without one has A1 selected. `ActiveCell` is the top-left cell
+    /// of the active sheet's selection.
+    selections: HashMap<String, RangeRef>,
+    /// Procedures scheduled by `Application.OnTime`: (EarliestTime, order,
+    /// name). They run after the entrypoint returns, earliest first, without
+    /// waiting for the clock.
+    on_time_queue: Vec<(f64, u64, String)>,
+    /// Class module names as written (`TypeName` of an instance), keyed by
+    /// the lowercase name `class_defs` uses.
+    class_display_names: HashMap<String, String>,
+    on_time_seq: u64,
     /// Counts outer-loop iterations across `For`/`ForEach`/`DoLoop` so the
     /// deadline is only actually checked (a real `Instant::now()` call)
     /// every 256th iteration, not every one.
@@ -2365,8 +2482,10 @@ impl Vm {
         Vm {
             sheets,
             sheet_order: vec!["sheet1".into()],
+            last_find: None,
             active_sheet: "sheet1".into(),
             sheet_code_names: HashMap::new(),
+            sheet_code_names_loaded: false,
             variables: HashMap::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
@@ -2464,6 +2583,15 @@ impl Vm {
             max_array_elements: Some(DEFAULT_MAX_VBA_ARRAY_ELEMENTS),
             max_cells: Some(DEFAULT_MAX_VBA_CELLS),
             reject_blocked_external_effects: true,
+            input_box_responses: VecDeque::new(),
+            input_box_handler: None,
+            dir_base: None,
+            dir_listing: None,
+            loaded_formats: None,
+            selections: HashMap::new(),
+            on_time_queue: Vec::new(),
+            class_display_names: HashMap::new(),
+            on_time_seq: 0,
             loop_iters: 0,
             strict_resolution: false,
             last_resolution_failure: None,
@@ -4596,6 +4724,7 @@ impl Vm {
     /// for round-trip preservation.
     pub(crate) fn load_sheet_code_names(&mut self, path: &str) -> Result<(), String> {
         self.sheet_code_names.clear();
+        self.sheet_code_names_loaded = true;
         let is_ooxml = std::path::Path::new(path)
             .extension()
             .and_then(|value| value.to_str())
@@ -4605,17 +4734,38 @@ impl Vm {
         if !is_ooxml {
             return Ok(());
         }
-        for (sheet, origin) in &self.worksheet_origins {
-            let Some(part) = origin.original_part_name.as_deref() else {
+        let parts: Vec<(String, String)> = self
+            .worksheet_origins
+            .iter()
+            .filter_map(|(sheet, origin)| {
+                origin
+                    .original_part_name
+                    .clone()
+                    .map(|part| (sheet.clone(), part))
+            })
+            .collect();
+        let names: Vec<&str> = parts.iter().map(|(_, part)| part.as_str()).collect();
+        // `<sheetPr>` is the first child of `<worksheet>`, so a short prefix
+        // holds it without inflating the whole sheet.
+        let prefixes = reader::read_raw_zip_entry_prefixes(path, &names, 64 * 1024)?;
+        for ((sheet, _), bytes) in parts.iter().zip(prefixes) {
+            let Some(bytes) = bytes else {
                 continue;
             };
-            let Some(bytes) = reader::read_raw_zip_entry_if_present(path, part)? else {
-                continue;
+            let xml = match std::str::from_utf8(&bytes) {
+                Ok(xml) => xml,
+                Err(err) => match std::str::from_utf8(&bytes[..err.valid_up_to()]) {
+                    Ok(xml) => xml,
+                    Err(_) => continue,
+                },
             };
-            let Ok(xml) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let Some(sheet_pr) = reader::extract_raw_element(xml, "sheetPr") else {
+            let Some(sheet_pr) = reader::extract_raw_element(xml, "sheetPr").or_else(|| {
+                // A non-self-closing `<sheetPr>` whose end tag lies past the
+                // prefix: the start tag alone carries `codeName`.
+                let start = xml.find("<sheetPr")?;
+                let end = start + xml[start..].find('>')?;
+                Some(xml[start..=end].to_string())
+            }) else {
                 continue;
             };
             let code_name = xml_attr_value(&sheet_pr, "codeName").or_else(|| {
@@ -4627,6 +4777,90 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// Load code names from the source workbook once per loaded file. Kept
+    /// lazy so plain workbook editing never reopens the package for them.
+    fn ensure_sheet_code_names_loaded(&mut self) -> Result<(), String> {
+        if self.sheet_code_names_loaded {
+            return Ok(());
+        }
+        match self.loaded_workbook_path.clone() {
+            Some(path) => self.load_sheet_code_names(&path),
+            None => {
+                self.sheet_code_names_loaded = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolve a VBA sheet code name (`Sheet1` in `Sheet1.Range("A1")`) to
+    /// the worksheet's lowercase key. Code names come from
+    /// `<sheetPr codeName=...>` (kept across renames) and from
+    /// `Worksheets.Add`. A workbook without any code names (e.g. one built by
+    /// elixcee or saved without a VBA project) falls back to Excel's default
+    /// only when it is unambiguous: a tab literally named `SheetN`.
+    pub(crate) fn sheet_key_for_code_name(&self, name: &str) -> Option<String> {
+        if let Some((key, _)) = self.sheet_code_names.iter().find(|(key, code_name)| {
+            code_name.eq_ignore_ascii_case(name) && self.sheets.contains_key(*key)
+        }) {
+            return Some(key.clone());
+        }
+        let lower = name.to_ascii_lowercase();
+        let is_default_shape = lower
+            .strip_prefix("sheet")
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        if is_default_shape
+            && self.sheets.contains_key(&lower)
+            && !self.sheet_code_names.contains_key(&lower)
+            && !self
+                .sheet_code_names
+                .values()
+                .any(|code_name| code_name.eq_ignore_ascii_case(name))
+        {
+            return Some(lower);
+        }
+        None
+    }
+
+    /// A sheet's `CodeName`: its recorded code name, or the tab name when it
+    /// has the default `SheetN` shape and no code name is recorded, else "".
+    pub(crate) fn sheet_code_name(&self, key: &str) -> String {
+        if let Some(code_name) = self.sheet_code_names.get(key) {
+            return code_name.clone();
+        }
+        let display = self.sheet_display_name(key);
+        if self.sheet_key_for_code_name(&display).as_deref() == Some(key) {
+            format!("Sheet{}", &display["sheet".len()..])
+        } else {
+            String::new()
+        }
+    }
+
+    /// The code name for a sheet created by `Worksheets.Add`: Excel's
+    /// `SheetN` with the smallest N not already used as a code name.
+    pub(super) fn assign_new_sheet_code_name(&mut self, key: &str) {
+        let _ = self.ensure_sheet_code_names_loaded();
+        if self.sheet_code_names.contains_key(key) {
+            return;
+        }
+        let taken = |n: usize, vm: &Self| {
+            let candidate = format!("Sheet{n}");
+            vm.sheet_code_names
+                .values()
+                .any(|code_name| code_name.eq_ignore_ascii_case(&candidate))
+                || (vm.sheets.contains_key(&candidate.to_ascii_lowercase())
+                    && candidate.to_ascii_lowercase() != key
+                    && !vm
+                        .sheet_code_names
+                        .contains_key(&candidate.to_ascii_lowercase()))
+        };
+        let mut n = 1;
+        while taken(n, self) {
+            n += 1;
+        }
+        self.sheet_code_names
+            .insert(key.to_string(), format!("Sheet{n}"));
     }
 
     pub fn get_sheet_cells(&self, name: &str) -> Option<&HashMap<(u32, u32), CellContent>> {
@@ -6177,6 +6411,11 @@ impl Vm {
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
             },
+            WithTarget::Format { object, group } => match self.eval_object_expr(object)? {
+                ObjectRef::Range(range) => WithValue::Format(range, group.clone()),
+                ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
+                _ => return Err(format!("With .{group} requires a Range")),
+            },
             WithTarget::Unmodeled => WithValue::Unmodeled,
         })
     }
@@ -6241,6 +6480,7 @@ impl Vm {
             // `Sheet1` is a worksheet *code name* elixcee doesn't model —
             // the active sheet is the closest available reading.
             WithValue::Range(_)
+            | WithValue::Format(..)
             | WithValue::Collection(_)
             | WithValue::Dictionary(_)
             | WithValue::Class(_, _)
@@ -6289,12 +6529,33 @@ impl Vm {
     /// `.member = value` inside a With body.
     fn write_with_member(&mut self, member: &WithMember, v: Variant) -> Result<(), String> {
         self.check_variant_budget(&v)?;
-        if !matches!(member, WithMember::Fields(_)) {
-            let is_formula = matches!(member,
-                WithMember::Cells { fields, .. } | WithMember::Range { fields, .. }
-                    if fields.last().map(String::as_str) == Some("formula"));
+        if let WithMember::Cells { fields, .. } | WithMember::Range { fields, .. } = member {
+            let path = fields.join(".");
             if let Some(target) = self.resolve_with_qualified_range(member)? {
-                self.write_range_ref_value(&target, is_formula, &v)?;
+                match path.as_str() {
+                    "" | "value" | "value2" | "formula" => {
+                        self.write_range_ref_value(&target, path == "formula", &v)?;
+                    }
+                    _ if FORMAT_PROPERTIES.contains(&path.as_str()) => {
+                        self.range_format_write(&target, &path, &v)?;
+                    }
+                    "numberformat" => {
+                        let code = vba_to_str(&v);
+                        for area in &target.areas {
+                            self.set_number_format_on_sheet(
+                                &target.sheet,
+                                area.start_row,
+                                area.start_col,
+                                area.end_row,
+                                area.end_col,
+                                &code,
+                            );
+                        }
+                    }
+                    // Other properties aren't modeled; never write them as
+                    // the cell's value.
+                    _ => {}
+                }
             }
             return Ok(());
         }
@@ -6304,8 +6565,11 @@ impl Vm {
         match self.current_with()? {
             WithValue::Range(r) => {
                 let f = fields.first().map(String::as_str).unwrap_or("");
+                let path = fields.join(".");
                 if matches!(f, "value" | "value2" | "formula") {
                     self.write_range_ref_value(&r, f == "formula", &v)?;
+                } else if FORMAT_PROPERTIES.contains(&path.as_str()) {
+                    self.range_format_write(&r, &path, &v)?;
                 }
                 // Any other property write on a Range is a harmless no-op,
                 // same leniency `Stmt::RecordSet`'s object-variable path has.
@@ -6342,6 +6606,13 @@ impl Vm {
                     }
                 };
                 self.set_worksheet_property(&Expr::Str(key), property, &value)?;
+            }
+            WithValue::Format(r, group) => {
+                let path = format!("{}.{}", group, fields.join("."));
+                if !FORMAT_PROPERTIES.contains(&path.as_str()) {
+                    return Err(format!("Range property '{}' is not implemented", path));
+                }
+                self.range_format_write(&r, &path, &v)?;
             }
             WithValue::Collection(_) | WithValue::Dictionary(_) | WithValue::Unmodeled => {}
             WithValue::Record(var) => {
@@ -6405,7 +6676,7 @@ impl Vm {
                 WithValue::Dictionary(id) => Some(ObjectRef::Dictionary(id)),
                 WithValue::Class(id, _) => Some(ObjectRef::Class(id)),
                 WithValue::Sheet(value) => Some(ObjectRef::Worksheet(value)),
-                WithValue::Record(_) | WithValue::Unmodeled => None,
+                WithValue::Record(_) | WithValue::Format(..) | WithValue::Unmodeled => None,
             }),
         }
     }
@@ -6944,14 +7215,170 @@ impl Vm {
         {
             return Ok(value);
         }
+        if let Some(reference) = self.selection_object(name) {
+            return Ok(reference);
+        }
+        if let Some(key) = self.sheet_key_for_code_name(name) {
+            return Ok(ObjectRef::Worksheet(key));
+        }
         Err(format!("Object variable '{}' is not set", name))
     }
 
+    /// `Selection` / `ActiveCell` on the active sheet.
+    fn selection_object(&self, name: &str) -> Option<ObjectRef> {
+        let selection = || {
+            self.selections
+                .get(&self.active_sheet)
+                .cloned()
+                .unwrap_or_else(|| {
+                    RangeRef::single(
+                        self.active_sheet.clone(),
+                        Rect {
+                            start_row: 1,
+                            start_col: 1,
+                            end_row: 1,
+                            end_col: 1,
+                        },
+                    )
+                })
+        };
+        match name {
+            "selection" => Some(ObjectRef::Range(selection())),
+            "activecell" => {
+                let range = selection();
+                let first = *range.areas.first()?;
+                Some(ObjectRef::Range(RangeRef::single(
+                    range.sheet,
+                    Rect {
+                        end_row: first.start_row,
+                        end_col: first.start_col,
+                        ..first
+                    },
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Range.Select` / `Range.Activate`: activates the range's sheet and
+    /// makes the range its selection.
+    pub(super) fn select_range(&mut self, range: RangeRef) -> Result<(), String> {
+        let display = self.sheet_display_name(&range.sheet);
+        self.exec_stmt_inner(&Stmt::SheetActivate {
+            sheet: Expr::Str(display),
+        })?;
+        self.selections.insert(range.sheet.clone(), range);
+        Ok(())
+    }
+
+    /// `ThisWorkbook.Name` / `.Path` / `.FullName`. Path is the folder of the
+    /// file given to `--file` / `load_workbook` (absolute), or `""` when no
+    /// file was loaded, like an unsaved workbook in Excel.
+    pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
+        let path = self.loaded_workbook_path.as_deref().map(|path| {
+            std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
+        });
+        let name = self.loaded_workbook_name.clone().unwrap_or_default();
+        match field {
+            "name" => Ok(Variant::Str(name)),
+            "path" => Ok(Variant::Str(
+                path.as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default(),
+            )),
+            "fullname" => Ok(Variant::Str(
+                path.map(|path| path.display().to_string()).unwrap_or(name),
+            )),
+            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string())),
+            _ => Err(format!("Workbook property '{}' is not implemented", field)),
+        }
+    }
+
+    /// `TypeName` of an object-valued argument (`TypeName(ws)` is
+    /// "Worksheet", not the type of its default value), or `None` for a
+    /// scalar expression.
+    fn object_type_name(&mut self, arg: &Expr) -> Result<Option<String>, String> {
+        let reference = match arg {
+            Expr::Var(name) => match self.object_variable_ref(name) {
+                Some(reference) => reference,
+                None => {
+                    if self.variables.contains_key(name.as_str()) {
+                        return Ok(None);
+                    }
+                    match name.as_str() {
+                        "activesheet" => ObjectRef::Worksheet(self.active_sheet.clone()),
+                        "thisworkbook" | "activeworkbook" => ObjectRef::Workbook,
+                        "activecell" | "selection" => {
+                            return Ok(Some("Range".to_string()));
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            },
+            // `Range("A1")` and `Range("A1").Value` share one AST node, so
+            // a bare range literal keeps reporting its value's type.
+            Expr::ObjectRead { member, args, .. } if member.is_empty() && args.is_empty() => {
+                self.expr_to_object(arg)?
+            }
+            // `TypeName(r.Offset(1))`
+            Expr::ObjectMethodCall {
+                target: ObjectTarget::Variable(var),
+                method,
+                ..
+            } if NAV_MEMBERS.contains(&method.as_str())
+                && matches!(
+                    self.object_variable_ref(var),
+                    Some(ObjectRef::Range(_) | ObjectRef::Worksheet(_))
+                ) =>
+            {
+                let name = if matches!(method.as_str(), "worksheet" | "parent") {
+                    "Worksheet"
+                } else {
+                    "Range"
+                };
+                return Ok(Some(name.to_string()));
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(match reference {
+            ObjectRef::Range(_) => "Range".to_string(),
+            ObjectRef::Worksheet(_) => "Worksheet".to_string(),
+            ObjectRef::Workbook => "Workbook".to_string(),
+            ObjectRef::Collection(_) => "Collection".to_string(),
+            ObjectRef::Dictionary(_) => "Dictionary".to_string(),
+            ObjectRef::Nothing => "Nothing".to_string(),
+            ObjectRef::Class(id) => self
+                .class_instances
+                .get(&id)
+                .map(|instance| {
+                    self.class_display_names
+                        .get(&instance.class_name)
+                        .cloned()
+                        .unwrap_or_else(|| instance.class_name.clone())
+                })
+                .unwrap_or_else(|| "Object".to_string()),
+            #[allow(unreachable_patterns)]
+            _ => "Object".to_string(),
+        }))
+    }
+
     fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
-        self.object_variables.get(name).cloned().or_else(|| {
-            self.module_object_key(name)
-                .and_then(|key| self.module_object_variables.get(&key).cloned())
-        })
+        self.object_variables
+            .get(name)
+            .cloned()
+            .or_else(|| {
+                self.module_object_key(name)
+                    .and_then(|key| self.module_object_variables.get(&key).cloned())
+            })
+            .or_else(|| {
+                // A declared variable of the same name shadows a code name.
+                if self.variables.contains_key(name) {
+                    return None;
+                }
+                self.selection_object(name)
+                    .or_else(|| self.sheet_key_for_code_name(name).map(ObjectRef::Worksheet))
+            })
     }
 
     fn object_target_static_type(&self, target: &ObjectTarget) -> Option<String> {
@@ -8934,10 +9361,16 @@ impl Vm {
             other => other,
         };
 
-        let val = self.eval_expr(plain)?;
+        let val = match self.eval_expr(plain)? {
+            // `Worksheets(i)` with a Double loop counter or `CLng(...)`
+            // result: a whole number is an index, as in Excel.
+            Variant::Float(f) if f.fract() == 0.0 => Variant::Integer(f as i64),
+            other => other,
+        };
         match val {
             Variant::Integer(n) => {
-                let names = self.sheet_names();
+                // Excel's tab order, not alphabetical order.
+                let names = self.sheet_order.clone();
                 let idx = n - 1;
                 if idx >= 0 && (idx as usize) < names.len() {
                     let key = names[idx as usize].clone();
@@ -8986,6 +9419,10 @@ impl Vm {
                     SheetState::Hidden => 0,
                     SheetState::VeryHidden => 2,
                 },
+            )),
+            "codename" => Ok(Variant::Str(self.sheet_code_name(&key))),
+            "listobjects_count" => Ok(Variant::Integer(
+                self.tables.get(&key).map_or(0, Vec::len) as i64
             )),
             _ => Err(format!(
                 "Worksheet property '{}' is not implemented",
@@ -9272,6 +9709,7 @@ impl Vm {
             self.column_styles.remove(key);
             self.tables.remove(key);
             self.sheet_code_names.remove(key);
+            self.selections.remove(key);
             self.data_validations.remove(key);
             self.conditional_format_ranges.remove(key);
             self.comment_cells.remove(key);
@@ -9408,6 +9846,10 @@ impl Vm {
         if let Some(code_name) = self.sheet_code_names.remove(&old_key) {
             self.sheet_code_names.insert(new_key.clone(), code_name);
         }
+        if let Some(mut selection) = self.selections.remove(&old_key) {
+            selection.sheet = new_key.clone();
+            self.selections.insert(new_key.clone(), selection);
+        }
         // Worksheet and Range objects retain worksheet identity across a tab
         // rename. Their compact representation uses the normalized sheet key,
         // so re-key every live object root alongside the workbook maps.
@@ -9433,7 +9875,7 @@ impl Vm {
         }
         for with_value in &mut self.with_stack {
             match with_value {
-                WithValue::Range(range) if range.sheet == old_key => {
+                WithValue::Range(range) | WithValue::Format(range, _) if range.sheet == old_key => {
                     range.sheet = new_key.clone();
                 }
                 WithValue::Sheet(sheet) if *sheet == old_key => {
@@ -11595,9 +12037,16 @@ impl Vm {
                 }
                 self.object_array_item(name, indices)
             }
+            ObjectExpr::Nav { base, member, args } => {
+                let base = self.eval_object_expr(base)?;
+                self.object_nav(base, member, args)
+            }
+            ObjectExpr::Intersect(parts) => self.intersect_objects(parts),
+            ObjectExpr::SheetsAdd(args) => self.sheets_add(args),
             ObjectExpr::RangeLit(addr) => {
                 let areas = self
                     .resolve_multi_area_addr(addr)
+                    .or_else(|| whole_line_areas(addr))
                     .ok_or_else(|| format!("Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef {
                     sheet: self.active_sheet.clone(),
@@ -11637,6 +12086,11 @@ impl Vm {
                 if reference == ObjectRef::Workbook && member == "activesheet" {
                     return Ok(ObjectRef::Worksheet(self.active_sheet.clone()));
                 }
+                if matches!(reference, ObjectRef::Range(_) | ObjectRef::Worksheet(_))
+                    && NAV_MEMBERS.contains(&member.as_str())
+                {
+                    return self.object_nav(reference, member, &[]);
+                }
                 let ObjectRef::Class(id) = reference else {
                     return Err(format!(
                         "Object member '{}' requires a class instance",
@@ -11669,37 +12123,30 @@ impl Vm {
                 method,
                 args,
             } => {
+                if method == "inputbox"
+                    && matches!(target, ObjectTarget::Variable(name) if name == "application")
+                    && self.object_variable_ref("application").is_none()
+                {
+                    // `Set r = Application.InputBox(..., Type:=8)`.
+                    return self.eval_input_box_range(args);
+                }
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object method '{}' requires an object", method))?;
                 if let ObjectRef::Worksheet(key) = &reference {
                     return match method.as_str() {
-                        "range" => match args.as_slice() {
-                            [Expr::Str(addr)] => {
-                                let areas = parse_multi_area_addr(addr).ok_or_else(|| {
+                        "range" => {
+                            let key = key.clone();
+                            let addr = self.range_args_addr(args, "Worksheet.Range")?;
+                            let areas = parse_multi_area_addr(&addr)
+                                .or_else(|| whole_line_areas(&addr))
+                                .ok_or_else(|| {
                                     format!("Worksheet.Range: invalid address '{}'", addr)
                                 })?;
-                                Ok(ObjectRef::Range(RangeRef {
-                                    sheet: key.clone(),
-                                    areas,
-                                }))
-                            }
-                            _ => Err("Worksheet.Range requires one string address".to_string()),
-                        },
+                            Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
+                        }
                         "cells" | "item" => match args.as_slice() {
-                            [row, col] => {
-                                let row = to_cell_index(self.eval_expr(row)?, "row")?;
-                                let col = to_cell_index(self.eval_expr(col)?, "col")?;
-                                Ok(ObjectRef::Range(RangeRef::single(
-                                    key.clone(),
-                                    Rect {
-                                        start_row: row,
-                                        start_col: col,
-                                        end_row: row,
-                                        end_col: col,
-                                    },
-                                )))
-                            }
+                            [_, _] => self.object_nav(reference.clone(), "cells", args),
                             _ => Err(format!("Worksheet.{} requires row and column", method)),
                         },
                         _ => Err(format!(
@@ -11713,12 +12160,14 @@ impl Vm {
                         "cells" | "item" => {
                             self.range_default_item(&range, args).map(ObjectRef::Range)
                         }
-                        "range" => match args.as_slice() {
-                            [Expr::Str(addr)] => self
-                                .relative_address_ref(&range, addr)
-                                .map(ObjectRef::Range),
-                            _ => Err("Range.Range requires one string address".to_string()),
-                        },
+                        "range" => {
+                            let addr = self.range_args_addr(args, "Range.Range")?;
+                            self.relative_address_ref(&range, &addr)
+                                .map(ObjectRef::Range)
+                        }
+                        _ if NAV_MEMBERS.contains(&method.as_str()) => {
+                            self.object_nav(ObjectRef::Range(range), method, args)
+                        }
                         _ => Err(format!("Range method '{}' is not implemented", method)),
                     };
                 }
@@ -11781,6 +12230,55 @@ impl Vm {
                     r.areas[(i - 1) as usize],
                 )))
             }
+            ObjectExpr::Find {
+                base,
+                what,
+                after,
+                options,
+            } => {
+                let range = expect_range_ref(self.eval_object_expr(base)?, "Find")?;
+                let what = self.eval_expr(what)?;
+                let setting = |vm: &mut Vm, expr: &Option<Box<Expr>>| {
+                    expr.as_deref().map(|expr| vm.eval_expr(expr)).transpose()
+                };
+                let look_in = setting(self, &options.look_in)?;
+                let look_at = setting(self, &options.look_at)?;
+                let order = setting(self, &options.search_order)?;
+                let direction = setting(self, &options.search_direction)?;
+                let match_case = setting(self, &options.match_case)?;
+                let as_int = |value: Option<Variant>| -> Result<Option<i64>, String> {
+                    value.map(|v| to_f64(&v).map(|n| n as i64)).transpose()
+                };
+                let settings = FindSettings {
+                    what: vba_to_str(&what),
+                    // XlLookIn: xlFormulas = -4123 searches formula text.
+                    formulas: as_int(look_in)? == Some(-4123),
+                    // XlLookAt: xlWhole = 1, xlPart = 2 (the default).
+                    whole: as_int(look_at)? == Some(1),
+                    // XlSearchOrder: xlByColumns = 2.
+                    by_columns: as_int(order)? == Some(2),
+                    match_case: match_case.as_ref().is_some_and(is_truthy),
+                };
+                // XlSearchDirection: xlPrevious = 2.
+                let previous = as_int(direction)? == Some(2);
+                let after = self.find_after_cell(after.as_deref())?;
+                let found = self.find_in_range(&range, &settings, after, previous);
+                self.last_find = Some(settings);
+                Ok(found)
+            }
+            ObjectExpr::FindNext {
+                base,
+                after,
+                previous,
+            } => {
+                let range = expect_range_ref(self.eval_object_expr(base)?, "FindNext")?;
+                let settings = self
+                    .last_find
+                    .clone()
+                    .ok_or_else(|| "FindNext: call Find first".to_string())?;
+                let after = self.find_after_cell(after.as_deref())?;
+                Ok(self.find_in_range(&range, &settings, after, *previous))
+            }
             ObjectExpr::SpecialCells {
                 base,
                 cell_type,
@@ -11804,6 +12302,87 @@ impl Vm {
                 }))
             }
         }
+    }
+
+    /// The top-left cell of `Find`'s `After` argument, if given.
+    fn find_after_cell(
+        &mut self,
+        after: Option<&ObjectExpr>,
+    ) -> Result<Option<(u32, u32)>, String> {
+        let Some(after) = after else {
+            return Ok(None);
+        };
+        let after = expect_range_ref(self.eval_object_expr(after)?, "Find After")?;
+        Ok(after
+            .areas
+            .first()
+            .map(|area| (area.start_row, area.start_col)))
+    }
+
+    /// Excel's `Range.Find` search: the cells of `range` that match, in
+    /// row (or column) order starting just after `after` (by default the
+    /// range's first cell, which is then searched last) and wrapping around.
+    /// Only non-empty cells can match, so a whole-sheet search stays cheap.
+    fn find_in_range(
+        &self,
+        range: &RangeRef,
+        settings: &FindSettings,
+        after: Option<(u32, u32)>,
+        previous: bool,
+    ) -> ObjectRef {
+        let Some(cells) = self.sheets.get(&range.sheet) else {
+            return ObjectRef::Nothing;
+        };
+        let order_key = |(row, col): (u32, u32)| {
+            if settings.by_columns {
+                (col, row)
+            } else {
+                (row, col)
+            }
+        };
+        let mut hits: Vec<(u32, u32)> = cells
+            .iter()
+            .filter(|&(&(row, col), _)| {
+                range
+                    .areas
+                    .iter()
+                    .any(|area| rect_has_cell(*area, row, col))
+            })
+            .filter(|(_, content)| settings.matches(content))
+            .map(|(&cell, _)| cell)
+            .collect();
+        if hits.is_empty() {
+            return ObjectRef::Nothing;
+        }
+        hits.sort_by_key(|&cell| order_key(cell));
+        let start = after.unwrap_or_else(|| {
+            range
+                .areas
+                .first()
+                .map(|area| (area.start_row, area.start_col))
+                .unwrap_or((1, 1))
+        });
+        let start = order_key(start);
+        let found = if previous {
+            hits.iter()
+                .rev()
+                .find(|&&cell| order_key(cell) < start)
+                .or_else(|| hits.last())
+        } else {
+            hits.iter()
+                .find(|&&cell| order_key(cell) > start)
+                .or_else(|| hits.first())
+        };
+        let &(row, col) = found.expect("hits is not empty");
+        ObjectRef::Range(RangeRef::single(
+            range.sheet.clone(),
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        ))
     }
 
     /// Implements Excel's `Range.SpecialCells(Type, Value)` selection over
@@ -12559,6 +13138,7 @@ impl Vm {
             .file_name()
             .map(|n| n.to_string_lossy().to_string());
         self.loaded_workbook_path = Some(path.to_string());
+        self.sheet_code_names_loaded = false;
         self.external_links_policy = options.external_links;
         let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
             if error.starts_with("unsupported input extension") {
@@ -13369,9 +13949,7 @@ impl Vm {
         // Sheet code names are only consulted when selecting an automatic
         // worksheet event handler. Defer loading them until event dispatch so
         // ordinary workbook editing does not reopen every worksheet XML part.
-        if let Some(path) = self.loaded_workbook_path.clone() {
-            self.load_sheet_code_names(&path)?;
-        }
+        self.ensure_sheet_code_names_loaded()?;
         let previous = self.auto_event_program.replace(program.clone());
         let result = (|| {
             if program
@@ -13470,6 +14048,10 @@ impl Vm {
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.dir_listing = None;
+        // Best effort: a source file that vanished after load only loses
+        // code-name lookups, not the run.
+        let _ = self.ensure_sheet_code_names_loaded();
         // Each run starts with a clean message log — otherwise a Vm reused
         // across multiple run_sub calls (e.g. from the Python bindings)
         // would leak the previous run's MsgBox text into this run's result.
@@ -13520,11 +14102,12 @@ impl Vm {
         self.object_byref_aliases.clear();
         self.active_static_names.clear();
         if program.is_class_module {
-            let class_name = program
+            let display = program
                 .module_name
                 .clone()
-                .unwrap_or_else(|| "class1".to_string())
-                .to_lowercase();
+                .unwrap_or_else(|| "Class1".to_string());
+            let class_name = display.to_lowercase();
+            self.class_display_names.insert(class_name.clone(), display);
             self.class_defs.insert(
                 class_name,
                 ClassDefinition {
@@ -13606,7 +14189,10 @@ impl Vm {
             .get(&name)
             .ok_or_else(|| format!("Sub '{}' not found", sub_name))?
             .clone();
-        let result = self.call_sub_def(&sub, &[]);
+        self.on_time_queue.clear();
+        let result = self
+            .call_sub_def(&sub, &[])
+            .and_then(|()| self.run_on_time_queue());
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -13635,6 +14221,10 @@ impl Vm {
         allow_worksheet_change_collision: bool,
     ) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.dir_listing = None;
+        // Best effort: a source file that vanished after load only loses
+        // code-name lookups, not the run.
+        let _ = self.ensure_sheet_code_names_loaded();
         self.last_runtime_failure = None;
         let sub_collisions = parser::find_cross_module_sub_collisions(modules);
         if let Some((name, mods)) = sub_collisions
@@ -13668,6 +14258,17 @@ impl Vm {
         // name from the multi-module loader. Stamp that name onto cloned
         // procedure definitions so bare UDT lookup works for both declared
         // and derived module names.
+        for (module_name, program) in modules {
+            if program.is_class_module {
+                self.class_display_names.insert(
+                    module_name.to_lowercase(),
+                    program
+                        .module_name
+                        .clone()
+                        .unwrap_or_else(|| module_name.clone()),
+                );
+            }
+        }
         let scoped_modules: Vec<(String, Program)> = modules
             .iter()
             .map(|(module_name, program)| {
@@ -13816,7 +14417,10 @@ impl Vm {
                 return Err(format!("Sub '{}' not found", entrypoint));
             }
         };
-        let result = self.call_sub_def(&sub, &[]);
+        self.on_time_queue.clear();
+        let result = self
+            .call_sub_def(&sub, &[])
+            .and_then(|()| self.run_on_time_queue());
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -15917,9 +16521,13 @@ impl Vm {
                     .map(|value| (parameter.clone(), value))
             })
             .collect();
-        let mut result = self
-            .exec_stmt_inner(&spanned.stmt)
-            .and_then(|()| self.check_cell_budget());
+        let mut result = if spanned.range_addrs.is_empty() {
+            self.exec_stmt_inner(&spanned.stmt)
+        } else {
+            self.filled_range_addr_stmt(spanned)
+                .and_then(|stmt| self.exec_stmt_inner(&stmt))
+        }
+        .and_then(|()| self.check_cell_budget());
         if result.is_ok()
             && let Some(error) = self.deferred_gc_error.take()
         {
@@ -15987,8 +16595,84 @@ impl Vm {
         Ok(true)
     }
 
+    /// A copy of `spanned.stmt` with its computed `Range(...)` addresses
+    /// (`Range("A" & n)`, `Range(Cells(1, 1), Cells(n, 2))`) evaluated and
+    /// filled in. A computed `With Worksheets(...)` key is resolved like any
+    /// other sheet key, so a number there is a 1-based tab index.
+    fn filled_range_addr_stmt(&mut self, spanned: &SpannedStmt) -> Result<Stmt, String> {
+        let mut stmt = spanned.stmt.clone();
+        if let Stmt::WithSheet { sheet_name, .. } = &mut stmt
+            && let Some(index) = sheet_name.strip_prefix(RANGE_ADDR_SLOT)
+            && let Ok(index) = index.parse::<usize>()
+            && let Some(key) = spanned.range_addrs.get(index)
+        {
+            let (key, _) = self.resolve_sheet_expr(key)?;
+            *sheet_name = key;
+            return Ok(stmt);
+        }
+        let values = self.eval_range_addrs(&spanned.range_addrs)?;
+        stmt.fill_range_addrs(&values);
+        Ok(stmt)
+    }
+
+    /// The address named by the arguments of `ws.Range(...)`: one address
+    /// string, or two corners (`ws.Range("A1", "C3")`,
+    /// `ws.Range(ws.Cells(1, 1), ws.Cells(n, 3))`).
+    fn range_args_addr(&mut self, args: &[Expr], what: &str) -> Result<String, String> {
+        let parts: Vec<Expr> = args.iter().cloned().map(parser::range_addr_part).collect();
+        let parts = self.eval_range_addrs(&parts)?;
+        match parts.as_slice() {
+            [addr] => Ok(addr.clone()),
+            [first, second] => Ok(format!("{first}:{second}")),
+            _ => Err(format!("{what} requires one address or two cells")),
+        }
+    }
+
+    /// Evaluates computed `Range(...)` arguments to address text.
+    fn eval_range_addrs(&mut self, addrs: &[Expr]) -> Result<Vec<String>, String> {
+        addrs
+            .iter()
+            .map(|addr| {
+                let value = self.eval_expr(addr)?;
+                let text = match &value {
+                    Variant::Str(text) => text.trim().to_string(),
+                    Variant::Empty => String::new(),
+                    other => {
+                        return Err(format!(
+                            "Range(...) expects an address string, got {}",
+                            vba_to_str(other)
+                        ));
+                    }
+                };
+                if text.is_empty() {
+                    return Err("Range(...) address is empty".to_string());
+                }
+                // Sheet names keep their case; the A1 part is uppercased,
+                // the same as a literal address.
+                Ok(match text.rsplit_once('!') {
+                    Some((sheet, cells)) => format!("{}!{}", sheet, cells.to_uppercase()),
+                    None => text.to_uppercase(),
+                })
+            })
+            .collect()
+    }
+
     fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
+            Stmt::ObjectPropertySet {
+                object,
+                property,
+                value,
+            } => {
+                return self.exec_object_property_set(object, property, value);
+            }
+            Stmt::ObjectMethod {
+                object,
+                method,
+                args,
+            } => {
+                return self.exec_object_method(object, method, args);
+            }
             Stmt::DebugPrint { values } => {
                 let mut fields = Vec::with_capacity(values.len());
                 for value in values {
@@ -16115,10 +16799,37 @@ impl Vm {
                     {
                         let values = values.into_iter().map(CollectionValue::Scalar).collect();
                         self.run_dictionary_for_each(var, values, body)?;
+                    } else if let Some(ObjectRef::Range(range)) =
+                        self.object_variable_ref(collection_var)
+                    {
+                        // `For Each c In r` over a Range variable.
+                        let values = range_cell_objects(&range)?;
+                        self.run_dictionary_for_each(var, values, body)?;
                     } else {
                         let id = self.collection_id(collection_var)?;
                         self.run_collection_for_each(var, id, body)?;
                     }
+                }
+                ForEachSource::Worksheets => {
+                    let values = self
+                        .sheet_order
+                        .iter()
+                        .map(|key| CollectionValue::Object(ObjectRef::Worksheet(key.clone())))
+                        .collect();
+                    self.run_dictionary_for_each(var, values, body)?;
+                }
+                ForEachSource::Expr(source)
+                    if matches!(
+                        source,
+                        Expr::ObjectRead { member, .. } if member.is_empty()
+                    ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
+                        if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
+                {
+                    let ObjectRef::Range(range) = self.expr_to_object(source)? else {
+                        return Err("For Each over this object is not supported".to_string());
+                    };
+                    let values = range_cell_objects(&range)?;
+                    self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
                     let value = self.eval_expr(source)?;
@@ -16372,6 +17083,10 @@ impl Vm {
                     match method.as_str() {
                         "activate" | "select" => {
                             self.activate_worksheet(&Expr::Str(key))?;
+                        }
+                        "delete" => {
+                            let display = self.sheet_display_name(&key);
+                            self.remove_sheet(&key, &display)?;
                         }
                         _ => {
                             return Err(format!(
@@ -17116,6 +17831,7 @@ impl Vm {
                     new_name = format!("sheet{n}");
                 }
                 self.ensure_sheet(&new_name);
+                self.assign_new_sheet_code_name(&new_name);
             }
             Stmt::SheetsDelete { sheet } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
@@ -17487,6 +18203,16 @@ impl Vm {
             Stmt::RecordSetNested { var, fields, value } => {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
+                // `r.Font.Bold = True` on a Range variable.
+                if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
+                    let path = fields.join(".");
+                    if FORMAT_PROPERTIES.contains(&path.as_str()) {
+                        return self.range_format_write(&range, &path, &v);
+                    }
+                    // Other Range properties (`Borders.LineStyle`, ...) stay
+                    // a no-op, as before.
+                    return Ok(());
+                }
                 if let Some(key) = self.module_variable_key(var)
                     && let Some(target) = self.module_variables.get_mut(&key)
                     && matches!(target, Variant::Record(_))
@@ -17726,11 +18452,24 @@ impl Vm {
                     "xlsheetvisible" => Variant::Integer(-1),
                     "xlsheethidden" => Variant::Integer(0),
                     "xlsheetveryhidden" => Variant::Integer(2),
+                    // Range.Find settings
+                    "xlwhole" => Variant::Integer(1),
+                    "xlpart" => Variant::Integer(2),
+                    "xlbyrows" => Variant::Integer(1),
+                    "xlbycolumns" => Variant::Integer(2),
+                    "xlnext" => Variant::Integer(1),
+                    "xlprevious" => Variant::Integer(2),
+                    "xlvalues" => Variant::Integer(-4163),
+                    "xlformulas" => Variant::Integer(-4123),
                     // Direction
                     "xlup" => Variant::Integer(-4162),
                     "xldown" => Variant::Integer(-4121),
                     "xltoleft" => Variant::Integer(-4159),
                     "xltoright" => Variant::Integer(-4161),
+                    "xlshiftup" => Variant::Integer(-4162),
+                    "xlshiftdown" => Variant::Integer(-4121),
+                    "xlshifttoleft" => Variant::Integer(-4159),
+                    "xlshifttoright" => Variant::Integer(-4161),
                     // Cursor
                     "xlwait" => Variant::Integer(2),
                     "xldefault" => Variant::Integer(1),
@@ -17769,6 +18508,39 @@ impl Vm {
                     "xlerrnum" => Variant::Integer(2036),
                     "xlerrna" => Variant::Integer(2042),
                     // VB boolean constants (in addition to True/False literals)
+                    // Dir/GetAttr file attributes
+                    "vbnormal" => Variant::Integer(0),
+                    "vbreadonly" => Variant::Integer(1),
+                    "vbhidden" => Variant::Integer(2),
+                    "vbsystem" => Variant::Integer(4),
+                    "vbvolume" => Variant::Integer(8),
+                    "vbdirectory" => Variant::Integer(16),
+                    "vbarchive" => Variant::Integer(32),
+                    // Alignment, fills, underline
+                    "xlgeneral" => Variant::Integer(1),
+                    "xlleft" => Variant::Integer(-4131),
+                    "xlcenter" => Variant::Integer(-4108),
+                    "xlright" => Variant::Integer(-4152),
+                    "xlfill" => Variant::Integer(5),
+                    "xljustify" => Variant::Integer(-4130),
+                    "xlcenteracrossselection" => Variant::Integer(7),
+                    "xldistributed" => Variant::Integer(-4117),
+                    "xltop" => Variant::Integer(-4160),
+                    "xlbottom" => Variant::Integer(-4107),
+                    "xlnone" => Variant::Integer(-4142),
+                    "xlautomatic" => Variant::Integer(-4105),
+                    "xlunderlinestylesingle" => Variant::Integer(2),
+                    "xlunderlinestyledouble" => Variant::Integer(-4119),
+                    "xlunderlinestylenone" => Variant::Integer(-4142),
+                    // Color constants (BGR, as in VBA)
+                    "vbblack" => Variant::Integer(0),
+                    "vbred" => Variant::Integer(255),
+                    "vbgreen" => Variant::Integer(65280),
+                    "vbyellow" => Variant::Integer(65535),
+                    "vbblue" => Variant::Integer(16711680),
+                    "vbmagenta" => Variant::Integer(16711935),
+                    "vbcyan" => Variant::Integer(16776960),
+                    "vbwhite" => Variant::Integer(16777215),
                     "vbtrue" => Variant::Boolean(true),
                     "vbfalse" => Variant::Boolean(false),
                     // VB MsgBox return values
@@ -17792,7 +18564,9 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" => return self.eval_vba_func(name, &[]),
+                    "date" | "now" | "time" | "timer" | "dir" => {
+                        return self.eval_vba_func(name, &[]);
+                    }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
                 })
             }
@@ -17834,6 +18608,17 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 Ok(self.get_cell(r, c))
             }
+            Expr::ObjectRead {
+                object,
+                member,
+                args,
+            } => self.eval_object_read(object, member, args),
+            Expr::WithRangeAddrs { addrs, expr } => {
+                let values = self.eval_range_addrs(addrs)?;
+                let mut expr = expr.as_ref().clone();
+                expr.fill_range_addrs(&values);
+                self.eval_expr(&expr)
+            }
             Expr::FuncCall { name, args } => {
                 if let Some(property) = name.strip_prefix("__worksheet_") {
                     let sheet = args
@@ -17841,8 +18626,61 @@ impl Vm {
                         .ok_or_else(|| "Worksheet property requires a target".to_string())?;
                     return self.eval_worksheet_property(sheet, property);
                 }
+                if name == "__cell_address" {
+                    let [row, col] = args.as_slice() else {
+                        return Err("Cells(...) needs a row and a column".to_string());
+                    };
+                    let r = to_cell_index(self.eval_expr(row)?, "row")?;
+                    let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                    return Ok(Variant::Str(format!("{}{}", column_letters(c), r)));
+                }
+                if name == "__columns_address" || name == "__rows_address" {
+                    let [index] = args.as_slice() else {
+                        return Err("Columns(...)/Rows(...) needs one index".to_string());
+                    };
+                    let index = self.eval_expr(index)?;
+                    return Ok(Variant::Str(match (name.as_str(), &index) {
+                        // `Columns("B")`, `Columns("B:D")`, `Rows("2:5")`
+                        (_, Variant::Str(text)) if text.contains(':') => text.clone(),
+                        ("__columns_address", Variant::Str(text)) => format!("{text}:{text}"),
+                        ("__columns_address", other) => {
+                            let col = column_letters(to_cell_index(other.clone(), "col")?);
+                            format!("{col}:{col}")
+                        }
+                        (_, other) => {
+                            let row = to_cell_index(other.clone(), "row")?;
+                            format!("{row}:{row}")
+                        }
+                    }));
+                }
                 if name == "__worksheets_count" {
                     return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                }
+                if let Some(func) = name.strip_prefix("wsf_")
+                    && !LEGACY_WSF.contains(&func)
+                {
+                    return self.eval_worksheet_function(func, args, true);
+                }
+                if name == "__is_nothing" {
+                    let [object] = args.as_slice() else {
+                        return Err("Is Nothing needs one object".to_string());
+                    };
+                    return Ok(Variant::Boolean(matches!(
+                        self.expr_to_object(object)?,
+                        ObjectRef::Nothing
+                    )));
+                }
+                if name == "__application_run" {
+                    return self.application_run(args);
+                }
+                if name == "__application_ontime" {
+                    return self.application_on_time(args);
+                }
+                if name == "app_inputbox" {
+                    return self.eval_input_box(args, true);
+                }
+                if let Some(func) = name.strip_prefix("app_") {
+                    return self.eval_worksheet_function(func, args, false);
                 }
                 if name == "__workbook_name" {
                     if let Some(workbook) = args.first() {
@@ -18109,11 +18947,18 @@ impl Vm {
             // With target, at whatever depth in the AST it appears.
             Expr::WithDot(fields) => match self.current_with()? {
                 WithValue::Range(r) => {
+                    let path = fields.join(".");
                     if fields.first().map(String::as_str) == Some("value") {
                         self.read_range_ref_value(&r)
+                    } else if FORMAT_PROPERTIES.contains(&path.as_str()) {
+                        self.range_format_read(&r, &path)
                     } else {
                         Ok(Variant::Empty)
                     }
+                }
+                WithValue::Format(r, group) => {
+                    let path = format!("{}.{}", group, fields.join("."));
+                    self.range_format_read(&r, &path)
                 }
                 WithValue::Record(var) => {
                     let mut cur = self.variables.get(&var).cloned().unwrap_or(Variant::Empty);
@@ -18178,10 +19023,28 @@ impl Vm {
                 // same `Empty` an unmodeled `<var>.<field>` read already
                 // gives, rather than a new error condition.
                 WithValue::Sheet(key) => {
-                    let property = fields
-                        .first()
-                        .ok_or_else(|| "Worksheet member name is empty".to_string())?;
-                    self.eval_worksheet_property(&Expr::Str(key), property)
+                    match fields.as_slice() {
+                        [lists, count] if lists == "listobjects" && count == "count" => {
+                            self.eval_worksheet_property(&Expr::Str(key), "listobjects_count")
+                        }
+                        // `.Rows.Count` / `.Columns.Count` inside `With ws`.
+                        [lines, count]
+                            if count == "count" && (lines == "rows" || lines == "columns") =>
+                        {
+                            Ok(Variant::Integer(if lines == "rows" {
+                                MAX_WORKSHEET_ROW as i64
+                            } else {
+                                MAX_WORKSHEET_COLUMN as i64
+                            }))
+                        }
+                        [property] => {
+                            self.object_member_value(ObjectRef::Worksheet(key), property, &[])
+                        }
+                        _ => Err(format!(
+                            "Worksheet property '{}' is not implemented",
+                            fields.join(".")
+                        )),
+                    }
                 }
                 WithValue::Unmodeled => Ok(Variant::Empty),
             },
@@ -18267,6 +19130,9 @@ impl Vm {
                     let item = self.range_default_item(range, args)?;
                     return self.read_range_ref_value(&item);
                 }
+                if let Some(object @ (ObjectRef::Range(_) | ObjectRef::Worksheet(_))) = reference {
+                    return self.object_member_value(object, method, args);
+                }
                 let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
                         "Object method '{}' requires a class-module instance",
@@ -18332,13 +19198,7 @@ impl Vm {
                 if matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook")
                 {
-                    return if field == "name" {
-                        Ok(Variant::Str(
-                            self.loaded_workbook_name.clone().unwrap_or_default(),
-                        ))
-                    } else {
-                        Err(format!("Workbook property '{}' is not implemented", field))
-                    };
+                    return self.workbook_property(field);
                 }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     return match field.as_str() {
@@ -18350,7 +19210,7 @@ impl Vm {
                         "column" => Ok(Variant::Integer(
                             r.single_rect().map_or(0, |area| area.start_col) as i64,
                         )),
-                        _ => Ok(Variant::Empty),
+                        other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
                 }
                 if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(var) {
@@ -18381,6 +19241,7 @@ impl Vm {
                                 .ok_or(OBJECT_NOT_SET)?
                                 .compare_mode,
                         )),
+                        "keys" | "items" => self.dictionary_property(id, field),
                         _ => Ok(Variant::Empty),
                     };
                 }
@@ -18398,7 +19259,16 @@ impl Vm {
                 // `x = <var>.Areas.Count` (Milestone B7c item 3) — same
                 // object-variable disambiguation as above.
                 self.require_live_object(var)?;
+                if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var)
+                    && fields.as_slice() == ["listobjects", "count"]
+                {
+                    return self.eval_worksheet_property(&Expr::Str(key), "listobjects_count");
+                }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
+                    let path = fields.join(".");
+                    if FORMAT_PROPERTIES.contains(&path.as_str()) {
+                        return self.range_format_read(&r, &path);
+                    }
                     if fields.as_slice() == ["parent", "name"] {
                         return Ok(Variant::Str(self.sheet_display_name(&r.sheet)));
                     }
@@ -18419,7 +19289,28 @@ impl Vm {
                             _ => Ok(Variant::Empty),
                         };
                     }
-                    return Ok(Variant::Empty);
+                    let (last, path) = fields.split_last().expect("nested fields");
+                    let mut object = ObjectExpr::Var(var.clone());
+                    for member in path {
+                        object = ObjectExpr::Nav {
+                            base: Box::new(object),
+                            member: member.clone(),
+                            args: Vec::new(),
+                        };
+                    }
+                    return self.eval_object_read(&object, last, &[]);
+                }
+                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                    let (last, path) = fields.split_last().expect("nested fields");
+                    let mut object = ObjectExpr::Var(var.clone());
+                    for member in path {
+                        object = ObjectExpr::Nav {
+                            base: Box::new(object),
+                            member: member.clone(),
+                            args: Vec::new(),
+                        };
+                    }
+                    return self.eval_object_read(&object, last, &[]);
                 }
                 if (matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook"))
@@ -18474,6 +19365,13 @@ impl Vm {
     }
 
     fn eval_vba_func(&mut self, name: &str, args: &[Expr]) -> Result<Variant, String> {
+        if name == "inputbox" {
+            if args.is_empty() {
+                // Zero-argument probe from `is_known_builtin_function`.
+                return Err("InputBox requires a Prompt".to_string());
+            }
+            return self.eval_input_box(args, false);
+        }
         if name == "isobject" {
             if args.len() != 1 {
                 return Err("IsObject requires 1 argument".to_string());
@@ -18495,6 +19393,12 @@ impl Vm {
                 _ => false,
             };
             return Ok(Variant::Boolean(is_object));
+        }
+        if name == "typename"
+            && let [arg] = args
+            && let Some(type_name) = self.object_type_name(arg)?
+        {
+            return Ok(Variant::Str(type_name));
         }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()
@@ -18522,6 +19426,19 @@ impl Vm {
             .map(|a| self.eval_expr(a))
             .collect::<Result<_, _>>()?;
         match name {
+            "dir" => self.eval_dir(&vals),
+            "rgb" => {
+                if vals.len() != 3 {
+                    return Err("RGB requires 3 arguments".to_string());
+                }
+                let mut parts = [0i64; 3];
+                for (part, value) in parts.iter_mut().zip(&vals) {
+                    *part = to_i64_rounded(value)?.clamp(0, 255);
+                }
+                Ok(Variant::Integer(
+                    parts[0] + parts[1] * 256 + parts[2] * 65536,
+                ))
+            }
             "int" => {
                 let f = to_f64(vals.first().ok_or("INT requires 1 argument")?)?;
                 Ok(as_int_if_whole(f.floor()))
@@ -18941,6 +19858,45 @@ impl Vm {
                 // Same TypeName caveat as "time" above.
                 Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
             }
+            "timer" => {
+                if !vals.is_empty() {
+                    return Err("Timer takes no arguments".into());
+                }
+                Ok(Variant::Float(unix_seconds_of_day() as f64))
+            }
+            "choose" => {
+                if vals.len() < 2 {
+                    return Err("Choose requires an index and at least one choice".into());
+                }
+                let index = to_f64(&vals[0])?.trunc();
+                if index < 1.0 || index as usize >= vals.len() {
+                    return Ok(Variant::Null);
+                }
+                Ok(vals[index as usize].clone())
+            }
+            "switch" => {
+                if vals.is_empty() || !vals.len().is_multiple_of(2) {
+                    return Err("Switch requires condition/value pairs".into());
+                }
+                for pair in vals.chunks(2) {
+                    if is_truthy(&pair[0]) {
+                        return Ok(pair[1].clone());
+                    }
+                }
+                Ok(Variant::Null)
+            }
+            "iserror" => {
+                if vals.len() != 1 {
+                    return Err("IsError requires 1 argument".into());
+                }
+                Ok(Variant::Boolean(matches!(vals[0], Variant::Error(_))))
+            }
+            "strreverse" => {
+                if vals.len() != 1 {
+                    return Err("StrReverse requires 1 argument".into());
+                }
+                Ok(Variant::Str(vba_to_str(&vals[0]).chars().rev().collect()))
+            }
             // ── Inline conditional ───────────────────────────────────────────
             "iif" => {
                 if vals.len() < 3 {
@@ -19119,6 +20075,15 @@ impl Vm {
                     _ => return Err("Invalid procedure call or argument".into()),
                 };
                 Ok(Variant::Integer(diff))
+            }
+            "timevalue" => {
+                let v = vals.first().ok_or("TimeValue requires 1 argument")?;
+                let serial = vba_date_value(v)?;
+                Ok(Variant::Float(serial - serial.floor()))
+            }
+            "datevalue" => {
+                let v = vals.first().ok_or("DateValue requires 1 argument")?;
+                vba_date_variant(vba_date_value(v)?.floor())
             }
             "cdate" => {
                 let v = vals.first().ok_or("CDate requires 1 argument")?;
@@ -19502,10 +20467,37 @@ impl Vm {
         contents_only: bool,
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
+        // Only occupied cells need visiting: `Cells.ClearContents` must not
+        // walk all 17 billion cells of the grid. Metadata below is cleared
+        // by `area` itself.
+        let Some(cells) = self.get_sheet_cells(sheet) else {
+            return Err(format!("sheet '{}' not found", sheet));
+        };
+        let cell_area = cells
+            .keys()
+            .fold(None::<((u32, u32), (u32, u32))>, |bounds, &(r, c)| {
+                Some(match bounds {
+                    None => ((r, c), (r, c)),
+                    Some(((r1, c1), (r2, c2))) => ((r1.min(r), c1.min(c)), (r2.max(r), c2.max(c))),
+                })
+            })
+            .map(|((top, left), (bottom, right))| Rect {
+                start_row: area.start_row.max(top),
+                start_col: area.start_col.max(left),
+                end_row: area.end_row.min(bottom),
+                end_col: area.end_col.min(right),
+            })
+            .filter(|rect| rect.start_row <= rect.end_row && rect.start_col <= rect.end_col);
+        // An empty sheet has no cells to visit: `(1, 0)` gives an empty range.
+        let (row_lo, row_hi, col_lo, col_hi) = cell_area.map_or((1, 0, 1, 0), |rect| {
+            (rect.start_row, rect.end_row, rect.start_col, rect.end_col)
+        });
+        let cell_rows = row_lo..=row_hi;
+        let cell_cols = col_lo..=col_hi;
         self.record_edit_history();
         let mut spill_changed = Vec::new();
-        for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
                 self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
             }
         }
@@ -19514,8 +20506,8 @@ impl Vm {
         if self.sheet_cells_mut(sheet).is_none() {
             return Err(format!("sheet '{}' not found", sheet));
         }
-        for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
                 self.sheet_cells_mut(sheet)
                     .expect("sheet existence checked above")
                     .remove(&(row, col));
@@ -20424,6 +21416,32 @@ fn range_address(range: &RangeRef) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Whole rows or columns (`"A:A"`, `"2:5"`, `"A:C,E:E"`) as rectangles
+/// spanning the sheet. Used where a Range object is only located, not
+/// materialized (`Set r = Range("A:A")`, `Columns(1).Find(...)`).
+fn whole_line_areas(addr: &str) -> Option<Vec<Rect>> {
+    addr.split(',')
+        .map(|piece| {
+            let (axis, start, count) = parse_whole_line_spec(piece)?;
+            let end = start + count - 1;
+            Some(match axis {
+                Axis::Row => Rect {
+                    start_row: start,
+                    start_col: 1,
+                    end_row: end,
+                    end_col: axis_limit(Axis::Column),
+                },
+                Axis::Column => Rect {
+                    start_row: 1,
+                    start_col: start,
+                    end_row: axis_limit(Axis::Row),
+                    end_col: end,
+                },
+            })
+        })
+        .collect()
 }
 
 pub fn parse_multi_area_addr(addr: &str) -> Option<Vec<Rect>> {
@@ -22020,6 +23038,30 @@ fn flat_all(vals: &[Variant]) -> Vec<Variant> {
         })
         .collect()
 }
+
+/// `WorksheetFunction` members evaluated by `eval_wsf` itself; every other
+/// name goes through the formula engine (`Vm::eval_worksheet_function`).
+const LEGACY_WSF: &[&str] = &[
+    "abs",
+    "average",
+    "count",
+    "counta",
+    "countblank",
+    "countif",
+    "index",
+    "log",
+    "match",
+    "max",
+    "min",
+    "power",
+    "round",
+    "sqrt",
+    "sum",
+    "sumif",
+    "textjoin",
+    "xlookup",
+    "xmatch",
+];
 
 fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> {
     match func {
@@ -26379,9 +27421,18 @@ mod tests {
     }
 
     #[test]
-    fn test_range_noop_hidden() {
-        let vm = run("Sub MySub()\n    Range(\"A1\").Hidden = True\n    x = 1\nEnd Sub\n");
+    fn test_range_hidden_needs_whole_rows_or_columns() {
+        let vm =
+            run("Sub MySub()\n    Range(\"A1\").EntireRow.Hidden = True\n    x = 1\nEnd Sub\n");
         assert_eq!(vm.variables["x"], Variant::Integer(1));
+        assert!(interval_list_contains(
+            &vm.sheet_visibility["sheet1"].hidden_rows,
+            1
+        ));
+        // As in Excel, a plain cell range can't be hidden.
+        let prog =
+            parser::parse("Sub MySub()\n    Range(\"A1\").Hidden = True\nEnd Sub\n").unwrap();
+        assert!(Vm::new().run_sub(&prog, "mysub").is_err());
     }
 
     #[test]
@@ -30719,17 +31770,159 @@ mod tests {
         assert_eq!(err, "Sheet 'nosuchsheet' not found");
     }
 
+    fn messages_of(code: &str) -> Vec<String> {
+        let mut vm = run(code);
+        vm.take_messages()
+    }
+
     #[test]
-    fn numeric_sheet_index_selects_by_alphabetical_position_in_both_modes() {
-        // elixcee has no real tab-order tracking, so a numeric index resolves
-        // against `sheet_names()`'s alphabetical order — documented as an
-        // honest fidelity gap, not real Excel tab order.
+    fn computed_range_addresses_read_and_write() {
+        let mut vm = run(concat!(
+            "Sub MySub()\n",
+            "    Dim n As Long, addr As String\n",
+            "    For n = 1 To 3\n",
+            "        Range(\"A\" & n).Value = n * 10\n",
+            "    Next n\n",
+            "    addr = \"B2\"\n",
+            "    Range(addr) = \"x\"\n",
+            "    Range(Cells(1, 3), Cells(2, 4)).Value = 7\n",
+            "    Range(\"E1\", \"E2\").Value = \"e\"\n",
+            "    MsgBox Range(\"A\" & 2).Value & Range(addr).Value\n",
+            "    MsgBox WorksheetFunction.Sum(Range(\"A1:A\" & 3))\n",
+            "    n = 1\n",
+            "    Do While Range(\"A\" & n).Value <> \"\"\n",
+            "        n = n + 1\n",
+            "    Loop\n",
+            "    MsgBox n\n",
+            "    If n > 1 Then Range(\"F\" & n).Value = \"single\"\n",
+            "    Range(\"A\" & 3).ClearContents\n",
+            "End Sub\n",
+        ));
+        assert_eq!(vm.take_messages(), vec!["20x", "60", "4"]);
+        assert_eq!(vm.get_cell(4, 6), Variant::Str("single".into()));
+        assert_eq!(vm.get_cell(3, 1), Variant::Empty);
+        for (r, c) in [(1, 3), (1, 4), (2, 3), (2, 4)] {
+            assert_eq!(vm.get_cell(r, c), Variant::Integer(7));
+        }
+        assert_eq!(vm.get_cell(2, 5), Variant::Str("e".into()));
+    }
+
+    #[test]
+    fn computed_range_addresses_in_set_with_and_for_each() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Dim r As Range, c, i As Long, total As Long\n",
+            "    i = 3\n",
+            "    Range(\"A1:A3\").Value = 5\n",
+            "    Set r = Range(\"A\" & i)\n",
+            "    MsgBox r.Address\n",
+            "    With Range(\"B\" & i)\n",
+            "        .Value = \"w\"\n",
+            "    End With\n",
+            "    MsgBox Range(\"B3\").Value\n",
+            "    For Each c In Range(\"A1:A\" & i)\n",
+            "        total = total + c.Value\n",
+            "    Next\n",
+            "    MsgBox total\n",
+            "    Set r = ActiveSheet.Range(Cells(1, 1), Cells(i, 2))\n",
+            "    MsgBox r.Address\n",
+            "End Sub\n",
+        ));
+        assert_eq!(messages, vec!["$A$3", "w", "15", "$A$1:$B$3"]);
+    }
+
+    #[test]
+    fn computed_range_address_must_be_text() {
+        let prog = parser::parse("Sub MySub()\n    Range(1).Value = 1\nEnd Sub\n").unwrap();
+        let err = Vm::new().run_sub(&prog, "mysub").unwrap_err();
+        assert!(err.contains("expects an address string"), "{err}");
+    }
+
+    #[test]
+    fn worksheets_by_variable_index_and_for_each_follow_tab_order() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Dim ws As Worksheet, i As Long\n",
+            "    Worksheets.Add After:=Worksheets(1)\n",
+            "    Sheets(\"Zeta\").Range(\"A1\").Value = \"z\"\n",
+            "    For Each ws In Worksheets\n",
+            "        MsgBox ws.Name\n",
+            "    Next ws\n",
+            "    For i = 1 To Worksheets.Count\n",
+            "        Worksheets(i).Range(\"B\" & i).Value = i\n",
+            "    Next i\n",
+            "    Set ws = Worksheets(2)\n",
+            "    MsgBox ws.Range(\"B2\").Value\n",
+            "    With Worksheets(i - 1)\n",
+            "        .Range(\"C1\").Value = \"last\"\n",
+            "    End With\n",
+            "    MsgBox Sheets(\"Ze\" & \"ta\").Range(\"C1\").Value\n",
+            "    For Each ws In ThisWorkbook.Sheets\n",
+            "        i = i + 1\n",
+            "    Next\n",
+            "    MsgBox i\n",
+            "End Sub\n",
+        ));
+        assert_eq!(messages, vec!["sheet1", "sheet2", "zeta", "2", "last", "7"]);
+    }
+
+    #[test]
+    fn range_find_and_find_next() {
+        let messages = messages_of(concat!(
+            "Sub MySub()\n",
+            "    Range(\"A1\").Value = \"apple\"\n",
+            "    Range(\"A3\").Value = \"Banana\"\n",
+            "    Range(\"A5\").Value = \"pineapple\"\n",
+            "    Range(\"B2\").Value = \"apple\"\n",
+            "    Dim r As Range, first As String, n As Long\n",
+            "    Set r = Range(\"A:A\").Find(\"apple\", LookAt:=xlWhole)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Columns(1).Find(What:=\"APPLE\")\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Cells.Find(\"apple\", After:=Range(\"A5\"), SearchOrder:=xlByColumns)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Cells.Find(\"apple\", MatchCase:=True, SearchDirection:=xlPrevious)\n",
+            "    MsgBox r.Address\n",
+            "    Set r = Range(\"A1:B5\").Find(\"ban*\")\n",
+            "    MsgBox r.Row\n",
+            "    Set r = Cells.Find(\"banana\", MatchCase:=True)\n",
+            "    If r Is Nothing Then MsgBox \"none\"\n",
+            "    Set r = Range(\"A1:B5\").Find(\"apple\")\n",
+            "    If Not r Is Nothing Then\n",
+            "        first = r.Address\n",
+            "        Do\n",
+            "            n = n + 1\n",
+            "            Set r = Range(\"A1:B5\").FindNext(r)\n",
+            "        Loop While r.Address <> first\n",
+            "    End If\n",
+            "    MsgBox n\n",
+            "End Sub\n",
+        ));
+        assert_eq!(
+            messages,
+            vec!["$A$1", "$A$5", "$B$2", "$A$5", "3", "none", "3"]
+        );
+    }
+
+    #[test]
+    fn find_wildcards_follow_excel_rules() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        assert!(find_wildcard_match(&chars("abc"), &chars("a?c")));
+        assert!(find_wildcard_match(&chars("abc"), &chars("*c")));
+        assert!(!find_wildcard_match(&chars("abc"), &chars("a?")));
+        assert!(find_wildcard_match(&chars("a*c"), &chars("a~*c")));
+        assert!(!find_wildcard_match(&chars("abc"), &chars("a~*c")));
+    }
+
+    #[test]
+    fn numeric_sheet_index_selects_by_tab_position() {
+        // Like Excel, a numeric index counts tabs left to right: sheet1 is
+        // first, then alpha and beta in the order they were created.
         let vm = run(
             "Sub MySub()\n    Sheets(\"Alpha\").Cells(1,1).Value = 1\n    Sheets(\"Beta\").Cells(1,1).Value = 2\n    Worksheets(2).Cells(2,2).Value = 99\nEnd Sub\n",
         );
-        // sheet_names() alphabetical: alpha, beta, sheet1 -> index 2 = "beta"
         assert_eq!(
-            vm.get_sheet_cells("beta")
+            vm.get_sheet_cells("alpha")
                 .and_then(|s| s.get(&(2, 2)))
                 .map(|c| c.value.clone()),
             Some(Variant::Integer(99))

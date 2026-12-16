@@ -24,6 +24,11 @@ exactly that many rows ends as `eof`. The extra row is never returned. Optional
 `cancellation=ReadCancellation()` uses the same cooperative cancellation handle
 as bounded workbook reads.
 
+Since the unreleased Rust `stream_writer::XlsxStreamWriter` backend,
+rows beyond Excel's grid (row 1,048,576 or column 16,384) are refused
+instead of producing a file Excel cannot open, and the worksheet is
+compressed on a helper thread at Deflate level 3.
+
 G1 checks the row-count limit before opening the iterable, then checks column and
 byte limits while consuming each item. Detecting excess width consumes at most
 one extra item, without converting that item. The estimate includes a `Variant`

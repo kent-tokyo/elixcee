@@ -101,6 +101,9 @@ fn usage() -> ! {
            --trace <id>     Enable bounded redaction-safe execution trace\n\
            --cancel-file <path>  Cancel the run when this host-owned file exists\n\
            --debug-assert <ignore|error>  Headless Debug.Assert policy (default: ignore)\n\
+           --input <text>   Answer the next InputBox (repeatable, used in order; unanswered\n\
+         \x20                InputBox returns its Default, or \"\" / False)\n\
+           --allow-dir <dir>  Let Dir() list files under <dir> only (off by default)\n\
            --json           Emit a single JSON object (result or error) instead of plain text\n\
            --version, -V    Print the version number and exit\n\
          \n\
@@ -118,6 +121,9 @@ fn usage() -> ! {
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
          \x20   row/cell order, style and shared-string indexes, merges, tables).\n\
          \x20   Exits 0 when no errors are found (warnings allowed), 1 with errors.\n\
+           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom]\n\
+         \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
+         \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
          \x20   Property-based test runner: reruns a macro against a starting\n\
          \x20   workbook many times with generated boundary-value inputs, checking\n\
@@ -436,6 +442,90 @@ fn run_check_command(args: &[String]) -> ! {
         }
     }
     process::exit(if ok { 0 } else { 1 });
+}
+
+/// `elixcee convert <input> <output>`: CSV/TSV to `.xlsx`, or a workbook
+/// sheet to CSV/TSV. The direction and the delimiter come from the file
+/// extensions (`.tsv`/`.tab` are tab-separated) unless `--delimiter` is given.
+fn run_convert_command(args: &[String]) -> ! {
+    use elixcee::delimited;
+    let mut paths: Vec<String> = Vec::new();
+    let mut sheet: Option<String> = None;
+    let mut delimiter: Option<char> = None;
+    let mut convert = true;
+    let mut bom = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sheet" => {
+                i += 1;
+                sheet = Some(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--sheet requires a name")),
+                );
+            }
+            "--delimiter" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .unwrap_or_else(|| die("--delimiter requires a value"));
+                delimiter = Some(match value.as_str() {
+                    "tab" | "\\t" | "\t" => '\t',
+                    "comma" => ',',
+                    "semicolon" => ';',
+                    other => {
+                        let mut chars = other.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !matches!(c, '"' | '\r' | '\n') => c,
+                            _ => die("--delimiter takes one character, or tab/comma/semicolon"),
+                        }
+                    }
+                });
+            }
+            "--no-convert" => convert = false,
+            "--bom" => bom = true,
+            a if a.starts_with('-') && a.len() > 1 => die(&format!("unknown option: {}", a)),
+            _ => paths.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    let [input, output] = <[String; 2]>::try_from(paths)
+        .unwrap_or_else(|_| die("convert takes an input and an output file"));
+    let result = if delimited::is_text_path(&input) {
+        if delimited::is_text_path(&output) {
+            die("convert writes .xlsx from CSV/TSV input");
+        }
+        if sheet.is_some() {
+            die("--sheet applies to workbook input only");
+        }
+        let options = delimited::TextOptions {
+            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&input)),
+            convert,
+            bom,
+        };
+        delimited::delimited_to_xlsx(&input, &output, &options)
+    } else {
+        if !delimited::is_text_path(&output) {
+            die("convert writes .csv/.tsv/.tab/.txt from workbook input");
+        }
+        let options = delimited::TextOptions {
+            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&output)),
+            convert,
+            bom,
+        };
+        delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options)
+    };
+    match result {
+        Ok(rows) => {
+            eprintln!("{input} -> {output}: {rows} row(s)");
+            process::exit(0);
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            process::exit(1);
+        }
+    }
 }
 
 /// `elixcee validate <file> [--json]`: structural checks for Excel repair
@@ -1128,6 +1218,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);
     }
+    if args.get(1).map(String::as_str) == Some("convert") {
+        run_convert_command(&args[2..]);
+    }
     if args.get(1).map(String::as_str) == Some("test-workbook") {
         run_test_workbook_command(&args[2..]);
     }
@@ -1147,6 +1240,8 @@ fn main() {
     let mut cancel_file: Option<String> = None;
     let mut debug_assert_policy = DebugAssertPolicy::Ignore;
     let mut external_links = reader::ExternalLinksPolicy::Preserve;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut allow_dir: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1204,6 +1299,22 @@ fn main() {
                     _ => die("--debug-assert requires ignore or error"),
                 };
             }
+            "--input" => {
+                i += 1;
+                inputs.push(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--input requires a value")),
+                );
+            }
+            "--allow-dir" => {
+                i += 1;
+                allow_dir = Some(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--allow-dir requires a directory")),
+                );
+            }
             "--help" | "-h" => usage(),
             arg if arg.starts_with('-') => die(&format!("unknown option: {}", arg)),
             _ => positionals.push(args[i].clone()),
@@ -1229,6 +1340,12 @@ fn main() {
     let mut vm = Vm::new();
     vm.print_msgbox = !json;
     vm.debug_assert_policy = debug_assert_policy;
+    vm.input_box_responses = inputs.into();
+    if let Some(dir) = allow_dir.as_deref()
+        && let Err(err) = vm.allow_dir(dir)
+    {
+        die(&err);
+    }
     if let Some(execution_id) = trace_id.as_deref() {
         vm.enable_trace(execution_id, source_bundle_hash(&modules), 4096);
     }

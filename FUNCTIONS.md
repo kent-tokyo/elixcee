@@ -26,6 +26,64 @@ not a claim of Excel-equivalent results.
 
 ---
 
+## VBA at a glance
+
+This section answers "will my macro run?" before the detailed tables below.
+It was checked on 2026-12-11 by running one-line macros through the CLI built
+from `main` (1.0.19). "Runs" means the macro finished
+without an error; it is not an Excel-oracle comparison. To check your own
+code, run `elixcee check Module1.bas --json`: parse errors and unsupported
+members (for example `ChartObjects`) are reported with line numbers before
+anything is executed.
+
+### Runs today
+
+| Area | Examples |
+|---|---|
+| Language | `Sub`/`Function`, `Dim`/`Const`/`Static`, `Type`, `Enum`, `Optional`/`ParamArray`/`ByRef`, `If`/`Select Case`/`For`/`For Each`/`Do`/`While`/`GoTo`, `On Error`, `ReDim Preserve`, class modules |
+| Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys`, `v = d.Items` / `v = d.Keys` then `v(0)` |
+| Built-ins | `Split`, `Join`, `Format`, `IIf`, `Choose`, `Switch`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`/`StrReverse`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`Timer`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty`/`IsError` |
+| Cell values | `Range("A1").Value`, `Cells(r, c).Value`, `Range("A1:B2").Value = arr`, `v = Range("A1:A9").Value`, `.Value2`, `.Formula`, `.FormulaR1C1` |
+| Addresses | `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))`, `Range("A1", "C3")`, `ws.Range("A" & n)` |
+| Navigation | `.Offset`, `.Resize`, `.End(xlUp)`, `.CurrentRegion`, `.EntireRow`, `.EntireColumn`, `.Cells(r, c)`, `.Rows`/`.Columns` chained on any Range, Range variable or `ws.Cells(...)`: `Set r = Range("A1").Offset(1, 0)`, `ws.Cells(ws.Rows.Count, "A").End(xlUp).Row`, `r.End(xlDown).Offset(1).Value = x`; `ActiveCell`, `Selection`, `Intersect(...)` as a Range |
+| Find | `Set r = Range("A:A").Find("x", LookAt:=xlWhole)`, `Cells.Find(...)`, `Columns(1).Find(...)`, `r.FindNext(r)`, `If r Is Nothing`, `Range("A:A").Find("x").Row` |
+| Range variables | `Set r = Range("B2")`, then `r.Address`, `r.Row`, `r.Column`, `r.Rows.Count`, `r.Count`, `r.Text`, `r.HasFormula`, `r.NumberFormat`, `r.Areas.Count`; `Set r = ActiveSheet.UsedRange`; `For Each c In r.Offset(1).Resize(3)`; `If Not r Is Nothing` |
+| Sheet variables | `Set ws = Worksheets("Sheet1")` or `Worksheets(i)` (tab order), then `ws.Range(...)`, `ws.Cells(...)`, `ws.UsedRange`; `With Worksheets(i)`; `For Each ws In Worksheets` |
+| Sheet code names | `Sheet1.Range("A1").Value`, `shData.Cells(r, c)`, `With shData`, `Set ws = shData`, `ws.CodeName`. Names come from the workbook's code names (`<sheetPr codeName>`, kept when a tab is renamed); a workbook without code names maps `SheetN` to a tab named `SheetN`. `Worksheets.Add` assigns the next free `SheetN` |
+| `With` reads | `.Cells(.Rows.Count, 1).End(xlUp).Row`, `x = .Range("A1").Value`, `.Range("A1").Offset(1).Address` inside `With ws` / `With Range(...)` |
+| `InputBox` | `InputBox(prompt, [title], [default])` and `Application.InputBox(..., Type:=1/2/4/8)` never open a dialog. For `Type:=8` the answer is a reference (`B2:C5`, `Data!$A$1`), so `Set r = Application.InputBox("Pick", Type:=8)` gets a Range; Cancel raises "Object required" as in Excel. The host answers them in order (CLI `--input <text>`, repeatable; Rust `Vm::input_box_responses` or `Vm::input_box_handler`; Python `set_input_box_responses`). Unanswered, `InputBox` returns its Default or `""`, and `Application.InputBox` its Default or `False` (Cancel). `elixcee check` lists each call |
+| `Dir` | Off by default (a `SECURITY: blocked external VBA effect` error). With CLI `--allow-dir <dir>` (Rust `Vm::allow_dir`, Python `allow_dir`) `Dir("*.csv")`, `Dir("sub\*.xlsx")`, `Dir(path, vbDirectory)` and the `f = Dir` continuation list names inside that directory only; paths that leave it are refused. Not available in WebAssembly |
+| Formatting | Read and written on any Range, Range variable, `Selection`, `.Cells(...)` inside `With`, and saved with the workbook: `NumberFormat`, `Font.Bold`/`.Italic`/`.Underline`/`.Strikethrough`/`.Size`/`.Name`/`.Color`, `Interior.Color`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `ColumnWidth`, `RowHeight`, `EntireRow.Hidden`/`EntireColumn.Hidden`. `With Range("A1").Font` / `With r.Interior` blocks work. Reads include the loaded file's own styles; a mixed range reads `Null`. Colors use `RGB(...)` and `vbRed`-style constants; theme colors in a loaded file read as black (font) or white (fill) |
+| `Selection` / `ActiveCell` | `Range("B2:C3").Select` then `Selection.Font.Bold = True`, `ActiveCell.Value = 1`, `ActiveCell.Offset(1, 0).Select`, `For Each c In Selection`. Each sheet keeps its own selection; it starts at A1 |
+| Scheduling | `Application.OnTime Now + TimeValue("00:00:05"), "Helper"` runs `Helper` after the macro finishes, earliest time first, without waiting; `Schedule:=False` cancels. A procedure that keeps rescheduling itself stops with an error after 100 runs |
+| Editing | `ClearContents`/`Clear`/`ClearFormats` (also `Cells.ClearContents`, `ws.Range(...).ClearContents`), `Delete`/`Insert` with or without `Shift:=` (shifts whole rows or columns, not a partial block), `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`, `Copy Destination:=...` or positional `Copy Range("C1")`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
+| Workbook objects | `Range(...).Name = ...`, `ActiveSheet.ListObjects.Count` / `ws.ListObjects.Count` (tables in the loaded file), `Workbooks.Count` (always 1), `ThisWorkbook.Name`/`.Path`/`.FullName` (the `--file` workbook; `Path` is `""` when no file was loaded), `Application.PathSeparator` |
+| `TypeName` of objects | `TypeName(ws)` is `Worksheet`, `TypeName(r)` and `TypeName(r.Offset(1))` are `Range`, also `ActiveSheet`, `ThisWorkbook`, `Collection`, `Dictionary`, and a class instance's class name as written. `TypeName(Range("A1"))` still reports its value's type, the same as `TypeName(Range("A1").Value)` |
+| Sheets | `Worksheets.Add [Before:=/After:=...]` (activates the new sheet), `Worksheets.Add.Name = "X"`, `.Delete` (also `ws.Delete` on a sheet variable or code name), `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
+| `WorksheetFunction` / `Application` | Every function in the formula engine (see the tables below), for example `WorksheetFunction.VLookup`, `SumIfs`, `CountIfs`, `Max`; `Application.Match`/`VLookup` return an error value instead of raising (`If IsError(v)`); `Application.Evaluate("1+2")`, `Application.Run "Helper"`, `Application.Wait` (no wait) |
+| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect |
+
+### Common idioms that do not run yet
+
+| Idiom | Result today | Write instead |
+|---|---|---|
+| `Borders.LineStyle`, `Interior.ColorIndex`, `Font.ColorIndex`, `AutoFit`, `Merge`/`UnMerge` | Skipped (no effect) and reported by `elixcee check` | Set the formatting from the host, or use `Interior.Color` / `Font.Color` |
+| `Validation.Add`, `FormatConditions.Add`, `AddComment`, `Hyperlinks.Add`, `ListObjects.Add` | Skipped (no effect) and reported by `elixcee check` | Add them from the host (Python `add_data_validation`, `add_conditional_format`, `set_comment`, `set_hyperlink`, `create_table`) |
+| `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported by `elixcee check` | Not modeled |
+
+### Blocked on purpose
+
+The VM never touches files, processes, the network or COM. These stop the
+run with a `SECURITY: blocked external VBA effect` error instead of being
+emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`; use
+`New Scripting.Dictionary` for dictionaries), `Shell`, `Open ... For Output`,
+`Workbooks.Open`, `ThisWorkbook.Save`/`SaveAs`, and `Dir` unless the host
+allows a directory (`--allow-dir`, read-only listing of names). Load and save workbooks from
+the host instead (`elixcee.load_workbook`/`save_workbook`, or the CLI's
+`--file`/`--output`).
+
+---
+
 ## VBA Syntax
 
 | Syntax | Example | Status |
@@ -141,6 +199,9 @@ a zero-argument Sub uses explicit `Call x.Method`.
 | Property / Method | Behavior |
 |---|---|
 | `Range("A1")` / `Cells(1, 1)` without `.Value` | **Active** — default `Value` read/write; a multi-cell read returns a Variant array |
+| `Range("A" & n)` / `Range(addr)` / `Range(Cells(1, 1), Cells(n, 3))` / `Range("A1", "C3")` | **Active** — the address is evaluated when the statement runs, wherever a literal address is accepted |
+| `Set r = rng.Find(What, [After], [LookIn], [LookAt], [SearchOrder], [SearchDirection], [MatchCase])` | **Active** — positional or `Name:=` arguments; `*`, `?` and `~` wildcards; `Nothing` when nothing matches. The receiver can be `Range(...)`, a Range variable, `Cells`, `Columns(n)`, `Rows(n)`, `ws.Range(...)` or `ws.Cells` |
+| `Set r = rng.FindNext(r)` / `rng.FindPrevious(r)` | **Active** — repeats the last `Find`, wrapping around |
 | `Set r = Range("B2:D4")` then `r.Cells(row, col)` | **Active** — 1-based coordinates relative to the first area's top-left cell |
 | `r.Range("A1:B2")` | **Active** — A1 address relative to the first area's top-left cell |
 | `r(row, col)` / `r.Item(row, col)` | **Active** — default Range `Item`, returning a Range object in `Set` context or its default value in scalar context |
@@ -164,7 +225,8 @@ evaluation itself remains opaque.
 
 | Property / Method | Behavior |
 |---|---|
-| `Worksheets(key)` / `Sheets(key)` | **Active** — string name or 1-based index; usable directly or with `Set ws = ...` |
+| `Worksheets(key)` / `Sheets(key)` | **Active** — any expression: a name, or a 1-based index in tab order (`Worksheets(i)`); usable directly, with `Set ws = ...` or `With Worksheets(i)` |
+| `For Each ws In Worksheets` / `Sheets` / `ThisWorkbook.Worksheets` | **Active** — each sheet in tab order |
 | `ws.Name` | **Active** — readable/writable; live Worksheet and Range references survive the rename |
 | `ws.Index` | **Active** — read-only, 1-based workbook tab position |
 | `ws.Visible` | **Active** — readable/writable with `xlSheetVisible`, `xlSheetHidden`, or `xlSheetVeryHidden`; hiding the active or last visible sheet is rejected |
@@ -222,6 +284,8 @@ Per-function mode coverage and independent oracle tests are tracked in
 | Whole columns / rows | `=SUM(A:A)`, `=VLOOKUP(x,Sheet2!$A:$C,3,0)`, `=SUM(2:5)` | Evaluated over the used part of the sheet; `ROWS`/`COLUMNS`/`INDEX`/`OFFSET` see the full grid. Row/column inserts keep the `A:A` form |
 | Sheet-qualified references | `=Sheet2!A1`, `='Sales 2026'!B2:B9` | Workbook recalculation only |
 | 3D references | `=SUM(Jan:Mar!B2)`, `=AVERAGE('Q1 Jan:Q1 Mar'!B2:B9)` | Arguments of aggregate functions; sheets in tab order (VM) or alphabetical (`calculate_workbook`, which has no tab order); `#REF!` elsewhere or for a missing end sheet. Renames update either end |
+| Spill references | `=SUM(A1#)`, `=ROWS(Sheet2!B2#)` | The array returned by the anchor cell's formula (`ANCHORARRAY`); `#REF!` when the anchor holds no formula |
+| Implicit intersection | `=@A1:A9`, `=@{5,6}` | `SINGLE`: the first element (the formula's own row/column is not yet used to pick it) |
 
 ### Arithmetic & Statistical
 
@@ -632,6 +696,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `EXPAND` | Expand an array to a requested rectangle with a padding value | 2024/365 |
 | `TRIMRANGE` | Remove blank outer rows and columns from an array | 2024/365 |
 | `SINGLE` | Return the first value of a bounded array (implicit intersection) | 365/2021 |
+| `ANCHORARRAY` | The spilled array of an anchor cell (`A1#` as stored in the file) | 365/2021 |
 | `GROUPBY` | Group one- or multi-column row fields and aggregate one- or multi-column values with bounded built-in, `HSTACK`/`VSTACK` reducer-vector, or single-/multi-argument `LAMBDA` reducers; supports basic headers, grand totals, and subtotals | 2024/365 |
 | `PIVOTBY` | Cross-tabulate one- or multi-column row and column keys with bounded built-in, `HSTACK`/`VSTACK` reducer-vector, or single-/multi-argument `LAMBDA` reducers; supports bounded automatic and explicit field headers, multiple value columns, filter, scalar and field-vector sort, grand totals, composite row/column subtotals, and `PERCENTOF` `relative_to` modes | 2024/365 |
 | `MAKEARRAY` | Generate an array by calling a LAMBDA with row and column indices | 2024/365 |

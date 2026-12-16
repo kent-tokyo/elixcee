@@ -374,6 +374,13 @@ fn strip_prefixes(text: &str) -> &str {
 /// Adds the `_xlfn.`/`_xlws.`/`_xlpm.` prefixes Excel expects in the file.
 /// `formula` has no leading `=`.
 pub fn to_file_formula(formula: &str) -> String {
+    let rewritten;
+    let formula = if formula.bytes().any(|b| b == b'@' || b == b'#') {
+        rewritten = spill_and_intersection_to_functions(formula);
+        rewritten.as_str()
+    } else {
+        formula
+    };
     if !formula.bytes().any(|b| b == b'(') {
         return formula.to_string();
     }
@@ -404,6 +411,164 @@ pub fn to_file_formula(formula: &str) -> String {
                 } else {
                     out.push_str(text);
                 }
+            }
+        }
+    }
+    out
+}
+
+/// Length of a reference-like operand at `bytes[i..]`: an optional sheet
+/// qualifier (`Sheet1!`, `'My Sheet'!`) followed by name/reference
+/// characters (`$A$1:B9`, `Table`, `Data!A:A`).
+fn reference_len(bytes: &[u8], i: usize) -> usize {
+    let mut j = i;
+    if bytes.get(j) == Some(&b'\'') {
+        j += 1;
+        while j < bytes.len() {
+            if bytes[j] == b'\'' {
+                if bytes.get(j + 1) == Some(&b'\'') {
+                    j += 2;
+                    continue;
+                }
+                break;
+            }
+            j += 1;
+        }
+        if bytes.get(j + 1) != Some(&b'!') {
+            return 0;
+        }
+        j += 2;
+    }
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric()
+            || matches!(bytes[j], b'_' | b'.' | b'$' | b':' | b'!'))
+    {
+        j += 1;
+    }
+    j - i
+}
+
+/// Excel's file form of the two dynamic-array operators: `A1#` is
+/// `_xlfn.ANCHORARRAY(A1)` and `@x` is `_xlfn.SINGLE(x)`. Strings and
+/// bracketed structured references (`Table1[@Col]`) are left alone.
+fn spill_and_intersection_to_functions(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 24);
+    let mut i = 0;
+    // Start of the reference-like run ending at `i` (for `A1#`).
+    let mut run_start: Option<usize> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        if bytes.get(i + 1) == Some(&b'"') {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+                out.push_str(&src[start..i]);
+                run_start = None;
+            }
+            b'[' => {
+                let start = i;
+                let mut depth = 0;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'[' => depth += 1,
+                        b']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+                out.push_str(&src[start..i]);
+                run_start = None;
+            }
+            b'#' if run_start.is_some()
+                && !matches!(bytes.get(i + 1), Some(c) if c.is_ascii_alphanumeric() || *c == b'/') =>
+            {
+                let start = run_start.take().unwrap_or(i);
+                let reference = out.split_off(out.len() - (i - start));
+                out.push_str("_xlfn.ANCHORARRAY(");
+                out.push_str(&reference);
+                out.push(')');
+                i += 1;
+            }
+            b'@' => {
+                i += 1;
+                let len = reference_len(bytes, i);
+                let mut end = i + len;
+                if bytes.get(end) == Some(&b'(') {
+                    let mut depth = 0;
+                    while end < bytes.len() {
+                        match bytes[end] {
+                            b'(' => depth += 1,
+                            b')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end += 1;
+                                    break;
+                                }
+                            }
+                            b'"' => {
+                                end += 1;
+                                while end < bytes.len() && bytes[end] != b'"' {
+                                    end += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                        end += 1;
+                    }
+                }
+                if end == i {
+                    out.push('@');
+                    continue;
+                }
+                let inner = spill_and_intersection_to_functions(&src[i..end.min(bytes.len())]);
+                out.push_str("_xlfn.SINGLE(");
+                out.push_str(&inner);
+                out.push(')');
+                i = end.min(bytes.len());
+                run_start = None;
+            }
+            b'\'' if run_start.is_none() => {
+                let len = reference_len(bytes, i);
+                if len == 0 {
+                    out.push('\'');
+                    i += 1;
+                } else {
+                    run_start = Some(i);
+                    out.push_str(&src[i..i + len]);
+                    i += len;
+                }
+            }
+            _ => {
+                let is_ref_char =
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b':' | b'!');
+                if is_ref_char {
+                    if run_start.is_none() {
+                        run_start = Some(i);
+                    }
+                } else {
+                    run_start = None;
+                }
+                let ch = src[i..].chars().next().unwrap_or_default();
+                out.push(ch);
+                i += ch.len_utf8();
             }
         }
     }
@@ -451,6 +616,24 @@ mod tests {
             ),
             ("Table1[Amount]", "Table1[Amount]"),
             ("SUM(Table1[XLOOKUP])", "SUM(Table1[XLOOKUP])"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(to_file_formula(input), want, "{input}");
+        }
+    }
+
+    #[test]
+    fn writes_spill_and_intersection_operators_as_functions() {
+        let cases = [
+            ("SUM(A1#)", "SUM(_xlfn.ANCHORARRAY(A1))"),
+            ("ROWS(Sheet2!$B$2#)", "ROWS(_xlfn.ANCHORARRAY(Sheet2!$B$2))"),
+            ("SUM('My Data'!A1#)", "SUM(_xlfn.ANCHORARRAY('My Data'!A1))"),
+            ("@A1:A9+1", "_xlfn.SINGLE(A1:A9)+1"),
+            ("@INDEX(A:A,2)", "_xlfn.SINGLE(INDEX(A:A,2))"),
+            ("IFERROR(#N/A,0)", "IFERROR(#N/A,0)"),
+            ("A1&\"#@\"", "A1&\"#@\""),
+            ("SUM(Table1[@Amount])", "SUM(Table1[@Amount])"),
+            ("_xlfn.ANCHORARRAY(A1)", "_xlfn.ANCHORARRAY(A1)"),
         ];
         for (input, want) in cases {
             assert_eq!(to_file_formula(input), want, "{input}");

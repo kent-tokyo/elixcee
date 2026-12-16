@@ -173,6 +173,18 @@ fn unsupported_diagnostic_kind(reason: &str) -> (&'static str, &'static str, &'s
     }
 }
 
+fn dir_diagnostic(source: &str, file: &str, span: SourceSpan) -> Diagnostic {
+    Diagnostic {
+        severity: "info",
+        code: "I1003",
+        kind: "file_system_access",
+        message:
+            "Dir reads the file system; it fails unless the host allows a directory (--allow-dir)"
+                .to_string(),
+        location: Some(locate(source, file, span)),
+    }
+}
+
 /// Every name in scope for one Sub/Function: its own name (for recursion),
 /// its parameters, and every variable/array/record name declared or
 /// assigned anywhere in its body (VBA scoping is procedure-level, not
@@ -245,9 +257,21 @@ fn is_resolvable(
             "__worksheet_name"
                 | "__worksheet_index"
                 | "__worksheet_visible"
+                | "__worksheet_codename"
+                | "__worksheet_listobjects_count"
                 | "__worksheets_count"
+                | "__cell_address"
+                | "__columns_address"
+                | "__rows_address"
                 | "__workbook_name"
+                | "__application_run"
+                | "__application_ontime"
+                | "__is_nothing"
         )
+        // `WorksheetFunction.X` / `Application.X`: resolved by the formula
+        // engine at run time.
+        || name.starts_with("wsf_")
+        || name.starts_with("app_")
         || vm::is_known_builtin_function(name)
 }
 
@@ -267,7 +291,9 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::SetAppProp { .. } => {}
             Stmt::RangeWrite { .. } => {}
             Stmt::RangeCopy { .. } => {}
-            Stmt::RangeObjectCopy { .. } => {}
+            Stmt::RangeObjectCopy { .. }
+            | Stmt::ObjectPropertySet { .. }
+            | Stmt::ObjectMethod { .. } => {}
             Stmt::CollectionAdd { .. } | Stmt::CollectionRemove { .. } => {}
             Stmt::Set { var, .. } => {
                 names.insert(var.clone());
@@ -335,6 +361,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
                     std::slice::from_ref(&SpannedStmt {
                         stmt: (*declaration.clone()),
                         span: SourceSpan { start: 0, end: 0 },
+                        range_addrs: Vec::new(),
                     }),
                     names,
                 );
@@ -446,6 +473,8 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::RangeWrite { .. }
         | Stmt::RangeCopy { .. }
         | Stmt::RangeObjectCopy { .. }
+        | Stmt::ObjectPropertySet { .. }
+        | Stmt::ObjectMethod { .. }
         | Stmt::CollectionAdd { .. }
         | Stmt::CollectionRemove { .. }
         | Stmt::Set { .. }
@@ -585,6 +614,14 @@ fn collect_func_calls<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         Expr::CollectionItem { index, .. } => collect_func_calls(index, out),
         Expr::ObjectMethodCall { args, .. } => {
             for arg in args {
+                collect_func_calls(arg, out);
+            }
+        }
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            for arg in parts {
                 collect_func_calls(arg, out);
             }
         }
@@ -850,6 +887,7 @@ fn declarations_as_spanned(declarations: &[Stmt]) -> Vec<SpannedStmt> {
         .map(|stmt| SpannedStmt {
             stmt,
             span: SourceSpan { start: 0, end: 0 },
+            range_addrs: Vec::new(),
         })
         .collect()
 }
@@ -882,6 +920,7 @@ fn strict_undeclared_in_body(
         }
         let mut expressions = Vec::new();
         collect_stmt_exprs(&statement.stmt, &mut expressions);
+        expressions.extend(&statement.range_addrs);
         for expression in expressions {
             if let Some(name) = find_undeclared_var(expression, declared, prog, other_module_names)
             {
@@ -918,6 +957,10 @@ fn find_undeclared_var<'a>(
     };
     match expression {
         Expr::Var(name) => (!known(name)).then_some(name.as_str()),
+        Expr::WithRangeAddrs { addrs, expr } => addrs
+            .iter()
+            .chain(std::iter::once(expr.as_ref()))
+            .find_map(|part| find_undeclared_var(part, declared, prog, other_module_names)),
         Expr::NamedArg { value, .. } | Expr::UnaryMinus(value) | Expr::UnaryNot(value) => {
             find_undeclared_var(value, declared, prog, other_module_names)
         }
@@ -943,6 +986,14 @@ fn find_undeclared_var<'a>(
                 args.iter()
                     .find_map(|arg| find_undeclared_var(arg, declared, prog, other_module_names))
             })
+        }
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            parts
+                .into_iter()
+                .find_map(|arg| find_undeclared_var(arg, declared, prog, other_module_names))
         }
         Expr::RangeOffsetRead {
             row_off, col_off, ..
@@ -1056,6 +1107,7 @@ fn check_body_for_compile_errors(
 
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             let mut calls = Vec::new();
             collect_func_calls(e, &mut calls);
@@ -1220,6 +1272,7 @@ fn collect_extra_compile_diagnostics_body(
 
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             let mut calls = Vec::new();
             collect_func_calls(e, &mut calls);
@@ -1343,6 +1396,7 @@ fn walk_body(
         // buried anywhere inside them.
         let mut exprs = Vec::new();
         collect_stmt_exprs(&s.stmt, &mut exprs);
+        exprs.extend(&s.range_addrs);
         for e in exprs {
             walk_expr(
                 e,
@@ -1443,6 +1497,14 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
         Stmt::RangeWrite { value, .. } => out.push(value),
         Stmt::RangeCopy { .. } => {}
         Stmt::RangeObjectCopy { .. } => {}
+        Stmt::ObjectPropertySet { object, value, .. } => {
+            collect_object_exprs(object, out);
+            out.push(value);
+        }
+        Stmt::ObjectMethod { object, args, .. } => {
+            collect_object_exprs(object, out);
+            out.extend(args);
+        }
         Stmt::CollectionAdd {
             item,
             key,
@@ -1695,17 +1757,21 @@ fn collect_object_exprs<'a>(object: &'a ObjectExpr, out: &mut Vec<&'a Expr>) {
         | ObjectExpr::RangeLit(_)
         | ObjectExpr::Var(_) => {}
         ObjectExpr::Member { .. } => {}
-        ObjectExpr::MethodCall { args, .. } => out.extend(args),
+        ObjectExpr::MethodCall { args, .. } | ObjectExpr::SheetsAdd(args) => out.extend(args),
         ObjectExpr::CollectionItem { index, .. } => out.push(index),
         ObjectExpr::ObjectArrayItem { indices, .. } => out.extend(indices),
         ObjectExpr::Area(base, index) => {
             collect_object_exprs(base, out);
             out.push(index);
         }
-        ObjectExpr::Union(parts) => {
+        ObjectExpr::Union(parts) | ObjectExpr::Intersect(parts) => {
             for part in parts {
                 collect_object_exprs(part, out);
             }
+        }
+        ObjectExpr::Nav { base, args, .. } => {
+            collect_object_exprs(base, out);
+            out.extend(args);
         }
         ObjectExpr::SpecialCells {
             base,
@@ -1716,6 +1782,36 @@ fn collect_object_exprs<'a>(object: &'a ObjectExpr, out: &mut Vec<&'a Expr>) {
             out.push(cell_type);
             if let Some(value) = value {
                 out.push(value);
+            }
+        }
+        ObjectExpr::Find {
+            base,
+            what,
+            after,
+            options,
+        } => {
+            collect_object_exprs(base, out);
+            out.push(what);
+            if let Some(after) = after {
+                collect_object_exprs(after, out);
+            }
+            out.extend(
+                [
+                    &options.look_in,
+                    &options.look_at,
+                    &options.search_order,
+                    &options.search_direction,
+                    &options.match_case,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|expr| expr.as_ref()),
+            );
+        }
+        ObjectExpr::FindNext { base, after, .. } => {
+            collect_object_exprs(base, out);
+            if let Some(after) = after {
+                collect_object_exprs(after, out);
             }
         }
     }
@@ -1738,7 +1834,44 @@ fn walk_expr(
     diags: &mut Vec<Diagnostic>,
 ) {
     match expr {
+        Expr::WithRangeAddrs { addrs, expr } => {
+            for part in addrs.iter().chain(std::iter::once(expr.as_ref())) {
+                walk_expr(
+                    part,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
         Expr::FuncCall { name, args } => {
+            let user_defined = prog.funcs.iter().any(|f| f.name == *name)
+                || other_module_names.contains(name.as_str());
+            if !user_defined && matches!(name.as_str(), "inputbox" | "app_inputbox") {
+                diags.push(Diagnostic {
+                    severity: "info",
+                    code: "I1001",
+                    kind: "interactive_call",
+                    message: "InputBox asks the user; headless runs return its Default (or \"\" / False) unless the host answers (--input)".to_string(),
+                    location: Some(locate(source, file, stmt_span)),
+                });
+            }
+            if name == "__application_ontime" {
+                diags.push(Diagnostic {
+                    severity: "info",
+                    code: "I1004",
+                    kind: "scheduled_call",
+                    message: "Application.OnTime: the procedure runs after the macro finishes, without waiting for the time".to_string(),
+                    location: Some(locate(source, file, stmt_span)),
+                });
+            }
+            if !user_defined && name == "dir" {
+                diags.push(dir_diagnostic(source, file, stmt_span));
+            }
             if !is_resolvable(name, prog, local_names, other_module_names) {
                 diags.push(Diagnostic {
                     severity: "error",
@@ -1977,6 +2110,23 @@ fn walk_expr(
             file,
             diags,
         ),
+        Expr::ObjectRead { object, args, .. } => {
+            let mut parts = Vec::new();
+            collect_object_exprs(object, &mut parts);
+            parts.extend(args);
+            for arg in parts {
+                walk_expr(
+                    arg,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
         Expr::ObjectMethodCall { args, .. } => {
             for arg in args {
                 walk_expr(
@@ -2002,6 +2152,9 @@ fn walk_expr(
                 file,
                 diags,
             );
+        }
+        Expr::Var(name) if name == "dir" && !local_names.contains(name.as_str()) => {
+            diags.push(dir_diagnostic(source, file, stmt_span));
         }
         Expr::Integer(_)
         | Expr::Float(_)
@@ -2147,6 +2300,17 @@ mod tests {
     fn no_macro_name_skips_entrypoint_check() {
         let diags = run_check("Sub Main()\n    x = 1\nEnd Sub\n", "f.bas", None);
         assert!(diags.is_empty());
+    }
+
+    #[test]
+    fn input_box_and_dir_are_reported_as_info() {
+        let diags = run_check(
+            "Sub Main()\n    x = InputBox(\"a\")\n    y = Application.InputBox(\"b\", Type:=1)\n    f = Dir(\"*.csv\")\n    f = Dir\nEnd Sub\n",
+            "f.bas",
+            Some("Main"),
+        );
+        assert_eq!(codes(&diags), vec!["I1001", "I1001", "I1003", "I1003"]);
+        assert!(all_ok(&diags));
     }
 
     #[test]
@@ -2491,13 +2655,13 @@ mod tests {
     #[test]
     fn unrecognized_range_property_is_an_unsupported_construct_diagnostic() {
         let diags = run_check(
-            "Sub Main()\n    Range(\"A1\").NumberFormat = \"0.00\"\nEnd Sub\n",
+            "Sub Main()\n    Range(\"A1\").Borders.LineStyle = 1\nEnd Sub\n",
             "f.bas",
             Some("Main"),
         );
         assert_eq!(codes(&diags), vec!["I1002"]);
         assert!(
-            diags[0].message.contains("numberformat"),
+            diags[0].message.contains("borders"),
             "{:?}",
             diags[0].message
         );

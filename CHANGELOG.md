@@ -10,6 +10,137 @@ All notable changes to this project are documented in this file, following the [
   with a missing end sheet they give `#REF!`. Renaming either end sheet
   updates the span. They previously failed to parse. `SHEET()` in workbook
   recalculation now also uses tab order.
+- Python: `elixcee.csv` converts TSV as well as CSV. New `read_tsv`,
+  `write_tsv`, `tsv_to_xlsx` and `xlsx_to_tsv`, and the CSV functions use a
+  tab for `.tsv`/`.tab` paths when no `delimiter` is given.
+- CLI: `elixcee convert <input> <output>` converts CSV/TSV to `.xlsx` and a
+  workbook sheet (`.xlsx`/`.xlsm`/`.ods`) to CSV/TSV, with the same rules as
+  `elixcee.csv` (`--sheet`, `--delimiter`, `--no-convert`, `--bom`). Also
+  available to Rust callers as `elixcee::delimited`.
+
+## [1.0.19] - 2026-12-11
+
+- `elixcee-wasm` 0.1.6 tracks `elixcee` 1.0.19. `elixcee-types` stays at
+  0.4.2 and `@elixcee/xlsx` at 0.1.3 (no package changes in this release).
+- VBA: `Range(...)` accepts a computed address, not just a string literal:
+  `Range("A" & n)`, `Range(addr)`, `Range(Cells(1, 1), Cells(n, 3))` and
+  `Range("A1", "C3")`, everywhere a literal address worked (reads, writes,
+  `Set`, `With`, `For Each`, `ClearContents`, `Copy Destination:=`, ...).
+  A bare `Cells(r, c)` in an expression now reads its value.
+- VBA: `Worksheets(i)` / `Sheets(name)` take any expression, including in
+  `With Worksheets(i)`. A number now counts tabs left to right, as in
+  Excel; it used to count sheets in alphabetical order.
+- VBA: `For Each ws In Worksheets` (also `Sheets`, `ThisWorkbook.Worksheets`)
+  visits every sheet in tab order.
+- VBA: `Range.Find` with What, After, LookIn, LookAt, SearchOrder,
+  SearchDirection and MatchCase (positional or `Name:=`), `*`/`?`/`~`
+  wildcards, returning `Nothing` when there is no match; `FindNext` and
+  `FindPrevious`. Works on `Range(...)`, Range variables, `Cells`,
+  `Columns(n)`, `Rows(n)`, `ws.Range(...)` and `ws.Cells`, with
+  `Set r = ...`. `Set r = Range("A:A")` and other whole-column/row
+  references can now be held in a variable.
+- VBA: `Offset`, `Resize`, `End`, `CurrentRegion`, `EntireRow`,
+  `EntireColumn`, `Cells`, `Rows`, `Columns` and `UsedRange` chain on any
+  Range, Range variable or `ws.Cells(...)` (for example
+  `ws.Cells(ws.Rows.Count, "A").End(xlUp).Row`,
+  `Set r = Range("A1").Offset(1)`, `For Each c In r.Resize(3)`).
+  `Intersect(...)` returns a Range; `Union(...).Areas.Count` works.
+- VBA: `Copy` with a positional destination, `Delete`/`Insert` with
+  `Shift:=` (shifting whole rows or columns), `Cells.ClearContents`,
+  `ws.Range(...).ClearContents`, and reading/writing `NumberFormat` on
+  chained ranges. Clearing a whole sheet no longer walks every grid cell.
+- VBA: `WorksheetFunction.X` calls any function in the formula engine
+  (`VLookup`, `SumIfs`, `CountIfs`, ...). `Application.X` does the same but
+  returns the error value instead of raising. `Application.Evaluate`,
+  `Application.Run` and `Application.Wait` (no wait) are supported.
+- VBA: `Worksheets.Add` honors `Before:=`/`After:=`, activates the new
+  sheet, and supports `Worksheets.Add.Name = "X"`. `Workbooks.Count` is 1.
+- VBA: new built-ins `Choose`, `Switch`, `Timer`, `IsError`, `StrReverse`;
+  `v = d.Items` / `v = d.Keys` return arrays.
+- VBA: sheet code names (`Sheet1.Range("A1")`, `shData.Cells(r, c)`,
+  `With shData`, `Set ws = shData`, `ws.CodeName`) resolve to their
+  worksheet, using the workbook's `codeName`s; `Worksheets.Add` assigns the
+  next free `SheetN`. Code names are read from just the start of each
+  worksheet part.
+- VBA: inside `With`, `.Range(...)`/`.Cells(...)` can be read and chained
+  (`.Cells(.Rows.Count, 1).End(xlUp).Row`, `x = .Range("A1").Value`).
+- VBA: `InputBox` and `Application.InputBox` (`Type:=1/2/4`) are answered by
+  the host (CLI `--input`, Rust `Vm::input_box_responses` /
+  `Vm::input_box_handler`, Python `set_input_box_responses`); unanswered
+  they return their Default, or `""` / `False`. `elixcee check` reports them
+  as interactive calls.
+- VBA: `Application.InputBox(..., Type:=8)` returns a Range from the
+  answered reference (or the Default); Cancel raises "Object required".
+- VBA: `ThisWorkbook.Path`, `.FullName` and `Application.PathSeparator`;
+  `TypeName` reports `Worksheet`/`Range`/`Workbook`/`Collection`/
+  `Dictionary` for object variables; `ws.Delete` works on sheet variables
+  and code names.
+- VBA: formatting is read and written from macros and saved: `Font.Bold`,
+  `.Italic`, `.Underline`, `.Strikethrough`, `.Size`, `.Name`, `.Color`,
+  `Interior.Color`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`,
+  `ColumnWidth`, `RowHeight` and `Hidden`, including `With Range(...).Font`
+  blocks and reads of the loaded file's styles. These writes used to be
+  skipped. New `RGB`, `TimeValue`, `DateValue`, `vbRed`-style color and
+  `xlCenter`-style alignment constants.
+- VBA: `Selection` and `ActiveCell` follow `Range.Select`/`.Activate`
+  (they used to read as empty); `For Each c In r` works on Range variables
+  and `Selection`, also written on one line.
+- VBA: `ListObjects.Count`; `Application.OnTime` runs the procedure after
+  the macro finishes (earliest first, no waiting, at most 100 runs);
+  `TypeName` of a class instance keeps the class name's case.
+- VBA: `Dir` is available when the host allows one directory (CLI
+  `--allow-dir`, Rust `Vm::allow_dir`, Python `allow_dir`), with wildcards,
+  `vbDirectory`/`vbHidden` and the `Dir()` continuation. It stays a blocked
+  external effect by default and is never available in WebAssembly.
+- Performance: `save_workbook` builds worksheet XML in batches without the
+  formatting machinery, orders cells with a counting sort, and compresses
+  large worksheets (10,000+ cells) on a helper thread while their XML is
+  generated. Saving a 1M-cell sheet takes about 240 ms instead of 540 ms.
+  Worksheets now use Deflate level 3 (large) or 2 (other parts) instead of
+  level 1, which with zlib-rs makes files about 40% smaller (8.4 MB to
+  5.1 MB for 1M cells); large all-numeric sheets are compressed instead of
+  stored.
+- New Rust API `elixcee::stream_writer::XlsxStreamWriter`: a forward-only,
+  single-sheet writer (`create`, `append_row`, `finish`/`finish_fast`) that
+  compresses on a helper thread and keeps memory flat. Python
+  `create_stream`/`create_stream_bounded` now use it: writing 1.1M cells
+  takes 0.26 s instead of 2.6 s. The worksheet is now Deflate level 3
+  (was the zip default) and cells are the same XML as before. Rows past
+  Excel's 1,048,576-row or 16,384-column limit are now refused instead of
+  producing a file Excel cannot open.
+- New Rust API `elixcee::reader::read_values` (with `SheetValues`,
+  `CellValueRef` and `read_sheet_values` for explicit limits): the
+  values-only reader behind Python's `read_values`, 2.0× faster than
+  calamine on 1M cells.
+- Benchmarks: `compat/benchmarks/rust-native` compares elixcee with
+  calamine, rust_xlsxwriter and umya-spreadsheet in Rust, and optionally
+  Apache POI and FastExcel (`compat/benchmarks/jvm`) and SheetJS and ExcelJS
+  (`compat/benchmarks/js`), and Sylvan.Data.Excel, SpreadCheetah,
+  MiniExcel, EPPlus and ClosedXML (`compat/benchmarks/dotnet`);
+  `compat/benchmarks/python_libraries.py` adds fastexcel, polars, pandas,
+  rustpy-xlsxwriter and PyExcelerate. Results and their scope:
+  [docs/benchmarks/fastest-2026-12-09.md](docs/benchmarks/fastest-2026-12-09.md).
+- Saving: `A1#` and `@x` are written as Excel stores them
+  (`_xlfn.ANCHORARRAY(A1)`, `_xlfn.SINGLE(x)`). A formula cell whose value is
+  an unspilled array (`=SEQUENCE(3)` without `recalculate_all_with_spills`)
+  was dropped from the saved sheet; its formula is now kept with the
+  top-left value cached.
+- Formulas: spill references (`A1#`, `Sheet2!B2#`, stored by Excel as
+  `_xlfn.ANCHORARRAY`) evaluate to the anchor formula's array, including
+  `ROWS`/`INDEX` shapes and across sheets; `#REF!` when the anchor has no
+  formula. The `@` implicit-intersection prefix now parses (as `SINGLE`, which
+  also accepts ranges). Both shift correctly on row/column inserts.
+- Formulas: `INDIRECT` resolves sheet-qualified text (`INDIRECT("Data!A2")`,
+  `'My Data'!B1`) during workbook recalculation and reads unqualified text
+  from the formula's own sheet. It previously aborted the recalculation (and
+  read the first sheet for unqualified text on other sheets). Unknown sheets
+  and unparseable text now give `#REF!`. INDIRECT formulas are evaluated after
+  the rest of the graph, like Excel's volatile pass.
+- Formulas: `BYROW`/`BYCOL` pass each row/column to the lambda as one array
+  argument (multi-column ranges used to fail with "expected at most 1 args"),
+  walk array constants and computed arrays (`BYROW({1,2;3,4},...)` returned a
+  single value), and report their vertical/horizontal shape to `INDEX` and
+  spills.
 - Saving: formulas using functions added after Excel 2007 (XLOOKUP, IFS,
   TEXTJOIN, UNIQUE, ...) are written with Excel's `_xlfn.` prefix
   (`_xlfn._xlws.` for FILTER/SORT, `_xlpm.` for LET/LAMBDA parameters), in
@@ -32,7 +163,6 @@ All notable changes to this project are documented in this file, following the [
   `[$€-407]`, `@`, `General`, dates, times, `AM/PM`, elapsed `[h]`/`[m]`/`[s]`
   and fractional seconds (en-US names). Rounding is half away from zero after
   15 significant digits, so `TEXT(1.005,"0.00")` is `1.01` as in Excel.
-
 - Formulas: a formula that can't use its inputs (`="a"+1`, `=1/"x"`,
   `=-A1` on text, an unsupported argument shape) now evaluates to `#VALUE!`
   in its own cell, as in Excel. Previously the evaluation error aborted the
@@ -41,7 +171,6 @@ All notable changes to this project are documented in this file, following the [
   reported. `<`/`<=`/`>`/`>=` now use Excel's ordering (numbers < text <
   logicals, text case-insensitive, blank as 0/""/FALSE) instead of failing
   on text, and unary minus accepts numeric text and booleans (`-"3"`, `-TRUE`).
-
 - Formulas: the exponent operator (`^`, left-associative, `-2^2` is 4),
   postfix percent (`10%`), repeated unary signs (`--A1`), scientific
   notation, error literals (`#N/A`, `#REF!`, ...), array constants
@@ -67,6 +196,13 @@ All notable changes to this project are documented in this file, following the [
   Python `insert_rows`/`insert_cols`/`delete_rows`/`delete_cols` also refuse
   a VBA-protected sheet. A fractional VBA `Rows(n)`/`Columns(n)` index is now
   rounded like Excel instead of truncated.
+- Docs: FUNCTIONS.md "VBA at a glance" answers "will my macro run?" with
+  the idioms that run, those that don't yet and what to write instead, and
+  what is blocked on purpose. It no longer lists `Validation.Add`, `FormatConditions.Add`,
+  `AddComment`, `Hyperlinks.Add`, `ListObjects.Add`, `Borders`, `AutoFit` and
+  `Merge` as running; they are skipped and reported by `elixcee check`.
+- Docs: the CLI agent contract documents `--input`, `--allow-dir` and the
+  `I1003` (`file_system_access`) check diagnostic.
 
 ## [1.0.18] - 2026-12-09
 

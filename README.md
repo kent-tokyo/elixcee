@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.18/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.18-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.18)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.19/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.19-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.19)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -11,7 +11,7 @@ files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
 
-The current release is `1.0.18`. The browser playground demonstrates range
+The current release is `1.0.19`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
@@ -65,12 +65,25 @@ Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
 [migration guide](docs/openpyxl-migration.md). For pandas,
 `elixcee.pandas.read_excel`/`to_excel` replace `pd.read_excel`/`df.to_excel`
-without openpyxl ([guide](docs/pandas.md)). Writing 1.1M cells from Python takes
-1.2 s with elixcee, 4.6 s with XlsxWriter and 7.6 s with openpyxl. To only read
-values, `elixcee.read_values("input.xlsx")` returns the sheet as a list of rows;
-it reads 1.1M cells in 0.24 s, against 0.80 s for python-calamine and 5.4 s for
-openpyxl `read_only`. `load_workbook` plus `get_range`, which keeps the whole
-workbook editable, takes about 0.8 s, level with python-calamine ([benchmark](docs/benchmarks/python-libraries-2026-11-28.md)).
+without openpyxl ([guide](docs/pandas.md)).
+
+In our 1M-cell benchmark elixcee was the fastest library measured (Rust,
+Python, Java and JavaScript libraries) for reading values and for streaming
+writes
+([report](docs/benchmarks/fastest-2026-12-09.md), one shared 4-vCPU host):
+`elixcee.create_stream` writes 1M cells in 0.26 s (rustpy-xlsxwriter 0.67 s,
+XlsxWriter 3.5 s, openpyxl 6.0 s), and `elixcee.read_values("input.xlsx")`
+returns the sheet as a list of rows in 0.24 s (python-calamine 0.60 s,
+openpyxl `read_only` 3.9 s); turned into a polars or pandas DataFrame that is
+0.36–0.40 s against 0.43–0.45 s for fastexcel. In Rust,
+`elixcee::reader::read_values` is 2.0× faster than calamine and
+`elixcee::stream_writer::XlsxStreamWriter` 5.5× faster than rust_xlsxwriter
+(2.1× and 2.6× faster than Java's FastExcel).
+`load_workbook` plus `get_range`, which keeps the whole workbook editable,
+takes 0.57 s.
+.NET libraries, the commercial Aspose.Cells, Excel itself, and workbooks heavy
+in styles or formulas are outside this benchmark, so we don't claim
+"world's fastest".
 
 The Python API also provides ranges, sorting, merges, styles, tables,
 validation, hidden rows/columns, undo/redo, events, streaming row I/O, and
@@ -95,6 +108,10 @@ file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for au
 
 The runtime covers common data-processing VBA (`If`, `For`, `Do`, `Select Case`,
 `With`, arrays, multiple sheets, `Range`/`Cells`, and selected collections),
+including everyday idioms such as `Range("A" & n)`,
+`Cells(Rows.Count, "A").End(xlUp).Row`, `Offset`/`Resize`, `Range.Find`,
+`WorksheetFunction.VLookup`, sheet code names, `Font`/`Interior` formatting
+and `Selection`/`ActiveCell`,
 plus arithmetic, lookup, text, logical, date/time, statistical, financial,
 reference, and dynamic-array formulas.
 
@@ -107,8 +124,17 @@ and custom XML when lossless preservation is not available.
 
 Legacy `.xls` and `.xlsb` files can be read (values, formulas, dates, merges,
 sheet visibility) and saved as `.xlsx`. The Python wheel includes this; Rust
-users enable the `legacy-formats` feature. CSV import and export is in
-`elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`).
+users enable the `legacy-formats` feature. CSV and TSV import and export is in
+`elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`, and the
+tab-separated `read_tsv`, `write_tsv`, `tsv_to_xlsx`, `xlsx_to_tsv`; a `.tsv`
+path is tab-separated in the CSV functions too). From the command line,
+`elixcee convert in.tsv out.xlsx` and `elixcee convert book.xlsx out.csv
+[--sheet Data]` do the same conversions.
+
+Before porting a macro, read [VBA at a glance](FUNCTIONS.md#vba-at-a-glance):
+which common idioms run today, which don't yet and what to write instead, and
+what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open`).
+`elixcee check Module1.bas` reports unsupported code before running it.
 
 See the [v1 support contract](docs/v1-support-contract.md),
 [formula list](FUNCTIONS.md), and [limits](docs/limits.md) before adoption.
