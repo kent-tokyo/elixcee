@@ -437,3 +437,104 @@ fn read_values_handles_ods_sheet_names_and_value_kinds() {
     assert!(read_values(dir.join("nope.csv").to_str().unwrap(), None).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn tiny_png() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&3u32.to_be_bytes());
+    png.extend_from_slice(&2u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png
+}
+
+fn image(row: u32, col: u32, description: Option<&str>) -> crate::vm::ImageSpec {
+    let data = tiny_png();
+    let (format, width_px, height_px) = crate::vm::image_format_and_size(&data).unwrap();
+    crate::vm::ImageSpec {
+        data: std::sync::Arc::new(data),
+        format,
+        row,
+        col,
+        width_px,
+        height_px,
+        description: description.map(str::to_string),
+    }
+}
+
+fn part_names(path: &str) -> Vec<String> {
+    let archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    archive
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect()
+}
+
+#[test]
+fn saving_adds_pictures_to_new_and_existing_drawings() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/elixcee-wasm/tests/fixtures/features.xlsx"
+    );
+    let dir = std::env::temp_dir().join(format!("elixcee-images-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // a sheet with no drawing gets a fresh drawing part
+    let plain = dir.join("plain.xlsx");
+    let plain = plain.to_str().unwrap();
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
+    vm.add_image_on_sheet("sheet1", image(2, 3, Some("logo & \"alt\"")));
+    vm.add_image_on_sheet("sheet1", image(5, 1, None));
+    save_workbook(&vm, plain).unwrap();
+    let names = part_names(plain);
+    assert!(
+        names.iter().any(|n| n == "xl/media/image1.png"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "xl/media/image2.png"),
+        "{names:?}"
+    );
+    let drawing = names
+        .iter()
+        .find(|n| n.starts_with("xl/drawings/drawing") && n.ends_with(".xml"))
+        .expect("a drawing part");
+    let xml = read_part(plain, drawing);
+    assert_eq!(
+        xml.matches("<xdr:pic>").count() + xml.matches("<xdr:pic ").count(),
+        2,
+        "{xml}"
+    );
+    assert!(xml.contains("logo &amp; &quot;alt&quot;"), "{xml}");
+    let errors = crate::validate::validate_path(plain).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // a sheet that already has a drawing keeps its chart and gains the picture
+    let out = dir.join("features.xlsx");
+    let out = out.to_str().unwrap();
+    let mut vm = Vm::new();
+    vm.load_workbook_file(fixture).unwrap();
+    let sheets: Vec<String> = vm.sheet_order.clone();
+    for key in &sheets {
+        vm.add_image_on_sheet(key, image(20, 2, Some("added")));
+    }
+    save_workbook(&vm, out).unwrap();
+    let names = part_names(out);
+    let media = names.iter().filter(|n| n.starts_with("xl/media/")).count();
+    assert!(media >= sheets.len(), "{names:?}");
+    let drawings: Vec<String> = names
+        .iter()
+        .filter(|n| n.starts_with("xl/drawings/drawing") && n.ends_with(".xml"))
+        .cloned()
+        .collect();
+    let all: String = drawings.iter().map(|d| read_part(out, d)).collect();
+    assert!(
+        all.contains("graphicFrame"),
+        "the existing chart anchor is kept"
+    );
+    assert_eq!(
+        all.matches("descr=\"added\"").count(),
+        sheets.len(),
+        "{all}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
