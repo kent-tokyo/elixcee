@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.0.20] - 2026-12-16
+
+- `elixcee-wasm` 0.1.7 tracks `elixcee` 1.0.20. `elixcee-types` 0.4.3 carries
+  the `parse_cell_addr` fix below. `@elixcee/xlsx` stays at 0.1.3 (no package
+  changes in this release).
+
 - VBA run: statements elixcee does not model are no longer skipped
   silently. Every run records them (reason, location, how often), the CLI
   prints a `warning:` line per statement on stderr and adds a `"skipped"`
