@@ -201,3 +201,42 @@ fn image_headers_give_format_and_size() {
     );
     assert!(image_format_and_size(b"\x89PNG\r\n\x1a\n").is_err());
 }
+
+#[test]
+fn row_and_column_edits_move_pictures_formats_and_notes() {
+    let mut vm = busy_sheet();
+    let key = "sheet1";
+    vm.conditional_format_ranges.insert(
+        key.into(),
+        vec![vec![((1, 1), (3, 1))], vec![((2, 3), (4, 3))]],
+    );
+    vm.comment_cells
+        .insert(key.into(), HashSet::from([(1, 1), (5, 3)]));
+    vm.insert_rows_on_sheet(key, 1, 2).unwrap();
+    assert_eq!(vm.new_images[key][0].row, 4);
+    assert_eq!(
+        vm.new_conditional_formats[key][0].sqref,
+        vec![((3, 1), (7, 1))]
+    );
+    assert_eq!(
+        vm.conditional_format_ranges[key],
+        vec![vec![((3, 1), (5, 1))], vec![((4, 3), (6, 3))]]
+    );
+    assert_eq!(vm.comment_cells[key], HashSet::from([(3, 1), (7, 3)]));
+
+    // deleting column A drops what lived only there and slides the rest left
+    vm.delete_cols_on_sheet(key, 1, 1).unwrap();
+    assert_eq!(vm.new_images[key][0].col, 1);
+    assert!(vm.new_conditional_formats[key].is_empty());
+    assert_eq!(
+        vm.conditional_format_ranges[key],
+        vec![vec![((4, 2), (6, 2))]]
+    );
+    assert_eq!(vm.comment_cells[key], HashSet::from([(7, 2)]));
+
+    // a picture over deleted rows moves to the first surviving row
+    vm.delete_rows_on_sheet(key, 1, 5).unwrap();
+    assert_eq!(vm.new_images[key][0].row, 1);
+    vm.insert_cols_on_sheet(key, 1, 3).unwrap();
+    assert_eq!(vm.new_images[key][0].col, 4);
+}
