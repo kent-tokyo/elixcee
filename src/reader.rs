@@ -1,4 +1,4 @@
-// Minimal XLSX/ODS reader — replaces calamine as a runtime dependency.
+// Minimal XLSX/ODS reader; .xls and .xlsb are in reader/xls.rs and reader/xlsb.rs.
 // Supports: .xlsx, .xlsm (Office Open XML ZIP), .ods (OpenDocument ZIP).
 // Row/col indices are 1-based, matching the VM's convention.
 
@@ -16,8 +16,11 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 mod biff_ftab;
+mod cfb;
 pub(crate) mod fast_values;
 mod foreign;
+mod ptg;
+mod xls;
 mod xlsb;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use foreign::decode_text;
@@ -1318,8 +1321,7 @@ pub enum SheetCell {
     Error(ExcelError),
 }
 
-/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods (and .xls/.xlsb
-/// with the `legacy-formats` feature).
+/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .xls, .xlsb and .ods.
 ///
 /// The extension is validated before opening the path (matching is
 /// case-insensitive), then the content decides how the file is read: an
@@ -1361,7 +1363,7 @@ pub fn read_workbook_with_options(
         foreign::SourceFormat::Xlsx => read_xlsx(path, options),
         foreign::SourceFormat::Ods => read_ods(path, options),
         foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
-        foreign::SourceFormat::Xls => read_legacy(path, options),
+        foreign::SourceFormat::Xls => xls::read_xls(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text => foreign::read_text(path, options),
@@ -1376,143 +1378,14 @@ pub(crate) fn is_legacy_path(path: &str) -> bool {
         .is_some_and(is_legacy_extension)
 }
 
-/// `.xls` and `.xlsb`: binary workbooks with no OOXML parts. `.xlsb` is read
-/// natively; `.xls` through calamine when the `legacy-formats` feature is on.
+/// `.xls` and `.xlsb`: binary workbooks with no OOXML parts, read by
+/// `reader/xls.rs` and `reader/xlsb.rs`.
 pub(crate) fn is_legacy_extension(extension: &str) -> bool {
     extension.eq_ignore_ascii_case("xls") || extension.eq_ignore_ascii_case("xlsb")
 }
 
 pub(crate) fn unsupported_input_extension() -> String {
-    if cfg!(feature = "legacy-formats") {
-        "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
-    } else {
-        "unsupported input extension; use .xlsx, .xlsm, .xlsb, or .ods".to_string()
-    }
-}
-
-#[cfg(not(feature = "legacy-formats"))]
-fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
-    Err("reading .xls needs elixcee built with the `legacy-formats` feature".to_string())
-}
-
-/// Reads `.xls` with calamine: cell values, formula text, date cells (as
-/// serials with a date number format), sheet visibility and merges.
-/// Styles, comments, tables and other objects are not imported.
-#[cfg(feature = "legacy-formats")]
-fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
-    use calamine::{Data, Reader, SheetType, SheetVisible};
-
-    let budget = ReadBudget::new(options)?;
-    budget.check()?;
-    let mut workbook =
-        calamine::open_workbook::<calamine::Xls<_>, _>(path).map_err(|e| match e {
-            calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
-            other => other.to_string(),
-        })?;
-    let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
-    let mut sheets = Vec::new();
-    for meta in &metadata {
-        if meta.typ != SheetType::WorkSheet {
-            continue;
-        }
-        let range = workbook
-            .worksheet_range(&meta.name)
-            .map_err(|e| format!("sheet '{}': {e}", meta.name))?;
-        budget.check()?;
-        let mut cells = HashMap::new();
-        let mut cell_number_formats = HashMap::new();
-        let (top, left) = range.start().unwrap_or((0, 0));
-        for (r, c, value) in range.used_cells() {
-            let key = (top + r as u32 + 1, left + c as u32 + 1);
-            let cell = match value {
-                Data::Empty => continue,
-                Data::Int(v) => SheetCell::Integer(*v),
-                Data::Float(v) => num_to_cell(*v),
-                Data::String(v) => SheetCell::Str(v.clone()),
-                Data::Bool(v) => SheetCell::Bool(*v),
-                Data::DateTime(v) => {
-                    let serial = v.as_f64();
-                    let code = if v.is_duration() {
-                        "[h]:mm:ss"
-                    } else if serial.fract() == 0.0 {
-                        "yyyy-mm-dd"
-                    } else if serial < 1.0 {
-                        "hh:mm:ss"
-                    } else {
-                        "yyyy-mm-dd hh:mm:ss"
-                    };
-                    cell_number_formats.insert(key, code.to_string());
-                    num_to_cell(serial)
-                }
-                Data::DateTimeIso(v) | Data::DurationIso(v) => SheetCell::Str(v.clone()),
-                Data::Error(e) => SheetCell::Error(match e {
-                    calamine::CellErrorType::Div0 => ExcelError::DivZero,
-                    calamine::CellErrorType::NA | calamine::CellErrorType::GettingData => {
-                        ExcelError::NA
-                    }
-                    calamine::CellErrorType::Name => ExcelError::Name,
-                    calamine::CellErrorType::Null => ExcelError::Null,
-                    calamine::CellErrorType::Num => ExcelError::Num,
-                    calamine::CellErrorType::Ref => ExcelError::Ref,
-                    calamine::CellErrorType::Value => ExcelError::Value,
-                    // `CellErrorType` is `#[non_exhaustive]` since calamine 0.39; an
-                    // error kind this model has no slot for reads as #N/A, the same
-                    // fallback `GettingData` already gets.
-                    _ => ExcelError::NA,
-                }),
-            };
-            cells.insert(key, cell);
-        }
-        let mut formulas = HashMap::new();
-        if let Ok(formula_range) = workbook.worksheet_formula(&meta.name) {
-            let (ftop, fleft) = formula_range.start().unwrap_or((0, 0));
-            for (r, c, text) in formula_range.used_cells() {
-                let text = text.trim_start_matches('=');
-                if !text.is_empty() {
-                    formulas.insert(
-                        (ftop + r as u32 + 1, fleft + c as u32 + 1),
-                        text.to_string(),
-                    );
-                }
-            }
-        }
-        let merged_ranges = workbook
-            .merge_cells_by_sheet_name(&meta.name)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| ((d.start.0 + 1, d.start.1 + 1), (d.end.0 + 1, d.end.1 + 1)))
-            .collect();
-        let sheet_state = match meta.visible {
-            SheetVisible::Visible => None,
-            SheetVisible::Hidden => Some("hidden".to_string()),
-            SheetVisible::VeryHidden => Some("veryHidden".to_string()),
-        };
-        sheets.push(WorkbookSheet {
-            name: meta.name.clone(),
-            cells,
-            sheet_id: None,
-            workbook_rel_id: None,
-            source_part_name: None,
-            merged_ranges,
-            hidden_rows: Vec::new(),
-            hidden_columns: Vec::new(),
-            raw_style_indices: HashMap::new(),
-            formulas,
-            cell_number_formats,
-            sheet_state,
-            row_heights: HashMap::new(),
-            column_widths: Vec::new(),
-            row_styles: HashMap::new(),
-            column_styles: Vec::new(),
-            tables: Vec::new(),
-            data_validations: Vec::new(),
-            conditional_format_ranges: Vec::new(),
-            comment_cells: Vec::new(),
-            comment_notes: Vec::new(),
-            autofilter: None,
-        });
-    }
-    Ok(sheets)
+    "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
 }
 
 /// Read an in-memory XLSX/XLSM (Office Open XML ZIP) buffer into sheets — the buffer-
@@ -4100,10 +3973,16 @@ pub(crate) fn read_workbook_for_vm(
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
         let sheets = read_workbook_with_options(path, options)?;
+        let legacy = is_legacy_path(path);
+        let defined_names = if legacy {
+            binary_defined_names(path)?
+        } else {
+            Vec::new()
+        };
         return Ok(VmWorkbook {
             sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
-            date1904: is_legacy_path(path) && xlsx_date1904_for_path(path)?,
-            defined_names: Vec::new(),
+            date1904: legacy && xlsx_date1904_for_path(path)?,
+            defined_names,
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -4428,10 +4307,11 @@ fn xlsx_workbook_date1904(xml: &str) -> bool {
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
     if is_legacy_path(path) {
-        if foreign::detect(path)? == foreign::SourceFormat::Xlsb {
-            return xlsb::date1904_for_path(path);
-        }
-        return Ok(false);
+        return match foreign::detect(path)? {
+            foreign::SourceFormat::Xlsb => xlsb::date1904_for_path(path),
+            foreign::SourceFormat::Xls => xls::date1904_for_path(path),
+            _ => Ok(false),
+        };
     }
     let Some(bytes) = read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {
         return Ok(false);
@@ -4550,6 +4430,15 @@ pub struct XlsxDefinedName {
     pub name: String,
     pub local_sheet_id: Option<usize>,
     pub raw_text: String,
+}
+
+/// Defined names of an `.xls` workbook (with formula text); empty for `.xlsb`
+/// and other sources with no names this reader decodes.
+pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, String> {
+    match foreign::detect(path)? {
+        foreign::SourceFormat::Xls => xls::defined_names_for_path(path),
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Returns defined-name declarations in document order, preserving scope.
@@ -9192,7 +9081,7 @@ mod from_bytes_tests {
     }
 }
 
-#[cfg(all(test, feature = "legacy-formats"))]
+#[cfg(test)]
 mod legacy_format_tests {
     use super::*;
 
@@ -9222,13 +9111,16 @@ mod legacy_format_tests {
         assert_eq!(show(data.cells.get(&(4, 1))), "s総計");
         assert_eq!(show(data.cells.get(&(4, 5))), "e#DIV/0!");
         assert_eq!(show(data.cells.get(&(2, 4))), "i45306");
+        // The workbook's own format codes (calamine reduced them to generic
+        // ones).
         assert_eq!(
             data.cell_number_formats.get(&(2, 4)).map(String::as_str),
-            Some("yyyy-mm-dd")
+            Some("yyyy\\-mm\\-dd")
         );
-        assert_eq!(
-            data.cell_number_formats.get(&(3, 4)).map(String::as_str),
-            Some("yyyy-mm-dd hh:mm:ss")
+        assert!(
+            data.cell_number_formats
+                .get(&(3, 4))
+                .is_some_and(|code| crate::formula::is_date_format(code))
         );
         assert_eq!(
             data.formulas.get(&(4, 2)).map(String::as_str),

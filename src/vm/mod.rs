@@ -2096,6 +2096,9 @@ pub struct Vm {
     /// Simple workbook-defined names loaded from `xl/workbook.xml`. Kept
     /// separate from `named_ranges`, which is the VBA runtime table.
     loaded_named_ranges: HashMap<String, String>,
+    /// Defined names read from a source with no `xl/workbook.xml` (`.xls`),
+    /// which the `.xlsx` writer emits in its place.
+    pub(crate) binary_source_defined_names: Vec<reader::XlsxDefinedName>,
     /// Sheet-local named ranges: lowercase sheet key -> lowercase name -> A1 range.
     pub(crate) scoped_named_ranges: HashMap<String, HashMap<String, String>>,
     /// User-defined types: lowercase type name → vec of (field_name, vba_type).
@@ -2756,6 +2759,7 @@ impl Vm {
             current_class_instances: Vec::new(),
             named_ranges: HashMap::new(),
             loaded_named_ranges: HashMap::new(),
+            binary_source_defined_names: Vec::new(),
             scoped_named_ranges: HashMap::new(),
             type_defs: HashMap::new(),
             col_rows: HashMap::new(),
@@ -13664,6 +13668,9 @@ impl Vm {
         if reader::is_legacy_path(path) {
             self.queue_loaded_number_formats_for_save();
         }
+        if reader::is_legacy_path(path) {
+            self.binary_source_defined_names = defined_names.clone();
+        }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
     }
@@ -13688,7 +13695,9 @@ impl Vm {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
         if reader::is_legacy_path(path) {
-            return Ok(());
+            let declarations = reader::binary_defined_names(path)?;
+            self.binary_source_defined_names = declarations.clone();
+            return self.load_simple_defined_names_from_decls(&declarations);
         }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
             .map_err(|e| format!("cannot read '{}': {}", path, e))?
@@ -34732,6 +34741,67 @@ End Sub
         assert_eq!(names, vec!["sheet1".to_string()]);
         assert_eq!(vm.active_sheet, "sheet1");
         assert_eq!(vm.get_cell(1, 1), Variant::Integer(42));
+    }
+
+    #[test]
+    fn cross_sheet_reference_to_a_cyrillic_sheet_name_recalculates() {
+        // Sheet names are keyed in Unicode lower case; formula references
+        // were matched in ASCII lower case, so `Расходы!A1` was an unknown
+        // sheet (a recalculation error) while `расходы!A1` worked.
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Расходы");
+        vm.set_active_sheet("Расходы").unwrap();
+        vm.set_cell_value(1, 1, Variant::Integer(40)).unwrap();
+        vm.ensure_sheet("Итог");
+        vm.set_active_sheet("Итог").unwrap();
+        vm.set_cell_formula(1, 1, "=Расходы!A1+2").unwrap();
+        vm.recalculate_all().unwrap();
+        assert!(
+            matches!(vm.get_cell(1, 1), Variant::Float(v) if v == 42.0)
+                || matches!(vm.get_cell(1, 1), Variant::Integer(42)),
+            "{:?}",
+            vm.get_cell(1, 1)
+        );
+    }
+
+    #[test]
+    fn xls_defined_names_and_date_system_survive_a_save_as_xlsx() {
+        let fixture =
+            |name: &str| format!("{}/tests/fixtures/xls/{name}", env!("CARGO_MANIFEST_DIR"));
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&fixture("rich.xls")).unwrap();
+        assert_eq!(
+            vm.loaded_named_ranges.get("total").map(String::as_str),
+            Some("Main!$B$1")
+        );
+        let out =
+            std::env::temp_dir().join(format!("elixcee_xls_names_{}.xlsx", std::process::id()));
+        crate::save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        let xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(out.to_str().unwrap(), "xl/workbook.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            xml.contains(r#"<definedName name="Total">Main!$B$1</definedName>"#),
+            "{xml}"
+        );
+        // A placeholder for a newer function is not a user's name.
+        assert!(!xml.contains("_xlfn."), "{xml}");
+
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&fixture("d1904.xls")).unwrap();
+        assert!(vm.workbook_date1904());
+        crate::save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        let xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(out.to_str().unwrap(), "xl/workbook.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(xml.contains(r#"date1904="1""#), "{xml}");
+        let _ = std::fs::remove_file(out);
     }
 
     #[test]
