@@ -6739,9 +6739,25 @@ impl Vm {
                     self.write_range_ref_value(&r, f == "formula", &v)?;
                 } else if FORMAT_PROPERTIES.contains(&path.as_str()) {
                     self.range_format_write(&r, &path, &v)?;
+                } else if path == "numberformat" {
+                    let code = vba_to_str(&v);
+                    for area in &r.areas {
+                        self.set_number_format_on_sheet(
+                            &r.sheet,
+                            area.start_row,
+                            area.start_col,
+                            area.end_row,
+                            area.end_col,
+                            &code,
+                        );
+                    }
+                } else {
+                    // Any other property: no effect, but reported.
+                    self.skip_unsupported(&format!(
+                        "Range property '{}' is not implemented",
+                        path
+                    ))?;
                 }
-                // Any other property write on a Range is a harmless no-op,
-                // same leniency `Stmt::RecordSet`'s object-variable path has.
             }
             // A worksheet property write (`.Name = "x"`, …) isn't modeled.
             WithValue::Class(id, static_type) => {
@@ -18672,9 +18688,12 @@ impl Vm {
                     if FORMAT_PROPERTIES.contains(&path.as_str()) {
                         return self.range_format_write(&range, &path, &v);
                     }
-                    // Other Range properties (`Borders.LineStyle`, ...) stay
-                    // a no-op, as before.
-                    return Ok(());
+                    // Other Range properties (`Borders.LineStyle`, ...): no
+                    // effect, but reported.
+                    return self.skip_unsupported(&format!(
+                        "Range property '{}' is not implemented",
+                        path
+                    ));
                 }
                 if let Some(key) = self.module_variable_key(var)
                     && let Some(target) = self.module_variables.get_mut(&key)
@@ -18801,12 +18820,31 @@ impl Vm {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
                         let v = self.eval_expr(value)?;
                         self.write_range_ref_value(&r, field == "formula", &v)?;
+                        return Ok(());
                     }
-                    // Any other property write on an object variable is a
-                    // harmless no-op, same leniency as the generic
-                    // `.Method`-without-assignment fallback in
-                    // `parse_ident_stmt`.
-                    return Ok(());
+                    if field == "numberformat" || FORMAT_PROPERTIES.contains(&field.as_str()) {
+                        let v = self.eval_expr(value)?;
+                        if field == "numberformat" {
+                            let code = vba_to_str(&v);
+                            for area in &r.areas {
+                                self.set_number_format_on_sheet(
+                                    &r.sheet,
+                                    area.start_row,
+                                    area.start_col,
+                                    area.end_row,
+                                    area.end_col,
+                                    &code,
+                                );
+                            }
+                            return Ok(());
+                        }
+                        return self.range_format_write(&r, field, &v);
+                    }
+                    // Any other property: no effect, but reported.
+                    return self.skip_unsupported(&format!(
+                        "Range property '{}' is not implemented",
+                        field
+                    ));
                 }
                 if let Some(ObjectRef::Dictionary(id)) = self.object_variable_ref(var) {
                     if field != "comparemode" {
@@ -33244,6 +33282,41 @@ mod tests {
     // ── skipped (unmodeled) statements ────────────────────────────────────────
 
     const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Borders.LineStyle = 1\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+
+    #[test]
+    fn range_variable_property_writes_apply_or_are_reported() {
+        let src = "Sub Main()
+    Dim r As Range
+    Set r = Range(\"A1\")
+    r.Value = 1.25
+    r.NumberFormat = \"0.0\"
+    r.Borders.LineStyle = 1
+    With r
+        .Locked = True
+    End With
+End Sub
+";
+        let prog = parser::parse(src).unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "Main").unwrap();
+        let reasons: Vec<_> = vm
+            .skipped_statements()
+            .iter()
+            .map(|s| s.reason.clone())
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                "Range property 'borders.linestyle' is not implemented".to_string(),
+                "Range property 'locked' is not implemented".to_string(),
+            ]
+        );
+        let prog =
+            parser::parse("Sub T()\n    Range(\"B1\").Value = Range(\"A1\").Text\nEnd Sub\n")
+                .unwrap();
+        vm.run_sub(&prog, "T").unwrap();
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("1.3".into()));
+    }
 
     #[test]
     fn range_value_spreads_vba_arrays_like_excel() {

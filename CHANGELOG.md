@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file, following the [
   condition, `.Count`, `(i)` and `.Delete`. The rules are saved with the
   workbook. `With r.Validation` / `With r.FormatConditions.Add(...)` blocks
   work, and `.Delete` / `.ClearContents` inside any `With` block now run.
+- VBA: `r.NumberFormat = ...` and formatting properties on a Range variable
+  are applied (they were dropped). Other property writes on a Range
+  variable or `With` range (`Borders.LineStyle`, `Locked`, ...) are now
+  listed in the run's `skipped` report instead of being dropped silently.
 - VBA: Excel tables (`ListObject`) can be created and edited from a macro:
   `ws.ListObjects.Add(xlSrcRange, ...).Name = "Sales"`,
   `ws.ListObjects("Sales")` / `(1)`, `lo.Name`, `lo.Range`,
