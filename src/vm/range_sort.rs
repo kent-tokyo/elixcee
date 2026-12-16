@@ -16,9 +16,9 @@
 //! Order follows Excel: numbers (and dates) before text before logicals
 //! before errors; text compares without case unless `MatchCase` is set
 //! (then lower case sorts first); blank cells go last in both directions;
-//! equal keys keep their original order. Like the rest of the VM's bulk
-//! edits, a sort moves cell values: a formula inside the sorted block is
-//! replaced by its current value.
+//! equal keys keep their original order. Formulas move with their rows,
+//! their relative references adjusted as Excel does. Cell formatting stays
+//! where it is.
 
 use super::*;
 
@@ -305,6 +305,10 @@ impl Vm {
     /// `left_to_right`) where it is; `None` guesses it like `xlGuess`.
     /// A key outside the block compares as blank. Does not check sheet
     /// protection — callers that need it check first.
+    ///
+    /// Formulas move with their row (column), their relative references
+    /// adjusted as Excel does for a sort (like a copy by the distance moved);
+    /// a formula the parser can't read moves unchanged.
     pub fn sort_block_on_sheet(
         &mut self,
         key: &str,
@@ -320,9 +324,10 @@ impl Vm {
             end_row: r2,
             end_col: c2,
         } = rect;
-        let grid = self.read_rect(key, r1, c1, r2, c2);
+        let sheet = key.to_lowercase();
+        let grid = self.read_rect(&sheet, r1, c1, r2, c2);
         // Work on lines: rows for top-to-bottom, columns for left-to-right.
-        let mut lines = if left_to_right { transpose(grid) } else { grid };
+        let lines = if left_to_right { transpose(grid) } else { grid };
         let base = if left_to_right { r1 } else { c1 };
         let offsets: Vec<usize> = keys
             .iter()
@@ -331,18 +336,89 @@ impl Vm {
         let header = header.unwrap_or_else(|| guess_header(&lines, &offsets));
         let skip = usize::from(header).min(lines.len());
         let keyed: Vec<(usize, &SortKey)> = offsets.iter().copied().zip(keys.iter()).collect();
-        lines[skip..].sort_by(|a, b| compare_lines(a, b, &keyed, match_case));
-        let data = lines.split_off(skip);
-        if data.is_empty() {
+        let mut order: Vec<usize> = (skip..lines.len()).collect();
+        order.sort_by(|&a, &b| compare_lines(&lines[a], &lines[b], &keyed, match_case));
+        if order.iter().copied().eq(skip..lines.len()) {
+            return; // already in order: nothing moves
+        }
+        // Each cell's formula, by its position inside the block.
+        let formulas: Vec<((u32, u32), String)> = self
+            .sheets
+            .get(&sheet)
+            .map(|cells| {
+                cells
+                    .iter()
+                    .filter(|((row, col), _)| (r1..=r2).contains(row) && (c1..=c2).contains(col))
+                    .filter_map(|(pos, cell)| cell.formula.clone().map(|f| (*pos, f)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let data: Vec<Vec<Variant>> = order.iter().map(|&i| lines[i].clone()).collect();
+        let start = (if left_to_right { c1 } else { r1 }) + skip as u32;
+        if left_to_right {
+            self.write_rect(&sheet, (r1, start), &transpose(data));
+        } else {
+            self.write_rect(&sheet, (start, c1), &data);
+        }
+        if formulas.is_empty() {
             return;
         }
-        if left_to_right {
-            let start_col = c1 + skip as u32;
-            self.write_rect(key, (r1, start_col), &transpose(data));
-        } else {
-            let start_row = r1 + skip as u32;
-            self.write_rect(key, (start_row, c1), &data);
+        // Where each source line went.
+        let mut destination = vec![0u32; lines.len()];
+        for (new_index, &old_index) in order.iter().enumerate() {
+            destination[old_index] = (skip + new_index) as u32;
         }
+        let first_line = if left_to_right { c1 } else { r1 };
+        let Some(cells) = self.sheets.get_mut(&sheet) else {
+            return;
+        };
+        let cache = self.formula_ast_cache.get_mut(&sheet);
+        let mut moved = Vec::with_capacity(formulas.len());
+        for ((row, col), formula) in formulas {
+            let line = if left_to_right { col } else { row } - first_line;
+            if (line as usize) < skip {
+                moved.push(((row, col), formula)); // header: stays, rewritten below
+                continue;
+            }
+            let delta = i64::from(destination[line as usize]) - i64::from(line);
+            let (d_row, d_col) = if left_to_right {
+                (0, delta)
+            } else {
+                (delta, 0)
+            };
+            let target = if left_to_right {
+                (row, (col as i64 + delta) as u32)
+            } else {
+                ((row as i64 + delta) as u32, col)
+            };
+            let formula = match formula::offset_relative_references(&formula, d_row, d_col) {
+                Ok(Some(rewritten)) => rewritten,
+                Ok(None) | Err(_) => formula,
+            };
+            moved.push((target, formula));
+        }
+        let mut cache = cache;
+        for (position, formula) in moved {
+            if let Some(cell) = cells.get_mut(&position) {
+                cell.formula = Some(formula);
+            }
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.remove(&position);
+            }
+        }
+        // Cells whose formula moved away now hold a value only.
+        if let Some(cache) = cache {
+            cache.retain(|(row, col), _| {
+                !((r1..=r2).contains(row) && (c1..=c2).contains(col))
+                    || cells
+                        .get(&(*row, *col))
+                        .is_some_and(|c| c.formula.is_some())
+            });
+        }
+        self.formula_plan.remove(&sheet);
+        self.formula_dirty_cells.remove(&sheet);
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
     }
 
     /// A sort key argument: a Range (`Range("B1")`, `r.Columns(2)`,

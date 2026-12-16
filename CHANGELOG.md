@@ -14,7 +14,10 @@ All notable changes to this project are documented in this file, following the [
   `CustomOrder` and `DataOption`, `.SetRange`, `.Header`, `.MatchCase`,
   `.Orientation`, `.Apply`, also on `ListObject.Sort`. Sorting follows Excel:
   numbers, text, logicals, errors, with blank cells last in both directions
-  (blanks used to come first when ascending). A key outside the sorted range
+  (blanks used to come first when ascending). Formulas in the sorted range
+  now move with their rows, their relative references adjusted as Excel
+  does (`=B2*C2` moved to row 5 reads `=B5*C5`); they used to be replaced by
+  their values. Cell formatting stays in place. A key outside the sorted range
   is now an error, not a silent no-op. Sorting by cell color, font color or
   icon is refused rather than ignored.
 - VBA: `Range("Sales[Amount]")`, `Range("Sales[[#All],[Amount]]")`,

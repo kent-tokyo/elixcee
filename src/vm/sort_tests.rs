@@ -356,3 +356,38 @@ fn range_accepts_table_structured_references() {
     assert_eq!(vm.variables["e"], Variant::Str("$B$2:$C$6".into()));
     assert_eq!(vm.variables["f"], Variant::Integer(5));
 }
+
+#[test]
+fn formulas_move_with_their_rows() {
+    let mut vm = run(
+        "Range(\"A1\").Value = \"Item\": Range(\"B1\").Value = \"Qty\": Range(\"C1\").Value = \"Price\": Range(\"D1\").Value = \"Total\"\n\
+         Range(\"A2\").Value = \"pen\": Range(\"B2\").Value = 3: Range(\"C2\").Value = 100: Range(\"D2\").Formula = \"=B2*C2*$F$1\"\n\
+         Range(\"A3\").Value = \"ink\": Range(\"B3\").Value = 1: Range(\"C3\").Value = 500: Range(\"D3\").Formula = \"=B3*C3*$F$1\"\n\
+         Range(\"A4\").Value = \"cap\": Range(\"B4\").Value = 2: Range(\"C4\").Value = 10: Range(\"D4\").Formula = \"=B4*C4*$F$1\"\n\
+         Range(\"F1\").Value = 1\n\
+         Range(\"D6\").Formula = \"=SUM(D2:D4)\"\n\
+         Range(\"A1:D4\").Sort Key1:=Range(\"A1\"), Header:=xlYes",
+    );
+    let formula = |vm: &Vm, r: u32, c: u32| vm.cells().get(&(r, c)).and_then(|c| c.formula.clone());
+    assert_eq!(column(&vm, 1, 2..=4), ["cap", "ink", "pen"]);
+    assert_eq!(formula(&vm, 2, 4).as_deref(), Some("=B2*C2*$F$1"));
+    assert_eq!(formula(&vm, 4, 4).as_deref(), Some("=B4*C4*$F$1"));
+    assert_eq!(formula(&vm, 6, 4).as_deref(), Some("=SUM(D2:D4)"));
+    vm.recalculate_all().unwrap();
+    assert_eq!(column(&vm, 4, 2..=4), ["20", "500", "300"]);
+    assert_eq!(vba_to_str(&vm.get_cell(6, 4)), "820");
+}
+
+#[test]
+fn formulas_move_with_their_columns_in_a_left_to_right_sort() {
+    let mut vm = run("Range(\"A1\").Value = 3: Range(\"B1\").Value = 1\n\
+         Range(\"A2\").Value = 30: Range(\"B2\").Value = 10\n\
+         Range(\"A3\").Formula = \"=A1+A2\": Range(\"B3\").Formula = \"=B1+B2\"\n\
+         Range(\"A1:B3\").Sort Key1:=Range(\"A1\"), Orientation:=xlLeftToRight");
+    let formula = |vm: &Vm, r: u32, c: u32| vm.cells().get(&(r, c)).and_then(|c| c.formula.clone());
+    assert_eq!(row(&vm, 1, 1..=2), ["1", "3"]);
+    assert_eq!(formula(&vm, 3, 1).as_deref(), Some("=A1+A2"));
+    assert_eq!(formula(&vm, 3, 2).as_deref(), Some("=B1+B2"));
+    vm.recalculate_all().unwrap();
+    assert_eq!(row(&vm, 3, 1..=2), ["11", "33"]);
+}

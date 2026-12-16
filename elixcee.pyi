@@ -1357,6 +1357,8 @@ class Vm:
 
         Order follows Excel: numbers and dates, then text, then logicals,
         then errors; blank cells always last; equal keys keep their order.
+        Formulas move with their rows, relative references adjusted as in
+        Excel; cell formatting stays in place.
         Does **not** check sheet protection — matches :meth:`set_range`'s
         bulk cell-value-write precedent.
 
