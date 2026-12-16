@@ -159,3 +159,47 @@ fn run_every_embedded_program() {
         assert!(outcome.is_ok(), "program #{index} panicked:\n{source}");
     }
 }
+
+/// Damaged programs: each line of every embedded program is in turn dropped,
+/// cut short, or given a stray token. The parser must return a result (an
+/// error is fine) and never panic.
+#[test]
+fn the_parser_survives_damaged_programs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut programs = Vec::new();
+    for dir in ["src/vm", "src/parser"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                programs.extend(embedded_vba(&path));
+            }
+        }
+    }
+    for source in &programs {
+        let lines: Vec<&str> = source.lines().collect();
+        for index in 0..lines.len() {
+            let line = lines[index];
+            let half = line.char_indices().nth(line.chars().count() / 2).map_or(0, |(i, _)| i);
+            for replacement in [
+                String::new(),
+                line[..half].to_string(),
+                format!("{line} )"),
+                format!("{line} ,"),
+                line.replace('(', ""),
+                line.replace(')', ""),
+                line.replace('"', ""),
+            ] {
+                let mut damaged = lines.clone();
+                damaged[index] = &replacement;
+                let text = damaged.join("\n") + "\n";
+                let outcome = std::panic::catch_unwind(|| {
+                    if let Ok(program) = elixcee::parser::parse(&text) {
+                        let _ = elixcee::check::run_check(&text, "damaged.bas", None);
+                        drop(program);
+                    }
+                });
+                assert!(outcome.is_ok(), "parser panicked on:\n{text}");
+            }
+        }
+    }
+}
