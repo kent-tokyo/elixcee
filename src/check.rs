@@ -260,6 +260,8 @@ fn is_resolvable(
                 | "__worksheet_codename"
                 | "__worksheet_listobjects_count"
                 | "__worksheets_count"
+                | "__workbooks_count"
+                | "__active_workbook_name"
                 | "__cell_address"
                 | "__columns_address"
                 | "__rows_address"
@@ -294,7 +296,8 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::RangeCopy { .. } => {}
             Stmt::RangeObjectCopy { .. }
             | Stmt::ObjectPropertySet { .. }
-            | Stmt::ObjectMethod { .. } => {}
+            | Stmt::ObjectMethod { .. }
+            | Stmt::WorkbookMethod { .. } => {}
             Stmt::CollectionAdd { .. } | Stmt::CollectionRemove { .. } => {}
             Stmt::Set { var, .. } => {
                 names.insert(var.clone());
@@ -476,6 +479,7 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::RangeObjectCopy { .. }
         | Stmt::ObjectPropertySet { .. }
         | Stmt::ObjectMethod { .. }
+        | Stmt::WorkbookMethod { .. }
         | Stmt::CollectionAdd { .. }
         | Stmt::CollectionRemove { .. }
         | Stmt::Set { .. }
@@ -1502,7 +1506,12 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             collect_object_exprs(object, out);
             out.push(value);
         }
-        Stmt::ObjectMethod { object, args, .. } => {
+        Stmt::ObjectMethod { object, args, .. }
+        | Stmt::WorkbookMethod {
+            workbook: object,
+            args,
+            ..
+        } => {
             collect_object_exprs(object, out);
             out.extend(args);
         }
@@ -1758,7 +1767,10 @@ fn collect_object_exprs<'a>(object: &'a ObjectExpr, out: &mut Vec<&'a Expr>) {
         | ObjectExpr::RangeLit(_)
         | ObjectExpr::Var(_) => {}
         ObjectExpr::Member { .. } => {}
-        ObjectExpr::MethodCall { args, .. } | ObjectExpr::SheetsAdd(args) => out.extend(args),
+        ObjectExpr::MethodCall { args, .. }
+        | ObjectExpr::SheetsAdd(args)
+        | ObjectExpr::WorkbooksOpen(args) => out.extend(args),
+        ObjectExpr::WorkbooksItem(item) => out.push(item),
         ObjectExpr::CollectionItem { index, .. } => out.push(index),
         ObjectExpr::ObjectArrayItem { indices, .. } => out.extend(indices),
         ObjectExpr::Area(base, index) => {

@@ -985,6 +985,38 @@ impl PyVm {
         self.inner.disallow_dir();
     }
 
+    /// Make another workbook available to the macro as
+    /// ``Workbooks("<file name>")`` and ``Workbooks.Open(".../<file name>")``.
+    /// Only cell values are read. Opening any other file stays a
+    /// ``SECURITY: blocked external VBA effect`` error, and nothing is ever
+    /// written back to ``path``. Returns the workbook's name.
+    fn add_workbook(&mut self, py: Python<'_>, path: &str) -> PyResult<String> {
+        let inner = &mut self.inner;
+        py.detach(|| inner.add_host_workbook_file(path))
+            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)
+    }
+
+    /// Cell values of a sheet in a workbook added with ``add_workbook``
+    /// (including what a macro wrote there): ``{(row, col): value}``.
+    fn workbook_cells(&self, py: Python<'_>, workbook: &str, sheet: &str) -> PyResult<Py<PyAny>> {
+        let cells = self
+            .inner
+            .host_workbook_cells(workbook, sheet)
+            .ok_or_else(|| {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "no sheet '{}' in workbook '{}'",
+                    sheet, workbook
+                ))
+            })?;
+        let dict = PyDict::new(py);
+        for ((row, col), content) in cells {
+            if !matches!(content.value, Variant::Empty) {
+                dict.set_item((*row, *col), variant_to_py(py, &content.value))?;
+            }
+        }
+        Ok(dict.into_any().unbind())
+    }
+
     /// Drain the redaction-safe execution trace as a list of dictionaries.
     fn take_trace(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let events = PyList::empty(py);

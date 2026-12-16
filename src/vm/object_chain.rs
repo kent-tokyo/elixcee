@@ -61,10 +61,10 @@ impl Vm {
         match object {
             ObjectRef::Range(range) => self.range_nav(range, member, args),
             ObjectRef::Worksheet(key) => self.worksheet_nav(key, member, args),
-            ObjectRef::Workbook if matches!(member, "worksheets" | "sheets") && args.len() == 1 => {
-                let (key, display) = self.resolve_sheet_expr(&args[0])?;
-                self.require_sheet_exists(&display, &key)?;
-                Ok(ObjectRef::Worksheet(key))
+            ObjectRef::Workbook | ObjectRef::HostWorkbook(_)
+                if matches!(member, "worksheets" | "sheets") && args.len() == 1 =>
+            {
+                self.workbook_sheet(&object, &args[0])
             }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
@@ -454,6 +454,8 @@ impl Vm {
     /// given one (at the end when neither is given), which becomes the
     /// active sheet, as in Excel.
     pub(super) fn sheets_add(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
+        let active = self.active_sheet.clone();
+        self.reject_host_structure_edit(&active, "adding a sheet")?;
         let mut before = None;
         let mut after = None;
         let mut position = 0;

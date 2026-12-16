@@ -336,6 +336,12 @@ struct Parser {
     /// enclosing `SpannedStmt::range_addrs`/`Expr::WithRangeAddrs` carries the
     /// expressions so the VM can evaluate them and fill the slots in.
     range_addr_slots: Vec<Expr>,
+    /// The workbook qualifier (`ThisWorkbook`, `ActiveWorkbook` or a
+    /// Workbook variable, as an `Expr::Var`) just consumed in front of a
+    /// `Worksheets(...)`/`Sheets(...)`; the next `parse_sheet_key` wraps its
+    /// key in `Expr::WorkbookQualifiedSheet` so the VM looks the sheet up in
+    /// that workbook.
+    pending_workbook: Option<Expr>,
     // No With-target state lives here any more. `With` targets used to be
     // resolved by a parse-time textual rewrite (a literal `Range("...")`
     // address or a bare UDT variable name substituted into every statement
@@ -350,6 +356,7 @@ impl Parser {
             spans,
             pos: 0,
             range_addr_slots: Vec::new(),
+            pending_workbook: None,
         }
     }
 
@@ -1201,9 +1208,27 @@ impl Parser {
             "thisworkbook" | "activeworkbook"
                 if self.is_ident_at(2, "worksheets") || self.is_ident_at(2, "sheets") =>
             {
-                self.advance(); // 'thisworkbook' | 'activeworkbook'
+                let qualifier = self.consume_ident()?; // 'thisworkbook' | 'activeworkbook'
                 self.expect_tok(Tok::Dot)?;
-                self.parse_sheets_stmt()
+                self.pending_workbook = Some(Expr::Var(qualifier));
+                let stmt = self.parse_sheets_stmt();
+                self.pending_workbook = None;
+                stmt
+            }
+            // `ThisWorkbook.Activate`, `ActiveWorkbook.Close SaveChanges:=False`
+            "thisworkbook" | "activeworkbook"
+                if *self.peek_at(1) == Tok::Dot
+                    && (self.is_ident_at(2, "close") || self.is_ident_at(2, "activate")) =>
+            {
+                let qualifier = self.consume_ident()?;
+                self.advance(); // '.'
+                let method = self.consume_ident()?;
+                let args = self.parse_method_call_args()?;
+                Ok(Stmt::WorkbookMethod {
+                    workbook: ObjectExpr::Var(qualifier),
+                    method,
+                    args,
+                })
             }
             // Access/scope modifiers before Dim/Const inside a sub
             "public" | "private" | "static" | "friend" => {
@@ -1313,9 +1338,7 @@ impl Parser {
     /// At `Worksheets`/`Sheets` (or `ThisWorkbook.Worksheets`, ...) used as
     /// a whole collection, ending the `For Each` header.
     fn is_worksheets_collection(&self) -> bool {
-        let at = if (self.is_ident("thisworkbook") || self.is_ident("activeworkbook"))
-            && *self.peek_at(1) == Tok::Dot
-        {
+        let at = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Dot {
             2
         } else {
             0
@@ -1340,12 +1363,18 @@ impl Parser {
             self.range_addr_slots.truncate(slots);
             Ok(ForEachSource::Expr(self.parse_expr()?))
         } else if self.is_worksheets_collection() {
-            if self.is_ident("thisworkbook") || self.is_ident("activeworkbook") {
-                self.advance();
+            let qualifier = if *self.peek_at(1) == Tok::Dot {
+                let name = self.consume_ident()?;
                 self.advance(); // '.'
-            }
+                Some(name)
+            } else {
+                None
+            };
             self.advance(); // 'worksheets' | 'sheets'
-            Ok(ForEachSource::Worksheets)
+            Ok(match qualifier {
+                Some(name) => ForEachSource::WorkbookWorksheets(name),
+                None => ForEachSource::Worksheets,
+            })
         } else if !matches!(self.peek(), Tok::Ident(_)) {
             Ok(ForEachSource::Expr(self.parse_expr()?))
         } else {
@@ -1766,6 +1795,21 @@ impl Parser {
         {
             let var = self.consume_ident()?.to_lowercase();
             return self.finish_with(WithTarget::Var(var));
+        }
+
+        // ── With <object expression>: `ws.Range("A1:B2")`,
+        // `wb.Worksheets("Data")`, `ThisWorkbook.Worksheets(1)` ───────────────
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Dot {
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
+            if let Ok(Some(obj)) = self.parse_object_expr()
+                && self.is_stmt_end()
+            {
+                return self.finish_with(WithTarget::Object(obj));
+            }
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+            self.pending_workbook = None;
         }
 
         // ── Generic / Application etc. — no-op body ───────────────────────────
@@ -2456,9 +2500,37 @@ impl Parser {
                         || self.is_ident_at(2, "range")
                         || self.is_ident_at(2, "cells")) =>
             {
+                let qualifier = self.consume_ident()?;
+                self.advance();
+                if self.is_ident("worksheets") || self.is_ident("sheets") {
+                    self.pending_workbook = Some(Expr::Var(qualifier));
+                }
+                let object = self.parse_object_expr();
+                self.pending_workbook = None;
+                object
+            }
+            Tok::Ident(ref s) if s == "workbooks" && *self.peek_at(1) == Tok::LParen => {
                 self.advance();
                 self.advance();
-                self.parse_object_expr()
+                let item = self.parse_expr()?;
+                self.expect_tok(Tok::RParen)?;
+                self.parse_object_suffix(ObjectExpr::WorkbooksItem(Box::new(item)))
+            }
+            Tok::Ident(ref s)
+                if s == "workbooks"
+                    && *self.peek_at(1) == Tok::Dot
+                    && self.is_ident_at(2, "open") =>
+            {
+                self.pos += 3;
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                self.parse_object_suffix(ObjectExpr::WorkbooksOpen(args))
             }
             Tok::Ident(ref s) if s == "intersect" => {
                 self.advance();
@@ -2629,7 +2701,13 @@ impl Parser {
                 continue;
             }
             if let Tok::Ident(member) = self.peek_at(1).clone()
-                && NAV_MEMBERS.contains(&member.as_str())
+                && (NAV_MEMBERS.contains(&member.as_str())
+                    || (matches!(member.as_str(), "worksheets" | "sheets")
+                        && *self.peek_at(2) == Tok::LParen
+                        && matches!(
+                            cur,
+                            ObjectExpr::WorkbooksItem(_) | ObjectExpr::WorkbooksOpen(_)
+                        )))
             {
                 self.advance(); // '.'
                 self.advance(); // member
@@ -2873,10 +2951,10 @@ impl Parser {
         if self.is_stmt_end() {
             return Ok(Vec::new());
         }
-        let mut args = vec![self.parse_expr()?];
+        let mut args = vec![self.parse_call_arg()?];
         while *self.peek() == Tok::Comma {
             self.advance();
-            args.push(self.parse_expr()?);
+            args.push(self.parse_call_arg()?);
         }
         Ok(args)
     }
@@ -3328,6 +3406,13 @@ impl Parser {
     /// `self.sheets` lookup key, so `diagnose`'s evidence can still show
     /// the name the macro actually wrote.
     fn parse_sheet_key(&mut self) -> Result<Expr, String> {
+        if let Some(workbook) = self.pending_workbook.take() {
+            let sheet = self.parse_sheet_key()?;
+            return Ok(Expr::WorkbookQualifiedSheet {
+                workbook: Box::new(workbook),
+                sheet: Box::new(sheet),
+            });
+        }
         match self.peek().clone() {
             Tok::RParen => Err("expected a sheet name or index, got RParen".to_string()),
             // A literal (`"Data"`, `2`) or a computed key (`Worksheets(i)`,
@@ -3599,10 +3684,32 @@ impl Parser {
     /// real multi-workbook switching.
     fn parse_workbook_qualified_stmt(&mut self) -> Result<Stmt, String> {
         self.expect_ident("workbooks")?;
+        if *self.peek() == Tok::Dot && self.is_ident_at(1, "open") {
+            self.advance();
+            self.advance();
+            let args = self.parse_method_call_args()?;
+            return Ok(Stmt::WorkbookMethod {
+                workbook: ObjectExpr::WorkbooksOpen(args),
+                method: String::new(),
+                args: Vec::new(),
+            });
+        }
         self.expect_tok(Tok::LParen)?;
         let workbook = self.parse_sheet_key()?;
         self.expect_tok(Tok::RParen)?;
         self.expect_tok(Tok::Dot)?;
+        if ["close", "activate", "save", "saveas", "savecopyas"]
+            .iter()
+            .any(|m| self.is_ident(m))
+        {
+            let method = self.consume_ident()?;
+            let args = self.parse_method_call_args()?;
+            return Ok(Stmt::WorkbookMethod {
+                workbook: ObjectExpr::WorkbooksItem(Box::new(workbook)),
+                method,
+                args,
+            });
+        }
         if !(self.is_ident("worksheets") || self.is_ident("sheets")) {
             self.skip_to_stmt_end();
             return Ok(Stmt::Unsupported {
@@ -3749,7 +3856,10 @@ impl Parser {
             // still falls through to the generic path below instead of a
             // hard `expected LParen` error.
             self.advance(); // '.'
-            self.parse_sheets_stmt()
+            self.pending_workbook = Some(Expr::Var(name));
+            let stmt = self.parse_sheets_stmt();
+            self.pending_workbook = None;
+            stmt
         } else if *self.peek() == Tok::Dot {
             // p.field = val  /  p.a.b = val  /  p.method (noop)
             self.advance(); // consume first '.'
@@ -4269,7 +4379,10 @@ impl Parser {
             && self.is_ident_at(2, "count")
         {
             self.pos += 3;
-            return Ok(Some(Expr::Integer(1)));
+            return Ok(Some(Expr::FuncCall {
+                name: "__workbooks_count".to_string(),
+                args: Vec::new(),
+            }));
         }
         let Some(object) = self.parse_object_expr()? else {
             return Ok(None);
@@ -4530,11 +4643,17 @@ impl Parser {
                     "thisworkbook" | "activeworkbook"
                         if *self.peek_at(1) == Tok::Dot && self.is_ident_at(2, "name") =>
                     {
+                        let active = self.is_ident("activeworkbook");
                         self.advance();
                         self.advance();
                         self.advance();
                         Ok(Expr::FuncCall {
-                            name: "__workbook_name".to_string(),
+                            name: if active {
+                                "__active_workbook_name"
+                            } else {
+                                "__workbook_name"
+                            }
+                            .to_string(),
                             args: Vec::new(),
                         })
                     }
@@ -4559,9 +4678,12 @@ impl Parser {
                     "thisworkbook" | "activeworkbook"
                         if self.is_ident_at(2, "worksheets") || self.is_ident_at(2, "sheets") =>
                     {
-                        self.advance();
+                        let qualifier = self.consume_ident()?;
                         self.expect_tok(Tok::Dot)?;
-                        self.parse_sheet_cell_read()
+                        self.pending_workbook = Some(Expr::Var(qualifier));
+                        let read = self.parse_sheet_cell_read();
+                        self.pending_workbook = None;
+                        read
                     }
                     // `Err.Number` / `Err.Description` / `Err.Source` /
                     // `Err.HelpFile` / `Err.HelpContext` — guarded on the
@@ -4978,7 +5100,10 @@ impl Parser {
             // Count` or a UDT field literally named "worksheets"/"sheets"
             // must still fall through to the generic `RecordGet` path).
             self.advance(); // '.'
-            self.parse_sheet_cell_read()
+            self.pending_workbook = Some(Expr::Var(name));
+            let read = self.parse_sheet_cell_read();
+            self.pending_workbook = None;
+            read
         } else if *self.peek() == Tok::Dot
             && matches!(self.peek_at(1), Tok::Ident(_))
             && *self.peek_at(2) == Tok::LParen
@@ -7149,24 +7274,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn thisworkbook_worksheets_cell_write_parses_identically_to_bare_worksheets() {
-        let with_prefix = parse_body(
-            "Sub MySub()\n    ThisWorkbook.Worksheets(\"Data\").Cells(1, 1).Value = 5\nEnd Sub\n",
-        );
-        let bare =
-            parse_body("Sub MySub()\n    Worksheets(\"Data\").Cells(1, 1).Value = 5\nEnd Sub\n");
-        assert_eq!(with_prefix, bare);
+    /// `Worksheets("Data")` with the workbook qualifier kept, so the VM
+    /// looks the sheet up in that workbook (another workbook can be active).
+    fn qualified_data_sheet(workbook: &str) -> Expr {
+        Expr::WorkbookQualifiedSheet {
+            workbook: Box::new(Expr::Var(workbook.into())),
+            sheet: Box::new(Expr::Str("Data".into())),
+        }
     }
 
     #[test]
-    fn activeworkbook_worksheets_range_read_parses_identically_to_bare_worksheets() {
-        let with_prefix = parse_body(
+    fn thisworkbook_worksheets_cell_write_keeps_the_workbook_qualifier() {
+        let body = parse_body(
+            "Sub MySub()\n    ThisWorkbook.Worksheets(\"Data\").Cells(1, 1).Value = 5\nEnd Sub\n",
+        );
+        assert_eq!(
+            body,
+            vec![Stmt::SheetCellWrite {
+                sheet: qualified_data_sheet("thisworkbook"),
+                row: Expr::Integer(1),
+                col: Expr::Integer(1),
+                value: Expr::Integer(5),
+            }]
+        );
+    }
+
+    #[test]
+    fn activeworkbook_worksheets_range_read_keeps_the_workbook_qualifier() {
+        let body = parse_body(
             "Sub MySub()\n    x = ActiveWorkbook.Worksheets(\"Data\").Range(\"A1\").Value\nEnd Sub\n",
         );
-        let bare =
-            parse_body("Sub MySub()\n    x = Worksheets(\"Data\").Range(\"A1\").Value\nEnd Sub\n");
-        assert_eq!(with_prefix, bare);
+        assert_eq!(
+            body,
+            vec![Stmt::Assignment {
+                var: "x".into(),
+                value: Expr::SheetRangeRead {
+                    sheet: Box::new(qualified_data_sheet("activeworkbook")),
+                    addr: "A1".into(),
+                },
+            }]
+        );
     }
 
     #[test]
@@ -7215,12 +7362,18 @@ mod tests {
     }
 
     #[test]
-    fn object_var_worksheets_write_parses_identically_to_bare_worksheets() {
-        let with_prefix =
+    fn object_var_worksheets_write_keeps_the_workbook_qualifier() {
+        let body =
             parse_body("Sub MySub()\n    wb.Worksheets(\"Data\").Cells(1, 1).Value = 5\nEnd Sub\n");
-        let bare =
-            parse_body("Sub MySub()\n    Worksheets(\"Data\").Cells(1, 1).Value = 5\nEnd Sub\n");
-        assert_eq!(with_prefix, bare);
+        assert_eq!(
+            body,
+            vec![Stmt::SheetCellWrite {
+                sheet: qualified_data_sheet("wb"),
+                row: Expr::Integer(1),
+                col: Expr::Integer(1),
+                value: Expr::Integer(5),
+            }]
+        );
     }
 
     // A prior review round found the `.Worksheets(`/`.Sheets(` branches

@@ -26,6 +26,7 @@ mod sheet_state_tests;
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+mod workbooks;
 mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
@@ -33,6 +34,8 @@ use crate::reader::{
     TableEditOp, WorkbookSheet,
 };
 pub use host_io::{InputBoxHandler, InputBoxRequest, InputBoxResponse};
+pub use workbooks::HostSheet;
+pub(crate) use workbooks::{HostWorkbook, WorkbookScope};
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can
 /// opt out with `Vm::max_instructions = None` when the source is trusted.
@@ -981,6 +984,9 @@ pub enum ObjectRef {
     /// (`wb.Worksheets(...)`/`.Sheets(...)` resolve through it) instead of
     /// the pre-Phase-2C silent no-op.
     Workbook,
+    /// A workbook the host provided (index into `Vm::host_workbooks`), as
+    /// returned by `Workbooks.Open` / `Workbooks("name")`.
+    HostWorkbook(usize),
     /// The null object reference: an object variable that exists but holds
     /// no live object. Two ways in — `Dim r As Range` (declared, never
     /// `Set`) and an explicit `Set r = Nothing` — and real VBA can't tell
@@ -1473,7 +1479,7 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
             "{}: expected a Range object, got a Worksheet reference",
             context
         )),
-        ObjectRef::Workbook => Err(format!(
+        ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => Err(format!(
             "{}: expected a Range object, got a Workbook reference",
             context
         )),
@@ -1858,6 +1864,11 @@ pub struct Vm {
     skipped: Vec<SkippedStatement>,
     /// Skipped statements past `MAX_SKIPPED_STATEMENTS` distinct entries.
     skipped_overflow: u64,
+    /// Workbooks the host made available to `Workbooks.Open` (see
+    /// `vm/workbooks.rs`).
+    pub(crate) host_workbooks: Vec<HostWorkbook>,
+    /// ThisWorkbook's active sheet while a host workbook is active.
+    this_active_sheet: Option<String>,
     debug_output_bytes: usize,
     debug_output_truncated: bool,
     /// Opt-in, bounded, redaction-safe execution trace.
@@ -2546,6 +2557,8 @@ impl Vm {
             msgbox_log: Vec::new(),
             skipped: Vec::new(),
             skipped_overflow: 0,
+            host_workbooks: Vec::new(),
+            this_active_sheet: None,
             debug_output: Vec::new(),
             debug_output_bytes: 0,
             debug_output_truncated: false,
@@ -4713,7 +4726,12 @@ impl Vm {
     }
 
     pub fn sheet_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.sheets.keys().cloned().collect();
+        let mut names: Vec<String> = self
+            .sheets
+            .keys()
+            .filter(|key| self.host_of_key(key).is_none())
+            .cloned()
+            .collect();
         names.sort();
         names
     }
@@ -4761,6 +4779,10 @@ impl Vm {
         let key = name.to_lowercase();
         if !self.sheets.contains_key(&key) {
             return Err(format!("Sheet '{}' not found", name));
+        }
+        if key != self.active_sheet {
+            let from = self.active_sheet.clone();
+            self.note_active_sheet_change(&from, &key);
         }
         self.active_sheet = key;
         self.cell_index_dirty = true;
@@ -6427,7 +6449,9 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                ObjectRef::Workbook | ObjectRef::Nothing => WithValue::Unmodeled,
+                ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
+                    WithValue::Unmodeled
+                }
             },
             WithTarget::Cells(row, col) => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
@@ -6456,7 +6480,7 @@ impl Vm {
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
-                Some(ObjectRef::Workbook) => WithValue::Unmodeled,
+                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
             },
@@ -6654,7 +6678,7 @@ impl Vm {
                         ));
                     }
                 };
-                self.set_worksheet_property(&Expr::Str(key), property, &value)?;
+                self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, &value)?;
             }
             WithValue::Format(r, group) => {
                 let path = format!("{}.{}", group, fields.join("."));
@@ -6710,8 +6734,11 @@ impl Vm {
                 if var == "activesheet" {
                     return Ok(Some(ObjectRef::Worksheet(self.active_sheet.clone())));
                 }
-                if matches!(var.as_str(), "thisworkbook" | "activeworkbook") {
+                if var == "thisworkbook" {
                     return Ok(Some(ObjectRef::Workbook));
+                }
+                if var == "activeworkbook" {
+                    return Ok(Some(self.active_workbook_ref()));
                 }
                 let value = self.resolve_object_name(var)?;
                 if value == ObjectRef::Nothing {
@@ -6871,7 +6898,7 @@ impl Vm {
             (_, ObjectRef::Nothing) | ("object", _) => true,
             ("range", ObjectRef::Range(_))
             | ("worksheet", ObjectRef::Worksheet(_))
-            | ("workbook", ObjectRef::Workbook)
+            | ("workbook", ObjectRef::Workbook | ObjectRef::HostWorkbook(_))
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
@@ -7366,7 +7393,8 @@ impl Vm {
                     }
                     match name.as_str() {
                         "activesheet" => ObjectRef::Worksheet(self.active_sheet.clone()),
-                        "thisworkbook" | "activeworkbook" => ObjectRef::Workbook,
+                        "thisworkbook" => ObjectRef::Workbook,
+                        "activeworkbook" => self.active_workbook_ref(),
                         "activecell" | "selection" => {
                             return Ok(Some("Range".to_string()));
                         }
@@ -7402,7 +7430,7 @@ impl Vm {
         Ok(Some(match reference {
             ObjectRef::Range(_) => "Range".to_string(),
             ObjectRef::Worksheet(_) => "Worksheet".to_string(),
-            ObjectRef::Workbook => "Workbook".to_string(),
+            ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -9230,6 +9258,7 @@ impl Vm {
                 ObjectRef::Range(_)
                 | ObjectRef::Worksheet(_)
                 | ObjectRef::Workbook
+                | ObjectRef::HostWorkbook(_)
                 | ObjectRef::Nothing => {}
             }
         }
@@ -9393,7 +9422,7 @@ impl Vm {
         if let Expr::ObjectVarSheet(name) = sheet_expr {
             return match self.object_variable_ref(name) {
                 Some(ObjectRef::Worksheet(key)) => Ok((key.clone(), key)),
-                Some(ObjectRef::Workbook) => Err(format!(
+                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => Err(format!(
                     "'{}' is a Workbook object — use '{}.Worksheets(name)', not '.Range(...)'/'.Cells(...)' directly",
                     name, name
                 )),
@@ -9415,6 +9444,44 @@ impl Vm {
                 Some(ObjectRef::Nothing) => Err(OBJECT_NOT_SET.to_string()),
                 None => Err(format!("'{}' is Nothing — Set was never called", name)),
             };
+        }
+        if let Expr::Str(text) = sheet_expr
+            && let Some(key) = text.strip_prefix(workbooks::SHEET_KEY_MARK)
+        {
+            return Ok((key.to_string(), self.sheet_display_name(key)));
+        }
+        if let Expr::WorkbookQualifiedSheet { workbook, sheet } = sheet_expr {
+            let scope = match workbook.as_ref() {
+                Expr::Var(name) if name == "thisworkbook" => Some(WorkbookScope::This),
+                Expr::Var(name) if name == "activeworkbook" => Some(self.active_scope()),
+                Expr::Var(name) => match self.object_variable_ref(name) {
+                    Some(ObjectRef::Workbook) => Some(WorkbookScope::This),
+                    Some(ObjectRef::HostWorkbook(index)) => Some(WorkbookScope::Host(index)),
+                    Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let scope = match scope {
+                Some(scope) => Some(scope),
+                None => {
+                    let wb_val = self.eval_expr(workbook)?;
+                    if self.workbook_matches(&wb_val) {
+                        Some(WorkbookScope::This)
+                    } else if self.host_workbooks.is_empty() {
+                        None
+                    } else {
+                        match self.workbook_by_item(&wb_val)? {
+                            ObjectRef::HostWorkbook(index) => Some(WorkbookScope::Host(index)),
+                            _ => Some(WorkbookScope::This),
+                        }
+                    }
+                }
+            };
+            if let Some(scope) = scope {
+                let value = self.eval_expr(sheet)?;
+                return self.resolve_sheet_in_scope(scope, value);
+            }
         }
         let plain = match sheet_expr {
             Expr::WorkbookQualifiedSheet { workbook, sheet } => {
@@ -9440,7 +9507,17 @@ impl Vm {
             other => other,
         };
 
-        let val = match self.eval_expr(plain)? {
+        let value = self.eval_expr(plain)?;
+        let scope = self.active_scope();
+        self.resolve_sheet_in_scope(scope, value)
+    }
+
+    /// A sheet name or 1-based tab index in ThisWorkbook.
+    pub(crate) fn resolve_this_sheet_value(
+        &mut self,
+        value: Variant,
+    ) -> Result<(String, String), String> {
+        let val = match value {
             // `Worksheets(i)` with a Double loop counter or `CLng(...)`
             // result: a whole number is an index, as in Excel.
             Variant::Float(f) if f.fract() == 0.0 => Variant::Integer(f as i64),
@@ -9518,6 +9595,9 @@ impl Vm {
     ) -> Result<(), String> {
         let (key, display) = self.resolve_sheet_expr(sheet)?;
         self.require_sheet_exists(&display, &key)?;
+        if property == "name" {
+            self.reject_host_structure_edit(&key, "renaming a sheet")?;
+        }
         match property {
             "name" => {
                 let new_name = vba_to_str(&self.eval_expr(value)?);
@@ -9753,6 +9833,7 @@ impl Vm {
     /// decide whether `<definedNames>` must be dropped wholesale. Clearing the
     /// deleted sheet's entry would make both checks blind to the deletion.
     fn remove_sheet(&mut self, key: &str, display: &str) -> Result<(), String> {
+        self.reject_host_structure_edit(key, "deleting a sheet")?;
         self.check_sheet_not_protected(key, display)?;
         if key == self.active_sheet && self.sheets.contains_key(key) {
             // Excel deletes the active sheet too and activates its right
@@ -12142,6 +12223,11 @@ impl Vm {
             }
             ObjectExpr::Intersect(parts) => self.intersect_objects(parts),
             ObjectExpr::SheetsAdd(args) => self.sheets_add(args),
+            ObjectExpr::WorkbooksItem(item) => {
+                let requested = self.eval_expr(item)?;
+                self.workbook_by_item(&requested)
+            }
+            ObjectExpr::WorkbooksOpen(args) => self.workbooks_open(args),
             ObjectExpr::RangeLit(addr) => {
                 let areas = self
                     .resolve_multi_area_addr(addr)
@@ -12183,7 +12269,21 @@ impl Vm {
                     )));
                 }
                 if reference == ObjectRef::Workbook && member == "activesheet" {
-                    return Ok(ObjectRef::Worksheet(self.active_sheet.clone()));
+                    let key = match self.active_scope() {
+                        WorkbookScope::This => self.active_sheet.clone(),
+                        WorkbookScope::Host(_) => self
+                            .this_active_sheet
+                            .clone()
+                            .unwrap_or_else(|| self.active_sheet.clone()),
+                    };
+                    return Ok(ObjectRef::Worksheet(key));
+                }
+                if let ObjectRef::HostWorkbook(index) = reference
+                    && member == "activesheet"
+                {
+                    return Ok(ObjectRef::Worksheet(
+                        self.host_workbooks[index].active_sheet.clone(),
+                    ));
                 }
                 if matches!(reference, ObjectRef::Range(_) | ObjectRef::Worksheet(_))
                     && NAV_MEMBERS.contains(&member.as_str())
@@ -12270,13 +12370,11 @@ impl Vm {
                         _ => Err(format!("Range method '{}' is not implemented", method)),
                     };
                 }
-                if reference == ObjectRef::Workbook {
+                if matches!(reference, ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) {
                     if !matches!(method.as_str(), "worksheets" | "sheets") || args.len() != 1 {
                         return Err(format!("Workbook method '{}' is not implemented", method));
                     }
-                    let (key, display) = self.resolve_sheet_expr(&args[0])?;
-                    self.require_sheet_exists(&display, &key)?;
-                    return Ok(ObjectRef::Worksheet(key));
+                    return self.workbook_sheet(&reference, &args[0]);
                 }
                 let ObjectRef::Class(id) = reference else {
                     return Err(format!(
@@ -14338,6 +14436,9 @@ impl Vm {
         let result = self
             .call_sub_def(&sub, &[])
             .and_then(|()| self.run_on_time_queue());
+        if result.is_ok() {
+            self.return_to_this_workbook();
+        }
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -14568,6 +14669,9 @@ impl Vm {
         let result = self
             .call_sub_def(&sub, &[])
             .and_then(|()| self.run_on_time_queue());
+        if result.is_ok() {
+            self.return_to_this_workbook();
+        }
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -16834,6 +16938,21 @@ impl Vm {
             } => {
                 return self.exec_object_method(object, method, args);
             }
+            Stmt::WorkbookMethod {
+                workbook,
+                method,
+                args,
+            } => {
+                let workbook = match workbook {
+                    ObjectExpr::Var(name) if name == "thisworkbook" => ObjectRef::Workbook,
+                    ObjectExpr::Var(name) if name == "activeworkbook" => self.active_workbook_ref(),
+                    other => self.eval_object_expr(other)?,
+                };
+                if method.is_empty() {
+                    return Ok(());
+                }
+                return self.workbook_method(workbook, method, args);
+            }
             Stmt::DebugPrint { values } => {
                 let mut fields = Vec::with_capacity(values.len());
                 for value in values {
@@ -16972,11 +17091,20 @@ impl Vm {
                     }
                 }
                 ForEachSource::Worksheets => {
-                    let values = self
-                        .sheet_order
-                        .iter()
-                        .map(|key| CollectionValue::Object(ObjectRef::Worksheet(key.clone())))
-                        .collect();
+                    let workbook = self.active_workbook_ref();
+                    let values = self.workbook_sheet_objects(&workbook)?;
+                    self.run_dictionary_for_each(var, values, body)?;
+                }
+                ForEachSource::WorkbookWorksheets(name) => {
+                    let workbook = match name.as_str() {
+                        "thisworkbook" => ObjectRef::Workbook,
+                        "activeworkbook" => self.active_workbook_ref(),
+                        _ => match self.object_variable_ref(name) {
+                            Some(reference) => reference,
+                            None => return Err(format!("Object variable '{}' is not set", name)),
+                        },
+                    };
+                    let values = self.workbook_sheet_objects(&workbook)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source)
@@ -17233,13 +17361,28 @@ impl Vm {
                 args,
             } => {
                 let reference = self.object_target_ref(target)?;
+                if let Some(workbook @ (ObjectRef::Workbook | ObjectRef::HostWorkbook(_))) =
+                    reference
+                {
+                    if matches!(workbook, ObjectRef::Workbook)
+                        && !matches!(
+                            method.as_str(),
+                            "close" | "activate" | "save" | "saveas" | "savecopyas"
+                        )
+                    {
+                        // Unchanged: other ThisWorkbook methods are not modeled.
+                        let reason = object_method_noop_reason(target, method);
+                        return self.skip_unsupported(&reason);
+                    }
+                    return self.workbook_method(workbook, method, args);
+                }
                 if let Some(ObjectRef::Worksheet(key)) = reference {
                     if !args.is_empty() {
                         return Err(format!("Worksheet.{} expects no arguments", method));
                     }
                     match method.as_str() {
                         "activate" | "select" => {
-                            self.activate_worksheet(&Expr::Str(key))?;
+                            self.activate_worksheet(&Vm::sheet_key_expr(&key))?;
                         }
                         "delete" => {
                             let display = self.sheet_display_name(&key);
@@ -17718,8 +17861,13 @@ impl Vm {
                             )?;
                             return Ok(());
                         }
-                        "thisworkbook" | "activeworkbook" => {
+                        "thisworkbook" => {
                             self.assign_object_variable(var.clone(), ObjectRef::Workbook)?;
+                            return Ok(());
+                        }
+                        "activeworkbook" => {
+                            let workbook = self.active_workbook_ref();
+                            self.assign_object_variable(var.clone(), workbook)?;
                             return Ok(());
                         }
                         // `Set r = Nothing` clears ONLY this variable's own
@@ -17949,6 +18097,20 @@ impl Vm {
                 self.activate_worksheet(sheet)?;
             }
             Stmt::WithSheet { sheet_name, body } => {
+                // `With Worksheets("Data")` while a host workbook is active
+                // names that workbook's sheet.
+                let host_key;
+                let sheet_name = if let WorkbookScope::Host(index) = self.active_scope()
+                    && self.host_of_key(sheet_name).is_none()
+                {
+                    let display = self.sheet_display_name(sheet_name);
+                    host_key = self
+                        .resolve_sheet_in_scope(WorkbookScope::Host(index), Variant::Str(display))?
+                        .0;
+                    &host_key
+                } else {
+                    sheet_name
+                };
                 self.check_strict_sheet_exists(sheet_name, &sheet_name.to_lowercase())?;
                 let prev = self.active_sheet.clone();
                 if !self.strict_resolution {
@@ -17970,6 +18132,8 @@ impl Vm {
                 result?;
             }
             Stmt::SheetsAdd => {
+                let active = self.active_sheet.clone();
+                self.reject_host_structure_edit(&active, "adding a sheet")?;
                 // `self.sheets.len() + 1` alone collides whenever the sheet
                 // set has a gap (e.g. Sheet2 was deleted, leaving Sheet1/
                 // Sheet3 -- len()==2 would compute "sheet3", which already
@@ -18473,7 +18637,7 @@ impl Vm {
                     return Ok(());
                 }
                 if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var) {
-                    self.set_worksheet_property(&Expr::Str(key), field, value)?;
+                    self.set_worksheet_property(&Vm::sheet_key_expr(&key), field, value)?;
                     return Ok(());
                 }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
@@ -18857,6 +19021,17 @@ impl Vm {
                 if name == "__worksheets_count" {
                     return Ok(Variant::Integer(self.sheet_order.len() as i64));
                 }
+                if name == "__workbooks_count" {
+                    return Ok(Variant::Integer(self.workbooks_count()));
+                }
+                if name == "__active_workbook_name" {
+                    if let ObjectRef::HostWorkbook(index) = self.active_workbook_ref() {
+                        return self.host_workbook_property(index, "name");
+                    }
+                    return Ok(Variant::Str(
+                        self.loaded_workbook_name.clone().unwrap_or_default(),
+                    ));
+                }
                 if let Some(func) = name.strip_prefix("wsf_")
                     && !LEGACY_WSF.contains(&func)
                 {
@@ -18894,6 +19069,12 @@ impl Vm {
                 if name == "__workbook_name" {
                     if let Some(workbook) = args.first() {
                         let requested = self.eval_expr(workbook)?;
+                        if !self.host_workbooks.is_empty()
+                            && let ObjectRef::HostWorkbook(index) =
+                                self.workbook_by_item(&requested)?
+                        {
+                            return self.host_workbook_property(index, "name");
+                        }
                         if !self.workbook_matches(&requested) {
                             return Err(format!("Workbook '{}' not found", vba_to_str(&requested)));
                         }
@@ -19233,9 +19414,11 @@ impl Vm {
                 // gives, rather than a new error condition.
                 WithValue::Sheet(key) => {
                     match fields.as_slice() {
-                        [lists, count] if lists == "listobjects" && count == "count" => {
-                            self.eval_worksheet_property(&Expr::Str(key), "listobjects_count")
-                        }
+                        [lists, count] if lists == "listobjects" && count == "count" => self
+                            .eval_worksheet_property(
+                                &Vm::sheet_key_expr(&key),
+                                "listobjects_count",
+                            ),
                         // `.Rows.Count` / `.Columns.Count` inside `With ws`.
                         [lines, count]
                             if count == "count" && (lines == "rows" || lines == "columns") =>
@@ -19402,7 +19585,15 @@ impl Vm {
                         .ok_or_else(|| format!("Class member '{}' not found", field));
                 }
                 if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var) {
-                    return self.eval_worksheet_property(&Expr::Str(key), field);
+                    return self.eval_worksheet_property(&Vm::sheet_key_expr(&key), field);
+                }
+                if let Some(ObjectRef::HostWorkbook(index)) = self.object_variable_ref(var) {
+                    return self.host_workbook_property(index, field);
+                }
+                if var == "activeworkbook"
+                    && let ObjectRef::HostWorkbook(index) = self.active_workbook_ref()
+                {
+                    return self.host_workbook_property(index, field);
                 }
                 if matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook")
@@ -19471,7 +19662,8 @@ impl Vm {
                 if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var)
                     && fields.as_slice() == ["listobjects", "count"]
                 {
-                    return self.eval_worksheet_property(&Expr::Str(key), "listobjects_count");
+                    return self
+                        .eval_worksheet_property(&Vm::sheet_key_expr(&key), "listobjects_count");
                 }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     let path = fields.join(".");
@@ -19521,13 +19713,24 @@ impl Vm {
                     }
                     return self.eval_object_read(&object, last, &[]);
                 }
-                if (matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
-                    || matches!(var.as_str(), "thisworkbook" | "activeworkbook"))
-                    && fields.len() == 2
+                if fields.len() == 2
                     && matches!(fields[0].as_str(), "worksheets" | "sheets")
                     && fields[1] == "count"
                 {
-                    return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                    let workbook = match var.as_str() {
+                        "thisworkbook" => Some(ObjectRef::Workbook),
+                        "activeworkbook" => Some(self.active_workbook_ref()),
+                        _ => self.object_variable_ref(var),
+                    };
+                    match workbook {
+                        Some(ObjectRef::Workbook) => {
+                            return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                        }
+                        Some(ObjectRef::HostWorkbook(index)) => {
+                            return Ok(Variant::Integer(self.host_workbook_sheet_count(index)));
+                        }
+                        _ => {}
+                    }
                 }
                 let mut cur = self
                     .variables

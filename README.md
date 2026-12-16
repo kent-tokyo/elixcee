@@ -134,7 +134,8 @@ path is tab-separated in the CSV functions too). From the command line,
 
 Before porting a macro, read [VBA at a glance](FUNCTIONS.md#vba-at-a-glance):
 which common idioms run today, which don't yet and what to write instead, and
-what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open`).
+what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open` of
+files the host did not pass in with `--workbook`).
 `elixcee check Module1.bas` reports unsupported code before running it.
 
 See the [v1 support contract](docs/v1-support-contract.md),

@@ -336,6 +336,10 @@ pub enum ObjectExpr {
     Area(Box<ObjectExpr>, Box<Expr>),
     /// `<range>.SpecialCells(Type[, Value])`. `Value` is the optional
     /// `XlSpecialCellsValue` bit mask used by Constants and Formulas.
+    /// `Workbooks(name or index)`.
+    WorkbooksItem(Box<Expr>),
+    /// `Workbooks.Open(FileName, ...)`: only workbooks the host provided.
+    WorkbooksOpen(Vec<Expr>),
     SpecialCells {
         base: Box<ObjectExpr>,
         cell_type: Box<Expr>,
@@ -889,6 +893,14 @@ pub enum Stmt {
         method: String,
         args: Vec<Expr>,
     },
+    /// A Workbook method as a statement: `Workbooks.Open "x.xlsx"`
+    /// (`workbook` is `ObjectExpr::WorkbooksOpen`, `method` empty),
+    /// `Workbooks("x.xlsx").Close SaveChanges:=False`, `.Activate`.
+    WorkbookMethod {
+        workbook: ObjectExpr,
+        method: String,
+        args: Vec<Expr>,
+    },
 }
 
 /// The iterable accepted by `For Each`. Range iteration retains its
@@ -903,6 +915,9 @@ pub enum ForEachSource {
     /// `Worksheets` / `Sheets` (optionally `ThisWorkbook.`/`ActiveWorkbook.`
     /// qualified): each sheet in tab order, bound as a Worksheet object.
     Worksheets,
+    /// `<workbook>.Worksheets`: `ThisWorkbook`, `ActiveWorkbook` or a
+    /// Workbook variable (lowercased name).
+    WorkbookWorksheets(String),
     /// Any other source expression, evaluated once to a Variant array.
     Expr(Expr),
 }
@@ -1114,6 +1129,8 @@ impl ObjectExpr {
             }
             ObjectExpr::NewCollection
             | ObjectExpr::SheetsAdd(_)
+            | ObjectExpr::WorkbooksItem(_)
+            | ObjectExpr::WorkbooksOpen(_)
             | ObjectExpr::NewDictionary
             | ObjectExpr::NewClass(_)
             | ObjectExpr::CollectionItem { .. }

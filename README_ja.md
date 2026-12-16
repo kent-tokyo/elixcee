@@ -87,7 +87,7 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 
 `Range("A" & n)`、`Cells(Rows.Count, "A").End(xlUp).Row`、`Offset`/`Resize`、`Range.Find`、`WorksheetFunction.VLookup`、シートのコード名、`Font`/`Interior`の書式、`Selection`/`ActiveCell`など、よく使う書き方が動きます。
 
-マクロを移植する前に[VBA at a glance](FUNCTIONS.md#vba-at-a-glance)を確認してください。いま動く書き方、まだ動かない書き方とその代替、意図的に禁止している操作（ファイル、`Shell`、`CreateObject`、`Workbooks.Open`）を一覧にしています。`elixcee check Module1.bas`で、実行前に未対応のコードを行番号付きで確認できます。
+マクロを移植する前に[VBA at a glance](FUNCTIONS.md#vba-at-a-glance)を確認してください。いま動く書き方、まだ動かない書き方とその代替、意図的に禁止している操作（ファイル、`Shell`、`CreateObject`、ホストが `--workbook` で渡していないファイルの `Workbooks.Open`）を一覧にしています。`elixcee check Module1.bas`で、実行前に未対応のコードを行番号付きで確認できます。
 
 [v1サポート契約](docs/v1-support-contract.md)、[関数一覧](FUNCTIONS.md)、[制限](docs/limits.md)を確認してください。
 

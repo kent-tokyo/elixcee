@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: macros that work across workbooks run when the host passes the other
+  workbooks in (CLI `--workbook data.xlsx`, Python `Vm.add_workbook(path)`,
+  Rust `Vm::add_host_workbook_file`). `Workbooks.Open` finds a passed-in
+  workbook by file name and never reads the file system; any other file is
+  still blocked. Supported: `Set wb = Workbooks.Open(...)`, the statement form
+  with `Filename:=`, `Workbooks("name")` / `Workbooks(i)`, `wb.Worksheets(...)`,
+  `For Each ws In wb.Worksheets`, `With wb.Worksheets(...)`, `wb.Name`,
+  `wb.Activate`, `wb.Close [SaveChanges:=False]`, `Workbooks.Count`,
+  `ActiveWorkbook`, and `Copy` between workbooks. Opening a workbook activates
+  it as in Excel; ThisWorkbook is active again at the end of the run. Other
+  workbooks are never written back (`wb.Save`, `Close SaveChanges:=True`
+  raise a SECURITY error); Python reads their cells with `Vm.workbook_cells`.
+- VBA: `With ws.Range("A1:B2")`, `With wb.Worksheets("Data")` and other
+  `With <variable>.<object>` targets work instead of running the body with
+  no target.
+
 ## [1.0.20] - 2026-12-16
 
 - `elixcee-wasm` 0.1.7 tracks `elixcee` 1.0.20. `elixcee-types` 0.4.3 carries
