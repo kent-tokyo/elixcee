@@ -66,7 +66,9 @@ anything is executed.
 | `TypeName` of objects | `TypeName(ws)` is `Worksheet`, `TypeName(r)` and `TypeName(r.Offset(1))` are `Range`, also `ActiveSheet`, `ThisWorkbook`, `Collection`, `Dictionary`, and a class instance's class name as written. `TypeName(Range("A1"))` still reports its value's type, the same as `TypeName(Range("A1").Value)` |
 | Sheets | `Worksheets.Add [Before:=/After:=...]` (activates the new sheet), `Worksheets.Add.Name = "X"`, `.Delete` (also `ws.Delete` on a sheet variable or code name), `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
 | `WorksheetFunction` / `Application` | Every function in the formula engine (see the tables below), for example `WorksheetFunction.VLookup`, `SumIfs`, `CountIfs`, `Max`; `Application.Match`/`VLookup` return an error value instead of raising (`If IsError(v)`); `Application.Evaluate("1+2")`, `Application.Run "Helper"`, `Application.Wait` (no wait) |
-| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect |
+| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect. `MsgBox(...)` used as a function returns the dialog's default button (`vbOK`, or `vbYes` for `vbYesNo`; `vbDefaultButton2` picks the second) |
+| `Range.Value` as an array | `v = ws.Range("A1:G100").Value` (or `.CurrentRegion.Value`) is a 2-D array indexed `v(1 To rows, 1 To columns)`, even for one row or column, as in Excel |
+| Recalculation | `Application.Calculate` / `CalculateFull` recalculate the workbook |
 
 ### Common idioms that do not run yet
 
@@ -85,8 +87,9 @@ on the first one instead (error E1013).
 
 The VM never touches files, processes, the network or COM. These stop the
 run with a `SECURITY: blocked external VBA effect` error instead of being
-emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`; use
-`New Scripting.Dictionary` for dictionaries), `Shell`, `Open ... For Output`,
+emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`;
+`CreateObject("Scripting.Dictionary")` is the one exception and gives the
+in-memory dictionary), `Shell`, `Open ... For Output`,
 `Workbooks.Open` of a file the host did not pass in (see "Other workbooks"
 above), `ThisWorkbook.Save`/`SaveAs`, and `Dir` unless the host
 allows a directory (`--allow-dir`, read-only listing of names). Load and save workbooks from
@@ -169,18 +172,20 @@ Collection graphs are reclaimed by VM reachability.
 
 | Operation | Supported subset |
 |---|---|
-| `Dim d As New Scripting.Dictionary` / `Set d = New Scripting.Dictionary` | New VM-local dictionary |
+| `Dim d As New Scripting.Dictionary` / `Set d = New Scripting.Dictionary` / `Set d = CreateObject("Scripting.Dictionary")` | New VM-local dictionary |
 | `d.Add key, item` / `d.Exists(key)` | Insert unique keys / query membership |
-| `d.Item(key)` / `d(key)` | Read an existing item; object values require `Set` |
+| `d.Item(key)` / `d(key)` | Read an item; a missing key is added with an Empty value, as in VBA, so `d(k) = d(k) + x` totals work; object values require `Set` |
+| `d(key) = v` / `d.Item(key) = v` | Update or add |
 | `d.Remove key` / `d.RemoveAll` / `d.Count` | Delete / clear / size |
 | `d.CompareMode = 0` or `1` | Case-sensitive default or lowercase-normalized text comparison; cannot change mode while entries remain |
 | `For Each key In d.Keys` | Snapshot of normalized string keys in insertion order |
 
 Keys are coerced with VBA string conversion: numeric and string keys with the same
-text collide, empty keys are rejected, and text mode stores lowercased keys.
+text collide, `""` and `Empty` are ordinary keys (`Null` is rejected), and text mode
+stores lowercased keys.
 This is **not full Scripting.Dictionary key-type/locale compatibility**. Item assignment,
 full Keys/Items array semantics, and unlisted members are not promised.
-`CreateObject`, COM, filesystem, and network access remain blocked.
+Other `CreateObject` ProgIDs, COM, filesystem, and network access remain blocked.
 
 ### Class Modules
 

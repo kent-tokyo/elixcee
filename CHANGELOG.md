@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA (accounting and month-end macros): `v = ws.Range("A1:G100").Value`
+  is now a 2-D array `v(1 To rows, 1 To columns)` as in Excel. It was a flat
+  0-based list, so `v(i, 3)` and `UBound(v, 2)` were wrong. Writing an array
+  to `Worksheets("x").Range(...)` no longer stores "[array]" in every cell,
+  and a one-row or one-column array repeats across a larger range.
+- VBA: `CreateObject("Scripting.Dictionary")` gives the in-memory dictionary
+  (it stopped the run as a blocked external effect). Reading a missing key
+  (`d(k) = d(k) + amount`) adds it with an Empty value, `d.Item(k) = v`
+  works, and `""` is a valid key.
+- VBA: `With Worksheets("x").Range("A1:B9")` / `.Cells(r, c)` blocks parse
+  (they were a parse error), `MsgBox(...)` can be used as a function (it
+  returns the default button) with `vbYesNo`/`vbQuestion` and the other
+  button constants, `Application.Calculate` parses, and a bare `DoEvents` is
+  no longer reported as skipped.
+- VBA: `WorksheetFunction.Max/Sum/CountIf/...(ws.Range("A:A"))` on whole
+  columns works, and a single-cell criterion on another sheet
+  (`SumIfs(journal.Range("E:E"), journal.Range("C:C"), budget.Range("B2"))`)
+  is passed as its value instead of failing.
+- Compatibility corpus: three month-end workflow cases on a Japanese journal
+  workbook (totals per account, budget vs actual, department rollup).
+
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename

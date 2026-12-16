@@ -1731,6 +1731,20 @@ impl Parser {
 
         // ── Sheets/Worksheets("name") ─────────────────────────────────────────
         if self.is_ident("sheets") || self.is_ident("worksheets") {
+            // `With Worksheets("x").Range("A1:B2")` / `.Cells(r, c)`: an
+            // object on that sheet, not the sheet itself.
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
+            if let Ok(Some(obj)) = self.parse_object_expr()
+                && self.is_stmt_end()
+                && !matches!(&obj, ObjectExpr::MethodCall { method, .. }
+                    if method == "worksheets" || method == "sheets")
+            {
+                return self.finish_with(WithTarget::Object(obj));
+            }
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+            self.pending_workbook = None;
             self.advance();
             if *self.peek() == Tok::LParen {
                 self.advance();
@@ -2461,6 +2475,20 @@ impl Parser {
                 } else {
                     Ok(Some(ObjectExpr::NewClass(self.consume_ident()?)))
                 }
+            }
+            // `CreateObject("Scripting.Dictionary")` (late binding, the
+            // common form in real macros) is the same pure in-memory
+            // dictionary as `New Scripting.Dictionary`. Every other ProgID
+            // stays unmodeled, so the run is still stopped as an external
+            // effect.
+            Tok::Ident(ref s)
+                if s == "createobject"
+                    && *self.peek_at(1) == Tok::LParen
+                    && matches!(self.peek_at(2), Tok::Str(p) if p.eq_ignore_ascii_case("scripting.dictionary"))
+                    && *self.peek_at(3) == Tok::RParen =>
+            {
+                self.pos += 4;
+                Ok(Some(ObjectExpr::NewDictionary))
             }
             Tok::Ident(ref s) if s == "range" => {
                 self.advance();
@@ -3434,6 +3462,14 @@ impl Parser {
                     },
                 })
             }
+            // `Application.Calculate` / `.CalculateFull`: recalculate now.
+            "calculate" | "calculatefull" | "calculatefullrebuild" => Ok(Stmt::Assignment {
+                var: "_".into(),
+                value: Expr::FuncCall {
+                    name: "__application_calculate".to_string(),
+                    args: Vec::new(),
+                },
+            }),
             // Pausing has no effect without a clock to wait on.
             "wait" => {
                 self.skip_to_stmt_end();
@@ -7390,7 +7426,7 @@ mod tests {
         // stay a soft no-op (see `parse_set`'s doc comment), not a hard
         // parse error that would take down an otherwise-parseable module.
         let body = parse_body(
-            "Sub MySub()\n    Set d = CreateObject(\"Scripting.Dictionary\")\nEnd Sub\n",
+            "Sub MySub()\n    Set d = CreateObject(\"Scripting.FileSystemObject\")\nEnd Sub\n",
         );
         assert!(matches!(body[0], Stmt::Unsupported { .. }), "{:?}", body[0]);
 

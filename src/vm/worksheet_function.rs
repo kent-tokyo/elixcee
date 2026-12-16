@@ -26,6 +26,19 @@ impl Vm {
                 continue;
             }
             if let Some(range) = self.arg_range(arg)? {
+                // A single cell on another sheet (a SUMIFS criterion read
+                // from a master sheet) is passed as its value.
+                if sheet
+                    .as_ref()
+                    .is_some_and(|current| *current != range.sheet)
+                    && let Some(area) = range.single_rect()
+                    && area.rows() == 1
+                    && area.cols() == 1
+                {
+                    let value = self.read_range_ref_value(&range)?;
+                    rendered.push(formula_literal(&value)?);
+                    continue;
+                }
                 match &sheet {
                     Some(current) if *current != range.sheet => {
                         return Err(format!(
@@ -119,6 +132,22 @@ impl Vm {
         formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
             formula::evaluate_formula(&expr, cells)
         })
+    }
+
+    /// Whether any argument is a whole-row/whole-column range
+    /// (`ws.Range("A:A")`), which only the formula engine can take.
+    pub(super) fn has_whole_line_range_arg(&mut self, args: &[Expr]) -> Result<bool, String> {
+        for arg in args {
+            if let Some(range) = self.arg_range(arg)?
+                && range.areas.iter().any(|area| {
+                    (area.start_row == 1 && area.end_row == MAX_WORKSHEET_ROW)
+                        || (area.start_col == 1 && area.end_col == MAX_WORKSHEET_COLUMN)
+                })
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The Range an argument names, if it names one (`Range("A1:B9")`,
