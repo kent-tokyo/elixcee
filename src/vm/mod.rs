@@ -6871,7 +6871,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var)
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
         }
@@ -7301,10 +7301,10 @@ impl Vm {
                     Self::default_module_variable(variable.type_name.as_deref())
                 }
             } else if variable.array_dims.is_empty() {
-                Variant::VbaArray(VbaArray {
+                Variant::VbaArray(Box::new(VbaArray {
                     bounds: vec![],
                     elements: vec![],
-                })
+                }))
             } else {
                 let bounds = self.eval_array_bounds(&variable.array_dims)?;
                 let mut array = VbaArray::new_zeroed(bounds)?;
@@ -7320,7 +7320,7 @@ impl Vm {
                     );
                     array.elements.fill(default);
                 }
-                Variant::VbaArray(array)
+                Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
             self.module_variables.insert(key, value);
@@ -18434,15 +18434,15 @@ impl Vm {
                     // "Subscript out of range", same as real VBA.
                     self.variables.insert(
                         name.clone(),
-                        Variant::VbaArray(VbaArray {
+                        Variant::VbaArray(Box::new(VbaArray {
                             bounds: vec![],
                             elements: vec![],
-                        }),
+                        })),
                     );
                 } else {
                     let bounds = self.eval_array_bounds(sizes)?;
                     let arr = VbaArray::new_zeroed(bounds)?;
-                    let value = Variant::VbaArray(arr);
+                    let value = Variant::VbaArray(Box::new(arr));
                     self.check_variant_budget(&value)?;
                     self.variables.insert(name.clone(), value);
                 }
@@ -18502,7 +18502,7 @@ impl Vm {
                     } else {
                         VbaArray::new_zeroed(bounds)?
                     };
-                    let value = Variant::VbaArray(new_arr);
+                    let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
                     self.module_variables.insert(key, value);
                     return Ok(());
@@ -18517,7 +18517,7 @@ impl Vm {
                 } else {
                     VbaArray::new_zeroed(bounds)?
                 };
-                let value = Variant::VbaArray(new_arr);
+                let value = Variant::VbaArray(Box::new(new_arr));
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
             }
@@ -18768,7 +18768,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var.clone())
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
             Stmt::ArrayRecordSet {
@@ -18800,7 +18800,7 @@ impl Vm {
                     } else {
                         let mut fields = HashMap::new();
                         fields.insert(field.clone(), v);
-                        *record = Variant::Record(fields);
+                        *record = Variant::Record(Box::new(fields));
                     }
                     return Ok(());
                 }
@@ -18823,7 +18823,7 @@ impl Vm {
                         slot => {
                             let mut m = HashMap::new();
                             m.insert(field.clone(), v);
-                            *slot = Variant::Record(m);
+                            *slot = Variant::Record(Box::new(m));
                         }
                     }
                 }
@@ -18941,7 +18941,7 @@ impl Vm {
                 let entry = self
                     .variables
                     .entry(var.clone())
-                    .or_insert(Variant::Record(std::collections::HashMap::new()));
+                    .or_insert(Variant::Record(Box::default()));
                 if let Variant::Record(m) = entry {
                     m.insert(field.clone(), v);
                 } else {
@@ -18950,7 +18950,7 @@ impl Vm {
                         Variant::Record({
                             let mut m = std::collections::HashMap::new();
                             m.insert(field.clone(), v);
-                            m
+                            Box::new(m)
                         }),
                     );
                 }
@@ -20966,7 +20966,9 @@ impl Vm {
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
             // arguments. `Array()` with no arguments is a legal empty array.
-            "array" => Ok(Variant::VbaArray(VbaArray::from_vec(vals.to_vec()))),
+            "array" => Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(
+                vals.to_vec(),
+            )))),
             "split" => {
                 if vals.is_empty() {
                     return Err("Split requires at least 1 argument".into());
@@ -20981,7 +20983,7 @@ impl Vm {
                     .split(delim.as_str())
                     .map(|p| Variant::Str(p.to_string()))
                     .collect();
-                Ok(Variant::VbaArray(VbaArray::from_vec(parts)))
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
             }
             "join" => {
                 if vals.is_empty() {
@@ -22949,7 +22951,7 @@ fn make_record_default(
             (name.clone(), default)
         })
         .collect();
-    Variant::Record(map)
+    Variant::Record(Box::new(map))
 }
 
 /// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
@@ -22970,7 +22972,7 @@ fn nested_set(target: &mut Variant, fields: &[String], value: Variant) {
             nested_set(&mut inner, rest, value);
             let mut m = HashMap::new();
             m.insert(field.clone(), inner);
-            *target = Variant::Record(m);
+            *target = Variant::Record(Box::new(m));
         }
     }
 }
@@ -34634,10 +34636,10 @@ End Sub
         assert!(err.starts_with("BUDGET: VBA string size"), "{err:?}");
         assert_eq!(
             vm.variables["items"],
-            Variant::VbaArray(VbaArray {
+            Variant::VbaArray(Box::new(VbaArray {
                 bounds: vec![ArrayBound { lower: 0, upper: 0 }],
                 elements: vec![Variant::Empty],
-            })
+            }))
         );
     }
 

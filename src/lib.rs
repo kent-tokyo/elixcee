@@ -193,7 +193,7 @@ fn variant_to_py(py: Python<'_>, v: &Variant) -> Py<PyAny> {
         Variant::VbaArray(a) => vba_array_to_py(py, a, &mut Vec::new()),
         Variant::Record(m) => {
             let dict = pyo3::types::PyDict::new(py);
-            for (k, v) in m {
+            for (k, v) in m.iter() {
                 dict.set_item(k, variant_to_py(py, v)).unwrap();
             }
             dict.into_any().unbind()

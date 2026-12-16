@@ -14,6 +14,13 @@ All notable changes to this project are documented in this file, following the [
   worksheet XML, builds the shared-string table without sorting every string
   cell, and writes cells in row order without revisiting the cell map.
   `read_values` scans large worksheets on several threads.
+- **Breaking (Rust API, `elixcee-types`):** `Variant::VbaArray` and
+  `Variant::Record` now hold a `Box` (`VbaArray(Box<VbaArray>)`,
+  `Record(Box<HashMap<String, Variant>>)`), which shrinks `Variant` from 56
+  to 32 bytes and every stored cell from 80 to 56 bytes: about 50 MiB less
+  memory per million loaded cells. Code that builds these two variants
+  wraps the value in `Box::new`; matching on them is unchanged. Python, the
+  CLI and `@elixcee/xlsx` are not affected.
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
