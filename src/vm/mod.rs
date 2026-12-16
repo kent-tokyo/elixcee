@@ -23494,37 +23494,9 @@ pub fn builtin_call_error(name: &str) -> Option<String> {
 }
 
 fn wsf_criteria_match(v: &Variant, criteria: &Variant) -> bool {
-    match criteria {
-        Variant::Str(s) => {
-            let s = s.trim();
-            // Comparison criteria like ">5", "<>0", ">=10"
-            if let Some(rest) = s.strip_prefix(">=") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f >= n);
-                }
-            } else if let Some(rest) = s.strip_prefix("<=") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f <= n);
-                }
-            } else if let Some(rest) = s.strip_prefix("<>") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f != n);
-                }
-                return vba_to_str(v).to_lowercase() != rest.to_lowercase();
-            } else if let Some(rest) = s.strip_prefix('>') {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f > n);
-                }
-            } else if let Some(rest) = s.strip_prefix('<')
-                && let Ok(n) = rest.parse::<f64>()
-            {
-                return to_f64(v).is_ok_and(|f| f < n);
-            }
-            // Exact match
-            vba_to_str(v).to_lowercase() == s.to_lowercase()
-        }
-        _ => vba_eq(v, criteria),
-    }
+    // the same rules as the COUNTIF/SUMIF formulas: operators, "=x",
+    // text comparisons and wildcards
+    formula::criteria_matches(v, criteria)
 }
 
 fn format_vba(v: &Variant, fmt: &str) -> String {

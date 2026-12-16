@@ -685,3 +685,18 @@ End Select",
         &["True False", "same", "differ", "case"],
     );
 }
+
+#[test]
+fn worksheet_function_criteria_match_the_formula_engine() {
+    says(
+        "For i = 1 To 5
+Cells(i, 1).Value = i
+Cells(i, 2).Value = Chr(96 + i)
+Next
+MsgBox WorksheetFunction.CountIf(Range(\"A1:A5\"), \"=3\") & \" \" & _
+    WorksheetFunction.CountIf(Range(\"B1:B5\"), \">b\") & \" \" & _
+    WorksheetFunction.CountIf(Range(\"B1:B5\"), \"?\") & \" \" & _
+    WorksheetFunction.SumIf(Range(\"B1:B5\"), \"<c\", Range(\"A1:A5\"))",
+        &["1 3 5 3"],
+    );
+}

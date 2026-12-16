@@ -247,3 +247,113 @@ fn omitted_dynamic_array_arguments_take_their_defaults() {
             .all(|v| matches!(v, Variant::Float(f) if (0.0..=5.0).contains(f)))
     );
 }
+
+fn database() -> HashMap<(u32, u32), CellContent> {
+    let mut cells = HashMap::new();
+    let mut put = |r: u32, c: u32, v: Variant| {
+        cells.insert(
+            (r, c),
+            CellContent {
+                formula: None,
+                value: v,
+            },
+        );
+    };
+    let s = |t: &str| Variant::Str(t.into());
+    for (c, h) in ["Name", "Qty", "Price"].iter().enumerate() {
+        put(1, c as u32 + 1, s(h));
+    }
+    for (i, (name, qty, price)) in [
+        ("apple", 3, 1.5),
+        ("banana", 7, 0.25),
+        ("cherry", 12, 4.0),
+        ("apricot", 5, 2.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = i as u32 + 2;
+        put(r, 1, s(name));
+        put(r, 2, Variant::Integer(*qty));
+        put(r, 3, Variant::Float(*price));
+    }
+    // criteria headers in E1:F1, criteria rows below (rewritten per case)
+    put(1, 5, s("Name"));
+    put(1, 6, s("Qty"));
+    cells
+}
+
+#[test]
+fn database_and_if_criteria_follow_excels_operators() {
+    // (Name criterion, Qty criterion, DSUM of Qty, DCOUNTA)
+    let cases: &[(&str, &str, i64, i64)] = &[
+        ("a*", "", 8, 2),
+        ("ap", "", 8, 2),
+        ("", ">=5", 24, 3),
+        ("", "<=5", 8, 2),
+        ("", "<>7", 20, 3),
+        ("", ">5", 19, 2),
+        ("", "<5", 3, 1),
+        ("", "7", 7, 1),
+        ("", "=7", 7, 1),
+        ("<>apple", "", 24, 3),
+        ("=apple", "", 3, 1),
+        ("?pple", "", 3, 1),
+        (">b", "", 19, 2),
+        ("<b", "", 8, 2),
+        ("", ">x", 0, 0),
+        ("", "=x", 0, 0),
+        ("", "<>", 27, 4),
+        ("", "=", 0, 0),
+    ];
+    for &(name, qty, sum, count) in cases {
+        let mut cells = database();
+        let s = |t: &str| {
+            if t.is_empty() {
+                Variant::Empty
+            } else {
+                Variant::Str(t.into())
+            }
+        };
+        cells.insert(
+            (2, 5),
+            CellContent {
+                formula: None,
+                value: s(name),
+            },
+        );
+        cells.insert(
+            (2, 6),
+            CellContent {
+                formula: None,
+                value: s(qty),
+            },
+        );
+        let eval = |f: &str| evaluate(&fparse(f).unwrap(), &cells).unwrap();
+        assert_eq!(
+            eval("=DSUM(A1:C5,\"Qty\",E1:F2)"),
+            Variant::Integer(sum),
+            "{name:?} {qty:?}"
+        );
+        assert_eq!(
+            eval("=DCOUNTA(A1:C5,1,E1:F2)"),
+            Variant::Integer(count),
+            "{name:?} {qty:?}"
+        );
+    }
+    let cells = database();
+    let eval = |f: &str| evaluate(&fparse(f).unwrap(), &cells).unwrap();
+    for (formula, expected) in [
+        ("=COUNTIF(A2:A5,\"=apple\")", 1),
+        ("=COUNTIF(A2:A5,\">b\")", 2),
+        ("=COUNTIF(A2:A5,\"<=banana\")", 3),
+        ("=COUNTIF(A2:A5,\"=a*\")", 2),
+        ("=COUNTIF(B2:B5,\"=7\")", 1),
+        ("=COUNTIF(B2:B5,\">b\")", 0),
+        ("=COUNTIF(A2:G5,\"=\")", 16),
+        ("=COUNTIFS(A2:A5,\">=b\",B2:B5,\"<10\")", 1),
+        ("=SUMIF(A2:A5,\"<b\",B2:B5)", 8),
+    ] {
+        assert_eq!(eval(formula), Variant::Integer(expected), "{formula}");
+    }
+}

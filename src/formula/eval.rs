@@ -2918,55 +2918,26 @@ fn func_getpivotdata(
 
 // ── Criteria matching (for COUNTIF / SUMIF / COUNTIFS / SUMIFS) ──────────────
 
+/// COUNTIF-style criteria matching, for hosts outside the formula engine.
+pub(crate) fn criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_parsed(val, &parse_criteria(criteria))
+}
+
 fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {
-    let crit_str = match criteria {
-        Variant::Str(s) => s.clone(),
-        other => return variant_eq(val, other),
-    };
-    // Comparison operator prefix
-    let (op, rest) = if let Some(r) = crit_str.strip_prefix(">=") {
-        (">=", r)
-    } else if let Some(r) = crit_str.strip_prefix("<=") {
-        ("<=", r)
-    } else if let Some(r) = crit_str.strip_prefix("<>") {
-        ("<>", r)
-    } else if let Some(r) = crit_str.strip_prefix('>') {
-        (">", r)
-    } else if let Some(r) = crit_str.strip_prefix('<') {
-        ("<", r)
-    } else {
-        ("=", crit_str.as_str())
-    };
+    matches_parsed(val, &parse_db_criteria(criteria))
+}
 
-    if op == "=" {
-        // Wildcard pattern match (case-insensitive)
-        if rest.contains('*') || rest.contains('?') {
-            return wildcard_match(&to_str(val).to_uppercase(), &rest.to_uppercase());
-        }
-        // Numeric or string equality
-        if let Ok(n) = rest.parse::<f64>() {
-            return variant_eq(val, &as_integer_if_whole(n));
-        }
-        return to_str(val).to_uppercase() == rest.to_uppercase();
+/// A database criteria cell: plain text means "begins with" ("a" matches
+/// "apple"); anything else follows the COUNTIF rules.
+fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
+    if let Variant::Str(text) = criteria
+        && !text.is_empty()
+        && !text.starts_with(['=', '<', '>'])
+        && text.parse::<f64>().is_err()
+    {
+        return parse_criteria(&Variant::Str(format!("{text}*")));
     }
-
-    // Comparison: both sides must be numeric
-    let val_f = match to_float(val) {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-    let crit_f = match rest.parse::<f64>() {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-    match op {
-        ">" => val_f > crit_f,
-        ">=" => val_f >= crit_f,
-        "<" => val_f < crit_f,
-        "<=" => val_f <= crit_f,
-        "<>" => (val_f - crit_f).abs() > f64::EPSILON,
-        _ => false,
-    }
+    parse_criteria(criteria)
 }
 
 pub(crate) fn wildcard_match(text: &str, pattern: &str) -> bool {
@@ -3121,12 +3092,13 @@ enum CompOp {
 }
 
 enum ParsedCriteria {
-    Direct(Variant),      // non-string Variant: exact match
-    EqNum(Variant),       // "5" or "5.0": numeric equality
-    EqStr(String),        // "abc": case-insensitive string equality
-    NeStr(String),        // "<>abc": case-insensitive string inequality
-    Wildcard(String),     // "a*b": wildcard (pre-uppercased)
-    CompNum(CompOp, f64), // ">5", ">=3": numeric comparison
+    Direct(Variant),         // non-string Variant: exact match
+    EqNum(Variant),          // "5" or "5.0": numeric equality
+    EqStr(String),           // "abc": case-insensitive string equality
+    NeStr(String),           // "<>abc": case-insensitive string inequality
+    Wildcard(String),        // "a*b": wildcard (pre-uppercased)
+    CompNum(CompOp, f64),    // ">5", ">=3": numeric comparison
+    CompStr(CompOp, String), // ">b": case-insensitive text comparison
 }
 
 fn parse_criteria(crit: &Variant) -> ParsedCriteria {
@@ -3144,6 +3116,9 @@ fn parse_criteria(crit: &Variant) -> ParsedCriteria {
         (Some(CompOp::Gt), r)
     } else if let Some(r) = s.strip_prefix('<') {
         (Some(CompOp::Lt), r)
+    } else if let Some(r) = s.strip_prefix('=') {
+        // "=5", "=abc", "=a*"; a bare "=" matches blank cells
+        (None, r)
     } else {
         (None, s.as_str())
     };
@@ -3156,10 +3131,11 @@ fn parse_criteria(crit: &Variant) -> ParsedCriteria {
                 ParsedCriteria::NeStr(rest.to_string())
             }
         }
-        Some(op) => {
-            // Numeric comparisons only (">abc" → always false via NaN)
-            ParsedCriteria::CompNum(op, rest.parse::<f64>().unwrap_or(f64::NAN))
-        }
+        Some(op) => match rest.parse::<f64>() {
+            Ok(n) => ParsedCriteria::CompNum(op, n),
+            // ">b" compares text cells with the text, as Excel does
+            Err(_) => ParsedCriteria::CompStr(op, rest.to_uppercase()),
+        },
         None => {
             if rest.contains('*') || rest.contains('?') {
                 ParsedCriteria::Wildcard(rest.to_uppercase())
@@ -3196,6 +3172,19 @@ fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
                 CompOp::Ne => (v - n).abs() > f64::EPSILON,
             },
             Err(_) => false,
+        },
+        ParsedCriteria::CompStr(op, text) => match val {
+            Variant::Str(value) => {
+                let value = value.to_uppercase();
+                match op {
+                    CompOp::Gt => value > *text,
+                    CompOp::Ge => value >= *text,
+                    CompOp::Lt => value < *text,
+                    CompOp::Le => value <= *text,
+                    CompOp::Ne => value != *text,
+                }
+            }
+            _ => false,
         },
     }
 }
@@ -19015,7 +19004,7 @@ fn db_resolve_args(
                         continue;
                     }
                     match header_map.get(&header_name) {
-                        Some(&db_col) => branch.push((db_col, parse_criteria(&crit_val))),
+                        Some(&db_col) => branch.push((db_col, parse_db_criteria(&crit_val))),
                         None => {
                             valid = false;
                             break;

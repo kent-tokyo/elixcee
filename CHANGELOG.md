@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: COUNTIF/SUMIF/COUNTIFS/AVERAGEIF-style criteria accept a leading
+  `=` (`"=3"`, `"=apple"`, `"="` for blanks) and compare text with `>`/`<`
+  (`">b"`); these matched nothing before. Database functions (DSUM, DCOUNT,
+  ...) read plain text criteria as "begins with", as Excel does. VBA's
+  `WorksheetFunction.CountIf`/`SumIf` now use the same rules.
 - VBA: `a Is b` compares object identity (only `Is Nothing` parsed before),
   and a Function returning an object can be passed straight to an object
   parameter (`Pick(1, 2, Build(9))` raised "Object parameter requires an
