@@ -1309,3 +1309,103 @@ rule = "no_excel_errors"
         assert!(json.contains("\"actual\":\"#DIV/0!\""));
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    const HEAD: &str = "name = \"x\"\nworkbook = \"w.xlsx\"\nvba_files = [\"a.bas\", \"b.bas\"]\nmacro = \"Main\"\ncases = 1\nseed = 1\n";
+    const TAIL: &str = "[[inputs]]\nrange = \"A1\"\nstrategy = \"boundary_numeric\"\n[[assertions]]\nrange = \"A1\"\nrule = \"no_excel_errors\"\n";
+
+    #[test]
+    fn fixture_parse_errors_name_the_problem() {
+        for (text, expected) in [
+            ("[table]\n".to_string(), "unsupported TOML construct"),
+            ("just words\n".to_string(), "expected 'key = value'"),
+            (format!("{HEAD}[[inputs]]\nrange = \"A1\"\nstrategy = \"boundary_numeric\"\n"), "at least one [[assertions]]"),
+            (format!("{HEAD}x = [1, 2]\n{TAIL}"), "array elements must be strings"),
+            (format!("{HEAD}x = \"bad \\q escape\"\n{TAIL}"), "unsupported escape sequence"),
+            (HEAD.replace("name = \"x\"", "name = 3") + TAIL, "'name' must be a string"),
+            (HEAD.replace("name = \"x\"\n", "") + TAIL, "missing required field 'name'"),
+            (HEAD.replace("vba_files = [\"a.bas\", \"b.bas\"]", "vba_files = \"a.bas\"") + TAIL, "must be an array of strings"),
+            (HEAD.replace("vba_files = [\"a.bas\", \"b.bas\"]\n", "") + TAIL, "missing required field 'vba_files'"),
+            (HEAD.replace("cases = 1", "cases = -1") + TAIL, "must not be negative"),
+            (HEAD.replace("cases = 1", "cases = \"1\"") + TAIL, "must be an integer"),
+            (HEAD.replace("cases = 1\n", "") + TAIL, "missing required field 'cases'"),
+            (format!("{HEAD}timeout_secs = \"x\"\n{TAIL}"), "must be an integer"),
+        ] {
+            let err = parse_fixture(&text).err().unwrap_or_else(|| panic!("accepted {text:?}"));
+            assert!(err.contains(expected), "{err} (expected {expected})");
+        }
+        let ok = parse_fixture(&format!(
+            "{HEAD}# comment\n\nlabel = \"tab\\there \\\"q\\\" back\\\\slash\\nnl\\r\"\nempty = []\nlist = [\"a, b\", \"c\"]\n{TAIL}"
+        ))
+        .unwrap();
+        assert_eq!(ok.vba_files, ["a.bas", "b.bas"]);
+    }
+
+    fn vm_with_cells() -> Vm {
+        let mut vm = Vm::new();
+        vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
+        vm.set_cell_value(1, 2, Variant::Float(2.5)).unwrap();
+        vm.set_cell_value(1, 3, Variant::Str("text".into())).unwrap();
+        vm.set_cell_value(1, 4, Variant::Boolean(true)).unwrap();
+        vm.set_cell_formula(2, 1, "=1/0").unwrap();
+        vm
+    }
+
+    fn check(vm: &Vm, range: &str, rule: &str) -> Result<Option<FailureDetail>, String> {
+        evaluate_assertion(vm, &AssertionSpec { range: range.into(), rule: rule.into() })
+    }
+
+    #[test]
+    fn assertion_rules() {
+        let vm = vm_with_cells();
+        assert!(check(&vm, "A1", "equals:5").unwrap().is_none());
+        assert!(check(&vm, "B1", "equals:2.5").unwrap().is_none());
+        assert!(check(&vm, "C1", "equals:text").unwrap().is_none());
+        assert!(check(&vm, "D1", "equals:true").unwrap().is_none());
+        assert!(check(&vm, "E1", "equals:empty").unwrap().is_none());
+        let miss = check(&vm, "D1", "equals:false").unwrap().unwrap();
+        assert_eq!(miss.actual.as_deref(), Some("true"));
+        assert!(check(&vm, "A2", "no_excel_errors").unwrap().is_some());
+        assert!(check(&vm, "A1:D1", "no_excel_errors").unwrap().is_none());
+        assert!(check(&vm, "A2", "formula_present").unwrap().is_none());
+        assert!(check(&vm, "A1", "formula_present").unwrap().is_some());
+        assert!(check(&vm, "A1", "formula_absent").unwrap().is_none());
+        assert_eq!(check(&vm, "A2", "formula_absent").unwrap().unwrap().actual.as_deref(), Some("=1/0"));
+        assert!(check(&vm, "A1", "bogus_rule").err().unwrap().contains("unknown assertion rule"));
+        assert!(check(&vm, "Nope!A1", "no_excel_errors").err().unwrap().contains("does not exist"));
+        assert!(check(&vm, "not a range", "no_excel_errors").err().unwrap().contains("invalid range"));
+    }
+
+    #[test]
+    fn results_render_as_text_and_json() {
+        let passed = FixtureResult::Passed { seed: 7, cases_run: 3, hidden_cells: None };
+        assert_eq!(to_plain_text(&passed), "ok: 3 case(s) passed (seed 7)");
+        assert!(to_json(&passed).contains("\"cases_run\":3"));
+        let failed = FixtureResult::Failed {
+            seed: 7,
+            case_index: 2,
+            inputs_used: vec![
+                InputUsed { address: "Input!A1".into(), value: Variant::Empty },
+                InputUsed { address: "Input!A2".into(), value: Variant::Integer(-1) },
+            ],
+            failure: FailureDetail {
+                rule: "equals:1".into(),
+                address: Some("Out!B2".into()),
+                actual: Some("2".into()),
+                message: Some("timed out".into()),
+            },
+            resolution_kind: None,
+            hidden_cells: None,
+        };
+        let text = to_plain_text(&failed);
+        assert!(text.starts_with("FAIL: case 2 (seed 7) - equals:1 at Out!B2: 2: timed out"), "{text}");
+        assert!(text.contains("Input!A1 = (empty)") && text.contains("Input!A2 = -1"), "{text}");
+        let json = to_json(&failed);
+        for part in ["\"case_index\":2", "\"address\":\"Out!B2\"", "\"actual\":\"2\"", "\"message\":\"timed out\""] {
+            assert!(json.contains(part), "{part} in {json}");
+        }
+    }
+}
