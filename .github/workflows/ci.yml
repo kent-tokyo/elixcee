@@ -12,9 +12,12 @@ permissions:
 # A new push to a PR branch supersedes the run already in flight for it. Without
 # this, every push queued another full run behind the old one, and the account's
 # concurrent-job limit (not job run time, which is ~6 min end to end) was what
-# kept PRs waiting 20-50 min. main/release pushes are never cancelled.
+# kept PRs waiting 20-50 min. main/release pushes are never cancelled: each push
+# gets its own group (keyed by sha), because with one group per ref GitHub
+# cancels a still-queued main run as soon as the next merge queues behind it,
+# and the README CI badge then shows "failing" for the cancelled run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
