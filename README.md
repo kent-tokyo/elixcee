@@ -124,8 +124,12 @@ and custom XML when lossless preservation is not available.
 
 Legacy `.xls` and `.xlsb` files can be read (values, formulas, dates, merges,
 sheet visibility) and saved as `.xlsx`. The Python wheel includes this; Rust
-users enable the `legacy-formats` feature. CSV import and export is in
-`elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`).
+users enable the `legacy-formats` feature. CSV and TSV import and export is in
+`elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`, and the
+tab-separated `read_tsv`, `write_tsv`, `tsv_to_xlsx`, `xlsx_to_tsv`; a `.tsv`
+path is tab-separated in the CSV functions too). From the command line,
+`elixcee convert in.tsv out.xlsx` and `elixcee convert book.xlsx out.csv
+[--sheet Data]` do the same conversions.
 
 Before porting a macro, read [VBA at a glance](FUNCTIONS.md#vba-at-a-glance):
 which common idioms run today, which don't yet and what to write instead, and

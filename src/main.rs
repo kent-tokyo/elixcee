@@ -121,6 +121,9 @@ fn usage() -> ! {
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
          \x20   row/cell order, style and shared-string indexes, merges, tables).\n\
          \x20   Exits 0 when no errors are found (warnings allowed), 1 with errors.\n\
+           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom]\n\
+         \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
+         \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
          \x20   Property-based test runner: reruns a macro against a starting\n\
          \x20   workbook many times with generated boundary-value inputs, checking\n\
@@ -439,6 +442,90 @@ fn run_check_command(args: &[String]) -> ! {
         }
     }
     process::exit(if ok { 0 } else { 1 });
+}
+
+/// `elixcee convert <input> <output>`: CSV/TSV to `.xlsx`, or a workbook
+/// sheet to CSV/TSV. The direction and the delimiter come from the file
+/// extensions (`.tsv`/`.tab` are tab-separated) unless `--delimiter` is given.
+fn run_convert_command(args: &[String]) -> ! {
+    use elixcee::delimited;
+    let mut paths: Vec<String> = Vec::new();
+    let mut sheet: Option<String> = None;
+    let mut delimiter: Option<char> = None;
+    let mut convert = true;
+    let mut bom = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sheet" => {
+                i += 1;
+                sheet = Some(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--sheet requires a name")),
+                );
+            }
+            "--delimiter" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .unwrap_or_else(|| die("--delimiter requires a value"));
+                delimiter = Some(match value.as_str() {
+                    "tab" | "\\t" | "\t" => '\t',
+                    "comma" => ',',
+                    "semicolon" => ';',
+                    other => {
+                        let mut chars = other.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !matches!(c, '"' | '\r' | '\n') => c,
+                            _ => die("--delimiter takes one character, or tab/comma/semicolon"),
+                        }
+                    }
+                });
+            }
+            "--no-convert" => convert = false,
+            "--bom" => bom = true,
+            a if a.starts_with('-') && a.len() > 1 => die(&format!("unknown option: {}", a)),
+            _ => paths.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    let [input, output] = <[String; 2]>::try_from(paths)
+        .unwrap_or_else(|_| die("convert takes an input and an output file"));
+    let result = if delimited::is_text_path(&input) {
+        if delimited::is_text_path(&output) {
+            die("convert writes .xlsx from CSV/TSV input");
+        }
+        if sheet.is_some() {
+            die("--sheet applies to workbook input only");
+        }
+        let options = delimited::TextOptions {
+            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&input)),
+            convert,
+            bom,
+        };
+        delimited::delimited_to_xlsx(&input, &output, &options)
+    } else {
+        if !delimited::is_text_path(&output) {
+            die("convert writes .csv/.tsv/.tab/.txt from workbook input");
+        }
+        let options = delimited::TextOptions {
+            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&output)),
+            convert,
+            bom,
+        };
+        delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options)
+    };
+    match result {
+        Ok(rows) => {
+            eprintln!("{input} -> {output}: {rows} row(s)");
+            process::exit(0);
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            process::exit(1);
+        }
+    }
 }
 
 /// `elixcee validate <file> [--json]`: structural checks for Excel repair
@@ -1131,6 +1218,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("convert") {
+        run_convert_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("test-workbook") {
         run_test_workbook_command(&args[2..]);
