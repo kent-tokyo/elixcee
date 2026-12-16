@@ -536,15 +536,17 @@ pub(crate) fn recalculate(
         let offset = offsets[&key.0.to_ascii_lowercase()];
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
             eval::with_sheet_offsets(offset, &offsets, &anchors, || {
-                if eval::is_whole_line(&mapped) {
-                    // Values change during the loop but cell positions don't,
-                    // so the used extent is computed once, on first need.
-                    let extent = extent
-                        .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
-                    eval::evaluate_cell(&eval::clamp_whole_lines(&mapped, extent), &merged)
-                } else {
-                    eval::evaluate_cell(&mapped, &merged)
-                }
+                eval::with_caller_cell(key.1, key.2, || {
+                    if eval::is_whole_line(&mapped) {
+                        // Values change during the loop but cell positions don't,
+                        // so the used extent is computed once, on first need.
+                        let extent = extent
+                            .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
+                        eval::evaluate_cell(&eval::clamp_whole_lines(&mapped, extent), &merged)
+                    } else {
+                        eval::evaluate_cell(&mapped, &merged)
+                    }
+                })
             })
         })?;
         let mapped_row = key

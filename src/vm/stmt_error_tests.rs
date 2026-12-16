@@ -835,3 +835,214 @@ End Sub
         ["4/True/1 1/False/6 6", "3.5 0 0", "hi you", "hi Ann"]
     );
 }
+
+#[test]
+fn worksheet_functions_take_arrays_and_union_rejects_non_ranges() {
+    let body = "On Error Resume Next
+MsgBox WorksheetFunction.Sum(Array(1, 2.5, \"\"))
+MsgBox WorksheetFunction.Max(Array(3, 9, 4)) & \" \" & Application.Min(Array(3, 9, 4))
+Dim a(1 To 2, 1 To 3)
+a(1, 1) = 1: a(1, 2) = 2: a(1, 3) = 3: a(2, 1) = 10
+MsgBox Application.Sum(a) & \" \" & Application.Index(a, 2, 1)
+x = Application.Sum(Array(Array(1), 2))
+MsgBox Err.Description: Err.Clear
+Dim b(1 To 2, 1 To 2, 1 To 2)
+x = Application.Sum(b)
+MsgBox Err.Description: Err.Clear
+Dim c As New Collection
+Dim d As New Scripting.Dictionary
+Dim t As New Thing
+Set u = Union(c, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear
+Set u = Union(d, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear
+Set u = Union(t, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear
+Set u = Union(ActiveSheet, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear
+Set u = Union(ThisWorkbook, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear
+Dim n As Range
+Set u = Union(n, Range(\"A1\"))
+MsgBox Err.Description: Err.Clear";
+    let mut vm = run(body, "Public X As Long").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        vm.take_messages(),
+        [
+            "3.5",
+            "9 3",
+            "16 10",
+            "worksheet function argument: nested arrays are not supported",
+            "worksheet function argument: arrays of more than two dimensions are not supported",
+            "Union: expected a Range object, got a Collection reference",
+            "Union: expected a Range object, got a Dictionary reference",
+            "Union: expected a Range object, got a class-module reference",
+            "Union: expected a Range object, got a Worksheet reference",
+            "Union: expected a Range object, got a Workbook reference",
+            "Object variable or With block variable not set",
+        ]
+    );
+}
+
+#[test]
+fn range_expressions_and_built_in_objects_pass_as_object_arguments() {
+    let program = "Function F(Optional ws As Worksheet, Optional n As Long = 2) As String
+    F = (ws Is Nothing) & \" \" & n
+End Function
+
+Function G(r As Range, ByRef x As Long) As Long
+    x = x + 1
+    G = x
+End Function
+
+Function H(r As Range, ParamArray xs()) As Long
+    H = UBound(xs) + 1
+End Function
+
+Sub S(r As Range, Optional ws As Worksheet)
+    MsgBox r.Address & \" \" & (ws Is Nothing)
+End Sub
+
+Sub T()
+    Dim arr(1 To 2) As Long
+    Dim k As Long
+    Dim r As Range
+    Set r = Range(\"A1\")
+    MsgBox F() & \" | \" & F(ActiveSheet) & \" | \" & F(, 5)
+    MsgBox G(Range(\"A1\"), k) & \" \" & k & \" \" & G(r, arr(2)) & \" \" & arr(2)
+    MsgBox H(r, 1, 2, 3)
+    S Range(\"B2\")
+    Call S(Cells(1, 3), ActiveSheet)
+    S Range(\"A1:B2\"), Worksheets(1)
+    Dim t As New Thing
+    t.Take Range(\"C3\")
+    MsgBox t.Addr(ActiveSheet.Range(\"D4\"))
+    On Error Resume Next
+    MsgBox G(r, 1 + 2)
+    MsgBox Err.Description
+End Sub
+";
+    let class = "Public Sub Take(r As Range)
+    MsgBox \"took \" & r.Address
+End Sub
+Public Function Addr(r As Range) As String
+    Addr = r.Address
+End Function";
+    let mut vm = run(program, class).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        vm.take_messages(),
+        [
+            "True 2 | False 2 | True 5",
+            "1 1 1 1",
+            "3",
+            "$B$2 True",
+            "$C$1 False",
+            "$A$1:$B$2 False",
+            "took $C$3",
+            "$D$4",
+            "ByRef argument 2 of 'g' must be a scalar variable or array element",
+        ]
+    );
+}
+
+#[test]
+fn a_class_module_is_not_an_entry_point() {
+    let program = parser::parse(
+        "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Widget\"\n\
+         Public X As Long\nPublic Sub Go()\nX = 1\nEnd Sub\nPublic Function Twice() As Long\n\
+         Twice = 2\nEnd Function\n",
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    assert_eq!(
+        vm.run_sub(&program, "Go"),
+        Err("Sub 'Go' not found".to_string())
+    );
+}
+
+#[test]
+fn row_and_column_without_arguments_name_the_formula_cell() {
+    let body = "Range(\"A1:B2\").Formula = \"=ROW()*10+COLUMN()\"
+Range(\"D3\").Formula = \"=ROW()\"
+Worksheets.Add.Name = \"Two\"
+Worksheets(\"Two\").Range(\"B5\").Formula = \"=ROW()*100+COLUMN()+0*Sheet1!A1\"
+Worksheets(\"Two\").Range(\"C7:C8\").Formula = \"=ROW(A5)+COLUMN(D1)+0*Sheet1!A1\"";
+    let mut vm = run(body, "").unwrap_or_else(|e| panic!("{e}"));
+    vm.recalculate_all_with_spills().unwrap();
+    let first = vm.get_sheet_cells("sheet1").unwrap();
+    let value = |cells: &std::collections::HashMap<(u32, u32), CellContent>, at| {
+        cells.get(&at).map(|cell| cell.value.clone())
+    };
+    assert_eq!(value(first, (1, 1)), Some(Variant::Integer(11)));
+    assert_eq!(value(first, (1, 2)), Some(Variant::Integer(12)));
+    assert_eq!(value(first, (2, 1)), Some(Variant::Integer(21)));
+    assert_eq!(value(first, (2, 2)), Some(Variant::Integer(22)));
+    assert_eq!(value(first, (3, 4)), Some(Variant::Integer(3)));
+    let two = vm.get_sheet_cells("two").unwrap();
+    assert_eq!(value(two, (5, 2)), Some(Variant::Integer(502)));
+    assert_eq!(value(two, (7, 3)), Some(Variant::Integer(9)));
+    assert_eq!(value(two, (8, 3)), Some(Variant::Integer(9)));
+}
+
+#[test]
+fn omitted_object_arguments_and_non_sheet_qualifiers() {
+    let program = "Sub S(Optional a As Range, Optional ws As Worksheet)
+    MsgBox (a Is Nothing) & \" \" & (ws Is Nothing)
+End Sub
+
+Sub R(a As Range, Optional ws As Worksheet)
+End Sub
+
+Sub T()
+    S , ActiveSheet
+    S
+    On Error Resume Next
+    R , ActiveSheet
+    MsgBox Err.Description: Err.Clear
+    Dim c As New Collection
+    Dim d As New Scripting.Dictionary
+    Dim wb As Workbook
+    Set wb = ThisWorkbook
+    x = c.Range(\"A1\").Value
+    MsgBox Err.Description: Err.Clear
+    x = d.Cells(1, 1).Value
+    MsgBox Err.Description: Err.Clear
+    x = wb.Range(\"A1\").Value
+    MsgBox Err.Description: Err.Clear
+End Sub
+";
+    let mut vm = run(program, "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        vm.take_messages(),
+        [
+            "True False",
+            "True True",
+            "missing required argument 1 of 'r'",
+            "'c' is a Collection object, not a Worksheet",
+            "'d' is a Dictionary object, not a Worksheet",
+            "'wb' is a Workbook object \u{2014} use 'wb.Worksheets(name)', not '.Range(...)'/'.Cells(...)' directly",
+        ]
+    );
+}
+
+#[test]
+fn ranges_held_in_class_fields_read_through() {
+    let class = "Public Child As Range
+Public N As Long
+Public Property Get Sheet() As Worksheet
+    Set Sheet = ActiveSheet
+End Property";
+    let body = "Dim t As New Thing
+Range(\"B3\").Value = 7
+With t
+    Set .Child = Range(\"B3\")
+End With
+MsgBox t.Child.Address & \" \" & t.Child.Value & \" \" & t.Child.Rows.Count
+Set t.Child = Range(\"A1:C4\")
+MsgBox t.Child.Columns.Count & \" \" & t.Sheet.Name
+t.N = 3
+MsgBox t.N";
+    let mut vm = run(body, class).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.take_messages(), ["$B$3 7 1", "3 sheet1", "3"]);
+}

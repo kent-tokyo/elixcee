@@ -573,5 +573,11 @@ fn large_sheets_are_written_through_the_pipelined_writer() {
         cells.get(&(1, 1)),
         Some(&reader::SheetCell::Str("r1c1".into()))
     );
+    // Loading it back into a VM takes the bucket-ordered path (4,096+ cells).
+    let mut back = Vm::new();
+    back.load_workbook_file(out).unwrap();
+    assert_eq!(back.get_cell(260, 40), Variant::Integer(10_400));
+    assert_eq!(back.get_cell(1, 1), Variant::Str("r1c1".into()));
+    assert_eq!(back.get_cell(2, 1), Variant::Boolean(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
