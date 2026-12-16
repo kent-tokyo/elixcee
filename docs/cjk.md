@@ -11,7 +11,7 @@ missing. 日本語・中文・한국어 workbooks are first-class input.
 | Furigana | Phonetic readings (`<rPh>`) are not mixed into cell values: `得意先`, not `得意先トクイサキ`. |
 | Dates | Japanese era formats (`ggge"年"m"月"d"日"`, `[$-ja-JP-x-gannen]` 元年), `[DBNum1]` kanji dates, Korean `yyyy"년" m"월" d"일"` and the East Asian built-in date formats (ids 27–36, 50–58) are recognised as dates. |
 | CSV / TSV | `elixcee convert` and Python `read_csv`/`read_tsv` read UTF-8, UTF-16 (BOM) and Shift_JIS without being told; GBK, Big5, EUC-KR and other encodings with `--encoding gbk` / `encoding="gbk"`. The release CLI binaries and the Python wheel include this; a `cargo install` build needs `--features legacy-formats`. |
-| Legacy encodings | CSV, HTML and SpreadsheetML files saved as `.xls` in Shift_JIS are read when the `legacy-formats` feature is on. |
+| Legacy encodings | CSV, HTML and SpreadsheetML files saved as `.xls` in Shift_JIS are read when the `legacy-formats` feature is on. Real Excel 97-2003 `.xls` workbooks store text as Unicode and are read in every build; Excel 5.0/95 workbooks in Shift_JIS/GBK/Big5/EUC-KR need the feature. |
 | Names | Sheet names, defined names, table names and LET/LAMBDA parameters can be written in any script: `=SUM(金額)`, `=売上!A1`, `=LET(税率,0.1,A1*税率)`. |
 
 ## Writing
