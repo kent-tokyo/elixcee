@@ -68,6 +68,7 @@ impl Vm {
             }
             ObjectRef::Table(table) => self.table_nav(table, member, args),
             ObjectRef::Rule(rule) => self.rule_nav(rule, member, args),
+            ObjectRef::Sort(sort) => self.sort_nav(sort, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
                 "Object member '{}' requires a Range or Worksheet",
@@ -219,7 +220,7 @@ impl Vm {
         }
     }
 
-    fn worksheet_nav(
+    pub(super) fn worksheet_nav(
         &mut self,
         key: String,
         member: &str,
@@ -241,10 +242,15 @@ impl Vm {
                 let addr = self.range_args_addr(args, "Worksheet.Range")?;
                 let areas = parse_multi_area_addr(&addr)
                     .or_else(|| whole_line_areas(&addr))
+                    .or_else(|| self.structured_ref_rect(&key, &addr).map(|rect| vec![rect]))
                     .ok_or_else(|| format!("Worksheet.Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
             }
             "listobjects" => self.worksheet_list_objects(key, args),
+            "sort" => {
+                no_args(args, "Worksheet.Sort")?;
+                Ok(Vm::sort_object(key, None))
+            }
             "cells" if args.is_empty() => Ok(whole(key)),
             "cells" => match args {
                 [row, col] => {
@@ -373,7 +379,7 @@ impl Vm {
 
     /// `Range.CurrentRegion`: grows `start` while any cell touching its
     /// border (diagonals included) is filled.
-    fn current_region(&self, sheet: &str, start: Rect) -> Rect {
+    pub(super) fn current_region(&self, sheet: &str, start: Rect) -> Rect {
         let Some(cells) = self.sheets.get(sheet) else {
             return start;
         };
@@ -611,6 +617,19 @@ impl Vm {
                     ));
                 }
                 self.table_member_value(table, member)
+            }
+            ObjectRef::Sort(sort) => {
+                if NAV_MEMBERS.contains(&member) || matches!(member, "add" | "add2" | "item") {
+                    let next = self.sort_nav(sort, member, args)?;
+                    return self.object_member_value(next, "", &[]);
+                }
+                if member.is_empty() {
+                    return Err(format!(
+                        "{} has no default value",
+                        range_sort::sort_type_name(&sort)
+                    ));
+                }
+                self.sort_member_value(sort, member)
             }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
@@ -862,6 +881,10 @@ impl Vm {
                 let value = self.eval_expr(value)?;
                 self.rule_property_set(rule, property, &value)
             }
+            ObjectRef::Sort(sort) => {
+                let value = self.eval_expr(value)?;
+                self.sort_property_set(sort, property, &value)
+            }
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
                 self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
@@ -893,6 +916,7 @@ impl Vm {
             }
             ObjectRef::Table(table) => return self.table_method(table, method, args),
             ObjectRef::Rule(rule) => return self.rule_method(rule, method, args),
+            ObjectRef::Sort(sort) => return self.sort_method(sort, method, args),
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err(format!("Object method '{}' is not implemented", method)),
         };
@@ -954,6 +978,7 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            "sort" => self.range_sort(range, args),
             _ => {
                 // Hand everything else (ClearFormats, Merge, AutoFit,
                 // Font.Bold, Sort, ...) to the literal-address statement.
@@ -1087,6 +1112,22 @@ impl Vm {
                 self.worksheet_nav(key, "cells", &[(**row).clone(), (**col).clone()])
             }
             Expr::Var(name) => self.resolve_object_name(name),
+            // `r.Columns(2)`, `ws.Range("B1")`, `.Cells(1, 2)` inside a With.
+            Expr::ObjectMethodCall {
+                target,
+                method,
+                args,
+            } if NAV_MEMBERS.contains(&method.as_str()) => {
+                let object = self
+                    .object_target_ref(target)?
+                    .ok_or_else(|| "expected a Range".to_string())?;
+                match object {
+                    ObjectRef::Worksheet(_) | ObjectRef::Range(_) | ObjectRef::Table(_) => {
+                        self.object_nav(object, method, args)
+                    }
+                    _ => Err("expected a Range".to_string()),
+                }
+            }
             _ => Err("expected a Range".to_string()),
         }
     }
