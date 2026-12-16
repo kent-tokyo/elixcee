@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA sorting: `Range.Sort` takes up to three keys (`Key2`, `Order2`, `Key3`,
+  `Order3`, also by position), `Header:=xlGuess`, `MatchCase`,
+  `Orientation:=xlLeftToRight` and `DataOption:=xlSortTextAsNumbers`, works on
+  Range variables (`r.Sort Key1:=r.Columns(2)`, a syntax error before) and
+  inside `With`, and sorts a single cell's current region as Excel does
+  (`Range("A1").Sort ...`). The macro recorder's form now runs:
+  `ws.Sort.SortFields.Clear`, `.SortFields.Add`/`Add2` with `Order`,
+  `CustomOrder` and `DataOption`, `.SetRange`, `.Header`, `.MatchCase`,
+  `.Orientation`, `.Apply`, also on `ListObject.Sort`. Sorting follows Excel:
+  numbers, text, logicals, errors, with blank cells last in both directions
+  (blanks used to come first when ascending). Formulas in the sorted range
+  now move with their rows, their relative references adjusted as Excel
+  does (`=B2*C2` moved to row 5 reads `=B5*C5`); they used to be replaced by
+  their values. Cell formatting stays in place. A key outside the sorted range
+  is now an error, not a silent no-op. Sorting by cell color, font color or
+  icon is refused rather than ignored.
+- VBA: `Range("Sales[Amount]")`, `Range("Sales[[#All],[Amount]]")`,
+  `Range("Sales[#Headers]")` and `Range("Sales")` name a table's cells, as
+  the macro recorder writes them.
+- Python: `Vm.sort_range` takes several keys (`keys=[2, (3, True)]`),
+  `left_to_right=True` and `match_case=True`; the one-key form is unchanged.
 - Reader: `.xls` workbooks are read by elixcee's own reader (OLE compound
   file and BIFF8/BIFF5 records) instead of calamine, which is no longer a
   dependency of the library (only of its tests). `.xls` now opens in every

@@ -609,6 +609,116 @@ pub fn translate_references_for_move(
     Ok(MoveRewrite::Rewritten(apply_patches(&input, patches)))
 }
 
+/// Rewrite `formula` as Excel does when it copies (or sorts) a formula
+/// `(d_row, d_col)` away: every relative row and column part shifts by the
+/// offset, `$`-anchored parts stay. A reference shifted off the sheet
+/// becomes `#REF!`, as in Excel. Whole-column (`A:A`) and whole-row
+/// (`1:1`) corners keep the axis they don't name. References on every
+/// sheet shift, qualified or not (a copy moves them all).
+///
+/// Returns `Ok(None)` when nothing changes. A leading `=` is kept. `Err`
+/// means the formula couldn't be parsed (table syntax, external
+/// references, ...); the caller should then keep the formula text as is.
+pub fn offset_relative_references(
+    formula: &str,
+    d_row: i64,
+    d_col: i64,
+) -> Result<Option<String>, String> {
+    if d_row == 0 && d_col == 0 {
+        return Ok(None);
+    }
+    let trimmed = formula.trim();
+    let had_equals = trimmed.starts_with('=');
+    let input = trimmed.trim_start_matches('=').to_string();
+    let (_, refs) = parse_with_refs(&input)?;
+    const MAX_ROW: i64 = 1_048_576;
+    const MAX_COL: i64 = 16_384;
+    let shift = |value: u32, abs: bool, delta: i64, max: i64| -> Option<u32> {
+        if abs {
+            return Some(value);
+        }
+        let shifted = value as i64 + delta;
+        (1..=max).contains(&shifted).then_some(shifted as u32)
+    };
+    // Which axes a corner's text names: `A1` both, `A` column only, `1` row only.
+    let names = |span: (usize, usize)| -> (bool, bool) {
+        let text: String = input.chars().skip(span.0).take(span.1 - span.0).collect();
+        let letters = text.chars().any(|c| c.is_ascii_alphabetic());
+        let digits = text.chars().any(|c| c.is_ascii_digit());
+        match (letters, digits) {
+            (true, false) => (true, false),
+            (false, true) => (false, true),
+            _ => (true, true),
+        }
+    };
+    let corner = |span: (usize, usize), col: u32, row: u32, abs_col: bool, abs_row: bool| {
+        let (has_col, has_row) = names(span);
+        let col = if has_col {
+            shift(col, abs_col, d_col, MAX_COL)?
+        } else {
+            col
+        };
+        let row = if has_row {
+            shift(row, abs_row, d_row, MAX_ROW)?
+        } else {
+            row
+        };
+        Some(format_corner(&input, span, col, row, abs_col, abs_row))
+    };
+    let mut patches: Vec<(usize, usize, String)> = Vec::new();
+    for r in &refs {
+        match r {
+            RefOccurrence::Cell {
+                span,
+                col,
+                row,
+                abs_col,
+                abs_row,
+                ..
+            } => {
+                let text = corner(*span, *col, *row, *abs_col, *abs_row)
+                    .unwrap_or_else(|| "#REF!".to_string());
+                patches.push((span.0, span.1, text));
+            }
+            RefOccurrence::Range {
+                span,
+                c1,
+                r1,
+                abs_c1,
+                abs_r1,
+                c1_span,
+                c2,
+                r2,
+                abs_c2,
+                abs_r2,
+                c2_span,
+                ..
+            } => match (
+                corner(*c1_span, *c1, *r1, *abs_c1, *abs_r1),
+                corner(*c2_span, *c2, *r2, *abs_c2, *abs_r2),
+            ) {
+                (Some(first), Some(second)) => {
+                    patches.push((c1_span.0, c1_span.1, first));
+                    patches.push((c2_span.0, c2_span.1, second));
+                }
+                _ => patches.push((span.0, span.1, "#REF!".to_string())),
+            },
+        }
+    }
+    if patches.is_empty() {
+        return Ok(None);
+    }
+    let rewritten = apply_patches(&input, patches);
+    if rewritten == input {
+        return Ok(None);
+    }
+    Ok(Some(if had_equals {
+        format!("={}", rewritten)
+    } else {
+        rewritten
+    }))
+}
+
 /// Rewrite every reference in `formula` qualified with `old_sheet_key`
 /// (case-insensitively, this codebase's own sheet-key convention) to name
 /// `new_sheet_name` instead -- only the qualifier text changes, coordinates
@@ -1693,5 +1803,39 @@ mod tests {
                 "{value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod offset_relative_tests {
+    use super::offset_relative_references as offset;
+
+    #[test]
+    fn relative_parts_shift_and_anchored_parts_stay() {
+        assert_eq!(offset("=B2*C2", 3, 0).unwrap().as_deref(), Some("=B5*C5"));
+        assert_eq!(
+            offset("=B2*$C$1+C$1+$D2", 2, 1).unwrap().as_deref(),
+            Some("=C4*$C$1+D$1+$D4")
+        );
+        assert_eq!(
+            offset("SUM(A1:B2)+Sheet2!A1", 1, 0).unwrap().as_deref(),
+            Some("SUM(A2:B3)+Sheet2!A2")
+        );
+        assert_eq!(offset("=SUM(A:A)", 4, 0).unwrap(), None);
+        assert_eq!(offset("=SUM(2:2)", 0, 3).unwrap(), None);
+        assert_eq!(offset("=1+2", 5, 5).unwrap(), None);
+        assert_eq!(offset("=A1", 0, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn a_reference_shifted_off_the_sheet_becomes_ref_error() {
+        assert_eq!(
+            offset("=A2+B5", -2, 0).unwrap().as_deref(),
+            Some("=#REF!+B3")
+        );
+        assert_eq!(
+            offset("=SUM(A1:A3)", -1, 0).unwrap().as_deref(),
+            Some("=SUM(#REF!)")
+        );
     }
 }
