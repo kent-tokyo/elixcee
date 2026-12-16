@@ -814,6 +814,11 @@ fn sync_workbook_values(
         let Some(cells) = sheets.get(&bs.sheet.name.to_ascii_lowercase()) else {
             continue;
         };
+        // Drop cells the editor state no longer has (an undone or aborted write to a
+        // previously empty cell); otherwise an earlier snapshot leaves them behind.
+        bs.sheet
+            .cells
+            .retain(|position, _| cells.contains_key(position));
         for &position in bs.formulas.keys() {
             if let Some(cell) = cells.get(&position) {
                 bs.sheet
@@ -1863,5 +1868,121 @@ mod tests {
             formula_array_shape(Some("=UNIQUE(A1:A5)"), 5),
             ArrayShape::new(1, 5)
         );
+    }
+}
+
+#[cfg(test)]
+mod fixture_tests {
+    //! Exercises the exported entry points end to end on a real workbook built by
+    //! `tests/fixtures/make_features.py`. Only success paths run natively: the error
+    //! arms build a `JsValue`, which wasm-bindgen can't do off wasm32.
+    use super::*;
+
+    const FEATURES: &[u8] = include_bytes!("../tests/fixtures/features.xlsx");
+
+    #[test]
+    fn read_workbook_projects_every_sheet_level_feature() {
+        let json = read_workbook(FEATURES).unwrap();
+        for needle in [
+            r#""SheetNames":["Data","Other","Hidden"]"#,
+            r#""H1":{"t":"n","v":0.25,"fmtId":164}"#,
+            r#""F12":{"t":"b","v":true}"#,
+            r#""!merges":[{"s":{"r":0,"c":9},"e":{"r":1,"c":10}}]"#,
+            r#""!hiddenRows":[[20,20]]"#,
+            r#""!hiddenCols":[[13,13]]"#,
+            r#""!dataValidations":[{"type":"list","sqref":["N1:N5"]},{"type":"whole","sqref":["O1"]}]"#,
+            r#""criteria":{"kind":"values","values":["Apple","Pear"]}"#,
+            r#""styleName":"TableStyleMedium9""#,
+            r#""!charts":[{"ref":"A1:B4","type":"bar","title":"Qty""#,
+            r#""!comments":[{"ref":"A1","author":"tester","text":"header note"}]"#,
+            r#""type":"cellIs","operator":"greaterThan""#,
+            r#""!freezePane":{"rows":1,"cols":1}"#,
+            r#""font":{"bold":true,"italic":true,"underline":true"#,
+            r#""alignment":{"horizontal":"center","vertical":"top","wrapText":true}"#,
+            r#""!numFmts":{"164":"0.0%","165":"yyyy-mm-dd"}"#,
+            r#"{"Name":"LocalRate","Ref":"Other!$A$1","Sheet":1}"#,
+        ] {
+            assert!(json.contains(needle), "missing {needle} in {json}");
+        }
+    }
+
+    #[test]
+    fn calculate_workbook_resolves_tables_names_spills_and_errors() {
+        let json = calculate_workbook(FEATURES).unwrap();
+        for needle in [
+            r#""D2":{"t":"n","v":4.5,"f":"Sales[@Qty]*Sales[@Price]"}"#,
+            r#""F1":{"t":"n","v":15.75,"f":"SUM(Sales[Total])"}"#,
+            r#""F2":{"t":"n","v":4,"f":"COUNTA(Sales[#Headers])"}"#,
+            r#""F3":{"t":"n","v":4,"f":"ROWS(Sales[#All])"}"#,
+            r#""F4":{"t":"n","v":3,"f":"ROWS(Sales[#Data])"}"#,
+            r#""F5":{"t":"n","v":8,"f":"SUM(Sales[[#Data],[Qty]])"}"#,
+            r#""F6":{"t":"n","v":0.5,"f":"Rate*2"}"#,
+            r#""F7":{"t":"n","v":1.25,"f":"LocalRate+1"}"#,
+            r#""G9":{"t":"n","v":4}"#,
+            r#""F11":{"t":"e","v":7,"f":"1/0"}"#,
+            r#""F13":{"t":"n","v":42,"f":"Other!A1+1"}"#,
+            r##""F14":{"t":"s","v":"#SPILL!","f":"SEQUENCE(1,3)"}"##,
+            r#""B1":{"t":"n","v":8,"f":"SUM(Sales[Qty])"}"#,
+        ] {
+            assert!(json.contains(needle), "missing {needle} in {json}");
+        }
+    }
+
+    #[test]
+    fn diagnose_workbook_counts_formulas_and_detects_the_cycle() {
+        let json = diagnose_workbook(FEATURES);
+        assert!(json.starts_with(r#"{"ok":true,"sheetCount":3,"formulaCount":18,"#));
+        assert!(json.contains(r#""qualifiedFormulaCount":1"#));
+        assert!(json.ends_with(r#""hasFormulaCycle":true}"#));
+    }
+
+    #[test]
+    fn diagnose_workbook_reports_unreadable_input_as_json() {
+        let json = diagnose_workbook(b"not a zip");
+        assert!(json.starts_with(r#"{"ok":false,"error":""#), "{json}");
+    }
+
+    #[test]
+    fn editor_edits_recalculates_and_walks_history() {
+        let mut editor = WorkbookEditor::new(FEATURES).unwrap();
+        assert!(!editor.can_undo() && !editor.can_redo());
+        assert!(!editor.undo());
+        assert!(!editor.redo());
+        assert!(!editor.commit_transaction());
+        assert!(!editor.abort_transaction());
+
+        editor.set_number("Other", 1, 1, 100.0).unwrap();
+        editor.set_number("data", 2, 3, 0.5).unwrap();
+        let json = editor.recalculate().unwrap();
+        assert!(
+            json.contains(r#""F13":{"t":"n","v":101,"f":"Other!A1+1"}"#),
+            "{json}"
+        );
+        assert!(json.contains(r#""C2":{"t":"n","v":0.5}"#));
+
+        assert!(editor.undo());
+        assert!(editor.can_redo());
+        assert!(editor.redo());
+
+        editor.begin_transaction().unwrap();
+        editor.set_string("Other", 9, 9, "draft").unwrap();
+        assert!(editor.snapshot().contains("draft"));
+        assert!(editor.abort_transaction());
+        assert!(!editor.snapshot().contains("draft"));
+
+        // An empty transaction commits without adding an undo step.
+        let undo_before = editor.undo.len();
+        editor.begin_transaction().unwrap();
+        assert!(editor.commit_transaction());
+        assert_eq!(editor.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn editor_history_is_capped() {
+        let mut editor = WorkbookEditor::new(FEATURES).unwrap();
+        for i in 0..(MAX_EDITOR_HISTORY + 5) {
+            editor.set_boolean("Hidden", 1, 2, i % 2 == 0).unwrap();
+        }
+        assert_eq!(editor.undo.len(), MAX_EDITOR_HISTORY);
     }
 }

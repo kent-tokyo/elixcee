@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- `elixcee-wasm`: `WorkbookEditor.snapshot()` no longer shows a cell that an
+  `undo()` or `abortTransaction()` removed after an earlier snapshot.
+- Tests: more coverage for `validate`, the CLI, VBA object chains,
+  `WorksheetFunction`, and the WASM bridge's read/calculate/diagnose/editor
+  exports (a real workbook fixture built by
+  `crates/elixcee-wasm/tests/fixtures/make_features.py`).
 - Formulas: 3D references (`SUM(Jan:Mar!B2)`, `'Q1 Jan:Q1 Mar'!B2:B9`)
   parse and evaluate in workbook recalculation as one reference per sheet of
   the span, in the workbook's tab order. Outside an aggregate argument or

@@ -1439,4 +1439,207 @@ mod tests {
             body[0].stmt
         );
     }
+
+    fn run_err(body: &str) -> String {
+        let source = format!(
+            "Sub M()\n    Range(\"A1\").Value = 1\n    Range(\"A2\").Value = 2\n{body}\nEnd Sub\n"
+        );
+        match parser::parse(&source) {
+            Err(error) => error,
+            Ok(program) => Vm::new()
+                .run_sub(&program, "M")
+                .expect_err(&format!("expected an error from:\n{source}")),
+        }
+    }
+
+    #[test]
+    fn range_navigation_members_cover_rows_columns_and_entire_column() {
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"C2\").EntireColumn.Address"),
+            s("$C$1:$C$1048576")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1:C3\").Rows(2).Address"),
+            s("$A$2:$C$2")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1:C3\").Columns(3).Address"),
+            s("$C$1:$C$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1:C3\").Rows.Address"),
+            s("$A$1:$C$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"B2:D4\").Range(\"B2\").Address"),
+            s("$C$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"B2:D4\").Cells.Address"),
+            s("$B$2:$D$4")
+        );
+        assert_eq!(
+            b1("Set r = Range(\"B2:D4\")\nRange(\"B1\").Value = r.Item(2, 2).Address"),
+            s("$C$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1\").Resize(2).Address"),
+            s("$A$1:$A$2")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1:B2\").Resize(, 3).Address"),
+            s("$A$1:$C$2")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = LCase(Range(\"A1\").Worksheet.Name)"),
+            s("sheet1")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = LCase(Range(\"A1\").Parent.Name)"),
+            s("sheet1")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1\").UsedRange.Address"),
+            s("$A$1:$A$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1\").Formula"),
+            Variant::Str("1".to_string())
+        );
+        assert_eq!(
+            b1("Range(\"C5\").Formula = \"=1+2\"\nRange(\"B1\").Value = Range(\"C5\").Formula"),
+            s("=1+2")
+        );
+        assert_eq!(b1("Range(\"B1\").Value = Range(\"Z99\").Formula"), s(""));
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1\").NumberFormat"),
+            s("General")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = Range(\"A1\").Offset(1, 0).Value"),
+            Variant::Integer(2)
+        );
+    }
+
+    #[test]
+    fn worksheet_navigation_members() {
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Rows(3).Address"),
+            s("$A$3:$XFD$3")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Columns(2).Address"),
+            s("$B$1:$B$1048576")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Columns(\"C:D\").Address"),
+            s("$C$1:$D$1048576")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Rows(\"2:4\").Address"),
+            s("$A$2:$XFD$4")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Cells(2, 3).Address"),
+            s("$C$2")
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.Cells.Count > 1"),
+            Variant::Boolean(true)
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ThisWorkbook.Worksheets(\"Sheet1\").Range(\"A2\").Value"),
+            Variant::Integer(2)
+        );
+        assert_eq!(
+            b1("Range(\"B1\").Value = ActiveSheet.UsedRange.Rows.Count"),
+            Variant::Integer(3)
+        );
+    }
+
+    #[test]
+    fn range_end_walks_every_direction() {
+        let vm = run(
+            "Range(\"C1\").Value = 5\nRange(\"B1\").Value = Range(\"A1\").End(xlDown).Address\n\
+             Range(\"B2\").Value = Range(\"A3\").End(xlUp).Address\n\
+             Range(\"B3\").Value = Range(\"A1\").End(xlToRight).Address\n\
+             Range(\"B4\").Value = Range(\"C1\").End(xlToLeft).Address\n\
+             Range(\"B5\").Value = Range(\"A10\").End(xlUp).Address\n\
+             Range(\"B6\").Value = Range(\"F7\").End(xlToLeft).Address",
+        );
+        assert_eq!(cell(&vm, "sheet1", "B1"), s("$A$3"));
+        assert_eq!(cell(&vm, "sheet1", "B2"), s("$A$1"));
+        assert_eq!(cell(&vm, "sheet1", "B5"), s("$A$3"));
+        assert_eq!(cell(&vm, "sheet1", "B6"), s("$A$7"));
+        assert!(run_err("x = Range(\"A1\").End(7)").contains("unknown direction"));
+    }
+
+    #[test]
+    fn range_property_setters_and_methods() {
+        let vm = run(
+            "Range(\"C1:C2\").Name = \"Pair\"\nRange(\"B1\").Value = Range(\"Pair\").Count\n\
+             Range(\"A1:A2\").Copy Destination:=Range(\"D1\")\n\
+             Range(\"A1:A2\").Copy Range(\"F1\")\n\
+             Range(\"A2\").EntireRow.Insert\n\
+             Range(\"G1\").NumberFormat = \"0.00\"\nRange(\"B4\").Value = Range(\"G1\").NumberFormat",
+        );
+        assert_eq!(cell(&vm, "sheet1", "B1"), Variant::Integer(2));
+        // The row insert pushes the pasted row 2 down to row 3.
+        assert_eq!(cell(&vm, "sheet1", "D3"), Variant::Integer(2));
+        assert_eq!(cell(&vm, "sheet1", "F1"), Variant::Integer(1));
+        assert_eq!(cell(&vm, "sheet1", "A3"), Variant::Integer(2));
+        assert_eq!(cell(&vm, "sheet1", "B4"), s("0.00"));
+    }
+
+    #[test]
+    fn worksheet_methods_and_counts() {
+        let vm = run(
+            "Worksheets.Add After:=Worksheets(1)\nSheets(\"Sheet1\").Range(\"B1\").Value = Worksheets.Count\n\
+             Worksheets.Add Count:=1\nSheets(\"Sheet1\").Range(\"B2\").Value = Worksheets.Count\n\
+             Worksheets(2).Delete\nSheets(\"Sheet1\").Range(\"B3\").Value = Worksheets.Count",
+        );
+        assert_eq!(cell(&vm, "sheet1", "B1"), Variant::Integer(2));
+        assert_eq!(cell(&vm, "sheet1", "B2"), Variant::Integer(3));
+        assert_eq!(cell(&vm, "sheet1", "B3"), Variant::Integer(2));
+    }
+
+    #[test]
+    fn object_chain_errors_are_specific() {
+        for (body, needle) in [
+            ("Set r = Nothing\nx = r.Value", "Object"),
+            ("x = Range(\"A1:C3\").Rows(9).Address", "out of bounds"),
+            ("x = Range(\"A1:C3\").Columns(9).Address", "out of bounds"),
+            (
+                "x = Range(\"XFD1\").Resize(1, 2).Address",
+                "outside the worksheet",
+            ),
+            (
+                "Set ws = ActiveSheet\nx = ws.Bogus.Address",
+                "not implemented",
+            ),
+            ("Set ws = ActiveSheet\nx = ws.Bogus", "not implemented"),
+            ("Set ws = ActiveSheet\nws.Bogus", "not implemented"),
+            (
+                "Set r = Range(\"A1\")\nx = r.Bogus.Address",
+                "not implemented",
+            ),
+            ("Worksheets.Add Count:=2", "Count:=1"),
+            ("Worksheets.Add Foo:=2", "unknown argument"),
+            ("Worksheets.Add Before:=3", "expected a Range"),
+            ("Range(\"A1:B2\").Copy 1, 2", "one Destination"),
+            ("Range(\"A1:B2\").Copy Destination:=5", "expected a Range"),
+            (
+                "Range(\"Z1:Z2\").NumberFormat = 1\nRange(\"A:A\").NumberFormat = \"0\"",
+                "whole rows",
+            ),
+            ("x = Intersect(Range(\"A1\"), 5)", "Range arguments"),
+            (
+                "x = Intersect(Range(\"A1\"), Worksheets.Add.Range(\"A1\"))",
+                "different worksheets",
+            ),
+        ] {
+            let error = run_err(body);
+            assert!(error.contains(needle), "{body}: {error}");
+        }
+    }
 }
