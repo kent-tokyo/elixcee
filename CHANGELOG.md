@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Reader: `.xls` workbooks are read by elixcee's own reader (OLE compound
+  file and BIFF8/BIFF5 records) instead of calamine, which is no longer a
+  dependency of the library (only of its tests). `.xls` now opens in every
+  build; the `legacy-formats` feature only adds code-page decoding
+  (Shift_JIS/GBK/Big5/EUC-KR text files and Excel 5.0/95 text). Checked
+  against calamine on ten `.xls` files from Excel, LibreOffice, xlwt and
+  SheetJS: every value matches. Also new: each cell keeps its real number
+  format, defined names are loaded (so `=Total*2` calculates) and written
+  to the saved `.xlsx`, the 1904 date system is kept, 3D references
+  (`SUM(Jan:Mar!A1)`) and whole columns (`A:A`) are written as Excel does
+  (calamine dropped the second sheet and wrote `A$1:A$65536`), and an array
+  formula stays on its top-left cell. Reading is faster: 1.2 million cells
+  in 0.24 s (0.40 s through calamine). Excel 5.0/95 files give values
+  only; their formulas keep the cached result.
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered

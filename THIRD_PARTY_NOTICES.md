@@ -40,9 +40,9 @@ consumers) are not listed here; see `docs/licensing.md` for that broader invento
 - **Copyright:** Copyright (c) 2016 Johann Tuffe
 - **Used for:** the worksheet function table in `src/reader/biff_ftab.rs` (function
   index to name and argument count, per [MS-XLS] 2.5.198.17) was taken from calamine's
-  `FTAB`/`FTAB_ARGC`, and the Excel-written `.xlsb` files in `tests/fixtures/xlsb/` come
-  from its test suite. calamine itself is also an optional dependency (`legacy-formats`,
-  `.xls` reading) and a dev-dependency (test oracle).
+  `FTAB`/`FTAB_ARGC`, and the `.xlsb` files in `tests/fixtures/xlsb/` and several `.xls`
+  files in `tests/fixtures/xls/` come from its test suite. calamine itself is only a
+  dev-dependency (the test oracle for elixcee's own readers).
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this
 > software and associated documentation files (the "Software"), to deal in the Software
