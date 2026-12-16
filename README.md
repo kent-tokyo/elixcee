@@ -140,6 +140,23 @@ what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open`).
 See the [v1 support contract](docs/v1-support-contract.md),
 [formula list](FUNCTIONS.md), and [limits](docs/limits.md) before adoption.
 
+## Japanese, Chinese and Korean
+
+Workbooks in Japanese, Chinese and Korean work end to end:
+
+- Furigana stays out of cell values on read and survives a save.
+- Names in any script: `=SUM(金額)`, `=売上!A1`, `=LET(税率,0.1,A1*税率)`.
+- `ASC`/`JIS` with voiced and small kana, `LENB` byte widths, full-width
+  digits in `VALUE` and arithmetic.
+- `TEXT` and VBA `Format` with Japanese eras (令和元年), `aaa`/`aaaa`
+  weekdays (水曜日), `[DBNum1-3]` kanji numerals (千二百三十四), and
+  `[$-411]`/`[$-804]`/`[$-412]` month and weekday names (星期三, 수요일).
+- VBA `StrConv` with `vbWide`/`vbNarrow`/`vbKatakana`/`vbHiragana`.
+- CSV/TSV in Shift_JIS, GBK, Big5 or EUC-KR, read and written by
+  `elixcee convert --encoding` and `elixcee.csv`.
+
+Details and known gaps: [docs/cjk.md](docs/cjk.md).
+
 ## Development
 
 See the [roadmap](ROADMAP.md) for current priorities and release gates.

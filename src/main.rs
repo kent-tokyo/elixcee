@@ -124,7 +124,7 @@ fn usage() -> ! {
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
          \x20   row/cell order, style and shared-string indexes, merges, tables).\n\
          \x20   Exits 0 when no errors are found (warnings allowed), 1 with errors.\n\
-           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom]\n\
+           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom] [--encoding <name>]\n\
          \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
          \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
@@ -457,6 +457,7 @@ fn run_convert_command(args: &[String]) -> ! {
     let mut delimiter: Option<char> = None;
     let mut convert = true;
     let mut bom = false;
+    let mut encoding: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -488,6 +489,14 @@ fn run_convert_command(args: &[String]) -> ! {
             }
             "--no-convert" => convert = false,
             "--bom" => bom = true,
+            "--encoding" => {
+                i += 1;
+                encoding = Some(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--encoding requires a name such as shift_jis")),
+                );
+            }
             a if a.starts_with('-') && a.len() > 1 => die(&format!("unknown option: {}", a)),
             _ => paths.push(args[i].clone()),
         }
@@ -506,6 +515,7 @@ fn run_convert_command(args: &[String]) -> ! {
             delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&input)),
             convert,
             bom,
+            encoding: encoding.clone(),
         };
         delimited::delimited_to_xlsx(&input, &output, &options)
     } else {
@@ -516,6 +526,7 @@ fn run_convert_command(args: &[String]) -> ! {
             delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&output)),
             convert,
             bom,
+            encoding,
         };
         delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options)
     };

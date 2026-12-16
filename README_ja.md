@@ -91,6 +91,19 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 
 [v1サポート契約](docs/v1-support-contract.md)、[関数一覧](FUNCTIONS.md)、[制限](docs/limits.md)を確認してください。
 
+## 日本語・中国語・韓国語
+
+日本語・中国語・韓国語のブックを、読み込みから保存まで扱えます。
+
+- ふりがなはセルの値に混ざらず、保存しても消えません。
+- 名前定義・シート名・LET の変数名に日本語が使えます：`=SUM(金額)`、`=売上!A1`、`=LET(税率,0.1,A1*税率)`。
+- `ASC`／`JIS` は濁点・半濁点・小書きのカナに対応し、`LENB` は半角カナを1バイトと数えます。`VALUE("１２３")` のような全角数字も数値になります。
+- `TEXT` と VBA の `Format` で和暦（令和元年）、`aaa`／`aaaa`（水／水曜日）、`[DBNum1]`〜`[DBNum3]`（千二百三十四／壱阡弐百参拾四／１２３４）、`G/標準`、`[$-411]` の月・曜日・午前午後が使えます。
+- VBA の `StrConv` で `vbWide`／`vbNarrow`／`vbKatakana`／`vbHiragana` が使えます。
+- Shift_JIS の CSV／TSV は、エンコーディングを指定しなくてもそのまま読めます。`elixcee convert --encoding shift_jis` や Python の `write_csv(..., encoding="cp932")` で Shift_JIS の書き出しもできます。
+
+詳細と未対応の項目は [docs/cjk.md](docs/cjk.md) にあります。
+
 ## 開発
 
 現在の優先事項とリリース条件は[ロードマップ](ROADMAP.md)を参照してください。

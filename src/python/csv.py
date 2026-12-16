@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv as _csv
 import datetime as _dt
+import io as _io
 import os as _os
 import re as _re
 from typing import Any, Iterable
@@ -82,8 +83,30 @@ def _column_letter(index: int) -> str:
     return _compat.get_column_letter(index)
 
 
-def _read_rows(source: Any, delimiter: str, encoding: str) -> list[list[str]]:
+def _decode_auto(data: bytes, source: Any) -> str:
+    """A UTF-16 BOM, then UTF-8 (with or without a BOM), then Shift_JIS
+    (CP932), the usual encoding of CSV files saved by Japanese Excel."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp932")
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"{_os.fspath(source)!s}: text is neither UTF-8 nor Shift_JIS; "
+            "pass encoding= (for example 'gbk', 'big5' or 'euc-kr')"
+        ) from None
+
+
+def _read_rows(source: Any, delimiter: str, encoding: str | None) -> list[list[str]]:
     if isinstance(source, (str, bytes, _os.PathLike)):
+        if encoding is None:
+            with open(source, "rb") as raw:
+                text = _decode_auto(raw.read(), source)
+            return list(_csv.reader(_io.StringIO(text, newline=""), delimiter=delimiter))
         with open(source, newline="", encoding=encoding) as handle:
             return list(_csv.reader(handle, delimiter=delimiter))
     return list(_csv.reader(source, delimiter=delimiter))
@@ -94,7 +117,7 @@ def read_csv(
     *,
     sheet: str = "Sheet1",
     delimiter: str | None = None,
-    encoding: str = "utf-8-sig",
+    encoding: str | None = None,
     convert: bool = True,
     vm: Any = None,
 ) -> Any:
@@ -104,7 +127,9 @@ def read_csv(
     With ``convert=False`` every cell is text. Pass *vm* to add the sheet to
     an existing workbook. A new workbook is created otherwise. Returns the Vm.
     *delimiter* defaults to a tab for ``.tsv``/``.tab`` paths and a comma
-    otherwise.
+    otherwise. Without *encoding*, a file is read as UTF-16 (with a BOM),
+    UTF-8 (with or without a BOM) or else Shift_JIS (``cp932``); pass
+    ``encoding="gbk"``, ``"big5"``, ``"euc-kr"`` and so on for other files.
     """
     rows = _read_rows(source, _delimiter_for(source, delimiter), encoding)
     while rows and not any(rows[-1]):
@@ -174,7 +199,8 @@ def write_csv(
 
     *sheet* defaults to the active sheet. *dest* is a path or a text file
     object. Use ``encoding="utf-8-sig"`` when the CSV will be opened in
-    Excel on Windows, which needs the BOM to detect UTF-8. *delimiter*
+    Excel on Windows, which needs the BOM to detect UTF-8, or
+    ``encoding="cp932"`` for tools that expect Shift_JIS. *delimiter*
     defaults to a tab for ``.tsv``/``.tab`` paths and a comma otherwise.
     """
     delimiter = _delimiter_for(dest, delimiter)

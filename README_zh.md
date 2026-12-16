@@ -88,6 +88,18 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 
 请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)和[限制](docs/limits.md)。
 
+## 中文、日文与韩文
+
+中文、日文和韩文工作簿可以完整地读取、计算和保存。
+
+- 定义名称、工作表名称和 LET 变量名可以使用中文：`=SUM(金额)`、`=销售!A1`。
+- `TEXT` 和 VBA `Format` 支持 `[$-804]`／`[$-zh-CN]`、`[$-404]`／`[$-zh-TW]` 的月份和星期名称（三月、星期三、周三）、`上午/下午`、`G/通用格式`，以及 `[DBNum1]`〜`[DBNum3]` 数字格式。
+- `LENB` 按双字节计算，`VALUE("１２３")` 等全角数字可以作为数值使用。
+- 日文假名注音（furigana）不会混入单元格的值，保存时也会保留。
+- GBK、Big5 编码的 CSV／TSV 可以用 `elixcee convert --encoding gbk` 或 Python `read_csv(..., encoding="gbk")` 读写。
+
+详情和尚未支持的功能见 [docs/cjk.md](docs/cjk.md)。
+
 ## 开发
 
 当前优先事项和发布条件见[路线图](ROADMAP.md)。未发布变更见[CHANGELOG.md](CHANGELOG.md)。
