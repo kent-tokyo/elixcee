@@ -16,8 +16,64 @@ All notable changes to this project are documented in this file, following the [
   (`SUM(Jan:Mar!A1)`) and whole columns (`A:A`) are written as Excel does
   (calamine dropped the second sheet and wrote `A$1:A$65536`), and an array
   formula stays on its top-left cell. Reading is faster: 1.2 million cells
-  in 0.24 s (0.40 s through calamine). Excel 5.0/95 files give values
-  only; their formulas keep the cached result.
+  in 0.24 s (0.40 s through calamine). Excel 5.0/95 formulas are read
+  too. On 623 real-world `.xls` files (Apache POI, calamine, xlrd and
+  ExcelDataReader test data) 563 open (554 before, and one panicked inside
+  calamine), and 82% of recalculated formulas match Excel's cached value
+  (69% before, mostly because defined names were missing). Damaged files
+  read further: an unreadable number format, a damaged text cell or a byte
+  left over before a `CONTINUE` record no longer refuses the workbook, and
+  overlapping shared formulas take the one their cell points to.
+- Formulas: a reference to a sheet whose name has non-ASCII capital
+  letters (`=Расходы!A1`) failed recalculation with "unknown worksheet";
+  sheet names are now compared case-insensitively in Unicode.
+- Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
+  load + one-cell edit + save takes about 40% less time and 40% less peak
+  memory, `read_values` about a third less time, `load_workbook` about 18%
+  less. An undoable cell edit now records only the cells it can change, not
+  a copy of the whole workbook (it copied every cell on each edit and kept up
+  to 128 such copies); undo history beyond 128 steps forgets the oldest step
+  (it dropped the newest). Saving no longer re-reads the cells of the source
+  worksheet XML, builds the shared-string table without sorting every string
+  cell, and writes cells in row order without revisiting the cell map.
+  `read_values` scans large worksheets on several threads.
+- **Breaking (Rust API, `elixcee-types`):** `Variant::VbaArray` and
+  `Variant::Record` now hold a `Box` (`VbaArray(Box<VbaArray>)`,
+  `Record(Box<HashMap<String, Variant>>)`), which shrinks `Variant` from 56
+  to 32 bytes and every stored cell from 80 to 56 bytes: about 50 MiB less
+  memory per million loaded cells. Code that builds these two variants
+  wraps the value in `Box::new`; matching on them is unchanged. Python, the
+  CLI and `@elixcee/xlsx` are not affected.
+- VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
+  `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
+  an empty array for an empty string; bare `Rnd`, `MonthName`,
+  `WeekdayName` and `DatePart` run.
+- VBA: a table added after another table was renamed got a duplicate default
+  name; `lo.Parent.Name` on a ListObject returned "".
+- Formulas: `GROUPBY`/`PIVOTBY` sort groups ascending by default and accept
+  an omitted sort or filter argument (it gave #VALUE!). `IFERROR`, `IFNA`,
+  `MINVERSE`, `MMULT` and `EXPAND` spill with the right shape.
+- Formulas: `FILTER` on a computed array (`=FILTER(SEQUENCE(4),SEQUENCE(4)>2)`)
+  returned every value unfiltered; it filters now, and a row of flags as
+  wide as the data picks columns (`=FILTER(A1:B6,{1,0})`, which gave
+  #VALUE!). `MODE`, `MODE.SNGL` and `AGGREGATE(13, ...)` return #N/A when no
+  value repeats (they returned the smallest value), count non-whole numbers
+  and return tied modes in the order they first appear. `QUARTILE` and
+  `AGGREGATE(17/19, ...)` truncate a fractional quart. `MUNIT`, and `INDEX` /
+  `CHOOSEROWS` over computed arrays, spill with the right shape.
+- Formulas: `WORKDAY.INTL` with the weekend mask `"1111111"` (no working
+  day) hung; it is an error now, as in Excel. `EUROCONVERT` rounded to
+  significant digits instead of the currency's decimal places
+  (`=EUROCONVERT(100,"DEM","EUR")` gave 51; it gives 51.13).
+- Formulas: a formula with a very long operator chain (`=1+1+...`, 100,000
+  terms) crashed the process with a stack overflow; more than 4,096 operands
+  (Excel's 8,192-character limit allows no more) is now a parse error.
+- VBA: array parameters (`Sub S(arr() As Long)`) parse; `CCur`, `CVar`,
+  `CLngLng`, `Atn`, `Sin`, `Cos` and `Tan` run; `Cells(r, c).End(xlDown)` /
+  `End(xlToRight)` from an empty cell go to the next filled cell or the sheet
+  edge (they returned the row above). `F().Prop` on a function result is an
+  error instead of a crash.
+
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered

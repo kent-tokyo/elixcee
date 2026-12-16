@@ -19,6 +19,9 @@ const FIXTURES: &[&str] = &[
     "d1904.xls",
     "xlwt.xls",
     "biff5_write.xls",
+    "biff5_formula_ptg_ref.xls",
+    "as3xls_BIFF5.xls",
+    "formula_sheet_names.xls",
 ];
 
 /// Formulas where elixcee deliberately differs from calamine; each is
@@ -174,4 +177,12 @@ fn excel_95_workbook_values() {
     let sheets = read_workbook(&fixture("biff5_write.xls")).unwrap();
     assert_eq!(sheets.len(), 1);
     assert!(!sheets[0].cells.is_empty());
+}
+
+#[test]
+fn excel_95_formulas() {
+    let sheets = read_workbook(&fixture("as3xls_BIFF5.xls")).unwrap();
+    let formula = |row, col| sheets[0].formulas.get(&(row, col)).map(String::as_str);
+    assert_eq!(formula(1, 4), Some("5+15*SIN(15)"));
+    assert_eq!(formula(2, 5), Some("A2*22+SIN(5)"));
 }

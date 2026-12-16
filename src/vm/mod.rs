@@ -18,6 +18,8 @@ pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
 #[cfg(test)]
+mod edit_history_tests;
+#[cfg(test)]
 mod edit_queue_tests;
 mod object_chain;
 mod range_rules;
@@ -27,6 +29,8 @@ mod sheet_state_tests;
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+#[cfg(test)]
+mod stmt_sweep_tests;
 mod tables;
 mod workbooks;
 pub use range_rules::RuleRef;
@@ -756,48 +760,61 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
-/// The order in which to insert a loaded sheet's cell list (unique keys)
-/// into a freshly sized map: grouped by each key's home bucket, via a
-/// two-pass counting sort on the bucket's high bits. Inserting a million
-/// cells in document order writes the table at random and is dominated by
-/// cache misses; in bucket order the writes walk the table almost
-/// sequentially. Only the insertion order changes, never the contents.
-fn bucket_order<V>(
-    list: &[((u32, u32), V)],
+/// Reorders a loaded sheet's cell list (unique keys), in place, so that
+/// inserting it front to back into a freshly sized map walks the table
+/// almost sequentially: cells are grouped by the high bits of their home
+/// bucket (an American flag sort, one pass of swaps, no second list).
+/// Inserting a million cells in document order writes the table at random,
+/// and reading the list in bucket order reads it at random; both are
+/// dominated by cache misses. Only the insertion order changes, never the
+/// contents.
+fn group_by_home_bucket<V>(
+    list: &mut [((u32, u32), V)],
     hasher: &std::collections::hash_map::RandomState,
-) -> Vec<u32> {
+) {
     use std::hash::BuildHasher;
     let len = list.len();
     if len < 4096 {
-        return (0..len as u32).collect();
+        return;
     }
     // hashbrown sizes the table to the next power of two above 8/7 of the
     // capacity and takes the home bucket from the hash's low bits. (Only
-    // speed depends on this matching.)
+    // speed depends on this matching.) 256 groups keep both the swap
+    // targets and each group's slice of the table cache friendly.
     let buckets = (len * 8 / 7).next_power_of_two() as u64;
-    const GROUP_BITS: u32 = 12;
+    const GROUP_BITS: u32 = 8;
     let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
-    let groups: Vec<u16> = list
+    let mut groups: Vec<u8> = list
         .iter()
-        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u16)
+        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8)
         .collect();
-    let mut starts = vec![0u32; 1 << GROUP_BITS];
+    let mut next = [0usize; 1 << GROUP_BITS];
     for &group in &groups {
-        starts[group as usize] += 1;
+        next[group as usize] += 1;
     }
-    let mut total = 0u32;
-    for start in starts.iter_mut() {
-        let count = *start;
-        *start = total;
+    let mut total = 0;
+    for slot in next.iter_mut() {
+        let count = *slot;
+        *slot = total;
         total += count;
     }
-    let mut order = vec![0u32; len];
-    for (index, &group) in groups.iter().enumerate() {
-        let slot = &mut starts[group as usize];
-        order[*slot as usize] = index as u32;
-        *slot += 1;
+    let mut ends = [0usize; 1 << GROUP_BITS];
+    ends[..(1 << GROUP_BITS) - 1].copy_from_slice(&next[1..]);
+    ends[(1 << GROUP_BITS) - 1] = len;
+    for group in 0..1usize << GROUP_BITS {
+        while next[group] < ends[group] {
+            let index = next[group];
+            let home = groups[index] as usize;
+            if home == group {
+                next[group] += 1;
+            } else {
+                let target = next[home];
+                list.swap(index, target);
+                groups.swap(index, target);
+                next[home] += 1;
+            }
+        }
     }
-    order
 }
 
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
@@ -1303,7 +1320,8 @@ pub const OBJECT_NOT_SET: &str = "Object variable or With block variable not set
 const COLLECTION_INVALID_INDEX: &str = "Invalid procedure call or argument";
 const COLLECTION_DUPLICATE_KEY: &str =
     "This key is already associated with an element of this collection";
-type FormulaAstCache = HashMap<String, HashMap<(u32, u32), (String, Option<formula::FormulaExpr>)>>;
+type CachedFormulaAst = (String, Option<formula::FormulaExpr>);
+type FormulaAstCache = HashMap<String, HashMap<(u32, u32), CachedFormulaAst>>;
 
 /// A bounded, explicit edit to one existing chart series. Formulas use the
 /// chart XML spelling (for example `Sheet1!$A$1:$A$3`, without a leading `=`).
@@ -1678,6 +1696,29 @@ struct EditHistoryState {
     workbook_formula_structure_dirty: bool,
     ooxml_structural_edit_dirty: bool,
     spill_rects: HashMap<String, HashMap<(u32, u32), SpillRect>>,
+}
+
+/// One undo/redo step. A plain cell edit records only the cells it can touch
+/// (`Cells`), so undo history no longer copies the whole workbook on every
+/// edit; anything else keeps a full snapshot (`Full`).
+#[derive(Clone)]
+enum EditHistoryEntry {
+    Full(Box<EditHistoryState>),
+    Cells(Box<CellEditDelta>),
+}
+
+/// The pre-edit contents of the cells one edit may change on one sheet: the
+/// edited rectangle plus every spill range on that sheet (an edit can clear a
+/// spill). Undoing swaps them back and returns the inverse delta for redo.
+#[derive(Clone)]
+struct CellEditDelta {
+    sheet: String,
+    cells: Vec<((u32, u32), Option<CellContent>)>,
+    asts: Vec<((u32, u32), Option<CachedFormulaAst>)>,
+    spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
+    active_sheet: String,
+    next_append_rows: HashMap<String, u32>,
+    ooxml_structural_edit_dirty: bool,
 }
 
 #[derive(Clone)]
@@ -2130,8 +2171,8 @@ pub struct Vm {
     /// Bounded snapshots for explicit cell/formula edits. Other VM state is
     /// deliberately not included: these commands only mutate worksheet data
     /// and formula caches, while VBA execution state is never rewound.
-    edit_undo: Vec<EditHistoryState>,
-    edit_redo: Vec<EditHistoryState>,
+    edit_undo: Vec<EditHistoryEntry>,
+    edit_redo: Vec<EditHistoryEntry>,
     edit_transaction: Option<EditTransaction>,
     /// Set to true by `move_sheet` only; once true, `save_xlsx_impl` drops any
     /// `<definedNames>` passthrough even if no sheet was deleted. A
@@ -5337,7 +5378,20 @@ impl Vm {
     pub fn write_rect(&mut self, key: &str, top_left: (u32, u32), values: &[Vec<Variant>]) {
         let (r1, c1) = top_left;
         let sheet_key = key.to_lowercase();
-        self.record_edit_history();
+        let width = values.iter().map(Vec::len).max().unwrap_or(0) as u32;
+        if values.is_empty() || width == 0 {
+            self.record_edit_history();
+        } else {
+            self.record_cell_edit_history(
+                &sheet_key,
+                Rect {
+                    start_row: r1,
+                    start_col: c1,
+                    end_row: r1.saturating_add(values.len() as u32 - 1),
+                    end_col: c1.saturating_add(width - 1),
+                },
+            );
+        }
         let mut changed = values
             .iter()
             .enumerate()
@@ -6823,7 +6877,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var)
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
         }
@@ -7253,10 +7307,10 @@ impl Vm {
                     Self::default_module_variable(variable.type_name.as_deref())
                 }
             } else if variable.array_dims.is_empty() {
-                Variant::VbaArray(VbaArray {
+                Variant::VbaArray(Box::new(VbaArray {
                     bounds: vec![],
                     elements: vec![],
-                })
+                }))
             } else {
                 let bounds = self.eval_array_bounds(&variable.array_dims)?;
                 let mut array = VbaArray::new_zeroed(bounds)?;
@@ -7272,7 +7326,7 @@ impl Vm {
                     );
                     array.elements.fill(default);
                 }
-                Variant::VbaArray(array)
+                Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
             self.module_variables.insert(key, value);
@@ -13727,9 +13781,10 @@ impl Vm {
                 target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
             }
             let formulas_present = !formulas.is_empty();
-            let list_order = cell_list
-                .as_ref()
-                .map(|list| bucket_order(list, target_cells.hasher()));
+            let mut cell_list = cell_list;
+            if let Some(list) = cell_list.as_mut() {
+                group_by_home_bucket(list, target_cells.hasher());
+            }
             let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
@@ -13755,10 +13810,9 @@ impl Vm {
                 );
             };
             match cell_list {
-                Some(mut list) => {
-                    for index in list_order.unwrap_or_default() {
-                        let (position, cell) = &mut list[index as usize];
-                        insert_cell(*position, std::mem::replace(cell, SheetCell::Bool(false)));
+                Some(list) => {
+                    for (position, cell) in list {
+                        insert_cell(position, cell);
                     }
                 }
                 None => {
@@ -18391,15 +18445,15 @@ impl Vm {
                     // "Subscript out of range", same as real VBA.
                     self.variables.insert(
                         name.clone(),
-                        Variant::VbaArray(VbaArray {
+                        Variant::VbaArray(Box::new(VbaArray {
                             bounds: vec![],
                             elements: vec![],
-                        }),
+                        })),
                     );
                 } else {
                     let bounds = self.eval_array_bounds(sizes)?;
                     let arr = VbaArray::new_zeroed(bounds)?;
-                    let value = Variant::VbaArray(arr);
+                    let value = Variant::VbaArray(Box::new(arr));
                     self.check_variant_budget(&value)?;
                     self.variables.insert(name.clone(), value);
                 }
@@ -18459,7 +18513,7 @@ impl Vm {
                     } else {
                         VbaArray::new_zeroed(bounds)?
                     };
-                    let value = Variant::VbaArray(new_arr);
+                    let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
                     self.module_variables.insert(key, value);
                     return Ok(());
@@ -18474,7 +18528,7 @@ impl Vm {
                 } else {
                     VbaArray::new_zeroed(bounds)?
                 };
-                let value = Variant::VbaArray(new_arr);
+                let value = Variant::VbaArray(Box::new(new_arr));
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
             }
@@ -18725,7 +18779,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var.clone())
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
             Stmt::ArrayRecordSet {
@@ -18757,11 +18811,14 @@ impl Vm {
                     } else {
                         let mut fields = HashMap::new();
                         fields.insert(field.clone(), v);
-                        *record = Variant::Record(fields);
+                        *record = Variant::Record(Box::new(fields));
                     }
                     return Ok(());
                 }
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices
+                    .first()
+                    .ok_or_else(|| format!("'{name}' is not an array"))?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let oob_len = match self.variables.get(name) {
                     Some(Variant::Array(arr)) if idx >= arr.len() => Some(arr.len()),
                     Some(Variant::Array(_)) => None,
@@ -18780,7 +18837,7 @@ impl Vm {
                         slot => {
                             let mut m = HashMap::new();
                             m.insert(field.clone(), v);
-                            *slot = Variant::Record(m);
+                            *slot = Variant::Record(Box::new(m));
                         }
                     }
                 }
@@ -18898,7 +18955,7 @@ impl Vm {
                 let entry = self
                     .variables
                     .entry(var.clone())
-                    .or_insert(Variant::Record(std::collections::HashMap::new()));
+                    .or_insert(Variant::Record(Box::default()));
                 if let Variant::Record(m) = entry {
                     m.insert(field.clone(), v);
                 } else {
@@ -18907,7 +18964,7 @@ impl Vm {
                         Variant::Record({
                             let mut m = std::collections::HashMap::new();
                             m.insert(field.clone(), v);
-                            m
+                            Box::new(m)
                         }),
                     );
                 }
@@ -19171,7 +19228,7 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" | "timer" | "dir" => {
+                    "date" | "now" | "time" | "timer" | "dir" | "rnd" => {
                         return self.eval_vba_func(name, &[]);
                     }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
@@ -19561,13 +19618,14 @@ impl Vm {
             } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let sheet = self.active_sheet.clone();
                 let result = match (dir, prop) {
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
-                    (XlDir::Down, XlEndProp::Row) => self.first_empty_row(c, r).saturating_sub(1),
+                    // Ctrl+Down/Right: the end of the filled block, or the
+                    // next filled cell, or the sheet edge
+                    (XlDir::Down, XlEndProp::Row) => self.range_end(&sheet, r, c, -4121)?.0,
                     (XlDir::Left, XlEndProp::Column) => self.last_nonempty_col(r, c),
-                    (XlDir::Right, XlEndProp::Column) => {
-                        self.first_empty_col(r, c).saturating_sub(1)
-                    }
+                    (XlDir::Right, XlEndProp::Column) => self.range_end(&sheet, r, c, -4161)?.1,
                     (XlDir::Up, XlEndProp::Column) | (XlDir::Down, XlEndProp::Column) => c,
                     (XlDir::Left, XlEndProp::Row) | (XlDir::Right, XlEndProp::Row) => r,
                 };
@@ -19950,7 +20008,9 @@ impl Vm {
                     }
                     return self.eval_object_read(&object, last, &[]);
                 }
-                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Worksheet(_) | ObjectRef::Table(_)) =
+                    self.object_variable_ref(var)
+                {
                     let (last, path) = fields.split_last().expect("nested fields");
                     let mut object = ObjectExpr::Var(var.clone());
                     for member in path {
@@ -20027,7 +20087,12 @@ impl Vm {
                 indices,
                 field,
             } => {
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices.first().ok_or_else(|| {
+                    format!(
+                        "'{name}().{field}' is not supported: assign the result to a variable first"
+                    )
+                })?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let values = self.variables.get(name).or_else(|| {
                     self.module_variable_key(name)
                         .and_then(|key| self.module_variables.get(&key))
@@ -20208,6 +20273,25 @@ impl Vm {
                 }
                 let factor = 10f64.powi(digits);
                 Ok(as_int_if_whole((f * factor).round_ties_even() / factor))
+            }
+            "ccur" => {
+                // Currency keeps four decimal places, rounding half to even
+                let f = to_f64(vals.first().ok_or("CCur requires 1 argument")?)?;
+                Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
+            }
+            "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
+            "atn" | "sin" | "cos" | "tan" => {
+                let f = to_f64(vals.first().ok_or("Atn/Sin/Cos/Tan requires 1 argument")?)?;
+                Ok(Variant::Float(match name {
+                    "atn" => f.atan(),
+                    "sin" => f.sin(),
+                    "cos" => f.cos(),
+                    _ => f.tan(),
+                }))
+            }
+            "clnglng" => {
+                let v = vals.first().ok_or("CLngLng requires 1 argument")?;
+                Ok(Variant::Integer(to_i64_rounded(v)?))
             }
             "cdbl" | "csng" => {
                 let f = to_f64(vals.first().ok_or("CDbl requires 1 argument")?)?;
@@ -20548,6 +20632,99 @@ impl Vm {
                 let frac = unix_seconds_of_day() as f64 / 86400.0;
                 // Same TypeName caveat as "time" above.
                 Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
+            }
+            // Rnd([n]): a number in [0, 1).
+            "rnd" => Ok(Variant::Float(crate::formula::random_unit())),
+            // MonthName(month [, abbreviate])
+            "monthname" => {
+                let month = vba_round_arg(vals.first().ok_or("MonthName requires 1 argument")?)?;
+                if !(1..=12).contains(&month) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let full = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ][month as usize - 1];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // WeekdayName(weekday [, abbreviate [, firstdayofweek]])
+            "weekdayname" => {
+                let weekday =
+                    vba_round_arg(vals.first().ok_or("WeekdayName requires 1 argument")?)?;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                if !(1..=7).contains(&weekday) || !(0..=7).contains(&first) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let first = if first == 0 { 1 } else { first };
+                let names = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                let full = names[((weekday - 1 + first - 1) % 7) as usize];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // DatePart(interval, date [, firstdayofweek])
+            "datepart" => {
+                if vals.len() < 2 {
+                    return Err("DatePart requires 2 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                if matches!(vals[1], Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let serial = vba_date_value(&vals[1])?;
+                let days = serial.floor() as i64;
+                let (y, m, d) = vba_ymd_from_days(days);
+                let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                let first = if first == 0 { 1 } else { first };
+                let weekday = |days: i64| ((days + 6).rem_euclid(7) + 1 - first).rem_euclid(7) + 1;
+                let jan1 = vba_days_from_ymd(y, 1, 1);
+                Ok(Variant::Integer(match interval.as_str() {
+                    "yyyy" => y,
+                    "q" => (m - 1) / 3 + 1,
+                    "m" => m,
+                    "y" => days - jan1 + 1,
+                    "d" => d,
+                    "w" => weekday(days),
+                    // the week holding Jan 1 is week 1
+                    "ww" => (days - jan1 + weekday(jan1) - 1) / 7 + 1,
+                    "h" => secs / 3600 % 24,
+                    "n" => secs / 60 % 60,
+                    "s" => secs % 60,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                }))
             }
             "timer" => {
                 if !vals.is_empty() {
@@ -20923,7 +21100,9 @@ impl Vm {
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
             // arguments. `Array()` with no arguments is a legal empty array.
-            "array" => Ok(Variant::VbaArray(VbaArray::from_vec(vals.to_vec()))),
+            "array" => Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(
+                vals.to_vec(),
+            )))),
             "split" => {
                 if vals.is_empty() {
                     return Err("Split requires at least 1 argument".into());
@@ -20934,11 +21113,26 @@ impl Vm {
                 } else {
                     " ".to_string()
                 };
-                let parts = s
-                    .split(delim.as_str())
-                    .map(|p| Variant::Str(p.to_string()))
-                    .collect();
-                Ok(Variant::VbaArray(VbaArray::from_vec(parts)))
+                // Limit (the third argument) caps the number of pieces; -1
+                // means all. Split("") is an empty array (UBound -1).
+                let limit = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => to_f64(v)? as i64,
+                    _ => -1,
+                };
+                let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
+                    Vec::new()
+                } else if delim.is_empty() {
+                    vec![Variant::Str(s)]
+                } else if limit > 0 {
+                    s.splitn(limit as usize, delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                } else {
+                    s.split(delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                };
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
             }
             "join" => {
                 if vals.is_empty() {
@@ -21037,7 +21231,15 @@ impl Vm {
         } else {
             value
         };
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
@@ -21131,7 +21333,7 @@ impl Vm {
                 sheet, area.start_row, area.start_col, area.end_row, area.end_col
             ),
         );
-        self.record_edit_history();
+        self.record_cell_edit_history(sheet, area);
         let mut spill_changed = Vec::new();
         for row in area.start_row..=area.end_row {
             for col in area.start_col..=area.end_col {
@@ -21215,7 +21417,15 @@ impl Vm {
         });
         let cell_rows = row_lo..=row_hi;
         let cell_cols = col_lo..=col_hi;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row_lo,
+                start_col: col_lo,
+                end_row: row_hi,
+                end_col: col_hi,
+            },
+        );
         let mut spill_changed = Vec::new();
         for row in cell_rows.clone() {
             for col in cell_cols.clone() {
@@ -21318,7 +21528,15 @@ impl Vm {
             })?
         };
         self.check_variant_budget(&value)?;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
         self.formula_plan.remove(&active);
@@ -21388,8 +21606,8 @@ impl Vm {
         let Some(previous) = self.edit_undo.pop() else {
             return false;
         };
-        self.edit_redo.push(self.capture_edit_history());
-        self.restore_edit_history(previous);
+        let inverse = self.apply_edit_history_entry(previous);
+        self.edit_redo.push(inverse);
         true
     }
 
@@ -21399,8 +21617,8 @@ impl Vm {
         let Some(next) = self.edit_redo.pop() else {
             return false;
         };
-        self.edit_undo.push(self.capture_edit_history());
-        self.restore_edit_history(next);
+        let inverse = self.apply_edit_history_entry(next);
+        self.edit_undo.push(inverse);
         true
     }
 
@@ -21429,9 +21647,7 @@ impl Vm {
         let Some(transaction) = self.edit_transaction.take() else {
             return false;
         };
-        self.edit_undo.push(transaction.state);
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
-        self.edit_redo.clear();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(transaction.state)));
         true
     }
 
@@ -21469,9 +21685,197 @@ impl Vm {
         if self.edit_transaction.is_some() {
             return;
         }
-        self.edit_undo.push(self.capture_edit_history());
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
+        let state = self.capture_edit_history();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(state)));
+    }
+
+    /// `record_edit_history` for an edit that changes cells of `area` on
+    /// `sheet` only (and may clear spill ranges there): records just those
+    /// cells instead of a copy of the workbook. A `Worksheet_Change` handler
+    /// can change anything, so with one active the full snapshot is kept.
+    fn record_cell_edit_history(&mut self, sheet: &str, area: Rect) {
+        if self.edit_transaction.is_some() {
+            return;
+        }
+        let has_change_handler = self.enable_events
+            && self.auto_event_program.as_ref().is_some_and(|program| {
+                program
+                    .subs
+                    .iter()
+                    .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
+            });
+        if has_change_handler || !self.sheets.contains_key(sheet) {
+            self.record_edit_history();
+            return;
+        }
+        let delta = self.capture_cell_edit_delta(sheet, area);
+        self.push_edit_undo(EditHistoryEntry::Cells(Box::new(delta)));
+    }
+
+    /// History for writing spill `rect` on the active sheet.
+    fn record_spill_edit_history(&mut self, rect: SpillRect) {
+        let rows = rect.shape.rows.max(1) as u32;
+        let cols = rect.shape.cols.max(1) as u32;
+        let active = self.active_sheet.clone();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: rect.origin_row,
+                start_col: rect.origin_col,
+                end_row: rect.origin_row.saturating_add(rows - 1),
+                end_col: rect.origin_col.saturating_add(cols - 1),
+            },
+        );
+    }
+
+    fn push_edit_undo(&mut self, entry: EditHistoryEntry) {
+        self.edit_undo.push(entry);
+        // Bounded history forgets the oldest step, never the newest.
+        if self.edit_undo.len() > MAX_EDIT_HISTORY {
+            let excess = self.edit_undo.len() - MAX_EDIT_HISTORY;
+            self.edit_undo.drain(..excess);
+        }
         self.edit_redo.clear();
+    }
+
+    fn capture_cell_edit_delta(&self, sheet: &str, area: Rect) -> CellEditDelta {
+        let empty = HashMap::new();
+        let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let mut positions: Vec<(u32, u32)> = Vec::new();
+        let span =
+            |start: u32, end: u32| u64::from(end.saturating_sub(start)) + u64::from(end >= start);
+        let area_cells = span(area.start_row, area.end_row) * span(area.start_col, area.end_col);
+        if area_cells <= cells.len() as u64 {
+            for row in area.start_row..=area.end_row {
+                for col in area.start_col..=area.end_col {
+                    positions.push((row, col));
+                }
+            }
+        } else {
+            // A large area (`Cells.ClearContents`): only occupied cells matter.
+            positions.extend(
+                cells
+                    .keys()
+                    .copied()
+                    .filter(|&(row, col)| rect_has_cell(area, row, col)),
+            );
+        }
+        let spill_rects = self.spill_rects.get(sheet).cloned();
+        if let Some(rects) = &spill_rects {
+            for rect in rects.values() {
+                for row_offset in 0..rect.shape.rows {
+                    for col_offset in 0..rect.shape.cols {
+                        if let Some(position) = rect.cell_at(row_offset, col_offset) {
+                            positions.push(position);
+                        }
+                    }
+                }
+            }
+            positions.sort_unstable();
+            positions.dedup();
+        }
+        let asts = self.formula_ast_cache.get(sheet);
+        CellEditDelta {
+            sheet: sheet.to_string(),
+            asts: positions
+                .iter()
+                .map(|position| (*position, asts.and_then(|map| map.get(position)).cloned()))
+                .collect(),
+            cells: positions
+                .into_iter()
+                .map(|position| (position, cells.get(&position).cloned()))
+                .collect(),
+            spill_rects,
+            active_sheet: self.active_sheet.clone(),
+            next_append_rows: self.next_append_rows.clone(),
+            ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
+        }
+    }
+
+    /// Restores `entry` and returns the entry that restores the state it replaced.
+    fn apply_edit_history_entry(&mut self, entry: EditHistoryEntry) -> EditHistoryEntry {
+        match entry {
+            EditHistoryEntry::Full(state) => {
+                let current = self.capture_edit_history();
+                self.restore_edit_history(*state);
+                EditHistoryEntry::Full(Box::new(current))
+            }
+            EditHistoryEntry::Cells(delta) => {
+                EditHistoryEntry::Cells(Box::new(self.swap_cell_edit_delta(*delta)))
+            }
+        }
+    }
+
+    fn swap_cell_edit_delta(&mut self, delta: CellEditDelta) -> CellEditDelta {
+        let CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        } = delta;
+        let mut changed = Vec::with_capacity(cells.len());
+        let cells = match self.sheets.get_mut(&sheet) {
+            Some(map) => cells
+                .into_iter()
+                .map(|(position, old)| {
+                    changed.push(position);
+                    let current = match old {
+                        Some(content) => map.insert(position, content),
+                        None => map.remove(&position),
+                    };
+                    (position, current)
+                })
+                .collect(),
+            // The sheet is gone (deleted since): nothing to put back.
+            None => Vec::new(),
+        };
+        let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
+        let asts = asts
+            .into_iter()
+            .map(|(position, old)| {
+                let current = match old {
+                    Some(ast) => ast_map.insert(position, ast),
+                    None => ast_map.remove(&position),
+                };
+                (position, current)
+            })
+            .collect();
+        let spill_rects = match spill_rects {
+            Some(rects) => self.spill_rects.insert(sheet.clone(), rects),
+            None => self.spill_rects.remove(&sheet),
+        };
+        let active_sheet = std::mem::replace(&mut self.active_sheet, active_sheet);
+        let next_append_rows = std::mem::replace(&mut self.next_append_rows, next_append_rows);
+        let ooxml_structural_edit_dirty = std::mem::replace(
+            &mut self.ooxml_structural_edit_dirty,
+            ooxml_structural_edit_dirty,
+        );
+        // The restored cells are edits like any other: their formulas need
+        // re-planning and their dependents recalculating.
+        self.formula_plan.remove(&sheet);
+        self.formula_dirty_cells.remove(&sheet);
+        self.workbook_formula_dirty
+            .entry(sheet.clone())
+            .or_default()
+            .extend(changed);
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
+        self.cell_tile_cache
+            .lock()
+            .expect("cell tile cache mutex poisoned")
+            .remove(&sheet);
+        CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        }
     }
 
     fn restore_edit_history(&mut self, state: EditHistoryState) {
@@ -21870,9 +22274,10 @@ impl Vm {
         origin_col: u32,
         value: &Variant,
     ) -> Result<SpillRect, String> {
-        self.plan_spill_for_value(origin_row, origin_col, value)?
+        let rect = self
+            .plan_spill_for_value(origin_row, origin_col, value)?
             .ok_or_else(|| "cannot apply a scalar value as a spill".to_string())?;
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_for_value_untracked(origin_row, origin_col, value)
     }
 
@@ -21990,7 +22395,7 @@ impl Vm {
             .iter()
             .flat_map(|row| row.iter().cloned())
             .collect::<Vec<_>>();
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_rect_values(rect, &values)
     }
 
@@ -22015,25 +22420,6 @@ impl Vm {
             .unwrap_or(1)
     }
 
-    /// Find the first empty row in `col` at or below `start_row` (xlDown helper).
-    pub fn first_empty_row(&mut self, col: u32, start_row: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(rows) = self.col_rows.get(&col) {
-            let mut prev = start_row.saturating_sub(1);
-            for &r in rows.range(start_row..) {
-                if r != prev + 1 {
-                    return prev + 1;
-                } // gap found
-                prev = r;
-            }
-            prev + 1
-        } else {
-            start_row // column is entirely empty
-        }
-    }
-
     /// Find the last non-empty column in `row` at or left of `max_col` (xlToLeft).
     pub fn last_nonempty_col(&mut self, row: u32, max_col: u32) -> u32 {
         if self.cell_index_dirty {
@@ -22043,25 +22429,6 @@ impl Vm {
             .get(&row)
             .and_then(|cols| cols.range(..=max_col).next_back().copied())
             .unwrap_or(1)
-    }
-
-    /// Find the first empty column in `row` at or right of `start_col` (xlToRight helper).
-    pub fn first_empty_col(&mut self, row: u32, start_col: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(cols) = self.row_cols.get(&row) {
-            let mut prev = start_col.saturating_sub(1);
-            for &c in cols.range(start_col..) {
-                if c != prev + 1 {
-                    return prev + 1;
-                }
-                prev = c;
-            }
-            prev + 1
-        } else {
-            start_col
-        }
     }
 }
 
@@ -22695,7 +23062,7 @@ fn make_record_default(
             (name.clone(), default)
         })
         .collect();
-    Variant::Record(map)
+    Variant::Record(Box::new(map))
 }
 
 /// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
@@ -22716,7 +23083,7 @@ fn nested_set(target: &mut Variant, fields: &[String], value: Variant) {
             nested_set(&mut inner, rest, value);
             let mut m = HashMap::new();
             m.insert(field.clone(), inner);
-            *target = Variant::Record(m);
+            *target = Variant::Record(Box::new(m));
         }
     }
 }
@@ -23078,15 +23445,16 @@ fn formula_spill_shape(
         },
         "FILTER" => {
             let source = args.first()?;
-            if let FormulaExpr::Range { c1, c2, .. } = source {
-                let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
-                return (cols > 0 && value_len(value).is_multiple_of(cols))
-                    .then_some(ArrayShape::new(value_len(value) / cols, cols))
-                    .or(Some(fallback));
-            }
-            let source_value = spill_source_value(source, cells)?;
-            let source_shape = formula_spill_shape(source, cells, &source_value)
-                .or_else(|| source_value.array_shape())?;
+            let source_shape = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                ArrayShape::new(
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)?;
+                formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())?
+            };
             let include = args
                 .get(1)
                 .and_then(|arg| formula::evaluate(arg, cells).ok());
@@ -23099,7 +23467,12 @@ fn formula_spill_shape(
                 } else {
                     (1, include_len)
                 };
-            let column_include = include_rows == 1 && include_cols == source_shape.cols;
+            // the same test as FILTER itself: a column as tall as the data
+            // picks rows, otherwise a row as wide as the data picks columns
+            let row_include = include_len == source_shape.rows
+                && ((include_rows == source_shape.rows && include_cols == 1)
+                    || source_shape.cols == 1);
+            let column_include = !row_include && include_len == source_shape.cols;
             let shape = if column_include {
                 let count = match include {
                     Some(Variant::Array(values)) => {
@@ -23117,8 +23490,21 @@ fn formula_spill_shape(
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
         "INDEX" => {
-            let FormulaExpr::Range { c1, r1, c2, r2, .. } = args.first()? else {
-                return Some(fallback);
+            let source = args.first()?;
+            let (rows, cols) = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                (
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)
+                    .or_else(|| formula::evaluate(source, cells).ok())?;
+                match formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())
+                {
+                    Some(shape) => (shape.rows, shape.cols),
+                    None => formula::array_shape_for_expr(source, cells, value_len(&source_value)),
+                }
             };
             let number = |arg: Option<&FormulaExpr>| -> Option<i64> {
                 match formula::evaluate(arg?, cells).ok()? {
@@ -23133,8 +23519,6 @@ fn formula_spill_shape(
             } else {
                 1
             };
-            let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
-            let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
             let shape = match (row, col) {
                 (0, 0) => ArrayShape::new(rows, cols),
                 (0, _) => ArrayShape::new(rows, 1),
@@ -23255,14 +23639,19 @@ fn formula_spill_shape(
                 exact(source_shape.rows, source_shape.cols).or(Some(fallback))
             }
         }
+        "MUNIT" => {
+            let n = match formula::evaluate(args.first()?, cells).ok()? {
+                Variant::Integer(value) if value > 0 => value as usize,
+                Variant::Float(value) if value.is_finite() && value >= 1.0 => value as usize,
+                _ => return Some(fallback),
+            };
+            exact(n, n).or(Some(fallback))
+        }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if source_shape.rows <= 1 || source_shape.cols <= 1 {
-                return Some(fallback);
-            }
             let mut count = 0usize;
             for arg in &args[1..] {
                 let n = match formula::evaluate(arg, cells).ok()? {
@@ -23617,7 +24006,47 @@ fn formula_spill_shape(
             };
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
-        "MAP" | "IF" => operand_shape(args.first()).or(Some(fallback)),
+        "MAP" | "IF" | "IFERROR" | "IFNA" | "MINVERSE" => {
+            operand_shape(args.first()).or(Some(fallback))
+        }
+        // rows of the first matrix by columns of the second
+        "MMULT" => {
+            let shape_of = |arg: Option<&FormulaExpr>| -> Option<ArrayShape> {
+                let arg = arg?;
+                let arg_value = spill_source_value(arg, cells)?;
+                formula_spill_shape(arg, cells, &arg_value).or_else(|| arg_value.array_shape())
+            };
+            match (shape_of(args.first()), shape_of(args.get(1))) {
+                (Some(a), Some(b)) if a.rows * b.cols == value_len(value) => {
+                    Some(ArrayShape::new(a.rows, b.cols))
+                }
+                _ => Some(fallback),
+            }
+        }
+        // EXPAND(array, rows, [columns]): an omitted size keeps the source's.
+        "EXPAND" => {
+            let source = args.first()?;
+            let source_value = spill_source_value(source, cells)?;
+            let source_shape = formula_spill_shape(source, cells, &source_value)
+                .or_else(|| source_value.array_shape())?;
+            let size = |arg: Option<&FormulaExpr>, default: usize| match arg {
+                None | Some(FormulaExpr::Omitted) => Some(default),
+                Some(arg) => match formula::evaluate(arg, cells).ok()? {
+                    Variant::Integer(n) if n >= 1 => Some(n as usize),
+                    Variant::Float(n) if n.is_finite() && n >= 1.0 => Some(n as usize),
+                    _ => None,
+                },
+            };
+            match (
+                size(args.get(1), source_shape.rows),
+                size(args.get(2), source_shape.cols),
+            ) {
+                (Some(rows), Some(cols)) if rows * cols == value_len(value) => {
+                    Some(ArrayShape::new(rows, cols))
+                }
+                _ => Some(fallback),
+            }
+        }
         "LET" => formula::let_reference_body(args)
             .and_then(|body| operand_shape(Some(&body)))
             .or(Some(fallback)),
@@ -24658,8 +25087,32 @@ fn as_int_if_whole(f: f64) -> Variant {
 /// prefix (`Val("1 2 3")` == 123) isn't attempted — no evidence it's
 /// needed, and this project doesn't guess at rarely-exercised VBA quirks.
 fn parse_vba_val_prefix(s: &str) -> f64 {
-    let trimmed = s.trim_start();
-    let bytes = trimmed.as_bytes();
+    // Val ignores blanks, tabs and line feeds anywhere in the string.
+    let compact: String = s
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
+        .collect();
+    let bytes = compact.as_bytes();
+    // `&H1F` / `&O17`: a hex or octal prefix, signed like an Integer or Long.
+    if bytes.len() > 2 && bytes[0] == b'&' {
+        let radix = match bytes[1].to_ascii_uppercase() {
+            b'H' => 16,
+            b'O' => 8,
+            _ => return 0.0,
+        };
+        let digits: String = compact[2..]
+            .chars()
+            .take_while(|c| c.is_digit(radix))
+            .collect();
+        let Ok(value) = u64::from_str_radix(&digits, radix) else {
+            return 0.0;
+        };
+        return if value <= 0xFFFF && digits.len() <= if radix == 16 { 4 } else { 6 } {
+            f64::from(value as u16 as i16)
+        } else {
+            f64::from(value as u32 as i32)
+        };
+    }
     let mut i = 0;
     if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
         i += 1;
@@ -24681,11 +25134,28 @@ fn parse_vba_val_prefix(s: &str) -> f64 {
             end = j;
             seen_digit = true;
         }
+        i = j;
     }
     if !seen_digit {
         return 0.0;
     }
-    trimmed[..end].parse::<f64>().unwrap_or(0.0)
+    let mut text = compact[..end].to_string();
+    // An exponent (`1e2`, `1D2`) counts when digits follow it.
+    if i == end && i < bytes.len() && matches!(bytes[i], b'e' | b'E' | b'd' | b'D') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        let digits_start = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > digits_start {
+            text.push('e');
+            text.push_str(&compact[i + 1..j]);
+        }
+    }
+    text.parse::<f64>().unwrap_or(0.0)
 }
 
 /// Whole days since the Unix epoch, for `Date`/`Now` — same
@@ -34046,6 +34516,27 @@ End Sub
     }
 
     #[test]
+    fn cross_sheet_reference_to_a_cyrillic_sheet_name_recalculates() {
+        // Sheet names are keyed in Unicode lower case; formula references
+        // were matched in ASCII lower case, so `Расходы!A1` was an unknown
+        // sheet (a recalculation error) while `расходы!A1` worked.
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Расходы");
+        vm.set_active_sheet("Расходы").unwrap();
+        vm.set_cell_value(1, 1, Variant::Integer(40)).unwrap();
+        vm.ensure_sheet("Итог");
+        vm.set_active_sheet("Итог").unwrap();
+        vm.set_cell_formula(1, 1, "=Расходы!A1+2").unwrap();
+        vm.recalculate_all().unwrap();
+        assert!(
+            matches!(vm.get_cell(1, 1), Variant::Float(v) if v == 42.0)
+                || matches!(vm.get_cell(1, 1), Variant::Integer(42)),
+            "{:?}",
+            vm.get_cell(1, 1)
+        );
+    }
+
+    #[test]
     fn xls_defined_names_and_date_system_survive_a_save_as_xlsx() {
         let fixture =
             |name: &str| format!("{}/tests/fixtures/xls/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -34420,10 +34911,10 @@ End Sub
         assert!(err.starts_with("BUDGET: VBA string size"), "{err:?}");
         assert_eq!(
             vm.variables["items"],
-            Variant::VbaArray(VbaArray {
+            Variant::VbaArray(Box::new(VbaArray {
                 bounds: vec![ArrayBound { lower: 0, upper: 0 }],
                 elements: vec![Variant::Empty],
-            })
+            }))
         );
     }
 

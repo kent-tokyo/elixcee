@@ -70,7 +70,7 @@ pub(crate) fn formula_io_candidates(
             cells.iter().filter_map(move |(&(row, col), cell)| {
                 cell.formula
                     .as_ref()
-                    .map(|_| (sheet.to_ascii_lowercase(), row, col))
+                    .map(|_| (sheet.to_lowercase(), row, col))
             })
         })
         .collect::<HashSet<_>>();
@@ -78,7 +78,7 @@ pub(crate) fn formula_io_candidates(
         .iter()
         .filter_map(|edge| {
             let key = (
-                edge.target_sheet.to_ascii_lowercase(),
+                edge.target_sheet.to_lowercase(),
                 edge.target_row,
                 edge.target_col,
             );
@@ -94,18 +94,12 @@ pub(crate) fn formula_io_candidates(
         })
         .collect::<Vec<_>>();
     inputs.sort_by(|left, right| {
-        (
-            left.sheet.to_ascii_lowercase(),
-            left.row,
-            left.col,
-            left.kind,
-        )
-            .cmp(&(
-                right.sheet.to_ascii_lowercase(),
-                right.row,
-                right.col,
-                right.kind,
-            ))
+        (left.sheet.to_lowercase(), left.row, left.col, left.kind).cmp(&(
+            right.sheet.to_lowercase(),
+            right.row,
+            right.col,
+            right.kind,
+        ))
     });
     inputs.dedup_by(|left, right| {
         left.sheet.eq_ignore_ascii_case(&right.sheet)
@@ -118,7 +112,7 @@ pub(crate) fn formula_io_candidates(
         .iter()
         .map(|edge| {
             (
-                edge.target_sheet.to_ascii_lowercase(),
+                edge.target_sheet.to_lowercase(),
                 edge.target_row,
                 edge.target_col,
                 edge.target_end_row,
@@ -147,8 +141,8 @@ pub(crate) fn formula_io_candidates(
         })
         .collect::<Vec<_>>();
     outputs.sort_by(|left, right| {
-        (left.sheet.to_ascii_lowercase(), left.row, left.col).cmp(&(
-            right.sheet.to_ascii_lowercase(),
+        (left.sheet.to_lowercase(), left.row, left.col).cmp(&(
+            right.sheet.to_lowercase(),
             right.row,
             right.col,
         ))
@@ -208,10 +202,10 @@ pub(crate) fn formula_dependencies(
     }
     edges.sort_by(|left, right| {
         (
-            left.source_sheet.to_ascii_lowercase(),
+            left.source_sheet.to_lowercase(),
             left.source_row,
             left.source_col,
-            left.target_sheet.to_ascii_lowercase(),
+            left.target_sheet.to_lowercase(),
             left.target_kind,
             left.target_row,
             left.target_col,
@@ -219,10 +213,10 @@ pub(crate) fn formula_dependencies(
             left.target_end_col,
         )
             .cmp(&(
-                right.source_sheet.to_ascii_lowercase(),
+                right.source_sheet.to_lowercase(),
                 right.source_row,
                 right.source_col,
-                right.target_sheet.to_ascii_lowercase(),
+                right.target_sheet.to_lowercase(),
                 right.target_kind,
                 right.target_row,
                 right.target_col,
@@ -243,7 +237,7 @@ pub(crate) fn formula_dependency_diagnostics(
 ) -> Vec<FormulaDependencyDiagnostic> {
     let sheet_names = sheets
         .keys()
-        .map(|name| name.to_ascii_lowercase())
+        .map(|name| name.to_lowercase())
         .collect::<HashSet<_>>();
     let order = tab_order(sheets, sheet_order);
     let mut diagnostics = Vec::new();
@@ -298,14 +292,14 @@ pub(crate) fn formula_dependency_diagnostics(
     }
     diagnostics.sort_by(|left, right| {
         (
-            left.source_sheet.to_ascii_lowercase(),
+            left.source_sheet.to_lowercase(),
             left.source_row,
             left.source_col,
             left.kind,
             &left.detail,
         )
             .cmp(&(
-                right.source_sheet.to_ascii_lowercase(),
+                right.source_sheet.to_lowercase(),
                 right.source_row,
                 right.source_col,
                 right.kind,
@@ -335,7 +329,7 @@ pub(crate) fn recalculate(
             let Some(source) = cell.formula.as_deref() else {
                 continue;
             };
-            let local_names = scoped_named_ranges.get(&sheet.to_ascii_lowercase());
+            let local_names = scoped_named_ranges.get(&sheet.to_lowercase());
             let normalized_source =
                 normalize_structured_refs(source, structured_ranges, sheet, row);
             let Ok(raw_expr) = parse(&normalized_source) else {
@@ -354,7 +348,7 @@ pub(crate) fn recalculate(
             let Ok(expr) = expand_named_ranges(raw_expr, named_ranges, local_names) else {
                 continue;
             };
-            parsed.insert((sheet.to_ascii_lowercase(), row, col), expr);
+            parsed.insert((sheet.to_lowercase(), row, col), expr);
         }
     }
     if !needs_workbook_path {
@@ -371,12 +365,12 @@ pub(crate) fn recalculate(
         let offset = (index as u32)
             .checked_mul(SHEET_ROW_STRIDE)
             .ok_or_else(|| "too many worksheets for formula coordinate remapping".to_string())?;
-        offsets.insert(name.to_ascii_lowercase(), offset);
+        offsets.insert(name.to_lowercase(), offset);
     }
 
     let mut merged = HashMap::new();
     for (sheet, cells) in sheets.iter() {
-        let offset = offsets[&sheet.to_ascii_lowercase()];
+        let offset = offsets[&sheet.to_lowercase()];
         for (&(row, col), cell) in cells {
             let mapped_row = row.checked_add(offset).ok_or_else(|| {
                 "worksheet row overflows formula coordinate remapping".to_string()
@@ -488,7 +482,7 @@ pub(crate) fn recalculate(
         let mut queue = VecDeque::new();
         if let Some(dirty_cells) = dirty_cells {
             for (sheet, cells) in dirty_cells {
-                let sheet = sheet.to_ascii_lowercase();
+                let sheet = sheet.to_lowercase();
                 for &(row, col) in cells {
                     let input = (sheet.clone(), row, col);
                     if let Some(children) = dependents.get(&input) {
@@ -519,7 +513,7 @@ pub(crate) fn recalculate(
     let anchors = if parsed.values().any(contains_anchor_array) {
         let mut anchors = HashMap::new();
         for (key, expr) in &parsed {
-            let row = key.1 + offsets[&key.0.to_ascii_lowercase()];
+            let row = key.1 + offsets[&key.0.to_lowercase()];
             anchors.insert((row, key.2), remap_expr(expr, &key.0, &offsets)?);
         }
         anchors
@@ -538,7 +532,7 @@ pub(crate) fn recalculate(
             .iter()
             .position(|name| name.eq_ignore_ascii_case(&key.0))
             .map_or(1, |index| index + 1);
-        let offset = offsets[&key.0.to_ascii_lowercase()];
+        let offset = offsets[&key.0.to_lowercase()];
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
             eval::with_sheet_offsets(offset, &offsets, &anchors, || {
                 eval::with_caller_cell(key.1, key.2, || {
@@ -592,7 +586,7 @@ pub(crate) fn has_formula_cycle(
     let mut formulas = HashMap::new();
     let mut nodes_by_sheet: HashMap<String, Vec<NodeKey>> = HashMap::new();
     for (sheet, cells) in sheets {
-        let sheet_key = sheet.to_ascii_lowercase();
+        let sheet_key = sheet.to_lowercase();
         for (&(row, col), cell) in cells {
             let Some(source) = cell.formula.as_deref() else {
                 continue;
@@ -756,8 +750,8 @@ fn normalize_structured_refs(
                 continue;
             }
         }
-        let lower = normalized.to_ascii_lowercase();
-        let pattern_lower = pattern.to_ascii_lowercase();
+        let lower = normalized.to_lowercase();
+        let pattern_lower = pattern.to_lowercase();
         let mut rebuilt = String::with_capacity(normalized.len());
         let mut cursor = 0;
         while let Some(relative) = lower[cursor..].find(&pattern_lower) {
@@ -799,8 +793,8 @@ fn contains_named_range(
         FormulaExpr::FuncCall { name, args } => {
             (args.is_empty()
                 && (scoped_named_ranges
-                    .is_some_and(|local| local.contains_key(&name.to_ascii_lowercase()))
-                    || named_ranges.contains_key(&name.to_ascii_lowercase())))
+                    .is_some_and(|local| local.contains_key(&name.to_lowercase()))
+                    || named_ranges.contains_key(&name.to_lowercase())))
                 || args
                     .iter()
                     .any(|arg| contains_named_range(arg, named_ranges, scoped_named_ranges))
@@ -835,8 +829,8 @@ fn expand_named_ranges(
     Ok(match expr {
         FormulaExpr::FuncCall { name, args } if args.is_empty() => {
             let address = scoped_named_ranges
-                .and_then(|local| local.get(&name.to_ascii_lowercase()))
-                .or_else(|| named_ranges.get(&name.to_ascii_lowercase()));
+                .and_then(|local| local.get(&name.to_lowercase()))
+                .or_else(|| named_ranges.get(&name.to_lowercase()));
             let Some(address) = address else {
                 return Ok(FormulaExpr::FuncCall { name, args });
             };
@@ -926,7 +920,7 @@ fn tab_order(sheets: &HashMap<String, SheetCells>, order: Option<&[String]>) -> 
         .filter(|k| !names.iter().any(|n| n.eq_ignore_ascii_case(k)))
         .cloned()
         .collect();
-    rest.sort_by_key(|name| name.to_ascii_lowercase());
+    rest.sort_by_key(|name| name.to_lowercase());
     names.extend(rest);
     TabOrder { names, known }
 }
@@ -1052,8 +1046,8 @@ fn parse_in_workbook(source: &str, order: &TabOrder) -> Result<FormulaExpr, Stri
 
 fn target_sheet(host: &str, qualifier: Option<&SheetQualifier>) -> String {
     qualifier
-        .map(|sheet| sheet.normalized_name.to_ascii_lowercase())
-        .unwrap_or_else(|| host.to_ascii_lowercase())
+        .map(|sheet| sheet.normalized_name.to_lowercase())
+        .unwrap_or_else(|| host.to_lowercase())
 }
 
 fn collect_dependencies(

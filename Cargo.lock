@@ -292,6 +292,7 @@ dependencies = [
  "elixcee-types",
  "encoding_rs",
  "libc",
+ "memchr",
  "proptest",
  "pyo3",
  "regex",

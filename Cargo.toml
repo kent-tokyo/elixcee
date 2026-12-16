@@ -56,6 +56,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Used only by measurement binaries for Unix process resource counters.
 libc = "0.2"
 regex = "1.12"
+# Fast substring search; already in the tree through regex.
+memchr = "2"
 # Decodes Shift_JIS and other non-UTF-8 text (CSV/HTML saved as .xls, and
 # Excel 5.0/95 workbooks) under `legacy-formats`.
 encoding_rs = { version = "0.8", optional = true }

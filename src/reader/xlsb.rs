@@ -82,6 +82,8 @@ pub(super) fn read_xlsb(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
         sheets: &workbook.extern_sheets,
         names: &workbook.names,
         extern_names: &[],
+        biff5_sheets: &[],
+        codepage: 0,
     };
     let mut sheets = Vec::new();
     for bundle in &workbook.sheets {
@@ -574,6 +576,9 @@ pub(super) fn error_cell(code: u8) -> SheetCell {
         _ => ExcelError::NA,
     })
 }
+
+#[cfg(test)]
+mod damaged_tests;
 
 #[cfg(test)]
 mod tests {

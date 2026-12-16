@@ -60,6 +60,14 @@ consumers) are not listed here; see `docs/licensing.md` for that broader invento
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 > DEALINGS IN THE SOFTWARE.
 
+## ExcelDataReader (test fixture)
+
+- **Source:** https://github.com/ExcelDataReader/ExcelDataReader
+- **License:** MIT (the same terms as calamine's, above)
+- **Copyright:** Copyright (c) 2014-2026 ExcelDataReader contributors
+- **Used for:** `tests/fixtures/xls/as3xls_BIFF5.xls`, an Excel 5.0/95 workbook with
+  formulas, from its test data. Not part of the published library.
+
 ---
 
 Full license texts are available in each package's published npm tarball

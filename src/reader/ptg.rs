@@ -2,9 +2,11 @@
 //! formats, `.xlsb` ([MS-XLSB] 2.2.2) and BIFF8 `.xls` ([MS-XLS] 2.2.2), to
 //! the text Excel writes in an `.xlsx` `<f>` element (no leading `=`).
 //!
-//! The two formats share the token set and differ only in operand sizes:
-//! `.xlsb` stores rows in 4 bytes and has a 1,048,576 x 16,384 grid, BIFF8
-//! stores rows in 2 bytes and has a 65,536 x 256 grid.
+//! The formats share the token set and differ in operand sizes: `.xlsb`
+//! stores rows in 4 bytes and has a 1,048,576 x 16,384 grid, BIFF8 stores
+//! rows in 2 bytes and has a 65,536 x 256 grid, and BIFF5 (Excel 5.0/95)
+//! packs a 14-bit row and the relative flags into 2 bytes, a column into 1,
+//! and has a 16,384 x 256 grid.
 
 use super::biff_ftab::FTAB;
 
@@ -13,34 +15,86 @@ use super::biff_ftab::FTAB;
 pub(super) enum Dialect {
     Xlsb,
     Biff8,
+    Biff5,
 }
 
 impl Dialect {
-    fn row_bytes(self) -> usize {
-        match self {
-            Dialect::Xlsb => 4,
-            Dialect::Biff8 => 2,
-        }
-    }
-
     pub(super) fn max_row(self) -> u32 {
         match self {
             Dialect::Xlsb => 1_048_575,
             Dialect::Biff8 => 65_535,
+            Dialect::Biff5 => 16_383,
         }
     }
 
     pub(super) fn max_col(self) -> u32 {
         match self {
             Dialect::Xlsb => 16_383,
-            Dialect::Biff8 => 255,
+            Dialect::Biff8 | Dialect::Biff5 => 255,
         }
     }
 
-    fn read_row(self, rgce: &[u8], at: usize) -> Option<u32> {
+    /// Bytes of a cell reference operand (`RgceLoc`).
+    fn cell_bytes(self) -> usize {
         match self {
-            Dialect::Xlsb => u32_at(rgce, at),
-            Dialect::Biff8 => u16_at(rgce, at).map(u32::from),
+            Dialect::Xlsb => 6,
+            Dialect::Biff8 => 4,
+            Dialect::Biff5 => 3,
+        }
+    }
+
+    /// Bytes of an area operand (`RgceArea`).
+    fn area_bytes(self) -> usize {
+        match self {
+            Dialect::Xlsb => 12,
+            Dialect::Biff8 => 8,
+            Dialect::Biff5 => 6,
+        }
+    }
+
+    /// The row and the column with its relative flags in bits 15 (row) and
+    /// 14 (column), as `.xlsb` and BIFF8 store them.
+    fn read_cell(self, rgce: &[u8], at: usize) -> Option<(u32, u16)> {
+        match self {
+            Dialect::Xlsb => Some((u32_at(rgce, at)?, u16_at(rgce, at + 4)?)),
+            Dialect::Biff8 => Some((u32::from(u16_at(rgce, at)?), u16_at(rgce, at + 2)?)),
+            Dialect::Biff5 => {
+                let row = u16_at(rgce, at)?;
+                let col = *rgce.get(at + 2)?;
+                Some((u32::from(row & 0x3FFF), (row & 0xC000) | u16::from(col)))
+            }
+        }
+    }
+
+    /// `(first row, last row, first col, last col)`, columns with flags.
+    fn read_area(self, rgce: &[u8], at: usize) -> Option<(u32, u32, u16, u16)> {
+        match self {
+            Dialect::Xlsb | Dialect::Biff8 => {
+                let rb = if self == Dialect::Xlsb { 4 } else { 2 };
+                let row = |at| {
+                    if rb == 4 {
+                        u32_at(rgce, at)
+                    } else {
+                        u16_at(rgce, at).map(u32::from)
+                    }
+                };
+                Some((
+                    row(at)?,
+                    row(at + rb)?,
+                    u16_at(rgce, at + 2 * rb)?,
+                    u16_at(rgce, at + 2 * rb + 2)?,
+                ))
+            }
+            Dialect::Biff5 => {
+                let (r1, r2) = (u16_at(rgce, at)?, u16_at(rgce, at + 2)?);
+                let (c1, c2) = (*rgce.get(at + 4)?, *rgce.get(at + 5)?);
+                Some((
+                    u32::from(r1 & 0x3FFF),
+                    u32::from(r2 & 0x3FFF),
+                    (r1 & 0xC000) | u16::from(c1),
+                    (r2 & 0xC000) | u16::from(c2),
+                ))
+            }
         }
     }
 }
@@ -60,6 +114,10 @@ pub(super) struct FormulaContext<'a> {
     /// The external names (add-in functions such as `_xlfn.IFS`) that
     /// `PtgNameX` reaches through each `ixti`; empty where there are none.
     pub(super) extern_names: &'a [Vec<String>],
+    /// BIFF5 only: the workbook's sheet names, which its 3D references
+    /// index directly, and the code page of its string constants.
+    pub(super) biff5_sheets: &'a [String],
+    pub(super) codepage: u16,
 }
 
 fn u16_at(buf: &[u8], at: usize) -> Option<u16> {
@@ -111,7 +169,9 @@ pub(super) fn decode(
     context: &FormulaContext<'_>,
 ) -> Option<String> {
     let dialect = context.dialect;
-    let rb = dialect.row_bytes();
+    let (cb, ab) = (dialect.cell_bytes(), dialect.area_bytes());
+    // BIFF5 3D tokens: ixals, 8 reserved bytes, itabFirst, itabLast.
+    let prefix3d = if dialect == Dialect::Biff5 { 14 } else { 2 };
     let mut stack: Vec<String> = Vec::new();
     let mut at = 0usize;
     while at < rgce.len() {
@@ -156,6 +216,15 @@ pub(super) fn decode(
                         let count = usize::from(u16_at(rgce, at)?);
                         let end = at + 2 + count * 2;
                         let text = utf16(rgce.get(at + 2..end)?);
+                        at = end;
+                        text
+                    }
+                    Dialect::Biff5 => {
+                        let count = usize::from(*rgce.get(at)?);
+                        let end = at + 1 + count;
+                        let text =
+                            super::xls::decode_codepage(rgce.get(at + 1..end)?, context.codepage)
+                                .ok()?;
                         at = end;
                         text
                     }
@@ -258,23 +327,20 @@ pub(super) fn decode(
             0x23 => {
                 let index = match dialect {
                     Dialect::Xlsb => u32_at(rgce, at)? as usize,
-                    Dialect::Biff8 => usize::from(u16_at(rgce, at)?),
+                    Dialect::Biff8 | Dialect::Biff5 => usize::from(u16_at(rgce, at)?),
                 };
-                at += 4;
+                // BIFF5 follows the index with 12 unused bytes.
+                at += if dialect == Dialect::Biff5 { 14 } else { 4 };
                 stack.push(context.names.get(index.checked_sub(1)?)?.clone());
             }
             0x24 | 0x2C => {
-                let (row, col) = (dialect.read_row(rgce, at)?, u16_at(rgce, at + rb)?);
-                at += rb + 2;
+                let (row, col) = dialect.read_cell(rgce, at)?;
+                at += cb;
                 stack.push(cell_ref(dialect, row, col, cell, base == 0x2C)?);
             }
             0x25 | 0x2D => {
-                let (r1, r2) = (
-                    dialect.read_row(rgce, at)?,
-                    dialect.read_row(rgce, at + rb)?,
-                );
-                let (c1, c2) = (u16_at(rgce, at + 2 * rb)?, u16_at(rgce, at + 2 * rb + 2)?);
-                at += 2 * rb + 4;
+                let (r1, r2, c1, c2) = dialect.read_area(rgce, at)?;
+                at += ab;
                 stack.push(area_ref(dialect, r1, r2, c1, c2, cell, base == 0x2D)?);
             }
             // PtgMemArea, PtgMemErr, PtgMemNoMem: 4 unused bytes and the
@@ -284,13 +350,14 @@ pub(super) fn decode(
             // PtgMemFunc: the same without the unused bytes.
             0x29 => at += 2,
             0x2A => {
-                at += rb + 2;
+                at += cb;
                 stack.push("#REF!".to_string());
             }
             0x2B => {
-                at += 2 * rb + 4;
+                at += ab;
                 stack.push("#REF!".to_string());
             }
+            0x39 if dialect == Dialect::Biff5 => return None,
             0x39 => {
                 // PtgNameX: an external name, here an add-in or newer
                 // function name used as a `PtgFuncVar` 255 operand.
@@ -301,38 +368,31 @@ pub(super) fn decode(
                 stack.push(names.get(index.checked_sub(1)?)?.clone());
             }
             0x3A => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                let (row, col) = (dialect.read_row(rgce, at + 2)?, u16_at(rgce, at + 2 + rb)?);
-                at += 2 + rb + 2;
+                let sheet = sheet_3d(context, rgce, at)?;
+                let (row, col) = dialect.read_cell(rgce, at + prefix3d)?;
+                at += prefix3d + cb;
                 stack.push(format!(
                     "{sheet}!{}",
                     cell_ref(dialect, row, col, cell, false)?
                 ));
             }
             0x3B => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                let (r1, r2) = (
-                    dialect.read_row(rgce, at + 2)?,
-                    dialect.read_row(rgce, at + 2 + rb)?,
-                );
-                let (c1, c2) = (
-                    u16_at(rgce, at + 2 + 2 * rb)?,
-                    u16_at(rgce, at + 4 + 2 * rb)?,
-                );
-                at += 2 + 2 * rb + 4;
+                let sheet = sheet_3d(context, rgce, at)?;
+                let (r1, r2, c1, c2) = dialect.read_area(rgce, at + prefix3d)?;
+                at += prefix3d + ab;
                 stack.push(format!(
                     "{sheet}!{}",
                     area_ref(dialect, r1, r2, c1, c2, cell, false)?
                 ));
             }
             0x3C => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                at += 2 + rb + 2;
+                let sheet = sheet_3d(context, rgce, at)?;
+                at += prefix3d + cb;
                 stack.push(format!("{sheet}!#REF!"));
             }
             0x3D => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                at += 2 + 2 * rb + 4;
+                let sheet = sheet_3d(context, rgce, at)?;
+                at += prefix3d + ab;
                 stack.push(format!("{sheet}!#REF!"));
             }
             // PtgExp outside a lone-token formula, PtgTbl (data tables) and
@@ -355,8 +415,28 @@ fn push_call(stack: &mut Vec<String>, name: &str, argc: usize) -> Option<()> {
     Some(())
 }
 
-fn extern_sheet<'a>(context: &FormulaContext<'a>, ixti: u16) -> Option<&'a str> {
-    context.sheets.get(usize::from(ixti))?.as_deref()
+/// The sheet qualifier of a 3D token whose operands start at `at`: an
+/// `ixti` into the EXTERNSHEET list, or in BIFF5 a negative `ixals` (this
+/// workbook; a positive one is another workbook) and the first and last
+/// sheet indexes.
+fn sheet_3d(context: &FormulaContext<'_>, rgce: &[u8], at: usize) -> Option<String> {
+    if context.dialect != Dialect::Biff5 {
+        return context.sheets.get(usize::from(u16_at(rgce, at)?))?.clone();
+    }
+    if u16_at(rgce, at)? as i16 >= 0 {
+        return None;
+    }
+    let first = context
+        .biff5_sheets
+        .get(usize::from(u16_at(rgce, at + 10)?))?;
+    let last = context
+        .biff5_sheets
+        .get(usize::from(u16_at(rgce, at + 12)?))?;
+    Some(if first == last {
+        sheet_qualifier(first)
+    } else {
+        sheet_span_qualifier(first, last)
+    })
 }
 
 const ROW_RELATIVE: u16 = 0x8000;
@@ -379,6 +459,7 @@ fn resolve_corner(
     let (col_bits, row_mod, col_mod) = match dialect {
         Dialect::Xlsb => (14, 1_048_576i64, 16_384i64),
         Dialect::Biff8 => (8, 65_536, 256),
+        Dialect::Biff5 => (8, 16_384, 256),
     };
     let col_value = col & ((1u16 << col_bits) - 1);
     let mut r = row;
@@ -388,6 +469,8 @@ fn resolve_corner(
             let delta = match dialect {
                 Dialect::Xlsb => i64::from(row as i32),
                 Dialect::Biff8 => i64::from(row as u16 as i16),
+                // 14 bits, sign-extended
+                Dialect::Biff5 => i64::from(((row as u16) << 2) as i16 >> 2),
             };
             r = (i64::from(cell.0) + delta).rem_euclid(row_mod) as u32;
         }
@@ -503,13 +586,19 @@ fn needs_quoting(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let letters = upper.chars().take_while(char::is_ascii_alphabetic).count();
     let digits = &upper[letters..];
+    let column = upper[..letters].bytes().fold(0u32, |n, b| {
+        n.saturating_mul(26).saturating_add(u32::from(b - b'A' + 1))
+    });
     if (1..=3).contains(&letters)
+        && column <= 16_384
         && !digits.is_empty()
         && digits.chars().all(|c| c.is_ascii_digit())
     {
         return true;
     }
-    upper == "R"
+    upper == "TRUE"
+        || upper == "FALSE"
+        || upper == "R"
         || upper == "C"
         || upper.starts_with('R') && upper[1..].chars().all(|c| c.is_ascii_digit() || c == 'C')
 }
@@ -528,6 +617,8 @@ mod tests {
             sheets,
             names,
             extern_names: &[],
+            biff5_sheets: &[],
+            codepage: 0,
         }
     }
 
@@ -607,6 +698,55 @@ mod tests {
     }
 
     #[test]
+    fn biff5_refs_3d_spans_names_and_code_page_strings() {
+        let sheets = ["Jan".to_string(), "Feb".to_string(), "My Data".to_string()];
+        let names = ["Rate".to_string()];
+        let context = FormulaContext {
+            dialect: Dialect::Biff5,
+            sheets: &[],
+            names: &names,
+            extern_names: &[],
+            biff5_sheets: &sheets,
+            codepage: 1252,
+        };
+        let ref3d = |ptg: u8, first: u16, last: u16| {
+            let mut t = vec![ptg];
+            t.extend_from_slice(&(-1i16).to_le_bytes()); // ixals: this workbook
+            t.extend_from_slice(&[0; 8]);
+            t.extend_from_slice(&first.to_le_bytes());
+            t.extend_from_slice(&last.to_le_bytes());
+            t
+        };
+        // SUM(Jan:Feb!B3) + 'My Data'!$A$1:$C$16384 * Rate & "€"
+        let mut rgce = ref3d(0x3A, 0, 1);
+        rgce.extend_from_slice(&(0xC000u16 | 2).to_le_bytes()); // B3, relative
+        rgce.push(1);
+        rgce.extend_from_slice(&[0x19, 0x10, 0, 0]); // AttrSum
+        rgce.extend(ref3d(0x3B, 2, 2));
+        rgce.extend_from_slice(&0u16.to_le_bytes());
+        rgce.extend_from_slice(&16_383u16.to_le_bytes());
+        rgce.extend_from_slice(&[0, 2]);
+        rgce.push(0x23); // PtgName: index, then 12 unused bytes
+        rgce.extend_from_slice(&1u16.to_le_bytes());
+        rgce.extend_from_slice(&[0; 12]);
+        rgce.extend_from_slice(&[0x05, 0x03]); // *, +
+        rgce.extend_from_slice(&[0x17, 1, 0x80, 0x08]); // "€" in cp1252, &
+        assert_eq!(
+            decode(&rgce, (0, 0), &context).as_deref(),
+            Some("SUM(Jan:Feb!B3)+'My Data'!$A:$C*Rate&\"€\"")
+        );
+        // RefN one row up and one column left of D10: a 14-bit row offset
+        // packed with the flags, an 8-bit column.
+        let rgce = [0x4C, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode(&rgce, (9, 3), &context).as_deref(), Some("C9"));
+        // A positive ixals is another workbook, which has no sheet name here.
+        let mut rgce = ref3d(0x3A, 0, 0);
+        rgce[1..3].copy_from_slice(&1i16.to_le_bytes());
+        rgce.extend_from_slice(&[0, 0, 0]);
+        assert_eq!(decode(&rgce, (0, 0), &context), None);
+    }
+
+    #[test]
     fn writes_whole_columns_and_quoted_sheets() {
         let sheets = [Some(sheet_qualifier("My Data"))];
         let mut rgce = vec![0x3B, 0, 0];
@@ -637,6 +777,8 @@ mod tests {
             sheets: &[],
             names: &[],
             extern_names: &extern_names,
+            biff5_sheets: &[],
+            codepage: 0,
         };
         let mut rgce = vec![0x39, 0, 0, 1, 0, 0, 0];
         rgce.extend_from_slice(&[0x1D, 1, 0x1E, 1, 0]);

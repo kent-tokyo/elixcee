@@ -64,10 +64,16 @@ pub(super) fn read_xls(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
     validate_shared_strings_within(&globals.strings, &budget.limits)?;
 
     let context = FormulaContext {
-        dialect: Dialect::Biff8,
+        dialect: if globals.biff8 {
+            Dialect::Biff8
+        } else {
+            Dialect::Biff5
+        },
         sheets: &globals.extern_sheets,
         names: &globals.names,
         extern_names: &globals.extern_names,
+        biff5_sheets: &globals.sheet_names,
+        codepage: globals.codepage,
     };
     let mut sheets = Vec::new();
     for sheet in &globals.sheets {
@@ -148,10 +154,16 @@ pub(super) fn defined_names_for_path(path: &str) -> Result<Vec<super::XlsxDefine
     let stream = workbook_stream(path, &mut budget)?;
     let globals = parse_globals(path, &stream)?;
     let context = FormulaContext {
-        dialect: Dialect::Biff8,
+        dialect: if globals.biff8 {
+            Dialect::Biff8
+        } else {
+            Dialect::Biff5
+        },
         sheets: &globals.extern_sheets,
         names: &globals.names,
         extern_names: &globals.extern_names,
+        biff5_sheets: &globals.sheet_names,
+        codepage: globals.codepage,
     };
     // BOUNDSHEET index -> index among the worksheets read_xls returns.
     let mut worksheet_index = Vec::new();
@@ -371,7 +383,11 @@ impl<'r, 'a> Reader<'r, 'a> {
             let width = if wide { 2 } else { 1 };
             let take = (data.len() / width).min(count);
             if take == 0 {
-                return None;
+                // A byte left over at the end of a record, too short for a
+                // 16-bit character: some writers leave one before the next
+                // CONTINUE, which starts with the flags byte again.
+                self.pos += data.len();
+                continue;
             }
             let bytes = &data[..take * width];
             if wide {
@@ -387,7 +403,7 @@ impl<'r, 'a> Reader<'r, 'a> {
 }
 
 /// Decodes BIFF5 8-bit text in the workbook's code page.
-fn decode_codepage(bytes: &[u8], codepage: u16) -> Result<String, String> {
+pub(super) fn decode_codepage(bytes: &[u8], codepage: u16) -> Result<String, String> {
     if bytes.is_ascii() {
         return Ok(String::from_utf8_lossy(bytes).into_owned());
     }
@@ -466,7 +482,9 @@ struct Globals {
     extern_sheets: Vec<Option<String>>,
     extern_names: Vec<Vec<String>>,
     names: Vec<String>,
-    /// `(itab, rgce)` of each NAME, in the order of `names` (BIFF8 only).
+    /// The name of each BOUNDSHEET, which BIFF5 3D references index.
+    sheet_names: Vec<String>,
+    /// `(itab, rgce)` of each NAME, in the order of `names`.
     name_formulas: Vec<(u16, Vec<u8>)>,
 }
 
@@ -482,6 +500,7 @@ fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
         extern_sheets: Vec::new(),
         extern_names: Vec::new(),
         names: Vec::new(),
+        sheet_names: Vec::new(),
         name_formulas: Vec::new(),
     };
     let mut supbooks: Vec<(SupBookKind, Vec<String>)> = Vec::new();
@@ -512,17 +531,20 @@ fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
         match record.typ {
             FILEPASS => return Err(foreign::encrypted_workbook_error(path)),
             CODEPAGE => globals.codepage = u16_at(data, 0).unwrap_or(1252),
+            // A FORMAT that cannot be read leaves its cells General rather
+            // than refusing the workbook, as Excel and calamine do.
             FORMAT => {
-                let id = u16_at(data, 0).ok_or_else(|| malformed("FORMAT"))?;
+                let Some(id) = u16_at(data, 0) else { continue };
                 let code = if globals.biff8 {
-                    let mut reader = record.reader(2);
-                    xl_unicode_string(&mut reader).ok_or_else(|| malformed("FORMAT"))?
+                    xl_unicode_string(&mut record.reader(2))
                 } else {
-                    let len = usize::from(*data.get(2).ok_or_else(|| malformed("FORMAT"))?);
-                    let bytes = data.get(3..3 + len).ok_or_else(|| malformed("FORMAT"))?;
-                    decode_codepage(bytes, globals.codepage)?
+                    data.get(2)
+                        .and_then(|&len| data.get(3..3 + usize::from(len)))
+                        .and_then(|bytes| decode_codepage(bytes, globals.codepage).ok())
                 };
-                globals.formats.insert(u32::from(id), code);
+                if let Some(code) = code {
+                    globals.formats.insert(u32::from(id), code);
+                }
             }
             XF => globals
                 .xf_formats
@@ -534,6 +556,7 @@ fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
                 let name = short_string(data, 6, globals.biff8, globals.codepage)?
                     .ok_or_else(|| malformed("BOUNDSHEET"))?
                     .0;
+                globals.sheet_names.push(name.clone());
                 globals.sheets.push(BoundSheet {
                     offset,
                     state,
@@ -582,18 +605,21 @@ fn parse_globals(path: &str, stream: &[u8]) -> Result<Globals, String> {
                 globals
                     .names
                     .push(defined_name(data, globals.biff8, globals.codepage)?);
-                if globals.biff8 {
-                    // The formula follows the name: cce at 4, sheet at 8
-                    // (1-based; 0 for workbook scope).
-                    let cce = usize::from(u16_at(data, 4).unwrap_or(0));
-                    let len = usize::from(data[3]);
+                // The formula follows the name: cce at 4, sheet at 8
+                // (1-based; 0 for workbook scope). BIFF5 names have no
+                // flags byte and are one byte per character.
+                let cce = usize::from(u16_at(data, 4).unwrap_or(0));
+                let len = usize::from(data[3]);
+                let start = if globals.biff8 {
                     let wide = data.get(14).is_some_and(|f| f & 1 != 0);
-                    let start = 15 + if wide { len * 2 } else { len };
-                    let rgce = data.get(start..start + cce).unwrap_or_default().to_vec();
-                    globals
-                        .name_formulas
-                        .push((u16_at(data, 8).unwrap_or(0), rgce));
-                }
+                    15 + if wide { len * 2 } else { len }
+                } else {
+                    14 + len
+                };
+                let rgce = data.get(start..start + cce).unwrap_or_default().to_vec();
+                globals
+                    .name_formulas
+                    .push((u16_at(data, 8).unwrap_or(0), rgce));
             }
             EOF => break,
             _ => {}
@@ -778,7 +804,9 @@ fn parse_sheet(
     // The cell of the last FORMULA whose string value is in the STRING
     // record that follows it.
     let mut string_for: Option<(u32, u32)> = None;
-    let mut pending: Vec<(u32, u32)> = Vec::new();
+    // (cell, top-left cell its PtgExp names)
+    type Cell = (u32, u32);
+    let mut pending: Vec<(Cell, Option<Cell>)> = Vec::new();
     let mut ranges: Vec<FormulaRange> = Vec::new();
     while let Some(record) = records.next_record()? {
         let body = record.data();
@@ -870,8 +898,10 @@ fn parse_sheet(
             }
             LABEL | RSTRING => {
                 let (row, col, xf) = head()?;
-                let text = cell_string(&record, 6, globals)?;
-                put(&mut data, row, col, xf, SheetCell::Str(text));
+                // A damaged string drops its cell, not the workbook.
+                if let Ok(text) = cell_string(&record, 6, globals) {
+                    put(&mut data, row, col, xf, SheetCell::Str(text));
+                }
             }
             BOOLERR => {
                 let (row, col, xf) = head()?;
@@ -910,24 +940,27 @@ fn parse_sheet(
                     data.styles
                         .insert((u32::from(row) + 1, u32::from(col) + 1), xf);
                 }
-                if globals.biff8 {
-                    let cce = usize::from(u16_at(body, 20).ok_or_else(|| malformed("FORMULA"))?);
-                    let rgce = body.get(22..22 + cce).ok_or_else(|| malformed("FORMULA"))?;
-                    let pos = (u32::from(row), u32::from(col));
-                    if rgce.first() == Some(&PTG_EXP) {
-                        pending.push(pos);
-                    } else if let Some(text) = ptg::decode(rgce, pos, context) {
-                        data.formulas.insert((pos.0 + 1, pos.1 + 1), text);
-                    }
+                let cce = usize::from(u16_at(body, 20).ok_or_else(|| malformed("FORMULA"))?);
+                let rgce = body.get(22..22 + cce).ok_or_else(|| malformed("FORMULA"))?;
+                let pos = (u32::from(row), u32::from(col));
+                if rgce.first() == Some(&PTG_EXP) {
+                    // PtgExp names the range's top-left cell, which picks
+                    // the right SHRFMLA where ranges overlap.
+                    let master = u16_at(rgce, 1).zip(u16_at(rgce, 3));
+                    pending.push((pos, master.map(|(r, c)| (u32::from(r), u32::from(c)))));
+                } else if let Some(text) = ptg::decode(rgce, pos, context) {
+                    data.formulas.insert((pos.0 + 1, pos.1 + 1), text);
                 }
             }
             STRING => {
                 if let Some((row, col)) = string_for.take() {
-                    let text = cell_string(&record, 0, globals)?;
+                    let Ok(text) = cell_string(&record, 0, globals) else {
+                        continue;
+                    };
                     data.cells.insert((row + 1, col + 1), SheetCell::Str(text));
                 }
             }
-            SHRFMLA | ARRAY if globals.biff8 => {
+            SHRFMLA | ARRAY => {
                 let at = if record.typ == SHRFMLA { 8 } else { 12 };
                 let (Some(r1), Some(r2), Some(&c1), Some(&c2)) =
                     (u16_at(body, 0), u16_at(body, 2), body.get(4), body.get(5))
@@ -969,11 +1002,17 @@ fn parse_sheet(
             _ => {}
         }
     }
-    for (row, col) in pending {
-        let Some(range) = ranges.iter().find(|range| {
+    for ((row, col), master) in pending {
+        let contains = |range: &&FormulaRange| {
             (range.first.0..=range.last.0).contains(&row)
                 && (range.first.1..=range.last.1).contains(&col)
-        }) else {
+        };
+        let Some(range) = ranges
+            .iter()
+            .filter(contains)
+            .find(|range| Some(range.first) == master)
+            .or_else(|| ranges.iter().find(contains))
+        else {
             continue;
         };
         // An array formula is written once, on its top-left cell, as
@@ -1019,6 +1058,22 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_left_over_before_a_continue_is_skipped() {
+        // "LCx": "LC" wide in one CONTINUE that ends with a stray byte (as
+        // ExcelDataReader's Issue467 file has, after an empty CONTINUE),
+        // "x" in the next.
+        let first: &[u8] = &[3, 0];
+        let empty: &[u8] = &[];
+        let second: &[u8] = &[1, b'L', 0, b'C', 0, 0];
+        let third: &[u8] = &[0, b'x'];
+        let more = [empty, second, third];
+        let mut reader = Reader::new(first, &more, 0);
+        let count = usize::from(reader.u16().unwrap());
+        assert_eq!(reader.chars(count, true).as_deref(), Some("LCx"));
+        assert!(reader.at_end());
+    }
+
+    #[test]
     fn shared_string_skips_runs_and_phonetic_data() {
         // cch=2, flags rich+ext, cRun=1, cbExtRst=3, "hi", one run, 3 bytes.
         let body: &[u8] = &[
@@ -1051,5 +1106,68 @@ mod tests {
         let sheets = read_xls(&path, &ReadOptions::default()).unwrap();
         assert!(!sheets.is_empty());
         assert!(!date1904_for_path(&path).unwrap());
+    }
+
+    /// A BIFF8 record: type, length, body.
+    fn record(typ: u16, body: &[u8]) -> Vec<u8> {
+        let mut out = typ.to_le_bytes().to_vec();
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A FORMULA record at `(row, col)` with a cached 0 and `rgce`.
+    fn formula(row: u16, col: u16, rgce: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&row.to_le_bytes());
+        body.extend_from_slice(&col.to_le_bytes());
+        body.extend_from_slice(&[0; 2]); // xf
+        body.extend_from_slice(&[0; 8]); // cached 0.0
+        body.extend_from_slice(&[0; 6]); // flags, chn
+        body.extend_from_slice(&(rgce.len() as u16).to_le_bytes());
+        body.extend_from_slice(rgce);
+        record(FORMULA, &body)
+    }
+
+    fn shrfmla(first_row: u16, last_row: u16, rgce: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&first_row.to_le_bytes());
+        body.extend_from_slice(&last_row.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 1]); // columns A:A, reserved, cUse
+        body.extend_from_slice(&(rgce.len() as u16).to_le_bytes());
+        body.extend_from_slice(rgce);
+        record(SHRFMLA, &body)
+    }
+
+    #[test]
+    fn overlapping_shared_formulas_use_the_range_ptg_exp_names() {
+        // A1:A6 share 1+1; A3:A6 are then overwritten with a second shared
+        // formula 2+2 whose range overlaps the first.
+        let exp = |row: u16| [PTG_EXP, row as u8, 0, 0, 0];
+        let one_plus_one = [0x1E, 1, 0, 0x1E, 1, 0, 0x03];
+        let two_plus_two = [0x1E, 2, 0, 0x1E, 2, 0, 0x03];
+        let mut stream = record(BOF, &[0x00, 0x06, 0x10, 0x00]);
+        stream.extend(formula(0, 0, &exp(0)));
+        stream.extend(shrfmla(0, 5, &one_plus_one));
+        stream.extend(formula(1, 0, &exp(0)));
+        stream.extend(formula(2, 0, &exp(2)));
+        stream.extend(shrfmla(2, 5, &two_plus_two));
+        stream.extend(formula(3, 0, &exp(2)));
+        stream.extend(record(EOF, &[]));
+        let globals = parse_globals("t.xls", &record(BOF, &[0x00, 0x06, 0x05, 0x00])).unwrap();
+        let context = FormulaContext {
+            dialect: Dialect::Biff8,
+            sheets: &[],
+            names: &[],
+            extern_names: &[],
+            biff5_sheets: &[],
+            codepage: 1252,
+        };
+        let data = parse_sheet(&stream, &globals, &context).unwrap();
+        let at = |row| data.formulas.get(&(row, 1)).map(String::as_str);
+        assert_eq!(
+            [at(1), at(2), at(3), at(4)],
+            [Some("1+1"), Some("1+1"), Some("2+2"), Some("2+2")]
+        );
     }
 }
