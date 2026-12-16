@@ -106,7 +106,7 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
-      - name: cargo test legacy-formats (.xls via calamine)
+      - name: cargo test legacy-formats (code-page decoding)
         run: cargo test --features legacy-formats --lib legacy_format
 
       - name: cargo build --release --workspace

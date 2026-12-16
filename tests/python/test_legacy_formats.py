@@ -1,5 +1,5 @@
-"""Reading ``.xls`` (and, through the same path, ``.xlsb``) with the wheel's
-``legacy-formats`` feature, then saving as ``.xlsx``.
+"""Reading ``.xls`` with elixcee's native reader through the wheel, then
+saving as ``.xlsx``.
 
 ``tests/fixtures/legacy/sample.xls`` is LibreOffice's BIFF8 export of a small
 openpyxl workbook: a ``Data`` sheet with strings, numbers, dates, booleans,
