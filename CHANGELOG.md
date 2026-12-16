@@ -13,6 +13,83 @@ All notable changes to this project are documented in this file, following the [
   and number formats, and a header row that can be bold, frozen and
   autofiltered. `stream_writer::display_width` counts East Asian wide
   characters as 2 for sizing columns (#120).
+- VBA: `Optional ByVal x` / `Optional ByRef x` (the order VBA uses) now
+  parse; they were a parse error. A Function's return value starts as its
+  type's default, so `Total = Total + x` works and an unassigned `As Long`
+  Function returns 0 (it raised "Undefined variable" / returned Empty).
+  Class Subs accept Optional, ParamArray and named arguments.
+- Formulas: COUNTIF/SUMIF/COUNTIFS/AVERAGEIF-style criteria accept a leading
+  `=` (`"=3"`, `"=apple"`, `"="` for blanks) and compare text with `>`/`<`
+  (`">b"`); these matched nothing before. Database functions (DSUM, DCOUNT,
+  ...) read plain text criteria as "begins with", as Excel does. VBA's
+  `WorksheetFunction.CountIf`/`SumIf` now use the same rules.
+- VBA: `a Is b` compares object identity (only `Is Nothing` parsed before),
+  and a Function returning an object can be passed straight to an object
+  parameter (`Pick(1, 2, Build(9))` raised "Object parameter requires an
+  object variable").
+- Formulas: a LET name or LAMBDA argument bound to a range now stands for
+  the range (`=LET(x,A1:A3,SUM(x))`, `=LAMBDA(x,ROWS(x))(A1:B3)`); it gave
+  #VALUE!. Later LET bindings can use earlier names (`=LET(x,1,y,x+1,y)`).
+- Spills: element-wise results (`=A1:A3*B1:B3`, `=IF(A1:A3>1,1,0)`), MAP,
+  SCAN, BYROW and LET now spill down a column like their source; they spilled
+  across a row.
+- GROUPBY and PIVOTBY show grand totals when total_depth is omitted, as Excel
+  does; an empty argument slot takes the default instead of #VALUE!.
+- SEQUENCE, RANDARRAY, TAKE and DROP accept omitted arguments
+  (`=SEQUENCE(,3)`, `=TAKE(A1:B6,,1)`).
+- VBA: `Year`/`Month`/`Day`/`DateAdd`/`DateDiff` with a serial outside
+  100-01-01..9999-12-31 raise Overflow, and `Space`/`String` with a huge
+  count raise Overflow or Out of memory; they panicked.
+- Workbook recalculation: a defined name passed to a called LAMBDA
+  (`=LAMBDA(x,x+1)(Data)`) now resolves; it gave #NAME?.
+- VBA: numeric literals in scientific notation (`1E+3`, `1.5E-2`, `2e3`)
+  now parse; they were a parse error. A literal too large for a Double is
+  an overflow error.
+- Reader: a chart written with the default chart namespace (as openpyxl
+  writes it) now reports its legend; it was always `legend: false`.
+- ODS save wrote sheets in alphabetical order under their lowercased names
+  (`second` before `sheet1`); it now keeps tab order and display names.
+- VBA: `Application.Calculation = xlCalculationAutomatic` switched to
+  manual mode, and `Range.Sort Order1:=xlDescending, Header:=xlYes` sorted
+  ascending without a header, because the constants were matched
+  case-sensitively. Common Excel constants (`xlAscending`, `xlDescending`,
+  `xlYes`, `xlNo`, paste types, border edges and weights, format-condition
+  operators, `xlA1`/`xlR1C1`, file formats) are now also defined as values,
+  so they work in computed arguments.
+- Formulas: `TREND` and `GROWTH` accept an omitted `known_x` (defaulting
+  to `{1;2;3;…}`), `GROWTH` accepts zero or negative x values (only
+  `known_y` must be positive), and with one x variable both spill in the
+  shape of `new_x` (a column for column inputs) instead of a row.
+  `SORTBY` on a single column spills down a column instead of across a row.
+- VBA: `ws.Delete` on the active sheet (for example a sheet just made by
+  `Worksheets.Add`) now deletes it and activates the neighbouring tab, as
+  Excel does, instead of silently doing nothing; deleting the last sheet is
+  an error. `Worksheets.Add` names new tabs `Sheet2`, `Sheet3`, … instead of
+  `sheet2`.
+- Formulas: `TEXT` with a date/time format and a value outside Excel's
+  date range (below 0 or after 31-Dec-9999) returns `#VALUE!` instead of
+  hanging or panicking on huge serials; `Range.Text` shows `########`.
+- Saving refuses a queued drawing-shape geometry edit whose drawing part
+  the source workbook lacks, like every other drawing edit, instead of
+  silently dropping it.
+- Formulas: `DURATION`, `MDURATION` and the `COUP*` functions no longer hang
+  when the coupon schedule would start before 1900; they return `#NUM!`.
+- Formulas: `INDIRECT` with text that isn't an address (for example `<a>1`)
+  returns `#REF!` instead of panicking (`elixcee-types` `parse_cell_addr`
+  now rejects non-letter columns).
+- Formulas: `REPLACE` appends when the start is past the end of the text, and
+  returns `#VALUE!` for a start below 1 or a negative length, instead of
+  panicking.
+- Formulas: `SEQUENCE` and `RANDARRAY` refuse results over the 10,000,000
+  element limit instead of trying to allocate them.
+- Formulas: `POISSON`/`POISSON.DIST` stay finite for large counts (they
+  returned NaN past a few hundred, and the cumulative form was quadratic).
+- Formulas: `PERCENTRANK`/`PERCENTRANK.INC` interpolate between values as
+  Excel does, instead of failing when `x` isn't in the array.
+- Formulas: `DATEDIF(..., "MD")` counts from the start day in the month
+  before the end date, as Excel does (31-Mar to 1-Apr is 1, not 0).
+- Tests: every function in the formula dispatch table is swept with a spread
+  of bad and edge-case arguments; none may panic or hang.
 - CJK: defined names, LET/LAMBDA parameters and table names written in
   Japanese, Chinese or Korean (`=SUM(金額)`) are parsed; they used to fail
   with `Unexpected character`.

@@ -267,6 +267,7 @@ fn is_resolvable(
                 | "__application_run"
                 | "__application_ontime"
                 | "__is_nothing"
+                | "__is_same"
         )
         // `WorksheetFunction.X` / `Application.X`: resolved by the formula
         // engine at run time.
@@ -2275,6 +2276,53 @@ mod tests {
             "Variable 'missing' used without declaration under Option Explicit"
         );
         assert!(span.end > span.start);
+    }
+
+    #[test]
+    fn strict_compile_check_finds_undeclared_names_in_every_expression_shape() {
+        for (stmt, name) in [
+            ("x = Cells(missing, 1).Value", "missing"),
+            ("x = Cells(1, missing).Value", "missing"),
+            ("x = Len(missing)", "missing"),
+            ("x = -missing", "missing"),
+            ("x = Not missing", "missing"),
+            ("x = missing & \"a\"", "missing"),
+            ("x = Range(\"A1\").Offset(missing, 0).Value", "missing"),
+            ("x = Range(\"A1\").Offset(0, missing).Value", "missing"),
+            ("x = Worksheets(missing).Range(\"A1\").Value", "missing"),
+            (
+                "x = Workbooks(missing).Worksheets(1).Range(\"A1\").Value",
+                "missing",
+            ),
+            (
+                "x = Workbooks(1).Worksheets(missing).Range(\"A1\").Value",
+                "missing",
+            ),
+            ("x = coll(missing)", "missing"),
+            ("x = c(missing)", "missing"),
+            ("x = c.Item(missing)", "missing"),
+            ("x = obj.Count", "obj"),
+            ("x = c.Exists(missing)", "missing"),
+            ("x = Cells.Find(missing).Row", "missing"),
+            ("x = Range(\"A1\").Resize(missing).Count", "missing"),
+            ("x = IIf(missing, 1, 2)", "missing"),
+        ] {
+            let source = format!(
+                "Option Explicit\nSub Main()\n    Dim x, c As New Collection\n    {stmt}\nEnd Sub\n"
+            );
+            let Ok(prog) = parser::parse(&source) else {
+                panic!("{stmt} does not parse");
+            };
+            let found = compile_check_errors_strict(&prog, &HashSet::new()).map(|(m, _)| m);
+            assert_eq!(
+                found.as_deref(),
+                Some(
+                    format!("Variable '{name}' used without declaration under Option Explicit")
+                        .as_str()
+                ),
+                "{stmt}"
+            );
+        }
     }
 
     #[test]

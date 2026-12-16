@@ -1312,3 +1312,67 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use crate::vm::ExcelError;
+
+    fn cell_xml(value: &Variant) -> String {
+        let mut out = Vec::new();
+        push_cell(&mut out, b"C3", 0, value);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn dates_errors_and_other_values() {
+        assert_eq!(
+            cell_xml(&Variant::Date(45000)),
+            "<c r=\"C3\"><v>45000</v></c>"
+        );
+        assert_eq!(cell_xml(&Variant::Null), "");
+        assert_eq!(
+            cell_xml(&Variant::Error(ExcelError::NA)),
+            "<c r=\"C3\" t=\"e\"><v>#N/A</v></c>"
+        );
+        assert_eq!(
+            cell_xml(&Variant::Str("\"q\" > x".into())),
+            "<c r=\"C3\" t=\"inlineStr\"><is><t xml:space=\"preserve\">&quot;q&quot; &gt; x</t></is></c>"
+        );
+        assert!(cell_xml(&Variant::Array(vec![Variant::Integer(1)])).contains("inlineStr"));
+    }
+
+    #[test]
+    fn writer_limits_and_both_finishes() {
+        let dir = std::env::temp_dir().join(format!("elixcee-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for fast in [false, true] {
+            let path = dir.join(format!("s{fast}.xlsx"));
+            let path = path.to_str().unwrap();
+            let mut writer = XlsxStreamWriter::create(path).unwrap();
+            let too_wide = vec![Variant::Integer(1); MAX_COLUMNS + 1];
+            assert!(
+                writer
+                    .append_row(&too_wide)
+                    .unwrap_err()
+                    .contains("columns")
+            );
+            writer
+                .append_row(&[
+                    Variant::Date(45000),
+                    Variant::Null,
+                    Variant::Error(ExcelError::Value),
+                ])
+                .unwrap();
+            assert_eq!(writer.row_count(), 1);
+            if fast {
+                writer.finish_fast().unwrap()
+            } else {
+                writer.finish().unwrap()
+            }
+            let sheets = crate::reader::read_workbook(path).unwrap();
+            assert_eq!(sheets[0].cells.len(), 2, "{fast}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

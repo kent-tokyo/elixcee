@@ -9,7 +9,8 @@ import os
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
-from openpyxl.formatting.rule import CellIsRule, ColorScaleRule
+from openpyxl.chart import LineChart
+from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -105,6 +106,43 @@ other.auto_filter.filterColumn.append(FilterColumn(colId=2, top10=Top10(top=Fals
 other.auto_filter.filterColumn.append(
     FilterColumn(colId=3, customFilters=CustomFilters(customFilter=[CustomFilter(operator="equal", val="x*")]))
 )
+# A second table whose own filter uses blank, custom and top-10 criteria.
+for r, row in enumerate([("Name", "A", "B", "C"), ("n1", 1, 2, 3), ("n2", 4, 5, 6), ("n3", 7, 8, 9)], start=10):
+    for c, value in enumerate(row, start=1):
+        other.cell(row=r, column=c, value=value)
+grid = Table(displayName="Grid", ref="A10:D13")
+grid.autoFilter = AutoFilter(ref="A10:D13")
+grid.autoFilter.filterColumn.append(FilterColumn(colId=0, filters=Filters(blank=True)))
+grid.autoFilter.filterColumn.append(
+    FilterColumn(colId=1, customFilters=CustomFilters(_and=True, customFilter=[
+        CustomFilter(operator="greaterThanOrEqual", val="2"),
+        CustomFilter(operator="lessThan", val="7"),
+    ]))
+)
+grid.autoFilter.filterColumn.append(FilterColumn(colId=2, top10=Top10(top=True, percent=False, val=2)))
+grid.autoFilter.filterColumn.append(
+    FilterColumn(colId=3, customFilters=CustomFilters(customFilter=[CustomFilter(operator="notEqual", val="6")]))
+)
+other.add_table(grid)
+other.conditional_formatting.add(
+    "B11:B13",
+    CellIsRule(operator="between", formula=["2", "5"], stopIfTrue=True,
+               font=Font(bold=True, italic=True, underline="single", color="0000FF"),
+               fill=PatternFill("solid", fgColor="DDDDDD")),
+)
+other.conditional_formatting.add(
+    "C11:C13", FormulaRule(formula=["C11>4"], font=Font(color="FF0000"))
+)
+line = LineChart()
+line.title = "Grid"
+line.x_axis.title = "Row"
+line.y_axis.title = "Value"
+line.add_data(Reference(other, min_col=2, max_col=4, min_row=10, max_row=13), titles_from_data=True)
+line.set_categories(Reference(other, min_col=1, min_row=11, max_row=13))
+for series, color in zip(line.series, ["FF0000", "00FF00", "0000FF"]):
+    series.graphicalProperties.line.solidFill = color
+other.add_chart(line, "J10")
+
 hidden = wb.create_sheet("Hidden")
 hidden.sheet_state = "hidden"
 hidden["A1"] = "secret"

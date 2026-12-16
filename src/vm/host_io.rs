@@ -725,3 +725,67 @@ mod tests {
         assert!(!m("ab12.csv", "ab?.csv"));
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use crate::parser;
+
+    fn messages(vm: &mut Vm, body: &str) -> Result<Vec<String>, String> {
+        let program = parser::parse(&format!("Sub T()\n{body}\nEnd Sub\n"))?;
+        vm.run_sub(&program, "t")?;
+        Ok(vm.take_messages())
+    }
+
+    #[test]
+    fn cancel_and_typed_answers_per_input_type() {
+        let mut vm = Vm::new();
+        vm.input_box_handler = Some(Arc::new(|request: &InputBoxRequest| {
+            match request.prompt.as_str() {
+                "cancel" => InputBoxResponse::Cancel,
+                "bool" => InputBoxResponse::Text("TRUE".into()),
+                "boolnum" => InputBoxResponse::Text("0".into()),
+                "badbool" => InputBoxResponse::Text("maybe".into()),
+                "text" => InputBoxResponse::Text("12".into()),
+                "range" => InputBoxResponse::Text("A1:A2".into()),
+                _ => InputBoxResponse::Default,
+            }
+        }));
+        vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
+        let out = messages(
+            &mut vm,
+            "MsgBox \"[\" & InputBox(\"cancel\") & \"]\"\n\
+             MsgBox Application.InputBox(\"cancel\")\n\
+             MsgBox Application.InputBox(\"cancel\", Type:=8)\n\
+             MsgBox Application.InputBox(\"bool\", Type:=4)\n\
+             MsgBox Application.InputBox(\"boolnum\", Type:=4)\n\
+             MsgBox TypeName(Application.InputBox(\"text\", Type:=2))\n\
+             MsgBox TypeName(Application.InputBox(\"text\"))\n\
+             MsgBox Application.InputBox(\"other\", Default:=7, Type:=8)\n\
+             MsgBox InputBox(\"other\", Default:=7)",
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            [
+                "[]", "False", "False", "True", "False", "String", "String", "7", "7"
+            ]
+        );
+        let err = messages(&mut vm, "x = Application.InputBox(\"badbool\", Type:=4)").unwrap_err();
+        assert!(err.contains("not a valid Boolean"), "{err}");
+        let err = messages(&mut vm, "x = InputBox(\"a\", Bogus:=1)").unwrap_err();
+        assert!(err.contains("unknown argument"), "{err}");
+    }
+
+    #[test]
+    fn dir_argument_errors() {
+        let mut vm = Vm::new();
+        let err = messages(&mut vm, "x = Dir(\"a\", 0, 1)").unwrap_err();
+        assert!(
+            err.contains("at most 2 arguments") || err.contains("Dir"),
+            "{err}"
+        );
+        let err = messages(&mut vm, "x = Dir()").unwrap_err();
+        assert!(!err.is_empty());
+    }
+}

@@ -197,16 +197,32 @@ pub(crate) fn is_date_format(code: &str) -> bool {
 
 /// Format `n` with an Excel number-format code.
 pub(crate) fn format_number(n: f64, code: &str) -> String {
+    format_number_checked(n, code).unwrap_or_else(|| "#".repeat(8))
+}
+
+/// Like [`format_number`], but `None` when a date/time section gets a value
+/// outside Excel's date range (0 to 2958465.99999, 31-Dec-9999), which
+/// Excel shows as `#####` in a cell and `TEXT` reports as `#VALUE!`.
+pub(crate) fn format_number_checked(n: f64, code: &str) -> Option<String> {
     let sections: Vec<Section> = split_sections(code)
         .iter()
         .map(|s| parse_section(s))
         .collect();
     if sections.is_empty() {
-        return general(n);
+        return Some(general(n));
     }
     let (section, value, show_minus) = choose_section(&sections, n);
-    render(section, value, show_minus)
+    if is_date_time(&section.toks) {
+        let serial = if show_minus { -value } else { value };
+        if !(0.0..MAX_DATE_SERIAL).contains(&serial) {
+            return None;
+        }
+    }
+    Some(render(section, value, show_minus))
 }
+
+/// One past the last serial Excel can show as a date (31-Dec-9999).
+const MAX_DATE_SERIAL: f64 = 2_958_466.0;
 
 /// Format text with an Excel number-format code: only a section containing
 /// `@` (or the fourth section) applies; otherwise the text is unchanged.
@@ -1473,5 +1489,154 @@ mod tests {
         assert_eq!(format_text("abc", "0;0;0;\"[\"@\"]\""), "[abc]");
         assert_eq!(format_text("abc", "@\" x\""), "abc x");
         assert_eq!(format_text("abc", "0.00"), "abc");
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    const CODES: &[&str] = &[
+        "General",
+        "0",
+        "0.00",
+        "#,##0",
+        "#,##0.00",
+        "0%",
+        "0.0%",
+        "0.00E+00",
+        "##0.0E+0",
+        "0.0e-0",
+        "# ?/?",
+        "# ??/??",
+        "?/8",
+        "0 ?/100",
+        "#,##0;(#,##0)",
+        "0;-0;\"zero\"",
+        "0;-0;\"z\";\"text:\"@",
+        "[<=100]\"small\";[>100]\"big\"",
+        "[>=1000]#,##0;[<0]\"neg\";0",
+        "[=0]\"nil\";0",
+        "[<>1]0;\"one\"",
+        "[Red]0;[Blue]-0",
+        "\\$0.00",
+        "0\\ \"units\"",
+        "0_);(0)",
+        "*-0",
+        "0.???",
+        "???.??",
+        "#,",
+        "#,,\"M\"",
+        "0.0,",
+        "@",
+        "\"lit\"@\"lit\"",
+        "yyyy-mm-dd",
+        "yy/m/d",
+        "mmm d, yyyy",
+        "mmmm",
+        "mmmmm",
+        "ddd",
+        "dddd",
+        "d-mmm",
+        "h:mm",
+        "h:mm:ss AM/PM",
+        "hh:mm:ss.000",
+        "h:mm A/P",
+        "a/p h",
+        "[h]:mm:ss",
+        "[mm]:ss",
+        "[ss]",
+        "[s]",
+        "mm:ss.0",
+        "yyyy\"年\"m\"月\"d\"日\"",
+        "[$-409]mmmm d",
+        "[$¥-411]#,##0",
+        "e",
+        "0.00;",
+        ";;;",
+        "0;",
+        "",
+        "#",
+        "#.#",
+        "00000",
+        "0.0#",
+        "#,##0.###",
+        "0 \\% x",
+        "\\0",
+        "0\"\\\"",
+    ];
+    const NUMBERS: &[f64] = &[
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        -0.5,
+        0.125,
+        1.5,
+        12.345,
+        -12.345,
+        99.999,
+        100.0,
+        101.0,
+        1000.0,
+        1234567.891,
+        -1234567.891,
+        0.001,
+        1e-10,
+        1e10,
+        1e15,
+        1e21,
+        -1e21,
+        123456789012.0,
+        45000.75,
+        45000.999999,
+        2.5e-5,
+        1.0 / 3.0,
+        2.0 / 3.0,
+        59.9999999,
+        3600.0,
+        0.99999,
+        1e300,
+        -1e-300,
+    ];
+
+    #[test]
+    fn every_code_formats_every_number_without_panicking() {
+        for code in CODES {
+            for &n in NUMBERS {
+                let out = format_number(n, code);
+                assert!(out.len() < 4096, "{code} {n} -> {out}");
+            }
+            let _ = format_text("abc", code);
+            let _ = format_text("", code);
+        }
+        for &n in NUMBERS {
+            assert!(!general(n).is_empty());
+        }
+    }
+
+    #[test]
+    fn pinned_excel_results() {
+        for (n, code, expected) in [
+            (1234.5, "#,##0.00", "1,234.50"),
+            (-1234.5, "#,##0;(#,##0)", "(1,235)"),
+            (0.0, "0;-0;\"zero\"", "zero"),
+            (0.256, "0.0%", "25.6%"),
+            (12345.0, "0.00E+00", "1.23E+04"),
+            (1.25, "# ?/?", "1 1/4"),
+            (1500.0, "[>=1000]#,##0;[<0]\"neg\";0", "1,500"),
+            (1234567.0, "#,,\"M\"", "1M"),
+            (5.0, "00000", "00005"),
+            (45000.0, "yyyy-mm-dd", "2023-03-15"),
+            (45000.0, "mmmm", "March"),
+            (45000.0, "mmmmm", "M"),
+            (45000.0, "dddd", "Wednesday"),
+            (0.75, "h:mm AM/PM", "6:00 PM"),
+            (1.5, "[h]:mm", "36:00"),
+        ] {
+            assert_eq!(format_number(n, code), expected, "{n} {code}");
+        }
+        assert_eq!(format_text("abc", "\"<\"@\">\""), "<abc>");
     }
 }

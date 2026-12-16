@@ -4665,7 +4665,8 @@ fn parse_chart_xml(xml: &str) -> Option<ChartDef> {
             .unwrap_or_else(|| chart_text(xml)),
         x_axis_title: axis_title(xml, "catAx"),
         y_axis_title: axis_title(xml, "valAx"),
-        legend: xml.contains("<c:legend") || xml.contains(":legend"),
+        // Any prefix, or the default namespace openpyxl writes.
+        legend: xml.contains(":legend") || xml.contains("<legend"),
         series_colors: chart_series_colors(xml),
         width_cols: 7,
         height_rows: 16,

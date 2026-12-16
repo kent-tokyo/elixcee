@@ -654,4 +654,84 @@ mod tests {
         push_field(&mut out, "a,b", '\t');
         assert_eq!(out, "\"a\tb\"a,b");
     }
+
+    #[test]
+    fn options_and_cell_rendering() {
+        let o = TextOptions::default();
+        assert_eq!((o.delimiter, o.convert, o.bom), (',', true, false));
+        assert_eq!(TextOptions::for_path("x.tsv").delimiter, '\t');
+        assert_eq!(TextOptions::for_path("x.csv").delimiter, ',');
+        assert_eq!(format_cell(&SheetCell::Bool(true), None), "TRUE");
+        assert_eq!(format_cell(&SheetCell::Bool(false), None), "FALSE");
+        assert_eq!(
+            format_cell(&SheetCell::Error(crate::vm::ExcelError::DivZero), None),
+            "#DIV/0!"
+        );
+        assert_eq!(
+            format_cell(&SheetCell::Integer(45000), Some("yyyy-mm-dd")),
+            "2023-03-15"
+        );
+        assert_eq!(
+            format_cell(&SheetCell::Integer(-1), Some("yyyy-mm-dd")),
+            "-1"
+        );
+        assert_eq!(
+            format_cell(&SheetCell::Float(0.5), Some("hh:mm")),
+            "12:00:00"
+        );
+        assert_eq!(format_cell(&SheetCell::Float(-2.0), Some("d/m")), "-2");
+        assert_eq!(format_cell(&SheetCell::Float(1.5), Some("General")), "1.5");
+        assert_eq!(
+            format_cell(&SheetCell::Float(45000.25), Some("[$-409]d \"day\" h\\h")),
+            "2023-03-15 06:00:00"
+        );
+        assert_eq!(
+            format_date(0.5 + 0.0005 / 86.4, "h:mm:ss").as_deref(),
+            Some("12:00:00.500000")
+        );
+        assert_eq!(format_date(f64::NAN, "d"), None);
+        assert_eq!(format_date(0.25, "d-m-y"), None);
+        assert!(!is_date_format("0.00\"days\""));
+        assert!(!is_date_format("general"));
+    }
+
+    #[test]
+    fn single_empty_column_rows_stay_visible() {
+        let mut cells = HashMap::new();
+        cells.insert((2, 1), SheetCell::Str("x".into()));
+        assert_eq!(render_sheet(&cells, &HashMap::new(), ','), "\"\"\r\nx\r\n");
+    }
+
+    #[test]
+    fn workbook_round_trip_with_bom_and_sheet_errors() {
+        let dir = std::env::temp_dir().join(format!("elixcee_delim_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("a.csv");
+        std::fs::write(&csv, "a,1\nb,2.5\n").unwrap();
+        let xlsx = dir.join("a.xlsx");
+        let (csv, xlsx) = (csv.to_str().unwrap(), xlsx.to_str().unwrap());
+        assert_eq!(
+            delimited_to_xlsx(csv, xlsx, &TextOptions::default()).unwrap(),
+            2
+        );
+        let out = dir.join("b.csv");
+        let out = out.to_str().unwrap();
+        let options = TextOptions {
+            bom: true,
+            ..TextOptions::default()
+        };
+        assert_eq!(
+            xlsx_to_delimited(xlsx, out, Some("SHEET1"), &options).unwrap(),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(out).unwrap(),
+            "\u{feff}a,1\r\nb,2.5\r\n"
+        );
+        let err = workbook_to_delimited(xlsx, Some("nope"), &options).unwrap_err();
+        assert!(err.contains("sheet not found: nope"), "{err}");
+        assert!(delimited_to_xlsx("/nonexistent/x.csv", xlsx, &options).is_err());
+        assert!(xlsx_to_delimited(xlsx, "/nonexistent/dir/x.csv", None, &options).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
