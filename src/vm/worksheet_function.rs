@@ -182,24 +182,29 @@ fn formula_literal(value: &Variant) -> Result<String, String> {
         Variant::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         Variant::Empty | Variant::Null => String::new(),
         Variant::Error(error) => error.to_string(),
-        Variant::Array(items) => {
-            let parts = items
-                .iter()
-                .map(|item| match item {
-                    Variant::Array(_) => Err(
-                        "worksheet function argument: nested arrays are not supported".to_string(),
-                    ),
-                    other => formula_literal(other).map(|text| {
-                        if text.is_empty() {
-                            "0".to_string()
-                        } else {
-                            text
-                        }
-                    }),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            format!("{{{}}}", parts.join(","))
-        }
+        Variant::Array(items) => format!("{{{}}}", array_items_literal(items.iter())?),
+        // `Array(...)` and `Dim a(1 To 3, 1 To 2)`: a VBA array becomes an
+        // array constant, a 2-D one row by row.
+        Variant::VbaArray(array) => match array.rank() {
+            1 => format!("{{{}}}", array_items_literal(array.elements.iter())?),
+            2 => {
+                let (rows, cols) = (array.bounds[0], array.bounds[1]);
+                let mut lines = Vec::new();
+                for row in rows.lower..=rows.upper {
+                    let items = (cols.lower..=cols.upper)
+                        .map(|col| array.get(&[row, col]))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    lines.push(array_items_literal(items.into_iter())?);
+                }
+                format!("{{{}}}", lines.join(";"))
+            }
+            _ => {
+                return Err(
+                    "worksheet function argument: arrays of more than two dimensions are not supported"
+                        .to_string(),
+                );
+            }
+        },
         other => {
             return Err(format!(
                 "unsupported worksheet function argument: {:?}",
@@ -207,6 +212,25 @@ fn formula_literal(value: &Variant) -> Result<String, String> {
             ));
         }
     })
+}
+
+/// Array elements as one row of an array constant (blanks count as 0).
+fn array_items_literal<'a>(items: impl Iterator<Item = &'a Variant>) -> Result<String, String> {
+    let parts = items
+        .map(|item| match item {
+            Variant::Array(_) | Variant::VbaArray(_) => {
+                Err("worksheet function argument: nested arrays are not supported".to_string())
+            }
+            other => formula_literal(other).map(|text| {
+                if text.is_empty() {
+                    "0".to_string()
+                } else {
+                    text
+                }
+            }),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(parts.join(","))
 }
 
 #[cfg(test)]

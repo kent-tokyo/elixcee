@@ -16,6 +16,9 @@ use std::rc::Rc;
 thread_local! {
     static BINDINGS: RefCell<Vec<HashMap<String, BindingValue>>> = const { RefCell::new(vec![]) };
     static SHEET_CONTEXT: RefCell<(usize, usize)> = const { RefCell::new((1, 1)) };
+    /// The (row, col) of the cell whose formula is being evaluated, for
+    /// `ROW()`/`COLUMN()` without an argument.
+    static CALLER_CELL: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     /// Workbook recalculation stacks sheets at row offsets; INDIRECT needs
     /// them to resolve a reference built from text (`"Sheet2!A1"`).
     static SHEET_OFFSETS: RefCell<Option<IndirectSheets>> = const { RefCell::new(None) };
@@ -68,6 +71,19 @@ pub(crate) fn with_sheet_context<T>(
         *context.borrow_mut() = previous;
         result
     })
+}
+
+/// Runs `f` with `(row, col)` as the cell that holds the formula, so
+/// `ROW()` and `COLUMN()` report its position (1 when no cell is known).
+pub(crate) fn with_caller_cell<T>(row: u32, col: u32, f: impl FnOnce() -> T) -> T {
+    let previous = CALLER_CELL.with(|cell| cell.replace(Some((row, col))));
+    let result = f();
+    CALLER_CELL.with(|cell| cell.set(previous));
+    result
+}
+
+fn caller_cell() -> (u32, u32) {
+    CALLER_CELL.with(|cell| cell.get()).unwrap_or((1, 1))
 }
 
 fn sheet_context() -> (usize, usize) {
@@ -3823,14 +3839,20 @@ fn func_row(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     match args.first() {
-        None => Ok(Variant::Integer(1)),
-        Some(FormulaExpr::CellRef { row, .. }) => Ok(Variant::Integer(*row as i64)),
-        Some(FormulaExpr::Range { r1, .. }) => Ok(Variant::Integer(*r1 as i64)),
+        None => Ok(Variant::Integer(caller_cell().0 as i64)),
+        Some(FormulaExpr::CellRef { row, .. }) => Ok(Variant::Integer(sheet_row(*row))),
+        Some(FormulaExpr::Range { r1, .. }) => Ok(Variant::Integer(sheet_row(*r1))),
         Some(other) => {
             evaluate(other, cells)?;
             Ok(Variant::Integer(1))
         }
     }
+}
+
+/// A reference's row on its own sheet: workbook recalculation stacks the
+/// sheets `SHEET_ROW_STRIDE` rows apart.
+fn sheet_row(row: u32) -> i64 {
+    (row % crate::formula::workbook::SHEET_ROW_STRIDE) as i64
 }
 
 fn func_rows(
@@ -6994,7 +7016,7 @@ fn func_column(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     match args.first() {
-        None => Ok(Variant::Integer(1)),
+        None => Ok(Variant::Integer(caller_cell().1 as i64)),
         Some(FormulaExpr::CellRef { col, .. }) => Ok(Variant::Integer(*col as i64)),
         Some(FormulaExpr::Range { c1, .. }) => Ok(Variant::Integer(*c1 as i64)),
         Some(other) => {
@@ -24835,6 +24857,13 @@ mod tests {
         match calc("=FORECAST.ETS.STAT(B1:B4,A1:A4,7,0)", &ets) {
             Variant::Float(value) => assert!(value.is_finite() && value > 0.0),
             other => panic!("FORECAST.ETS.STAT: {:?}", other),
+        }
+        // MASE, SMAPE and MAE, with and without seasonality.
+        for stat in ["4", "5", "6", "4,0", "5,0", "6,0"] {
+            match calc(&format!("=FORECAST.ETS.STAT(B1:B4,A1:A4,{stat})"), &ets) {
+                Variant::Float(value) => assert!(value.is_finite() && value >= 0.0, "{stat}"),
+                other => panic!("FORECAST.ETS.STAT {stat}: {:?}", other),
+            }
         }
         match calc("=STEYX(B1:B3,A1:A3)", &c) {
             Variant::Float(f) => assert!(f.abs() < 1e-9),

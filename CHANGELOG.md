@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `ROW()` and `COLUMN()` without an argument return the position
+  of the cell holding the formula; they always returned 1. `ROW(A5)` on a
+  second sheet during workbook recalculation returned 2000005; it returns 5.
+- VBA: `Range("A1")`, `Cells(1, 2)`, `ActiveSheet` and `ThisWorkbook` can be
+  passed straight to an object parameter (`Sub S(r As Range)` called as
+  `S Range("B2")` raised "Object parameter requires an object variable").
+- VBA: a Range held in a class field reads through (`t.Child.Address`,
+  `t.Child.Value`); it silently gave an empty value.
+- VBA: `WorksheetFunction`/`Application` functions accept arrays built in
+  VBA (`Application.Min(Array(3, 9, 4))`, a 2-D `Dim a(1 To 2, 1 To 3)`);
+  they raised "unsupported worksheet function argument".
+
 ## [1.0.20] - 2026-12-16
 
 - `elixcee-wasm` 0.1.7 tracks `elixcee` 1.0.20. `elixcee-types` 0.4.3 carries

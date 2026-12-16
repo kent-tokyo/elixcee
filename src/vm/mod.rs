@@ -7214,11 +7214,10 @@ impl Vm {
                     let function = self.user_funcs[name].clone();
                     self.call_func_object_expr(&function, args)?
                 }
-                _ => {
-                    return Err(
-                        "Object parameter requires an object variable or object item".to_string(),
-                    );
-                }
+                // `Range("A1")`, `Cells(1, 2)`, `ws.Range("A1:B2")` and the like.
+                _ => self.expr_to_object(expr).map_err(|_| {
+                    "Object parameter requires an object variable or object item".to_string()
+                })?,
             };
             if let Some(type_name) = type_name
                 && !self.object_ref_matches_type(&reference, type_name)
@@ -7279,7 +7278,13 @@ impl Vm {
         if let Some(key) = self.sheet_key_for_code_name(name) {
             return Ok(ObjectRef::Worksheet(key));
         }
-        Err(format!("Object variable '{}' is not set", name))
+        // Same as `Set ws = ActiveSheet` / `Set wb = ThisWorkbook`, so the
+        // built-in objects can be passed as arguments too.
+        match name {
+            "activesheet" => Ok(ObjectRef::Worksheet(self.active_sheet.clone())),
+            "thisworkbook" | "activeworkbook" => Ok(ObjectRef::Workbook),
+            _ => Err(format!("Object variable '{}' is not set", name)),
+        }
     }
 
     /// `Selection` / `ActiveCell` on the active sheet.
@@ -19521,6 +19526,30 @@ impl Vm {
                     }
                     return self.eval_object_read(&object, last, &[]);
                 }
+                // `t.Child.Address`: a class field (or Property Get) holding a
+                // Range or Worksheet, read through like a Range variable.
+                if fields.len() >= 2
+                    && let Some(ObjectRef::Class(_)) = self.object_variable_ref(var)
+                {
+                    let member = ObjectExpr::Member {
+                        target: ObjectTarget::Variable(var.clone()),
+                        member: fields[0].clone(),
+                    };
+                    if let Ok(ObjectRef::Range(_) | ObjectRef::Worksheet(_)) =
+                        self.eval_object_expr(&member)
+                    {
+                        let (last, path) = fields[1..].split_last().expect("nested fields");
+                        let mut object = member;
+                        for member in path {
+                            object = ObjectExpr::Nav {
+                                base: Box::new(object),
+                                member: member.clone(),
+                                args: Vec::new(),
+                            };
+                        }
+                        return self.eval_object_read(&object, last, &[]);
+                    }
+                }
                 if (matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook"))
                     && fields.len() == 2
@@ -20826,7 +20855,9 @@ impl Vm {
                 .position(|name| name == &self.active_sheet)
                 .map_or(1, |index| index + 1);
             formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate_formula(&expr, self.cells())
+                formula::with_caller_cell(row, col, || {
+                    formula::evaluate_formula(&expr, self.cells())
+                })
             })?
         };
         self.check_variant_budget(&value)?;
@@ -21100,7 +21131,9 @@ impl Vm {
                     .map_or(1, |index| index + 1);
                 let value =
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                        formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                        formula::with_caller_cell(row, col, || {
+                            formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                        })
                     })?;
                 if let Some(cell) = self
                     .sheets
@@ -21207,7 +21240,9 @@ impl Vm {
                 .position(|name| name == &active)
                 .map_or(1, |index| index + 1);
             let value = formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                formula::with_caller_cell(row, col, || {
+                    formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                })
             })?;
             if let Some(cell) = self
                 .sheets
@@ -32944,6 +32979,20 @@ mod tests {
         assert!(trace.iter().any(|event| event.kind == "cell_change"));
         assert!(trace.iter().any(|event| event.kind == "truncated"));
         assert!(trace.iter().all(|event| event.detail != "secret"));
+
+        // A byte budget stops the trace even when few events were recorded.
+        vm.enable_trace_with_limits("job-8", "sha256:def", 100, 1);
+        vm.trace_phase("load", "phase one");
+        vm.trace_phase("save", "phase two");
+        let trace = vm.take_trace();
+        assert!(trace.len() <= 2, "{trace:?}");
+        assert!(trace.iter().all(|event| event.execution_id == "job-8"));
+        vm.enable_trace_with_limits("job-9", "sha256:0", 100, 1 << 20);
+        vm.trace_phase("load", "ok");
+        assert_eq!(vm.take_trace().len(), 1);
+        vm.disable_trace();
+        vm.trace_phase("load", "off");
+        assert!(vm.take_trace().is_empty());
     }
 
     #[test]
