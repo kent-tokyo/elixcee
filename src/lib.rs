@@ -1479,7 +1479,10 @@ impl PyVm {
         }
         if include_dependencies {
             let dependencies = PyList::empty(py);
-            for edge in crate::formula::formula_dependencies(self.inner.sheets()) {
+            for edge in crate::formula::formula_dependencies(
+                self.inner.sheets(),
+                Some(&self.inner.sheet_order),
+            ) {
                 let item = PyDict::new(py);
                 item.set_item("sheet", &edge.source_sheet)?;
                 item.set_item("address", cell_address(edge.source_row, edge.source_col))?;
@@ -1501,7 +1504,10 @@ impl PyVm {
             }
             snapshot.set_item("dependencies", dependencies)?;
             let diagnostics = PyList::empty(py);
-            for diagnostic in crate::formula::formula_dependency_diagnostics(self.inner.sheets()) {
+            for diagnostic in crate::formula::formula_dependency_diagnostics(
+                self.inner.sheets(),
+                Some(&self.inner.sheet_order),
+            ) {
                 let item = PyDict::new(py);
                 item.set_item("sheet", &diagnostic.source_sheet)?;
                 item.set_item(
@@ -1515,9 +1521,15 @@ impl PyVm {
             snapshot.set_item("dependency_diagnostics", diagnostics)?;
             snapshot.set_item(
                 "has_formula_cycle",
-                crate::formula::workbook_has_formula_cycle(self.inner.sheets()),
+                crate::formula::workbook_has_formula_cycle_with_sheet_order(
+                    self.inner.sheets(),
+                    &self.inner.sheet_order,
+                ),
             )?;
-            let (inputs, outputs) = crate::formula::formula_io_candidates(self.inner.sheets());
+            let (inputs, outputs) = crate::formula::formula_io_candidates(
+                self.inner.sheets(),
+                Some(&self.inner.sheet_order),
+            );
             for (key, candidates) in [("input_candidates", inputs), ("output_candidates", outputs)]
             {
                 let values = PyList::empty(py);
@@ -9801,7 +9813,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
     let workbook_pr = workbook_source_xml
         .as_deref()
-        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"));
+        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"))
+        // A source with no workbook.xml (.xlsb, .xls) still keeps its date system.
+        .or_else(|| {
+            (workbook_source_xml.is_none() && vm.workbook_date1904())
+                .then(|| r#"<workbookPr date1904="1"/>"#.to_string())
+        });
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
