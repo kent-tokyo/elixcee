@@ -89,6 +89,10 @@ fn validate_cell_coordinates(row: u32, col: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Message prefix of the error raised for an unmodeled statement when
+/// `Vm::fail_on_unsupported` is set.
+pub const UNSUPPORTED_PREFIX: &str = "Unsupported: ";
+
 fn is_blocked_external_effect(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
     [
@@ -348,8 +352,28 @@ pub enum RuntimeFailureKind {
     MsgBoxBlocked,
     ObjectVariableNotSet,
     SecurityBlockedExternalEffect,
+    /// A statement the runtime does not model was reached while
+    /// `Vm::fail_on_unsupported` was set.
+    UnsupportedConstruct,
     Generic,
 }
+
+/// One kind of statement the runtime reached but does not model, so it did
+/// nothing. Recorded on every run (see `Vm::skipped_statements`) so a host
+/// can tell a complete result from one that silently lost an effect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkippedStatement {
+    /// Why the statement had no effect, as `elixcee check` reports it (I1002).
+    pub reason: String,
+    /// Where the statement is, when known.
+    pub span: Option<SourceSpan>,
+    /// How many times it was reached during the run.
+    pub count: u64,
+}
+
+/// Distinct skipped statements kept per run; later ones only bump
+/// `Vm::skipped_overflow`.
+pub const MAX_SKIPPED_STATEMENTS: usize = 1000;
 
 /// Headless policy for a failed `Debug.Assert`. GUI/VBE break behavior is not
 /// available in this runtime, so the host must choose whether assertions are
@@ -431,6 +455,9 @@ impl RuntimeFailureKind {
         }
         if message.starts_with("SECURITY: blocked external VBA effect:") {
             return Self::SecurityBlockedExternalEffect;
+        }
+        if message.starts_with(UNSUPPORTED_PREFIX) {
+            return Self::UnsupportedConstruct;
         }
         Self::Generic
     }
@@ -1826,6 +1853,11 @@ pub struct Vm {
     msgbox_log: Vec<String>,
     /// `Debug.Print` records, kept separate from MsgBox and stdout.
     debug_output: Vec<String>,
+    /// Unmodeled statements reached during the current run, one entry per
+    /// (span, reason). Cleared at the start of each run.
+    skipped: Vec<SkippedStatement>,
+    /// Skipped statements past `MAX_SKIPPED_STATEMENTS` distinct entries.
+    skipped_overflow: u64,
     debug_output_bytes: usize,
     debug_output_truncated: bool,
     /// Opt-in, bounded, redaction-safe execution trace.
@@ -2056,6 +2088,10 @@ pub struct Vm {
     /// Reject unsupported statements that are known to represent external
     /// effects. Ordinary unsupported statements remain no-ops.
     pub reject_blocked_external_effects: bool,
+    /// Fail the run (E1013 `unsupported_construct`) on the first statement
+    /// the runtime does not model, instead of skipping it. Off by default:
+    /// skipped statements are then listed by `skipped_statements()`.
+    pub fail_on_unsupported: bool,
     /// Answers for `InputBox` / `Application.InputBox`, used in order when
     /// `input_box_handler` is unset or returns `InputBoxResponse::Default`.
     /// With neither, `InputBox` returns its `Default` argument (or `""`) and
@@ -2508,6 +2544,8 @@ impl Vm {
             print_msgbox: false,
             debug_assert_policy: DebugAssertPolicy::Ignore,
             msgbox_log: Vec::new(),
+            skipped: Vec::new(),
+            skipped_overflow: 0,
             debug_output: Vec::new(),
             debug_output_bytes: 0,
             debug_output_truncated: false,
@@ -2593,6 +2631,7 @@ impl Vm {
             max_array_elements: Some(DEFAULT_MAX_VBA_ARRAY_ELEMENTS),
             max_cells: Some(DEFAULT_MAX_VBA_CELLS),
             reject_blocked_external_effects: true,
+            fail_on_unsupported: false,
             input_box_responses: VecDeque::new(),
             input_box_handler: None,
             dir_base: None,
@@ -13606,6 +13645,50 @@ impl Vm {
         std::mem::take(&mut self.msgbox_log)
     }
 
+    /// Statements the last run reached but does not model, so they had no
+    /// effect, in first-reached order. Empty means no effect was dropped.
+    /// Kept until the next run starts.
+    pub fn skipped_statements(&self) -> &[SkippedStatement] {
+        &self.skipped
+    }
+
+    /// Distinct skipped statements that did not fit in
+    /// `skipped_statements()` (more than `MAX_SKIPPED_STATEMENTS`).
+    pub fn skipped_overflow(&self) -> u64 {
+        self.skipped_overflow
+    }
+
+    /// Handle a statement the runtime does not model: refuse it when it is a
+    /// blocked external effect, fail when `fail_on_unsupported` is set, and
+    /// otherwise record it as skipped.
+    fn skip_unsupported(&mut self, reason: &str) -> Result<(), String> {
+        if self.reject_blocked_external_effects && is_blocked_external_effect(reason) {
+            self.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+            return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
+        }
+        if self.fail_on_unsupported {
+            self.last_runtime_failure = Some(RuntimeFailureKind::UnsupportedConstruct);
+            return Err(format!("{}{}", UNSUPPORTED_PREFIX, reason));
+        }
+        let span = self.current_span;
+        if let Some(entry) = self
+            .skipped
+            .iter_mut()
+            .find(|e| e.span == span && e.reason == reason)
+        {
+            entry.count += 1;
+        } else if self.skipped.len() < MAX_SKIPPED_STATEMENTS {
+            self.skipped.push(SkippedStatement {
+                reason: reason.to_string(),
+                span,
+                count: 1,
+            });
+        } else {
+            self.skipped_overflow += 1;
+        }
+        Ok(())
+    }
+
     /// Drain `Debug.Print` records. Each record represents one statement and
     /// joins its comma-separated fields with a tab. No stdout is written.
     pub fn take_debug_output(&mut self) -> Vec<String> {
@@ -14121,6 +14204,8 @@ impl Vm {
         // across multiple run_sub calls (e.g. from the Python bindings)
         // would leak the previous run's MsgBox text into this run's result.
         self.msgbox_log.clear();
+        self.skipped.clear();
+        self.skipped_overflow = 0;
         self.debug_output.clear();
         self.debug_output_bytes = 0;
         self.debug_output_truncated = false;
@@ -14352,6 +14437,8 @@ impl Vm {
         let modules = scoped_modules;
 
         self.msgbox_log.clear();
+        self.skipped.clear();
+        self.skipped_overflow = 0;
         self.last_resolution_failure = None;
         self.last_argument_failure = None;
         self.last_error_evidence = None;
@@ -16357,7 +16444,10 @@ impl Vm {
                     // this `stmts` slice belongs to) — a callee's own frame
                     // never sees or resolves labels that only exist in a
                     // caller's body; see `call_sub_def`/`call_func_def`.
+                    // A `fail_on_unsupported` stop is a host policy, not a
+                    // VBA error, so no handler may swallow it.
                     if !self.strict_resolution
+                        && !e.starts_with(UNSUPPORTED_PREFIX)
                         && let Some(ErrorMode::GoTo(label)) = self.current_error_mode()
                     {
                         self.set_current_error_mode(ErrorMode::Disabled);
@@ -16626,6 +16716,7 @@ impl Vm {
                 if !self.strict_resolution
                     && !e.starts_with("BUDGET:")
                     && !e.starts_with("SECURITY:")
+                    && !e.starts_with(UNSUPPORTED_PREFIX)
                     && matches!(self.current_error_mode(), Some(ErrorMode::ResumeNext)) =>
             {
                 self.record_error(&e);
@@ -17138,11 +17229,7 @@ impl Vm {
                     // Not a procedure: an unmodeled built-in statement such
                     // as `Beep` or `Shell "..."`, skipped as before.
                     let reason = parser::bare_statement_reason(name);
-                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
-                        self.last_runtime_failure =
-                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
-                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
-                    }
+                    self.skip_unsupported(&reason)?;
                 }
             }
             Stmt::ObjectMethodCall {
@@ -17231,11 +17318,7 @@ impl Vm {
                     // that an external effect (`wb.Save`, `wb.Close`) is
                     // still refused when blocking is on.
                     let reason = object_method_noop_reason(target, method);
-                    if self.reject_blocked_external_effects && is_blocked_external_effect(&reason) {
-                        self.last_runtime_failure =
-                            Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
-                        return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
-                    }
+                    self.skip_unsupported(&reason)?;
                 }
             }
             Stmt::SetAppProp { prop, value } => {
@@ -17956,11 +18039,7 @@ impl Vm {
                 }
             }
             Stmt::Unsupported { reason } => {
-                if self.reject_blocked_external_effects && is_blocked_external_effect(reason) {
-                    self.last_runtime_failure =
-                        Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
-                    return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
-                }
+                self.skip_unsupported(reason)?;
             }
             Stmt::DimArray { name, sizes } => {
                 if sizes.is_empty() {
@@ -32777,6 +32856,81 @@ mod tests {
             "Sub MySub()\n    s = 0\n    For i = 1 To 5\n        If i > 3 Then\n            s = s + i\n        End If\n    Next i\nEnd Sub\n",
         );
         assert_eq!(vm.variables["s"], Variant::Integer(9));
+    }
+
+    // ── skipped (unmodeled) statements ────────────────────────────────────────
+
+    const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Borders.LineStyle = 1\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+
+    #[test]
+    fn skipped_statements_are_recorded_with_counts_and_spans() {
+        let prog = parser::parse(SKIP_SRC).unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "Main").unwrap();
+        let skipped = vm.skipped_statements();
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(skipped[0].reason.contains("beep"), "{skipped:?}");
+        assert_eq!(skipped[0].count, 3);
+        assert!(skipped[0].span.is_some());
+        assert!(skipped[1].reason.contains("borders"), "{skipped:?}");
+        assert_eq!(skipped[1].count, 1);
+        assert_eq!(vm.get_cell(2, 1), Variant::Integer(2));
+
+        // A clean run clears the list.
+        let clean = parser::parse("Sub Main()\n    x = 1\nEnd Sub\n").unwrap();
+        vm.run_sub(&clean, "Main").unwrap();
+        assert!(vm.skipped_statements().is_empty());
+        assert_eq!(vm.skipped_overflow(), 0);
+    }
+
+    #[test]
+    fn fail_on_unsupported_stops_at_the_first_skip_and_ignores_handlers() {
+        let prog = parser::parse(SKIP_SRC).unwrap();
+        let mut vm = Vm::new();
+        vm.fail_on_unsupported = true;
+        let err = vm.run_sub(&prog, "Main").unwrap_err();
+        assert!(err.starts_with(UNSUPPORTED_PREFIX), "{err}");
+        assert_eq!(
+            vm.take_runtime_failure(),
+            Some(RuntimeFailureKind::UnsupportedConstruct)
+        );
+        assert_eq!(vm.get_cell(2, 1), Variant::Empty);
+
+        for handler in ["On Error Resume Next", "On Error GoTo H"] {
+            let src = format!(
+                "Sub Main()\n    {handler}\n    Beep\n    Range(\"A1\").Value = 1\n    Exit Sub\nH:\n    Range(\"A2\").Value = 2\nEnd Sub\n"
+            );
+            let prog = parser::parse(&src).unwrap();
+            let mut vm = Vm::new();
+            vm.fail_on_unsupported = true;
+            let err = vm.run_sub(&prog, "Main").unwrap_err();
+            assert!(err.starts_with(UNSUPPORTED_PREFIX), "{handler}: {err}");
+            assert_eq!(vm.get_cell(1, 1), Variant::Empty, "{handler}");
+            assert_eq!(vm.get_cell(2, 1), Variant::Empty, "{handler}");
+        }
+    }
+
+    #[test]
+    fn blocked_external_effects_still_win_over_skipping() {
+        let prog = parser::parse("Sub Main()\n    Shell \"calc.exe\"\nEnd Sub\n").unwrap();
+        let mut vm = Vm::new();
+        let err = vm.run_sub(&prog, "Main").unwrap_err();
+        assert!(err.starts_with("SECURITY:"), "{err}");
+        assert!(vm.skipped_statements().is_empty());
+    }
+
+    #[test]
+    fn skipped_statement_list_is_bounded() {
+        let mut src = String::from("Sub Main()\n");
+        for _ in 0..(MAX_SKIPPED_STATEMENTS + 5) {
+            src.push_str("    Beep\n");
+        }
+        src.push_str("End Sub\n");
+        let prog = parser::parse(&src).unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "Main").unwrap();
+        assert_eq!(vm.skipped_statements().len(), MAX_SKIPPED_STATEMENTS);
+        assert_eq!(vm.skipped_overflow(), 5);
     }
 
     // ── msgbox_log lifecycle ───────────────────────────────────────────────────

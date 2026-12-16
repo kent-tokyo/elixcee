@@ -1,20 +1,19 @@
 # Documentation map
 
-Documentation version: **1.0.19**. API/coverage pages describe this version;
+Documentation version: **1.0.20**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.0.19
-contract ends at the `[1.0.19]` section of the changelog.
-1.0.19 adds formula parsing and evaluation (`^`, `%`, error literals, array
-constants, `A:A` references, `TEXT` number formats, `INDIRECT` across sheets,
-spill references), newer functions saved with Excel's `_xlfn.` prefixes,
-faster saving, the public Rust `reader::read_values` and
-`stream_writer::XlsxStreamWriter` APIs, and much wider everyday VBA coverage
-(computed `Range` addresses, `Offset`/`End` chains, `Range.Find`,
-`WorksheetFunction`, sheet code names, host-answered `InputBox`, opt-in `Dir`,
-formatting, `Selection`/`ActiveCell`); see
-[VBA at a glance](../FUNCTIONS.md#vba-at-a-glance).
+The current branch may contain unreleased changes; the published 1.0.20
+contract ends at the `[1.0.20]` section of the changelog.
+1.0.20 strengthens Japanese, Chinese and Korean support (furigana handling,
+Japanese era and `[DBNum]` number formats, Shift_JIS/GBK/Big5/EUC-KR text,
+`ASC`/`JIS`/`StrConv`; see [docs/cjk.md](cjk.md)), detects file formats from
+content, adds typed date reads, configurable read limits and a streaming
+`RowReader` to the Rust API, 3D references (`SUM(Jan:Mar!B2)`), TSV conversion
+and the `elixcee convert` CLI, reports every VBA statement a run skips
+(`--fail-on-unsupported`), and fixes many formula hangs, panics and Excel
+mismatches found by sweep tests.
 Recent maintenance also keeps the Playground rendering and keyboard-binding
 layers separate from workbook and writer logic; this is an internal structure
 change, not an expansion of the native compatibility contract.

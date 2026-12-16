@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.19/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.19-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.19)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.20/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.20-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.20)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -11,7 +11,7 @@ files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
 
-The current release is `1.0.19`. The browser playground demonstrates range
+The current release is `1.0.20`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
@@ -115,8 +115,9 @@ and `Selection`/`ActiveCell`,
 plus arithmetic, lookup, text, logical, date/time, statistical, financial,
 reference, and dynamic-array formulas.
 
-It is not a full Excel desktop replacement. UI operations are skipped,
-modeled, or reported. Chart/Drawing/Pivot editing and formula compatibility
+It is not a full Excel desktop replacement. UI operations are modeled or
+skipped, and every skipped statement is reported with the run's result
+(`--fail-on-unsupported` makes it an error instead). Chart/Drawing/Pivot editing and formula compatibility
 remain bounded features; unsupported OOXML parts may be preserved, lost, or
 rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,

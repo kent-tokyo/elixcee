@@ -16,6 +16,19 @@ All notable changes to this project are documented in this file, following the [
   VBA (`Application.Min(Array(3, 9, 4))`, a 2-D `Dim a(1 To 2, 1 To 3)`);
   they raised "unsupported worksheet function argument".
 
+## [1.0.20] - 2026-12-16
+
+- `elixcee-wasm` 0.1.7 tracks `elixcee` 1.0.20. `elixcee-types` 0.4.3 carries
+  the `parse_cell_addr` fix below. `@elixcee/xlsx` stays at 0.1.3 (no package
+  changes in this release).
+
+- VBA run: statements elixcee does not model are no longer skipped
+  silently. Every run records them (reason, location, how often), the CLI
+  prints a `warning:` line per statement on stderr and adds a `"skipped"`
+  array to `--json` results, and Python exposes `Vm.skipped`. The new
+  `--fail-on-unsupported` CLI flag / `Vm.fail_on_unsupported` (Rust and
+  Python) stops the run instead with error `E1013 unsupported_construct`,
+  which `On Error` handlers cannot swallow. Rust: `Vm::skipped_statements()`.
 - `XlsxStreamWriter`: `Variant::Date` is written as a serial number with a
   `yyyy-mm-dd` date style, so Excel shows a date instead of `Date(46327)`;
   `Variant::Null` is skipped like `Empty` (#119).

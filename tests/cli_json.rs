@@ -61,6 +61,55 @@ fn json_success_is_single_clean_object() {
     assert_eq!(v["messages"], serde_json::json!([]));
 }
 
+const SKIP_VBA: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+
+#[test]
+fn json_success_lists_skipped_statements() {
+    let (ok, v) = run_json(SKIP_VBA, "Main", "skipped");
+    assert!(ok, "expected exit 0: {:?}", v);
+    let skipped = v["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 1, "{v:?}");
+    assert_eq!(skipped[0]["code"], "I1002");
+    assert_eq!(skipped[0]["count"], 3);
+    assert_eq!(skipped[0]["location"]["line"], 4);
+    assert!(skipped[0]["reason"].as_str().unwrap().contains("beep"));
+
+    let (_, clean) = run_json("Sub Main()\n    x = 1\nEnd Sub\n", "Main", "not_skipped");
+    assert_eq!(clean["skipped"], serde_json::json!([]));
+}
+
+#[test]
+fn json_fail_on_unsupported_is_e1013() {
+    let path = write_vba(SKIP_VBA, "fail_on_unsupported");
+    let (ok, v) = run_json_with_args(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("Main"),
+        std::ffi::OsStr::new("--fail-on-unsupported"),
+    ]);
+    assert!(!ok, "expected failure: {v:?}");
+    assert_eq!(v["termination_class"], "runtime_error");
+    assert_eq!(v["error"]["code"], "E1013");
+    assert_eq!(v["error"]["kind"], "unsupported_construct");
+    assert_eq!(v["error"]["location"]["line"], 4);
+}
+
+#[test]
+fn text_mode_warns_about_skipped_statements_on_stderr() {
+    let path = write_vba(SKIP_VBA, "skipped_text");
+    let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+        .arg(&path)
+        .arg("Main")
+        .output()
+        .expect("run elixcee binary");
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("warning:"), "{stderr}");
+    assert!(stderr.contains(":4:9: skipped (I1002)"), "{stderr}");
+    assert!(stderr.contains("(3 times)"), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("A2\t2"), "{stdout}");
+}
+
 #[test]
 fn json_msgbox_does_not_corrupt_stdout() {
     let (ok, v) = run_json(
