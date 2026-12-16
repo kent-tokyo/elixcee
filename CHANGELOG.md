@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- `XlsxStreamWriter`: `Variant::Date` is written as a serial number with a
+  `yyyy-mm-dd` date style, so Excel shows a date instead of `Date(46327)`;
+  `Variant::Null` is skipped like `Empty` (#119).
+- `XlsxStreamWriter::create_with(path, StreamOptions)`: sheet name (CJK
+  names work), workbook default font (`Font::for_language("ja")` → Yu Gothic
+  with the Japanese charset; zh-Hans, zh-Hant and ko too), per-column widths
+  and number formats, and a header row that can be bold, frozen and
+  autofiltered. `stream_writer::display_width` counts East Asian wide
+  characters as 2 for sizing columns (#120).
 - Formulas: approximate VLOOKUP/HLOOKUP/MATCH/LOOKUP order text and mixed
   columns the way Excel does, so `=VLOOKUP("c",A:B,2)` on a text column finds
   its row instead of #VALUE!, and an error in the lookup column is skipped.
@@ -42,8 +51,6 @@ All notable changes to this project are documented in this file, following the [
   an overflow error.
 - Reader: a chart written with the default chart namespace (as openpyxl
   writes it) now reports its legend; it was always `legend: false`.
-- The XLSX stream writer wrote a date value as the text `Date(45000)` and a
-  Null as `Null`; it now writes the date serial number and skips Null.
 - ODS save wrote sheets in alphabetical order under their lowercased names
   (`second` before `sheet1`); it now keeps tab order and display names.
 - VBA: `Application.Calculation = xlCalculationAutomatic` switched to
