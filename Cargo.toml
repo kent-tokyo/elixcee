@@ -35,9 +35,9 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 python = ["dep:pyo3", "pyo3/extension-module"]
-# Read legacy `.xls` (BIFF) and binary `.xlsb` workbooks through calamine.
-# Values, formulas, dates, sheet visibility and (for .xls) merges are imported;
-# saving always writes .xlsx/.xlsm/.ods.
+# Read legacy `.xls` (BIFF) workbooks through calamine. Values, formulas,
+# dates, sheet visibility and merges are imported; saving always writes
+# .xlsx/.xlsm/.ods. (`.xlsb` is read natively and needs no feature.)
 legacy-formats = ["dep:calamine", "dep:encoding_rs"]
 
 [dependencies]
@@ -56,6 +56,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Used only by measurement binaries for Unix process resource counters.
 libc = "0.2"
 regex = "1.12"
+# Fast substring search; already in the tree through regex.
+memchr = "2"
 calamine = { version = "0.39", optional = true }
 # Decodes Shift_JIS and other non-UTF-8 text (CSV/HTML saved as .xls) under
 # `legacy-formats`; calamine already depends on it, so the tree is unchanged.

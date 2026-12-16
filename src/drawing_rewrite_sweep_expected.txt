@@ -1,0 +1,312 @@
+plain/0/rotation: ok rot="1
+plain/0/flip: ok flipH="1 flipV="1
+plain/0/flip h: ok flipH="1
+plain/0/fill: ok <a:solidFill>1
+plain/0/line color: err drawing shape is missing <a:ln>
+plain/0/line width: err drawing shape is missing <a:ln>
+plain/0/line dash: err drawing shape is missing <a:ln>
+plain/0/geometry: ok 
+plain/0/hidden: ok hidden="1
+plain/0/descr: ok descr="1
+plain/0/text: ok 
+plain/0/text run: ok 
+plain/0/text run 3: err drawing shape text run index 3 is out of range
+plain/1/rotation: err drawing anchor index 1 is out of range
+plain/1/flip: err drawing anchor index 1 is out of range
+plain/1/flip h: err drawing anchor index 1 is out of range
+plain/1/fill: err drawing anchor index 1 is out of range
+plain/1/line color: err drawing anchor index 1 is out of range
+plain/1/line width: err drawing anchor index 1 is out of range
+plain/1/line dash: err drawing anchor index 1 is out of range
+plain/1/geometry: err drawing anchor index 1 is out of range
+plain/1/hidden: err drawing anchor index 1 is out of range
+plain/1/descr: err drawing anchor index 1 is out of range
+plain/1/text: err drawing anchor index 1 is out of range
+plain/1/text run: err drawing anchor index 1 is out of range
+plain/1/text run 3: err drawing anchor index 1 is out of range
+two anchors/0/rotation: ok rot="1
+two anchors/0/flip: ok flipH="1 flipV="1
+two anchors/0/flip h: ok flipH="1
+two anchors/0/fill: ok <a:solidFill>3
+two anchors/0/line color: err drawing shape is missing <a:ln>
+two anchors/0/line width: err drawing shape is missing <a:ln>
+two anchors/0/line dash: err drawing shape is missing <a:ln>
+two anchors/0/geometry: ok 
+two anchors/0/hidden: ok hidden="1
+two anchors/0/descr: ok descr="1
+two anchors/0/text: ok 
+two anchors/0/text run: ok 
+two anchors/0/text run 3: err drawing shape text run index 3 is out of range
+two anchors/1/rotation: ok rot="1
+two anchors/1/flip: ok flipH="1 flipV="1
+two anchors/1/flip h: ok flipH="1
+two anchors/1/fill: ok 
+two anchors/1/line color: ok 
+two anchors/1/line width: ok 
+two anchors/1/line dash: ok 
+two anchors/1/geometry: ok 
+two anchors/1/hidden: ok hidden="1
+two anchors/1/descr: ok descr="1
+two anchors/1/text: ok 
+two anchors/1/text run: ok 
+two anchors/1/text run 3: err drawing shape text run index 3 is out of range
+styled/0/rotation: ok rot="1
+styled/0/flip: ok flipH="1 flipV="1
+styled/0/flip h: ok flipH="1
+styled/0/fill: ok 
+styled/0/line color: ok 
+styled/0/line width: ok 
+styled/0/line dash: ok 
+styled/0/geometry: ok 
+styled/0/hidden: ok hidden="1
+styled/0/descr: ok descr="1
+styled/0/text: ok 
+styled/0/text run: ok 
+styled/0/text run 3: err drawing shape text run index 3 is out of range
+styled/1/rotation: err drawing anchor index 1 is out of range
+styled/1/flip: err drawing anchor index 1 is out of range
+styled/1/flip h: err drawing anchor index 1 is out of range
+styled/1/fill: err drawing anchor index 1 is out of range
+styled/1/line color: err drawing anchor index 1 is out of range
+styled/1/line width: err drawing anchor index 1 is out of range
+styled/1/line dash: err drawing anchor index 1 is out of range
+styled/1/geometry: err drawing anchor index 1 is out of range
+styled/1/hidden: err drawing anchor index 1 is out of range
+styled/1/descr: err drawing anchor index 1 is out of range
+styled/1/text: err drawing anchor index 1 is out of range
+styled/1/text run: err drawing anchor index 1 is out of range
+styled/1/text run 3: err drawing anchor index 1 is out of range
+rot flip set/0/rotation: ok 
+rot flip set/0/flip: same
+rot flip set/0/flip h: ok 
+rot flip set/0/fill: ok <a:solidFill>1
+rot flip set/0/line color: err drawing shape is missing <a:ln>
+rot flip set/0/line width: err drawing shape is missing <a:ln>
+rot flip set/0/line dash: err drawing shape is missing <a:ln>
+rot flip set/0/geometry: ok 
+rot flip set/0/hidden: ok hidden="1
+rot flip set/0/descr: ok descr="1
+rot flip set/0/text: ok 
+rot flip set/0/text run: ok 
+rot flip set/0/text run 3: err drawing shape text run index 3 is out of range
+rot flip set/1/rotation: err drawing anchor index 1 is out of range
+rot flip set/1/flip: err drawing anchor index 1 is out of range
+rot flip set/1/flip h: err drawing anchor index 1 is out of range
+rot flip set/1/fill: err drawing anchor index 1 is out of range
+rot flip set/1/line color: err drawing anchor index 1 is out of range
+rot flip set/1/line width: err drawing anchor index 1 is out of range
+rot flip set/1/line dash: err drawing anchor index 1 is out of range
+rot flip set/1/geometry: err drawing anchor index 1 is out of range
+rot flip set/1/hidden: err drawing anchor index 1 is out of range
+rot flip set/1/descr: err drawing anchor index 1 is out of range
+rot flip set/1/text: err drawing anchor index 1 is out of range
+rot flip set/1/text run: err drawing anchor index 1 is out of range
+rot flip set/1/text run 3: err drawing anchor index 1 is out of range
+rot bad quote/0/rotation: err drawing shape transform rot attribute is malformed
+rot bad quote/0/flip: err drawing shape transform flipH attribute is malformed
+rot bad quote/0/flip h: err drawing shape transform flipH attribute is malformed
+rot bad quote/0/fill: ok <a:solidFill>1
+rot bad quote/0/line color: err drawing shape is missing <a:ln>
+rot bad quote/0/line width: err drawing shape is missing <a:ln>
+rot bad quote/0/line dash: err drawing shape is missing <a:ln>
+rot bad quote/0/geometry: ok 
+rot bad quote/0/hidden: ok hidden="1
+rot bad quote/0/descr: ok descr="1
+rot bad quote/0/text: ok 
+rot bad quote/0/text run: ok 
+rot bad quote/0/text run 3: err drawing shape text run index 3 is out of range
+rot bad quote/1/rotation: err drawing anchor index 1 is out of range
+rot bad quote/1/flip: err drawing anchor index 1 is out of range
+rot bad quote/1/flip h: err drawing anchor index 1 is out of range
+rot bad quote/1/fill: err drawing anchor index 1 is out of range
+rot bad quote/1/line color: err drawing anchor index 1 is out of range
+rot bad quote/1/line width: err drawing anchor index 1 is out of range
+rot bad quote/1/line dash: err drawing anchor index 1 is out of range
+rot bad quote/1/geometry: err drawing anchor index 1 is out of range
+rot bad quote/1/hidden: err drawing anchor index 1 is out of range
+rot bad quote/1/descr: err drawing anchor index 1 is out of range
+rot bad quote/1/text: err drawing anchor index 1 is out of range
+rot bad quote/1/text run: err drawing anchor index 1 is out of range
+rot bad quote/1/text run 3: err drawing anchor index 1 is out of range
+rot unterminated/0/rotation: ok flipH="0
+rot unterminated/0/flip: err drawing shape transform flipH attribute is unterminated
+rot unterminated/0/flip h: err drawing shape transform flipH attribute is unterminated
+rot unterminated/0/fill: ok <a:solidFill>1
+rot unterminated/0/line color: err drawing shape is missing <a:ln>
+rot unterminated/0/line width: err drawing shape is missing <a:ln>
+rot unterminated/0/line dash: err drawing shape is missing <a:ln>
+rot unterminated/0/geometry: ok 
+rot unterminated/0/hidden: ok hidden="1
+rot unterminated/0/descr: ok descr="1
+rot unterminated/0/text: ok 
+rot unterminated/0/text run: ok 
+rot unterminated/0/text run 3: err drawing shape text run index 3 is out of range
+rot unterminated/1/rotation: err drawing anchor index 1 is out of range
+rot unterminated/1/flip: err drawing anchor index 1 is out of range
+rot unterminated/1/flip h: err drawing anchor index 1 is out of range
+rot unterminated/1/fill: err drawing anchor index 1 is out of range
+rot unterminated/1/line color: err drawing anchor index 1 is out of range
+rot unterminated/1/line width: err drawing anchor index 1 is out of range
+rot unterminated/1/line dash: err drawing anchor index 1 is out of range
+rot unterminated/1/geometry: err drawing anchor index 1 is out of range
+rot unterminated/1/hidden: err drawing anchor index 1 is out of range
+rot unterminated/1/descr: err drawing anchor index 1 is out of range
+rot unterminated/1/text: err drawing anchor index 1 is out of range
+rot unterminated/1/text run: err drawing anchor index 1 is out of range
+rot unterminated/1/text run 3: err drawing anchor index 1 is out of range
+no xfrm/0/rotation: err drawing shape is missing <a:xfrm>
+no xfrm/0/flip: err drawing shape is missing <a:xfrm>
+no xfrm/0/flip h: err drawing shape is missing <a:xfrm>
+no xfrm/0/fill: ok <a:solidFill>1
+no xfrm/0/line color: err drawing shape is missing <a:ln>
+no xfrm/0/line width: err drawing shape is missing <a:ln>
+no xfrm/0/line dash: err drawing shape is missing <a:ln>
+no xfrm/0/geometry: ok 
+no xfrm/0/hidden: ok hidden="1
+no xfrm/0/descr: ok descr="1
+no xfrm/0/text: ok 
+no xfrm/0/text run: ok 
+no xfrm/0/text run 3: err drawing shape text run index 3 is out of range
+no xfrm/1/rotation: err drawing anchor index 1 is out of range
+no xfrm/1/flip: err drawing anchor index 1 is out of range
+no xfrm/1/flip h: err drawing anchor index 1 is out of range
+no xfrm/1/fill: err drawing anchor index 1 is out of range
+no xfrm/1/line color: err drawing anchor index 1 is out of range
+no xfrm/1/line width: err drawing anchor index 1 is out of range
+no xfrm/1/line dash: err drawing anchor index 1 is out of range
+no xfrm/1/geometry: err drawing anchor index 1 is out of range
+no xfrm/1/hidden: err drawing anchor index 1 is out of range
+no xfrm/1/descr: err drawing anchor index 1 is out of range
+no xfrm/1/text: err drawing anchor index 1 is out of range
+no xfrm/1/text run: err drawing anchor index 1 is out of range
+no xfrm/1/text run 3: err drawing anchor index 1 is out of range
+empty spPr/0/rotation: err drawing shape is missing <a:xfrm>
+empty spPr/0/flip: err drawing shape is missing <a:xfrm>
+empty spPr/0/flip h: err drawing shape is missing <a:xfrm>
+empty spPr/0/fill: err drawing shape properties are unterminated
+empty spPr/0/line color: err drawing shape is missing <a:ln>
+empty spPr/0/line width: err drawing shape is missing <a:ln>
+empty spPr/0/line dash: err drawing shape is missing <a:ln>
+empty spPr/0/geometry: err drawing shape is missing <a:prstGeom>
+empty spPr/0/hidden: ok hidden="1
+empty spPr/0/descr: ok descr="1
+empty spPr/0/text: err drawing shape text run index 0 is out of range
+empty spPr/0/text run: err drawing shape text run index 0 is out of range
+empty spPr/0/text run 3: err drawing shape text run index 3 is out of range
+empty spPr/1/rotation: err drawing anchor index 1 is out of range
+empty spPr/1/flip: err drawing anchor index 1 is out of range
+empty spPr/1/flip h: err drawing anchor index 1 is out of range
+empty spPr/1/fill: err drawing anchor index 1 is out of range
+empty spPr/1/line color: err drawing anchor index 1 is out of range
+empty spPr/1/line width: err drawing anchor index 1 is out of range
+empty spPr/1/line dash: err drawing anchor index 1 is out of range
+empty spPr/1/geometry: err drawing anchor index 1 is out of range
+empty spPr/1/hidden: err drawing anchor index 1 is out of range
+empty spPr/1/descr: err drawing anchor index 1 is out of range
+empty spPr/1/text: err drawing anchor index 1 is out of range
+empty spPr/1/text run: err drawing anchor index 1 is out of range
+empty spPr/1/text run 3: err drawing anchor index 1 is out of range
+no spPr/0/rotation: err drawing shape is missing <a:xfrm>
+no spPr/0/flip: err drawing shape is missing <a:xfrm>
+no spPr/0/flip h: err drawing shape is missing <a:xfrm>
+no spPr/0/fill: err drawing shape is missing <xdr:spPr>
+no spPr/0/line color: err drawing shape is missing <a:ln>
+no spPr/0/line width: err drawing shape is missing <a:ln>
+no spPr/0/line dash: err drawing shape is missing <a:ln>
+no spPr/0/geometry: err drawing shape is missing <a:prstGeom>
+no spPr/0/hidden: err drawing anchor is missing <xdr:cNvPr>
+no spPr/0/descr: err drawing anchor is missing <xdr:cNvPr>
+no spPr/0/text: err drawing shape text run index 0 is out of range
+no spPr/0/text run: err drawing shape text run index 0 is out of range
+no spPr/0/text run 3: err drawing shape text run index 3 is out of range
+no spPr/1/rotation: err drawing anchor index 1 is out of range
+no spPr/1/flip: err drawing anchor index 1 is out of range
+no spPr/1/flip h: err drawing anchor index 1 is out of range
+no spPr/1/fill: err drawing anchor index 1 is out of range
+no spPr/1/line color: err drawing anchor index 1 is out of range
+no spPr/1/line width: err drawing anchor index 1 is out of range
+no spPr/1/line dash: err drawing anchor index 1 is out of range
+no spPr/1/geometry: err drawing anchor index 1 is out of range
+no spPr/1/hidden: err drawing anchor index 1 is out of range
+no spPr/1/descr: err drawing anchor index 1 is out of range
+no spPr/1/text: err drawing anchor index 1 is out of range
+no spPr/1/text run: err drawing anchor index 1 is out of range
+no spPr/1/text run 3: err drawing anchor index 1 is out of range
+unterminated anchor/0/rotation: err drawing anchor is unterminated
+unterminated anchor/0/flip: err drawing anchor is unterminated
+unterminated anchor/0/flip h: err drawing anchor is unterminated
+unterminated anchor/0/fill: err drawing anchor is unterminated
+unterminated anchor/0/line color: err drawing anchor is unterminated
+unterminated anchor/0/line width: err drawing anchor is unterminated
+unterminated anchor/0/line dash: err drawing anchor is unterminated
+unterminated anchor/0/geometry: err drawing anchor is unterminated
+unterminated anchor/0/hidden: err drawing anchor is unterminated
+unterminated anchor/0/descr: err drawing anchor is unterminated
+unterminated anchor/0/text: err drawing anchor is unterminated
+unterminated anchor/0/text run: err drawing anchor is unterminated
+unterminated anchor/0/text run 3: err drawing anchor is unterminated
+unterminated anchor/1/rotation: err drawing anchor is unterminated
+unterminated anchor/1/flip: err drawing anchor is unterminated
+unterminated anchor/1/flip h: err drawing anchor is unterminated
+unterminated anchor/1/fill: err drawing anchor is unterminated
+unterminated anchor/1/line color: err drawing anchor is unterminated
+unterminated anchor/1/line width: err drawing anchor is unterminated
+unterminated anchor/1/line dash: err drawing anchor is unterminated
+unterminated anchor/1/geometry: err drawing anchor is unterminated
+unterminated anchor/1/hidden: err drawing anchor is unterminated
+unterminated anchor/1/descr: err drawing anchor is unterminated
+unterminated anchor/1/text: err drawing anchor is unterminated
+unterminated anchor/1/text run: err drawing anchor is unterminated
+unterminated anchor/1/text run 3: err drawing anchor is unterminated
+unterminated xfrm/0/rotation: ok rot="1
+unterminated xfrm/0/flip: ok flipH="1 flipV="1
+unterminated xfrm/0/flip h: ok flipH="1
+unterminated xfrm/0/fill: err drawing shape properties are unterminated
+unterminated xfrm/0/line color: err drawing shape is missing <a:ln>
+unterminated xfrm/0/line width: err drawing shape is missing <a:ln>
+unterminated xfrm/0/line dash: err drawing shape is missing <a:ln>
+unterminated xfrm/0/geometry: err drawing shape is missing <a:prstGeom>
+unterminated xfrm/0/hidden: err drawing anchor is missing <xdr:cNvPr>
+unterminated xfrm/0/descr: err drawing anchor is missing <xdr:cNvPr>
+unterminated xfrm/0/text: err drawing shape text run index 0 is out of range
+unterminated xfrm/0/text run: err drawing shape text run index 0 is out of range
+unterminated xfrm/0/text run 3: err drawing shape text run index 3 is out of range
+unterminated xfrm/1/rotation: err drawing anchor index 1 is out of range
+unterminated xfrm/1/flip: err drawing anchor index 1 is out of range
+unterminated xfrm/1/flip h: err drawing anchor index 1 is out of range
+unterminated xfrm/1/fill: err drawing anchor index 1 is out of range
+unterminated xfrm/1/line color: err drawing anchor index 1 is out of range
+unterminated xfrm/1/line width: err drawing anchor index 1 is out of range
+unterminated xfrm/1/line dash: err drawing anchor index 1 is out of range
+unterminated xfrm/1/geometry: err drawing anchor index 1 is out of range
+unterminated xfrm/1/hidden: err drawing anchor index 1 is out of range
+unterminated xfrm/1/descr: err drawing anchor index 1 is out of range
+unterminated xfrm/1/text: err drawing anchor index 1 is out of range
+unterminated xfrm/1/text run: err drawing anchor index 1 is out of range
+unterminated xfrm/1/text run 3: err drawing anchor index 1 is out of range
+no anchors/0/rotation: err drawing anchor index 0 is out of range
+no anchors/0/flip: err drawing anchor index 0 is out of range
+no anchors/0/flip h: err drawing anchor index 0 is out of range
+no anchors/0/fill: err drawing anchor index 0 is out of range
+no anchors/0/line color: err drawing anchor index 0 is out of range
+no anchors/0/line width: err drawing anchor index 0 is out of range
+no anchors/0/line dash: err drawing anchor index 0 is out of range
+no anchors/0/geometry: err drawing anchor index 0 is out of range
+no anchors/0/hidden: err drawing anchor index 0 is out of range
+no anchors/0/descr: err drawing anchor index 0 is out of range
+no anchors/0/text: err drawing anchor index 0 is out of range
+no anchors/0/text run: err drawing anchor index 0 is out of range
+no anchors/0/text run 3: err drawing anchor index 0 is out of range
+no anchors/1/rotation: err drawing anchor index 1 is out of range
+no anchors/1/flip: err drawing anchor index 1 is out of range
+no anchors/1/flip h: err drawing anchor index 1 is out of range
+no anchors/1/fill: err drawing anchor index 1 is out of range
+no anchors/1/line color: err drawing anchor index 1 is out of range
+no anchors/1/line width: err drawing anchor index 1 is out of range
+no anchors/1/line dash: err drawing anchor index 1 is out of range
+no anchors/1/geometry: err drawing anchor index 1 is out of range
+no anchors/1/hidden: err drawing anchor index 1 is out of range
+no anchors/1/descr: err drawing anchor index 1 is out of range
+no anchors/1/text: err drawing anchor index 1 is out of range
+no anchors/1/text run: err drawing anchor index 1 is out of range
+no anchors/1/text run 3: err drawing anchor index 1 is out of range

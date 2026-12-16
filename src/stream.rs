@@ -693,14 +693,14 @@ mod tests {
     #[test]
     fn streaming_writer_estimate_saturates_nested_totals() {
         let value = Variant::Array(vec![
-            Variant::Record(HashMap::from([(
+            Variant::Record(Box::new(HashMap::from([(
                 "key".to_string(),
                 Variant::Str("value".to_string()),
-            )])),
-            Variant::VbaArray(crate::types::VbaArray {
+            )]))),
+            Variant::VbaArray(Box::new(crate::types::VbaArray {
                 bounds: vec![crate::types::ArrayBound { lower: 0, upper: 0 }],
                 elements: vec![Variant::Str("value".to_string())],
-            }),
+            })),
         ]);
         assert_eq!(
             estimated_variant_bytes(&value),

@@ -193,7 +193,7 @@ fn variant_to_py(py: Python<'_>, v: &Variant) -> Py<PyAny> {
         Variant::VbaArray(a) => vba_array_to_py(py, a, &mut Vec::new()),
         Variant::Record(m) => {
             let dict = pyo3::types::PyDict::new(py);
-            for (k, v) in m {
+            for (k, v) in m.iter() {
                 dict.set_item(k, variant_to_py(py, v)).unwrap();
             }
             dict.into_any().unbind()
@@ -8374,43 +8374,42 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // list; see its doc comment for how it's kept in sync with `sheets`.
     let sheet_names = vm.sheet_order.clone();
 
-    // Collect shared strings (insertion-ordered, deduplicated)
-    let mut str_index: HashMap<String, usize> = HashMap::new();
+    // Collect shared strings (insertion-ordered, deduplicated): sheet by
+    // sheet, each sheet's new strings in the row-major order of their first
+    // cell. The index borrows the cells' own strings.
+    let mut str_index: HashMap<&str, usize> = HashMap::new();
     for sheet_name in &sheet_names {
         if let Some(cells) = vm.get_sheet_cells(sheet_name) {
-            // Only strings need deterministic shared-string indices. Keep
-            // their coordinate order without sorting/hash-looking-up every
-            // numeric cell in the workbook.
-            let mut sorted: Vec<(u64, &String)> = cells
-                .iter()
-                .filter_map(|(&(row, col), cell)| match &cell.value {
-                    Variant::Str(value) => Some(((u64::from(row) << 32) | u64::from(col), value)),
-                    _ => None,
-                })
-                .collect();
-            sort_packed_cells(&mut sorted);
-            for (_, value) in sorted {
-                // Variant::Error is deliberately excluded: a real error cell is written as
-                // t="e" with its literal error text in <v> (see xlsx_cell_xml below), never
-                // shared-string indexed -- confirmed against real Excel-authored output,
-                // which never puts e.g. "#VALUE!" in xl/sharedStrings.xml either.
-                if !str_index.contains_key(value.as_str()) {
-                    // Keep the owning String only in the index. The previous implementation
-                    // retained a second String in `shared_strings` for the entire save, which
-                    // doubled the payload memory for high-cardinality text workbooks.
-                    let next_index = str_index.len();
-                    str_index.insert(value.clone(), next_index);
+            // First cell of each string not yet indexed, found in one pass
+            // over the (unordered) cells instead of sorting every string cell.
+            // Variant::Error is deliberately excluded: a real error cell is written as
+            // t="e" with its literal error text in <v> (see xlsx_cell_xml below), never
+            // shared-string indexed -- confirmed against real Excel-authored output,
+            // which never puts e.g. "#VALUE!" in xl/sharedStrings.xml either.
+            let mut first_cell: HashMap<&str, u64> = HashMap::new();
+            for (&(row, col), cell) in cells {
+                if let Variant::Str(value) = &cell.value
+                    && !str_index.contains_key(value.as_str())
+                {
+                    let position = (u64::from(row) << 32) | u64::from(col);
+                    first_cell
+                        .entry(value.as_str())
+                        .and_modify(|first| *first = (*first).min(position))
+                        .or_insert(position);
                 }
+            }
+            let mut ordered: Vec<(u64, &str)> = first_cell
+                .into_iter()
+                .map(|(value, position)| (position, value))
+                .collect();
+            ordered.sort_unstable();
+            for (_, value) in ordered {
+                let next_index = str_index.len();
+                str_index.insert(value, next_index);
             }
         }
     }
 
-    // ── Unknown-part passthrough (Milestone: safe round-trip) ───────────────
-    // Only activates for an .xlsx/.xlsm source — never .ods, whose parts would
-    // be meaningless (and wrong) inside an OOXML package. Re-reads the source
-    // file fully into memory here, at save time, rather than caching it at
-    // load time, so read-only paths (`check`/`snapshot`/`diagnose`) never pay
-    // this cost. See `docs/xlsx-architecture.md`.
     let passthrough_source = vm.loaded_workbook_path.as_deref().filter(|p| {
         let l = p.to_lowercase();
         l.ends_with(".xlsx") || l.ends_with(".xlsm")
@@ -9814,7 +9813,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
     let workbook_pr = workbook_source_xml
         .as_deref()
-        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"));
+        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"))
+        // A source with no workbook.xml (.xlsb, .xls) still keeps its date system.
+        .or_else(|| {
+            (workbook_source_xml.is_none() && vm.workbook_date1904())
+                .then(|| r#"<workbookPr date1904="1"/>"#.to_string())
+        });
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
@@ -11463,7 +11467,7 @@ impl Drop for TemporaryOutputGuard {
 fn write_xlsx_sheet<W: XmlSink>(
     vm: &Vm,
     sheet_name: &str,
-    str_index: &std::collections::HashMap<String, usize>,
+    str_index: &std::collections::HashMap<&str, usize>,
     fragments: &OpaqueWorksheetFragments,
     style_override: Option<&std::collections::HashMap<(u32, u32), u32>>,
     row_style_override: Option<&std::collections::HashMap<u32, u32>>,
@@ -11573,10 +11577,16 @@ fn write_xlsx_sheet<W: XmlSink>(
         // representation has exactly that order while reducing the sort's
         // comparator work on large dense sheets (one integer comparison
         // instead of a tuple comparison with a possible second comparison).
-        let mut ordered_cells = Vec::with_capacity(cells.len());
+        // Plain values are copied out while the map is walked in its own
+        // memory order: after sorting, writing them needs no access to the
+        // randomly placed map entries (cache misses that dominated large saves).
+        let mut ordered_cells: Vec<(u64, SheetSlot<'_>)> = Vec::with_capacity(cells.len());
         for (&(r, c), v) in cells.iter() {
             if r > 0 && c > 0 {
-                ordered_cells.push((((r as u64) << 32) | c as u64, Some(v)));
+                ordered_cells.push((
+                    ((r as u64) << 32) | c as u64,
+                    PlainValue::of(v).map_or(SheetSlot::Cell(v), SheetSlot::Plain),
+                ));
             }
         }
         // A value-less, pre-formatted cell (e.g. a merged-cell anchor styled but never
@@ -11593,7 +11603,7 @@ fn write_xlsx_sheet<W: XmlSink>(
         if let Some(styles) = style_indices {
             for &(r, c) in styles.keys() {
                 if r > 0 && c > 0 && !cells.contains_key(&(r, c)) {
-                    ordered_cells.push((((r as u64) << 32) | c as u64, None));
+                    ordered_cells.push((((r as u64) << 32) | c as u64, SheetSlot::Empty));
                 }
             }
         }
@@ -11605,17 +11615,17 @@ fn write_xlsx_sheet<W: XmlSink>(
         // that's what a real <row>-element-per-row source already looks like.
         for iv in hidden_rows {
             for r in iv.start..=iv.end {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         if let Some(heights) = row_heights {
             for &r in heights.keys() {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         if let Some(styles) = row_styles {
             for &r in styles.keys() {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         sort_packed_cells(&mut ordered_cells);
@@ -11660,19 +11670,11 @@ fn write_xlsx_sheet<W: XmlSink>(
                 let cell_ref = xlsx_cell_ref(row, c, &mut cell_ref_buffer);
                 let style_idx = style_indices.and_then(|m| m.get(&(row, c)).copied());
                 match content {
-                    Some(content)
-                        if content.formula.is_none()
-                            && push_plain_cell_xml(
-                                out,
-                                cell_ref,
-                                &content.value,
-                                str_index,
-                                style_idx,
-                            ) =>
-                    {
+                    SheetSlot::Plain(value) => {
+                        push_plain_cell_xml(out, cell_ref, value, str_index, style_idx);
                         out.push('\n');
                     }
-                    Some(content) => {
+                    SheetSlot::Cell(content) => {
                         if xlsx_cell_xml(
                             out,
                             cell_ref,
@@ -11686,7 +11688,7 @@ fn write_xlsx_sheet<W: XmlSink>(
                     }
                     // Value-less, style-only cell — matches real Excel's own
                     // `<c r="A1" s="5"/>` shape for a formatted-but-empty cell.
-                    None => {
+                    SheetSlot::Empty => {
                         if let Some(idx) = style_idx {
                             out.xml_fmt(format_args!("<c r=\"{cell_ref}\" s=\"{idx}\"/>\n"))?;
                         }
@@ -11944,33 +11946,66 @@ fn push_i64(out: &mut String, n: i64) {
     push_u64(out, n.unsigned_abs());
 }
 
-/// Fast path of [`xlsx_cell_xml`] for a cell without a formula holding a
-/// number, string or boolean: the same XML, appended without the formatting
-/// machinery. Returns `false` (and appends nothing) for every other value,
-/// which the caller then writes with `xlsx_cell_xml`.
+/// A worksheet cell as `write_xlsx_sheet` orders it: a plain value copied
+/// out of the cell map, any other cell by reference, or a position that only
+/// carries row/cell formatting.
+#[derive(Clone, Copy)]
+enum SheetSlot<'a> {
+    Plain(PlainValue<'a>),
+    Cell(&'a vm::CellContent),
+    Empty,
+}
+
+/// A cell without a formula holding a number, string or boolean: the values
+/// [`push_plain_cell_xml`] writes without the formatting machinery.
+#[derive(Clone, Copy)]
+enum PlainValue<'a> {
+    Integer(i64),
+    Float(f64),
+    /// `&String`, not `&str`: a thin pointer keeps the slot at 16 bytes.
+    Str(&'a String),
+    Boolean(bool),
+}
+
+impl<'a> PlainValue<'a> {
+    fn of(cell: &'a vm::CellContent) -> Option<Self> {
+        if cell.formula.is_some() {
+            return None;
+        }
+        Some(match &cell.value {
+            Variant::Integer(n) => Self::Integer(*n),
+            Variant::Float(f) => Self::Float(*f),
+            Variant::Str(text) => Self::Str(text),
+            Variant::Boolean(b) => Self::Boolean(*b),
+            _ => return None,
+        })
+    }
+}
+
+/// Fast path of [`xlsx_cell_xml`] for a [`PlainValue`]: the same XML,
+/// appended without the formatting machinery.
 fn push_plain_cell_xml(
     out: &mut String,
     cell_ref: &str,
-    v: &Variant,
-    str_index: &std::collections::HashMap<String, usize>,
+    v: PlainValue<'_>,
+    str_index: &std::collections::HashMap<&str, usize>,
     style_idx: Option<u32>,
-) -> bool {
+) {
     let (type_attr, write_value): (&str, &dyn Fn(&mut String)) = match v {
-        Variant::Integer(n) => ("", &move |out: &mut String| push_i64(out, *n)),
-        Variant::Float(f) => ("", &move |out: &mut String| {
+        PlainValue::Integer(n) => ("", &move |out: &mut String| push_i64(out, n)),
+        PlainValue::Float(f) => ("", &move |out: &mut String| {
             use std::fmt::Write as _;
             let _ = write!(out, "{f}");
         }),
-        Variant::Str(text) => {
+        PlainValue::Str(text) => {
             let idx = str_index[text.as_str()];
             (" t=\"s\"", &move |out: &mut String| {
                 push_u64(out, idx as u64)
             })
         }
-        Variant::Boolean(b) => (" t=\"b\"", &move |out: &mut String| {
-            out.push(if *b { '1' } else { '0' })
+        PlainValue::Boolean(b) => (" t=\"b\"", &move |out: &mut String| {
+            out.push(if b { '1' } else { '0' })
         }),
-        _ => return false,
     };
     out.push_str("<c r=\"");
     out.push_str(cell_ref);
@@ -11984,7 +12019,6 @@ fn push_plain_cell_xml(
     out.push_str("><v>");
     write_value(out);
     out.push_str("</v></c>");
-    true
 }
 
 /// Sort `(row << 32 | col, _)` keys ascending. Large sheets are bucketed by
@@ -12026,7 +12060,7 @@ fn xlsx_cell_xml<W: XmlSink>(
     out: &mut W,
     cell_ref: &str,
     v: &Variant,
-    str_index: &std::collections::HashMap<String, usize>,
+    str_index: &std::collections::HashMap<&str, usize>,
     style_idx: Option<u32>,
     formula: Option<&str>,
 ) -> std::io::Result<bool> {
@@ -12166,7 +12200,7 @@ fn write_cell_value<W: XmlSink, T: std::fmt::Display>(
 /// without cloning every string into a second long-lived `Vec<String>`.
 fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     out: &mut W,
-    index: &std::collections::HashMap<String, usize>,
+    index: &std::collections::HashMap<&str, usize>,
     phonetic: &std::collections::HashMap<String, String>,
 ) -> std::io::Result<()> {
     let count = index.len();
@@ -12177,16 +12211,16 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
          count=\"{count}\" uniqueCount=\"{count}\">\n"
     )?;
 
-    let mut ordered: Vec<(&String, usize)> = index
+    let mut ordered: Vec<(&str, usize)> = index
         .iter()
-        .map(|(value, &position)| (value, position))
+        .map(|(value, &position)| (*value, position))
         .collect();
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
-        if let Some(element) = phonetic.get(s.as_str()) {
+        if let Some(element) = phonetic.get(s) {
             // The source `<si>` with its furigana (`<rPh>`) readings.
             writeln!(out, "{element}")?;
-        } else if s.trim() != s.as_str() {
+        } else if s.trim() != s {
             writeln!(
                 out,
                 "<si><t xml:space=\"preserve\">{}</t></si>",
@@ -12204,7 +12238,7 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
 /// so compare by index directly instead of materializing a temporary Vec.
 fn shared_string_table_matches_index(
     source: &[String],
-    index: &std::collections::HashMap<String, usize>,
+    index: &std::collections::HashMap<&str, usize>,
 ) -> bool {
     source.len() == index.len()
         && index.iter().all(|(value, position)| {
@@ -12270,7 +12304,7 @@ mod shared_strings_tests {
         let index = values
             .iter()
             .enumerate()
-            .map(|(position, value)| (value.clone(), position))
+            .map(|(position, value)| (value.as_str(), position))
             .collect::<HashMap<_, _>>();
         let expected = build_xlsx_shared_strings(&values);
         let mut actual = Vec::new();
@@ -12287,7 +12321,7 @@ mod shared_strings_tests {
         );
         let phonetic = crate::reader::xlsx_phonetic_shared_strings(source);
         assert_eq!(phonetic.len(), 1);
-        let index = [("new".to_string(), 0), ("山田".to_string(), 1)]
+        let index = [("new", 0), ("山田", 1)]
             .into_iter()
             .collect::<HashMap<_, _>>();
         let mut out = Vec::new();
@@ -12303,7 +12337,7 @@ mod shared_strings_tests {
 
     #[test]
     fn source_table_match_checks_order_and_contents_without_rebuilding_table() {
-        let index = [("first".to_string(), 0), ("second".to_string(), 1)]
+        let index = [("first", 0), ("second", 1)]
             .into_iter()
             .collect::<HashMap<_, _>>();
         assert!(shared_string_table_matches_index(
@@ -17391,6 +17425,12 @@ mod tests {
 }
 
 // ── Differential read tests: calamine (oracle) vs hand-written reader ─────────
+#[cfg(test)]
+mod chart_rewrite_sweep_tests;
+#[cfg(test)]
+mod drawing_rewrite_sweep_tests;
+#[cfg(test)]
+mod lib_helper_tests;
 #[cfg(test)]
 mod save_edit_tests;
 #[cfg(test)]

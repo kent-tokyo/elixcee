@@ -1021,4 +1021,215 @@ mod tests {
         assert_eq!(validation_formula_text("list", "\"a,b\""), "a,b");
         assert_eq!(validation_formula_text("list", "$A$1:$A$3"), "=$A$1:$A$3");
     }
+
+    #[test]
+    fn every_validation_and_format_condition_shape_reads_back() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        let r = run(
+            &mut vm,
+            "    On Error Resume Next
+    Dim t, o
+    For t = 0 To 8
+        For o = 1 To 9
+            Range(\"A1\").Validation.Delete
+            Range(\"A1\").Validation.Add Type:=t, Operator:=o, Formula1:=\"1\", Formula2:=\"9\", AlertStyle:=(o Mod 4)
+            If Err.Number <> 0 Then
+                MsgBox \"V\" & t & \"/\" & o & \" \" & Err.Description: Err.Clear
+            Else
+                With Range(\"A1\").Validation
+                    MsgBox \"V\" & t & \"/\" & o & \" \" & .Type & \" \" & .Operator & \" \" & .Formula1 & \" \" & .Formula2 & \" \" & .AlertStyle & \" \" & .ShowInput & \" \" & .ShowError & \" \" & .InputMessage & \" \" & .ErrorTitle & \" \" & .ErrorMessage
+                    If Err.Number <> 0 Then MsgBox \"VE \" & Err.Description: Err.Clear
+                End With
+            End If
+        Next
+    Next
+    Range(\"A1\").Validation.Add Type:=7, Formula1:=\"=A2>0\"
+    With Range(\"A1\").Validation
+        .IgnoreBlank = False
+        .ShowInput = False
+        .ShowError = False
+        .InputMessage = \"in\"
+        .ErrorTitle = \"et\"
+        .AlertStyle = 3
+        .InCellDropdown = True
+        .IMEMode = 1
+        .Bogus = 1
+        MsgBox \"S \" & .IgnoreBlank & .ShowInput & .ShowError & .InputMessage & .ErrorTitle & .AlertStyle & \" \" & Err.Description: Err.Clear
+        .AlertStyle = 9
+        MsgBox \"S2 \" & Err.Description: Err.Clear
+        x = .Nope
+        MsgBox \"S3 \" & Err.Description: Err.Clear
+        .Modify Type:=1, Operator:=1, Formula1:=\"2\", Formula2:=\"3\"
+        MsgBox \"S4 \" & .Formula1 & Err.Description: Err.Clear
+    End With
+    Range(\"A1\").Validation.Add Type:=3
+    MsgBox \"S5 \" & Err.Description: Err.Clear
+    Range(\"Z9\").Validation.ShowInput = True
+    MsgBox \"S6 \" & Err.Description: Err.Clear
+    Dim i
+    For i = 0 To 13
+        Range(\"C1:C5\").FormatConditions.Delete
+        Range(\"C1:C5\").FormatConditions.Add Type:=i, Operator:=((i Mod 8) + 1), Formula1:=\"=1\", Formula2:=\"=5\", String:=\"ab\", TextOperator:=(i Mod 5)
+        If Err.Number <> 0 Then
+            MsgBox \"F\" & i & \" \" & Err.Description: Err.Clear
+        Else
+            With Range(\"C1\").FormatConditions(1)
+                MsgBox \"F\" & i & \" \" & .Type & \" \" & .Operator & \" \" & .Formula1 & \" \" & .Formula2 & \" \" & .StopIfTrue & \" \" & .Font.Bold & .Font.Italic & \" \" & .Font.Color & \" \" & .AppliesTo.Address
+                If Err.Number <> 0 Then MsgBox \"FE \" & Err.Description: Err.Clear
+            End With
+        End If
+    Next
+    Range(\"D1:D4\").FormatConditions.AddUniqueValues
+    Range(\"D1:D4\").FormatConditions(1).DupeUnique = 1
+    MsgBox \"U \" & Range(\"D1\").FormatConditions(1).Type & Err.Description: Err.Clear
+    Range(\"E1:E4\").FormatConditions.AddAboveAverage
+    Range(\"E1:E4\").FormatConditions.AddDatabar
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=2
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=3
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=4
+    MsgBox \"C \" & Range(\"E1\").FormatConditions.Count & \" \" & Range(\"E1\").FormatConditions(1).Type & Range(\"E1\").FormatConditions(2).Type & Range(\"E1\").FormatConditions(3).Type & \" \" & Err.Description: Err.Clear
+    Range(\"E1:E4\").FormatConditions.AddDatabar 1
+    MsgBox \"C2 \" & Err.Description: Err.Clear
+    With Range(\"E1\").FormatConditions(1)
+        .Font.Italic = True
+        .Font.Underline = True
+        .Modify Type:=1, Operator:=3, Formula1:=\"=7\"
+        MsgBox \"M \" & .Type & .Operator & .Formula1 & \" \" & Err.Description: Err.Clear
+        .Delete
+    End With
+    MsgBox \"D \" & Range(\"E1\").FormatConditions.Count
+    x = Range(\"E1\").FormatConditions(9).Type
+    MsgBox \"D2 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions.Item(1, 2)
+    MsgBox \"D3 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions.Bogus
+    MsgBox \"D4 \" & Err.Description: Err.Clear
+    Range(\"E1\").FormatConditions.Bogus = 1
+    MsgBox \"D5 \" & Err.Description: Err.Clear
+    Range(\"E1\").FormatConditions(1).Frob
+    MsgBox \"D6 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").Validation.Frob(1)
+    MsgBox \"D7 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions(1).Formula2
+    MsgBox \"D8 \" & Err.Description: Err.Clear",
+        );
+        r.unwrap();
+        let expected = [
+            "V0/1 0 1 1 9 1 True True   ",
+            "V0/2 0 1 1 9 2 True True   ",
+            "V0/3 0 1 1 9 3 True True   ",
+            "V0/4 Invalid AlertStyle 0",
+            "V0/5 0 1 1 9 1 True True   ",
+            "V0/6 0 1 1 9 2 True True   ",
+            "V0/7 0 1 1 9 3 True True   ",
+            "V0/8 Invalid AlertStyle 0",
+            "V0/9 0 1 1 9 1 True True   ",
+            "V1/1 1 1 1 9 1 True True   ",
+            "V1/2 1 2 1 9 2 True True   ",
+            "V1/3 1 3 1 9 3 True True   ",
+            "V1/4 Invalid AlertStyle 0",
+            "V1/5 1 5 1 9 1 True True   ",
+            "V1/6 1 6 1 9 2 True True   ",
+            "V1/7 1 7 1 9 3 True True   ",
+            "V1/8 Invalid AlertStyle 0",
+            "V1/9 Invalid operator 9",
+            "V2/1 2 1 1 9 1 True True   ",
+            "V2/2 2 2 1 9 2 True True   ",
+            "V2/3 2 3 1 9 3 True True   ",
+            "V2/4 Invalid AlertStyle 0",
+            "V2/5 2 5 1 9 1 True True   ",
+            "V2/6 2 6 1 9 2 True True   ",
+            "V2/7 2 7 1 9 3 True True   ",
+            "V2/8 Invalid AlertStyle 0",
+            "V2/9 Invalid operator 9",
+            "V3/1 3 1 1 9 1 True True   ",
+            "V3/2 3 1 1 9 2 True True   ",
+            "V3/3 3 1 1 9 3 True True   ",
+            "V3/4 Invalid AlertStyle 0",
+            "V3/5 3 1 1 9 1 True True   ",
+            "V3/6 3 1 1 9 2 True True   ",
+            "V3/7 3 1 1 9 3 True True   ",
+            "V3/8 Invalid AlertStyle 0",
+            "V3/9 3 1 1 9 1 True True   ",
+            "V4/1 4 1 1 9 1 True True   ",
+            "V4/2 4 2 1 9 2 True True   ",
+            "V4/3 4 3 1 9 3 True True   ",
+            "V4/4 Invalid AlertStyle 0",
+            "V4/5 4 5 1 9 1 True True   ",
+            "V4/6 4 6 1 9 2 True True   ",
+            "V4/7 4 7 1 9 3 True True   ",
+            "V4/8 Invalid AlertStyle 0",
+            "V4/9 Invalid operator 9",
+            "V5/1 5 1 1 9 1 True True   ",
+            "V5/2 5 2 1 9 2 True True   ",
+            "V5/3 5 3 1 9 3 True True   ",
+            "V5/4 Invalid AlertStyle 0",
+            "V5/5 5 5 1 9 1 True True   ",
+            "V5/6 5 6 1 9 2 True True   ",
+            "V5/7 5 7 1 9 3 True True   ",
+            "V5/8 Invalid AlertStyle 0",
+            "V5/9 Invalid operator 9",
+            "V6/1 6 1 1 9 1 True True   ",
+            "V6/2 6 2 1 9 2 True True   ",
+            "V6/3 6 3 1 9 3 True True   ",
+            "V6/4 Invalid AlertStyle 0",
+            "V6/5 6 5 1 9 1 True True   ",
+            "V6/6 6 6 1 9 2 True True   ",
+            "V6/7 6 7 1 9 3 True True   ",
+            "V6/8 Invalid AlertStyle 0",
+            "V6/9 Invalid operator 9",
+            "V7/1 7 1 1 9 1 True True   ",
+            "V7/2 7 1 1 9 2 True True   ",
+            "V7/3 7 1 1 9 3 True True   ",
+            "V7/4 Invalid AlertStyle 0",
+            "V7/5 7 1 1 9 1 True True   ",
+            "V7/6 7 1 1 9 2 True True   ",
+            "V7/7 7 1 1 9 3 True True   ",
+            "V7/8 Invalid AlertStyle 0",
+            "V7/9 7 1 1 9 1 True True   ",
+            "V8/1 Validation.Add: invalid Type 8",
+            "V8/2 Validation.Add: invalid Type 8",
+            "V8/3 Validation.Add: invalid Type 8",
+            "V8/4 Validation.Add: invalid Type 8",
+            "V8/5 Validation.Add: invalid Type 8",
+            "V8/6 Validation.Add: invalid Type 8",
+            "V8/7 Validation.Add: invalid Type 8",
+            "V8/8 Validation.Add: invalid Type 8",
+            "V8/9 Validation.Add: invalid Type 8",
+            "S FalseFalseFalseinet3 ",
+            "S2 Invalid AlertStyle 9",
+            "S3 Validation property 'nope' is not implemented",
+            "S4 2",
+            "S5 Application-defined or object-defined error (the range already has data validation; call .Validation.Delete first)",
+            "S6 Application-defined or object-defined error (the range has no data validation)",
+            "F0 FormatConditions.Add Type 0 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F1 1 2 =1 =5 False FalseFalse  $C$1:$C$5",
+            "FE FormatCondition.Operator: not a cell-value rule",
+            "F3 FormatConditions.Add Type 3 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F4 FormatConditions.Add Type 4 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F5 FormatConditions.Add Type 5 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F6 FormatConditions.Add Type 6 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F7 FormatConditions.Add Type 7 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F8 FormatConditions.Add Type 8 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F9 Invalid TextOperator 4",
+            "F10 FormatConditions.Add Type 10 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F11 FormatConditions.Add Type 11 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F12 FormatConditions.Add Type 12 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F13 FormatConditions.Add Type 13 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "U 8",
+            "C 4 1243 Invalid ColorScaleType 4",
+            "C2 FormatConditions.adddatabar takes no arguments here",
+            "M 13=7 ",
+            "D 3",
+            "D2 Subscript out of range",
+            "D3 FormatConditions.Item takes one index",
+            "D4 FormatConditions property 'bogus' is not implemented",
+            "D5 ",
+            "D6 ",
+            "D7 Application-defined or object-defined error (the range has no data validation)",
+            "D8 FormatCondition.Formula2: this rule has no second formula",
+        ];
+        assert_eq!(vm.take_messages(), expected);
+    }
 }

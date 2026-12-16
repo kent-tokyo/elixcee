@@ -311,7 +311,7 @@ impl Vm {
     /// moves with Ctrl+arrow: to the edge of the current block when the
     /// start cell and its neighbour are filled, otherwise to the next
     /// filled cell (or the sheet edge).
-    fn range_end(
+    pub(super) fn range_end(
         &mut self,
         sheet: &str,
         row: u32,

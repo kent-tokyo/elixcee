@@ -4,6 +4,53 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
+  load + one-cell edit + save takes about 40% less time and 40% less peak
+  memory, `read_values` about a third less time, `load_workbook` about 18%
+  less. An undoable cell edit now records only the cells it can change, not
+  a copy of the whole workbook (it copied every cell on each edit and kept up
+  to 128 such copies); undo history beyond 128 steps forgets the oldest step
+  (it dropped the newest). Saving no longer re-reads the cells of the source
+  worksheet XML, builds the shared-string table without sorting every string
+  cell, and writes cells in row order without revisiting the cell map.
+  `read_values` scans large worksheets on several threads.
+- **Breaking (Rust API, `elixcee-types`):** `Variant::VbaArray` and
+  `Variant::Record` now hold a `Box` (`VbaArray(Box<VbaArray>)`,
+  `Record(Box<HashMap<String, Variant>>)`), which shrinks `Variant` from 56
+  to 32 bytes and every stored cell from 80 to 56 bytes: about 50 MiB less
+  memory per million loaded cells. Code that builds these two variants
+  wraps the value in `Box::new`; matching on them is unchanged. Python, the
+  CLI and `@elixcee/xlsx` are not affected.
+- VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
+  `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
+  an empty array for an empty string; bare `Rnd`, `MonthName`,
+  `WeekdayName` and `DatePart` run.
+- VBA: a table added after another table was renamed got a duplicate default
+  name; `lo.Parent.Name` on a ListObject returned "".
+- Formulas: `GROUPBY`/`PIVOTBY` sort groups ascending by default and accept
+  an omitted sort or filter argument (it gave #VALUE!). `IFERROR`, `IFNA`,
+  `MINVERSE`, `MMULT` and `EXPAND` spill with the right shape.
+- Formulas: `FILTER` on a computed array (`=FILTER(SEQUENCE(4),SEQUENCE(4)>2)`)
+  returned every value unfiltered; it filters now, and a row of flags as
+  wide as the data picks columns (`=FILTER(A1:B6,{1,0})`, which gave
+  #VALUE!). `MODE`, `MODE.SNGL` and `AGGREGATE(13, ...)` return #N/A when no
+  value repeats (they returned the smallest value), count non-whole numbers
+  and return tied modes in the order they first appear. `QUARTILE` and
+  `AGGREGATE(17/19, ...)` truncate a fractional quart. `MUNIT`, and `INDEX` /
+  `CHOOSEROWS` over computed arrays, spill with the right shape.
+- Formulas: `WORKDAY.INTL` with the weekend mask `"1111111"` (no working
+  day) hung; it is an error now, as in Excel. `EUROCONVERT` rounded to
+  significant digits instead of the currency's decimal places
+  (`=EUROCONVERT(100,"DEM","EUR")` gave 51; it gives 51.13).
+- Formulas: a formula with a very long operator chain (`=1+1+...`, 100,000
+  terms) crashed the process with a stack overflow; more than 4,096 operands
+  (Excel's 8,192-character limit allows no more) is now a parse error.
+- VBA: array parameters (`Sub S(arr() As Long)`) parse; `CCur`, `CVar`,
+  `CLngLng`, `Atn`, `Sin`, `Cos` and `Tan` run; `Cells(r, c).End(xlDown)` /
+  `End(xlToRight)` from an empty cell go to the next filled cell or the sheet
+  edge (they returned the row above). `F().Prop` on a function result is an
+  error instead of a crash.
+
 ## [1.0.21] - 2026-12-17
 
 - `elixcee-wasm` 0.1.8 tracks `elixcee` 1.0.21 (3D references follow tab
@@ -20,7 +67,14 @@ All notable changes to this project are documented in this file, following the [
 - Formulas: moving, inserting, copying or deleting a sheet recalculates 3D
   references in the VM (`move_sheet` left `SUM(Jan:Mar!A1)` at its old value).
   Python's dependency graph and cycle check also follow the tab order.
-
+- Reader: `.xlsb` workbooks are read by elixcee's own binary-record reader
+  instead of calamine, so they open in every build without the
+  `legacy-formats` feature. Values and formulas (shared formulas included)
+  match what calamine read; in addition, each cell keeps its real number
+  format (calamine reduced dates to a generic code), merged ranges and the
+  1904 date system are imported, an array formula stays on its top-left cell
+  only (as in an `.xlsx`), and a formula with a token the decoder does not
+  know keeps its cached value instead of getting wrong text.
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

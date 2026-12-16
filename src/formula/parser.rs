@@ -4,6 +4,8 @@ const MAX_FORMULA_BYTES: usize = 1024 * 1024;
 const MAX_FORMULA_REFS: usize = 100_000;
 const MAX_FORMULA_NODES: usize = 200_000;
 const MAX_FORMULA_DEPTH: usize = 256;
+/// Excel caps a formula at 8,192 characters, so it never holds more operands.
+const MAX_FORMULA_OPERANDS: usize = 4096;
 
 /// One cell/range reference as it literally appears in formula text, with its
 /// exact char-offset span (relative to the normalized input `parse_with_refs`
@@ -46,6 +48,8 @@ pub struct FormulaParser {
     pos: usize,
     refs: Vec<RefOccurrence>,
     depth: usize,
+    /// Operands parsed so far (`wrap_operand`).
+    operands: usize,
 }
 
 impl FormulaParser {
@@ -55,6 +59,7 @@ impl FormulaParser {
             pos: 0,
             refs: Vec::new(),
             depth: 0,
+            operands: 0,
         }
     }
 
@@ -256,7 +261,7 @@ impl FormulaParser {
     fn parse_operand(&mut self) -> Result<FormulaExpr, String> {
         let negations = self.scan_prefix_signs()?;
         let expr = self.parse_primary()?;
-        Ok(self.wrap_operand(expr, negations))
+        self.wrap_operand(expr, negations)
     }
 
     #[inline(never)]
@@ -279,8 +284,23 @@ impl FormulaParser {
         }
     }
 
+    /// Also counts operands: a long operator chain (`A1+A1+...`) nests the
+    /// tree one level per link, and one of 100,000 links overflowed the
+    /// stack when the tree was dropped, so too many operands are refused
+    /// while parsing.
     #[inline(never)]
-    fn wrap_operand(&mut self, mut expr: FormulaExpr, negations: usize) -> FormulaExpr {
+    fn wrap_operand(
+        &mut self,
+        mut expr: FormulaExpr,
+        negations: usize,
+    ) -> Result<FormulaExpr, String> {
+        self.operands += 1;
+        if self.operands > MAX_FORMULA_OPERANDS {
+            return Err(format!(
+                "Formula has too many operands (maximum is {})",
+                MAX_FORMULA_OPERANDS
+            ));
+        }
         // `A1#`: the spill range anchored at A1 (Excel's `ANCHORARRAY(A1)`).
         if matches!(expr, FormulaExpr::CellRef { .. })
             && self.peek() == Some('#')
@@ -309,7 +329,7 @@ impl FormulaParser {
         for _ in 0..negations {
             expr = FormulaExpr::UnaryMinus(Box::new(expr));
         }
-        expr
+        Ok(expr)
     }
 
     /// `#N/A`, `#DIV/0!`, ... -- represented as a zero-argument call whose
