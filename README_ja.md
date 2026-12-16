@@ -81,7 +81,7 @@ elixcee test-workbook fixture.toml [--json]
 一般的なデータ処理VBA（`If`、`For`、`Do`、配列、複数シート、`Range`／`Cells`など）と、
 算術・検索・文字列・論理・日付・統計・財務・動的配列などの数式に対応します。
 
-Excelデスクトップの完全な代替ではありません。UI操作はスキップ、簡易モデル化、または報告されます。
+Excelデスクトップの完全な代替ではありません。UI操作は簡易モデル化またはスキップされ、スキップした文は必ず実行結果で報告されます（`--fail-on-unsupported` でエラーにもできます）。
 Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは操作により保持・拒否・欠落する場合があります。
 ブラウザーplaygroundでは、完全保持できない外部リンク、PivotTable／PivotCache、埋め込みmedia、threaded comments、slicer、custom XMLを入力時に拒否します。
 
