@@ -17426,6 +17426,12 @@ mod tests {
 
 // ── Differential read tests: calamine (oracle) vs hand-written reader ─────────
 #[cfg(test)]
+mod chart_rewrite_sweep_tests;
+#[cfg(test)]
+mod drawing_rewrite_sweep_tests;
+#[cfg(test)]
+mod lib_helper_tests;
+#[cfg(test)]
 mod save_edit_tests;
 #[cfg(test)]
 mod diff_reader_tests {

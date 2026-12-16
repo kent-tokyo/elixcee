@@ -21,6 +21,36 @@ All notable changes to this project are documented in this file, following the [
   memory per million loaded cells. Code that builds these two variants
   wraps the value in `Box::new`; matching on them is unchanged. Python, the
   CLI and `@elixcee/xlsx` are not affected.
+- VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
+  `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
+  an empty array for an empty string; bare `Rnd`, `MonthName`,
+  `WeekdayName` and `DatePart` run.
+- VBA: a table added after another table was renamed got a duplicate default
+  name; `lo.Parent.Name` on a ListObject returned "".
+- Formulas: `GROUPBY`/`PIVOTBY` sort groups ascending by default and accept
+  an omitted sort or filter argument (it gave #VALUE!). `IFERROR`, `IFNA`,
+  `MINVERSE`, `MMULT` and `EXPAND` spill with the right shape.
+- Formulas: `FILTER` on a computed array (`=FILTER(SEQUENCE(4),SEQUENCE(4)>2)`)
+  returned every value unfiltered; it filters now, and a row of flags as
+  wide as the data picks columns (`=FILTER(A1:B6,{1,0})`, which gave
+  #VALUE!). `MODE`, `MODE.SNGL` and `AGGREGATE(13, ...)` return #N/A when no
+  value repeats (they returned the smallest value), count non-whole numbers
+  and return tied modes in the order they first appear. `QUARTILE` and
+  `AGGREGATE(17/19, ...)` truncate a fractional quart. `MUNIT`, and `INDEX` /
+  `CHOOSEROWS` over computed arrays, spill with the right shape.
+- Formulas: `WORKDAY.INTL` with the weekend mask `"1111111"` (no working
+  day) hung; it is an error now, as in Excel. `EUROCONVERT` rounded to
+  significant digits instead of the currency's decimal places
+  (`=EUROCONVERT(100,"DEM","EUR")` gave 51; it gives 51.13).
+- Formulas: a formula with a very long operator chain (`=1+1+...`, 100,000
+  terms) crashed the process with a stack overflow; more than 4,096 operands
+  (Excel's 8,192-character limit allows no more) is now a parse error.
+- VBA: array parameters (`Sub S(arr() As Long)`) parse; `CCur`, `CVar`,
+  `CLngLng`, `Atn`, `Sin`, `Cos` and `Tan` run; `Cells(r, c).End(xlDown)` /
+  `End(xlToRight)` from an empty cell go to the next filled cell or the sheet
+  edge (they returned the row above). `F().Prop` on a function result is an
+  error instead of a crash.
+
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
