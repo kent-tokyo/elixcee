@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- `XlsxStreamWriter`: `Variant::Date` is written as a serial number with a
+  `yyyy-mm-dd` date style, so Excel shows a date instead of `Date(46327)`;
+  `Variant::Null` is skipped like `Empty` (#119).
+- `XlsxStreamWriter::create_with(path, StreamOptions)`: sheet name (CJK
+  names work), workbook default font (`Font::for_language("ja")` → Yu Gothic
+  with the Japanese charset; zh-Hans, zh-Hant and ko too), per-column widths
+  and number formats, and a header row that can be bold, frozen and
+  autofiltered. `stream_writer::display_width` counts East Asian wide
+  characters as 2 for sizing columns (#120).
 - CJK: defined names, LET/LAMBDA parameters and table names written in
   Japanese, Chinese or Korean (`=SUM(金額)`) are parsed; they used to fail
   with `Unexpected character`.
