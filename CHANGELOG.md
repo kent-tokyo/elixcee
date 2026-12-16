@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
+  load + one-cell edit + save takes about 40% less time and 40% less peak
+  memory, `read_values` about a third less time, `load_workbook` about 18%
+  less. An undoable cell edit now records only the cells it can change, not
+  a copy of the whole workbook (it copied every cell on each edit and kept up
+  to 128 such copies); undo history beyond 128 steps forgets the oldest step
+  (it dropped the newest). Saving no longer re-reads the cells of the source
+  worksheet XML, builds the shared-string table without sorting every string
+  cell, and writes cells in row order without revisiting the cell map.
+  `read_values` scans large worksheets on several threads.
+
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

@@ -56,6 +56,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Used only by measurement binaries for Unix process resource counters.
 libc = "0.2"
 regex = "1.12"
+# Fast substring search; already in the tree through regex.
+memchr = "2"
 calamine = { version = "0.39", optional = true }
 # Decodes Shift_JIS and other non-UTF-8 text (CSV/HTML saved as .xls) under
 # `legacy-formats`; calamine already depends on it, so the tree is unchanged.

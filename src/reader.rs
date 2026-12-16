@@ -2576,7 +2576,14 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
             || name == "xl/workbook.xml"
             || name == "xl/styles.xml"
             || name.starts_with("xl/worksheets/");
-        if needed_for_save {
+        let is_worksheet = name.starts_with("xl/worksheets/") && name.ends_with(".xml");
+        if is_worksheet {
+            // The writer regenerates every cell, so only the elements around
+            // `<sheetData>` are needed. Skipping the cells keeps a large
+            // sheet's XML out of memory during save.
+            buf = read_xml_without_sheet_data(&mut entry.by_ref().take(ZIP_ENTRY_MAX_BYTES))
+                .map_err(|e| e.to_string())?;
+        } else if needed_for_save {
             entry
                 .by_ref()
                 .take(ZIP_ENTRY_MAX_BYTES)
@@ -2586,6 +2593,72 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
         out.insert(name, buf);
     }
     Ok(out)
+}
+
+/// Reads worksheet XML with the contents of its `<sheetData>` element
+/// dropped (written back as `<sheetData/>`), streaming, so the cells are
+/// never held in memory. Everything else is kept byte for byte. XML without
+/// an unprefixed `<sheetData>` element is returned whole.
+pub(crate) fn read_xml_without_sheet_data<R: Read>(reader: &mut R) -> std::io::Result<Vec<u8>> {
+    const OPEN: &[u8] = b"<sheetData";
+    const CLOSE: &[u8] = b"</sheetData>";
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut scan_from = 0;
+    // Phase 1: copy until the complete `<sheetData ...>` open tag is in `out`.
+    let (open_at, body_at) = 'open: loop {
+        loop {
+            let Some(pos) = find_bytes(&out[scan_from..], OPEN).map(|p| p + scan_from) else {
+                scan_from = out.len().saturating_sub(OPEN.len() - 1);
+                break;
+            };
+            let after = pos + OPEN.len();
+            let Some(gt) = out[after..].iter().position(|&b| b == b'>') else {
+                scan_from = pos;
+                break; // the tag continues in the next chunk
+            };
+            let gt = after + gt;
+            if !matches!(out[after], b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+                scan_from = after; // `<sheetDataX`: not our element
+                continue;
+            }
+            if out[gt - 1] == b'/' {
+                // `<sheetData/>`: no cells to drop.
+                reader.read_to_end(&mut out)?;
+                return Ok(out);
+            }
+            break 'open (pos, gt + 1);
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&chunk[..n]);
+    };
+    let mut pending = out.split_off(body_at);
+    out.truncate(open_at);
+    out.extend_from_slice(b"<sheetData/>");
+    // Phase 2: drop everything up to and including `</sheetData>`.
+    loop {
+        if let Some(pos) = find_bytes(&pending, CLOSE) {
+            out.extend_from_slice(&pending[pos + CLOSE.len()..]);
+            reader.read_to_end(&mut out)?;
+            return Ok(out);
+        }
+        let keep = pending.len().min(CLOSE.len() - 1);
+        pending.drain(..pending.len() - keep);
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            // Unterminated `<sheetData>`: the source was malformed; keep what
+            // surrounds it.
+            return Ok(out);
+        }
+        pending.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    memchr::memmem::find(haystack, needle)
 }
 
 /// Read one bounded ZIP entry, returning `None` when the entry is absent.
@@ -9126,5 +9199,66 @@ mod legacy_format_tests {
         assert_eq!(data.merged_ranges, vec![((1, 7), (2, 8))]);
         assert_eq!(sheets[1].sheet_state.as_deref(), Some("hidden"));
         assert!(sheets[2].cells.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sheet_data_skip_tests {
+    use super::read_xml_without_sheet_data;
+    use std::io::Read;
+
+    /// Hands out at most `step` bytes per read, to cross every boundary.
+    struct Trickle<'a>(&'a [u8], usize);
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.len().min(self.1).min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    fn strip(xml: &str) -> String {
+        let whole = read_xml_without_sheet_data(&mut xml.as_bytes()).unwrap();
+        for step in [1, 2, 3, 7, 11, 64 * 1024] {
+            let trickled = read_xml_without_sheet_data(&mut Trickle(xml.as_bytes(), step)).unwrap();
+            assert_eq!(trickled, whole, "step {step}");
+        }
+        String::from_utf8(whole).unwrap()
+    }
+
+    #[test]
+    fn drops_only_the_cells() {
+        let xml = concat!(
+            r#"<worksheet><sheetPr/><sheetData attr="1"><row r="1"><c r="A1"><v>1</v></c></row>"#,
+            r#"</sheetData><pageMargins left="0.7"/></worksheet>"#
+        );
+        assert_eq!(
+            strip(xml),
+            r#"<worksheet><sheetPr/><sheetData/><pageMargins left="0.7"/></worksheet>"#
+        );
+    }
+
+    #[test]
+    fn keeps_xml_without_sheet_data_cells_whole() {
+        for xml in [
+            "<worksheet><sheetData/><pageMargins/></worksheet>",
+            "<worksheet><sheetData /></worksheet>",
+            "<x:worksheet><x:sheetData><x:row/></x:sheetData></x:worksheet>",
+            "<worksheet><sheetDataX/></worksheet>",
+            "",
+        ] {
+            assert_eq!(strip(xml), xml);
+        }
+        // An element whose name merely starts with `sheetData` is not it.
+        assert_eq!(
+            strip("<a><sheetDataX/><sheetData><row/></sheetData></a>"),
+            "<a><sheetDataX/><sheetData/></a>"
+        );
+    }
+
+    #[test]
+    fn an_unterminated_sheet_data_keeps_what_precedes_it() {
+        assert_eq!(strip("<w><sheetData><row>"), "<w><sheetData/>");
     }
 }
