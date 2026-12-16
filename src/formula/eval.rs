@@ -8330,21 +8330,36 @@ fn regression_inputs(
     cells: &HashMap<(u32, u32), CellContent>,
     name: &str,
 ) -> Result<RegressionInputs, String> {
-    if !(2..=4).contains(&args.len()) {
-        return Err(format!("{name} requires 2 to 4 arguments"));
+    if !(1..=4).contains(&args.len()) {
+        return Err(format!("{name} requires 1 to 4 arguments"));
     }
     let known_y = collect_values(&args[0], cells)?
-        .into_iter()
-        .filter_map(|v| as_f64(&v))
-        .collect::<Vec<_>>();
-    let known_x = collect_values(&args[1], cells)?
         .into_iter()
         .filter_map(|v| as_f64(&v))
         .collect::<Vec<_>>();
     if known_y.is_empty() {
         return Err(format!("{name}: known_y must have non-zero length"));
     }
-    let (mut known_x_rows, mut known_x_cols) = array_shape_for_expr(&args[1], cells, known_x.len());
+    // An omitted known_x is {1, 2, 3, ...}, one per known_y.
+    let given = |index: usize| {
+        args.get(index)
+            .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
+    };
+    let (known_x, mut known_x_rows, mut known_x_cols) = match given(1) {
+        Some(arg) => {
+            let known_x = collect_values(arg, cells)?
+                .into_iter()
+                .filter_map(|v| as_f64(&v))
+                .collect::<Vec<_>>();
+            let (rows, cols) = array_shape_for_expr(arg, cells, known_x.len());
+            (known_x, rows, cols)
+        }
+        None => (
+            (1..=known_y.len()).map(|x| x as f64).collect(),
+            known_y.len(),
+            1,
+        ),
+    };
     if known_x_rows == 1 && known_x_cols == known_y.len() && known_y.len() > 1 {
         known_x_rows = known_y.len();
         known_x_cols = 1;
@@ -8357,8 +8372,8 @@ fn regression_inputs(
             "{name}: known arrays must have compatible dimensions"
         ));
     }
-    let new_x = if args.len() >= 3 {
-        collect_values(&args[2], cells)?
+    let new_x = if let Some(arg) = given(2) {
+        collect_values(arg, cells)?
             .into_iter()
             .filter_map(|v| as_f64(&v))
             .collect::<Vec<_>>()
@@ -8368,8 +8383,8 @@ fn regression_inputs(
     if new_x.is_empty() {
         return Err(format!("{name}: new_x must not be empty"));
     }
-    let (mut new_x_rows, new_x_cols) = if args.len() >= 3 {
-        array_shape_for_expr(&args[2], cells, new_x.len())
+    let (mut new_x_rows, new_x_cols) = if let Some(arg) = given(2) {
+        array_shape_for_expr(arg, cells, new_x.len())
     } else {
         (known_x_rows, known_x_cols)
     };
@@ -8384,10 +8399,9 @@ fn regression_inputs(
             "{name}: new_x must have the same column count as known_x"
         ));
     }
-    let constant = if args.len() == 4 {
-        is_truthy(&evaluate(&args[3], cells)?)
-    } else {
-        true
+    let constant = match given(3) {
+        Some(arg) => is_truthy(&evaluate(arg, cells)?),
+        None => true,
     };
     Ok(RegressionInputs {
         known_y,
@@ -8457,11 +8471,9 @@ fn func_growth(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let inputs = regression_inputs(args, cells, "GROWTH")?;
-    if inputs.known_y.iter().any(|value| *value <= 0.0)
-        || inputs.known_x.iter().any(|value| *value <= 0.0)
-        || inputs.new_x.iter().any(|value| *value <= 0.0)
-    {
-        return Err("GROWTH: values must be positive".into());
+    // Only known_y is logged; x values may be zero or negative.
+    if inputs.known_y.iter().any(|value| *value <= 0.0) {
+        return Err("GROWTH: known_y values must be positive".into());
     }
     if inputs.known_x_cols > 1 {
         let coefficients = regression_coefficients(
@@ -17961,7 +17973,7 @@ fn func_vstack(
 /// Returns the worksheet shape for the array forms whose legacy value is a
 /// flat row-major vector. Unknown expressions intentionally fall back to one
 /// row, preserving the historical evaluator contract.
-fn array_shape_for_expr(
+pub(crate) fn array_shape_for_expr(
     expr: &FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
     value_len: usize,

@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `TREND` and `GROWTH` accept an omitted `known_x` (defaulting
+  to `{1;2;3;…}`), `GROWTH` accepts zero or negative x values (only
+  `known_y` must be positive), and with one x variable both spill in the
+  shape of `new_x` (a column for column inputs) instead of a row.
+  `SORTBY` on a single column spills down a column instead of across a row.
 - VBA: `ws.Delete` on the active sheet (for example a sheet just made by
   `Worksheets.Add`) now deletes it and activates the neighbouring tab, as
   Excel does, instead of silently doing nothing; deleting the last sheet is

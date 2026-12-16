@@ -23,6 +23,8 @@ mod object_chain;
 #[cfg(test)]
 mod sheet_state_tests;
 #[cfg(test)]
+mod spill_shape_tests;
+#[cfg(test)]
 mod stmt_error_tests;
 mod worksheet_function;
 use crate::reader::{
@@ -22328,7 +22330,11 @@ fn formula_spill_shape(
             exact(rows, width).or(Some(fallback))
         }
         "TREND" | "GROWTH" => {
-            let known_x_cols = match args.get(1) {
+            let given = |index: usize| {
+                args.get(index)
+                    .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
+            };
+            let known_x_cols = match given(1) {
                 Some(FormulaExpr::Range { c1, c2, .. }) => (c2.max(c1) - c2.min(c1) + 1) as usize,
                 _ => 1,
             };
@@ -22338,8 +22344,13 @@ fn formula_spill_shape(
                     let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
                     return exact(rows, 1).or(Some(fallback));
                 }
+                return Some(fallback);
             }
-            Some(fallback)
+            // One x variable: the result has the shape of new_x, which
+            // defaults to known_x, which defaults to known_y.
+            let shape_source = given(2).or(given(1)).or(args.first())?;
+            let (rows, cols) = formula::array_shape_for_expr(shape_source, cells, value_len(value));
+            exact(rows, cols).or(Some(fallback))
         }
         "TRANSPOSE" => match args.first()? {
             FormulaExpr::Range { c1, r1, c2, r2, .. } => exact(
@@ -22452,13 +22463,6 @@ fn formula_spill_shape(
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if name == "SORTBY" {
-                return if source_shape.rows > 1 && source_shape.cols > 1 {
-                    exact(source_shape.rows, source_shape.cols).or(Some(fallback))
-                } else {
-                    Some(fallback)
-                };
-            }
             if source_shape.rows <= 1 || source_shape.cols <= 1 {
                 return if source_shape.cols == 1 {
                     exact(value_len(value), 1).or(Some(fallback))

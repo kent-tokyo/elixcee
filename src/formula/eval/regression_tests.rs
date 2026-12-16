@@ -130,3 +130,23 @@ fn text_with_a_date_format_outside_the_date_range_is_a_value_error() {
         "########"
     );
 }
+
+#[test]
+fn trend_and_growth_default_known_x_and_accept_any_x() {
+    // known_x defaults to {1;2;3;...}; GROWTH only needs positive known_y.
+    let last = |formula: &str| match calc(formula) {
+        Ok(Variant::Array(values)) => as_f64(values.last().unwrap()).unwrap(),
+        other => panic!("{formula}: {other:?}"),
+    };
+    for (formula, expected) in [
+        ("=TREND({2;4;8})", 7.666_666_666_666_667),
+        ("=TREND({2;4;8},,{4})", 10.666_666_666_666_666),
+        ("=GROWTH({2;4;8})", 8.0),
+        ("=GROWTH({2;4;8},{0;1;2},{3})", 16.0),
+        ("=GROWTH({2;4;8},{-1;0;1},{2})", 16.0),
+    ] {
+        let value = last(formula);
+        assert!((value - expected).abs() < 1e-9, "{formula}: {value}");
+    }
+    assert!(calc("=GROWTH({2;0;8})").is_err());
+}
