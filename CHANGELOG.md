@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
+  output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
+  new file and lists every change. It recovers files whose ZIP directory is
+  gone or truncated, re-reads malformed XML, drops dangling relationships,
+  rebuilds missing package, workbook and content-type parts, and fixes the
+  sheet, row, cell, merge and table problems `validate` reports. The input is
+  never changed. See [docs/repair.md](docs/repair.md).
+- `validate`: new `dxf-index` error for a conditional format whose `dxfId`
+  is past styles.xml's `<dxfs>`. Strict OOXML workbooks (the
+  `purl.oclc.org` relationships namespace) and parts whose names differ
+  from their relationship targets only in letter case are no longer
+  reported as broken.
+- Reader: a UTF-8 byte-order mark before a part's XML declaration no longer
+  fails the load with "non-whitespace text outside the root element".
+
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename

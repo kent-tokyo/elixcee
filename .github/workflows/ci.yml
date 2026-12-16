@@ -137,6 +137,7 @@ jobs:
           python -I tests/python/test_images.py
           python -I tests/python/test_read_values.py
           python -I tests/python/test_validate.py
+          python -I tests/python/test_repair.py
           python -I tests/python/test_legacy_formats.py
           python -I tests/python/test_csv.py
           python -I tests/python/test_skipped.py
