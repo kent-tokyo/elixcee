@@ -26,7 +26,9 @@ mod sheet_state_tests;
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+mod tables;
 mod workbooks;
+pub use tables::TableRef;
 mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
@@ -54,6 +56,55 @@ const MAX_DEBUG_OUTPUT_BYTES: usize = 1 << 20;
 const DEFAULT_MAX_TRACE_EVENTS: usize = 4_096;
 const MAX_WORKSHEET_ROW: u32 = 1_048_576;
 const MAX_WORKSHEET_COLUMN: u32 = 16_384;
+
+/// The cells `Range.Value = arr` writes for a VBA array, row by row over
+/// `area`. A 2-D array maps element `(lb1 + r, lb2 + c)` to cell `(r, c)`; a
+/// 1-D array is one row, repeated on every row of the range. Cells past the
+/// array's edge get `#N/A`, as in Excel.
+fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String> {
+    let rows = area.rows() as usize;
+    let cols = area.cols() as usize;
+    let cell = |value: &Variant| -> Result<Variant, String> {
+        match value {
+            Variant::Array(_) | Variant::VbaArray(_) => {
+                Err("Range.Value: an array element cannot be an array".to_string())
+            }
+            Variant::Null => Ok(Variant::Empty),
+            other => Ok(other.clone()),
+        }
+    };
+    let mut out = Vec::with_capacity(rows * cols);
+    match array.bounds.as_slice() {
+        [only] => {
+            let len = only.len().max(0) as usize;
+            for _ in 0..rows {
+                for c in 0..cols {
+                    out.push(if c < len {
+                        cell(&array.elements[c])?
+                    } else {
+                        Variant::Error(ExcelError::NA)
+                    });
+                }
+            }
+        }
+        [first, second] => {
+            let height = first.len().max(0) as usize;
+            let width = second.len().max(0) as usize;
+            for r in 0..rows {
+                for c in 0..cols {
+                    out.push(if r < height && c < width {
+                        cell(&array.elements[r * width + c])?
+                    } else {
+                        Variant::Error(ExcelError::NA)
+                    });
+                }
+            }
+        }
+        [] => return Err("Range.Value: the array has no elements".to_string()),
+        _ => return Err("Range.Value: only 1-D and 2-D arrays fit a range".to_string()),
+    }
+    Ok(out)
+}
 
 /// Every cell of `range` as a one-cell Range, rows first, for `For Each`.
 fn range_cell_objects(range: &RangeRef) -> Result<Vec<CollectionValue>, String> {
@@ -987,6 +1038,9 @@ pub enum ObjectRef {
     /// A workbook the host provided (index into `Vm::host_workbooks`), as
     /// returned by `Workbooks.Open` / `Workbooks("name")`.
     HostWorkbook(usize),
+    /// `ListObjects`, a `ListObject`, its `ListRows`/`ListColumns` or one
+    /// of them (see `vm/tables.rs`).
+    Table(TableRef),
     /// The null object reference: an object variable that exists but holds
     /// no live object. Two ways in — `Dim r As Range` (declared, never
     /// `Set`) and an explicit `Set r = Nothing` — and real VBA can't tell
@@ -1482,6 +1536,11 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
         ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => Err(format!(
             "{}: expected a Range object, got a Workbook reference",
             context
+        )),
+        ObjectRef::Table(table) => Err(format!(
+            "{}: expected a Range object, got a {} reference",
+            context,
+            tables::table_type_name(&table)
         )),
         ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
     }
@@ -6449,9 +6508,10 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
-                    WithValue::Unmodeled
-                }
+                ObjectRef::Workbook
+                | ObjectRef::HostWorkbook(_)
+                | ObjectRef::Table(_)
+                | ObjectRef::Nothing => WithValue::Unmodeled,
             },
             WithTarget::Cells(row, col) => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
@@ -6480,7 +6540,9 @@ impl Vm {
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
-                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
+                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Table(_)) => {
+                    WithValue::Unmodeled
+                }
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
             },
@@ -6899,6 +6961,9 @@ impl Vm {
             ("range", ObjectRef::Range(_))
             | ("worksheet", ObjectRef::Worksheet(_))
             | ("workbook", ObjectRef::Workbook | ObjectRef::HostWorkbook(_))
+            | ("listobject", ObjectRef::Table(TableRef::ListObject { .. }))
+            | ("listrow", ObjectRef::Table(TableRef::ListRow { .. }))
+            | ("listcolumn", ObjectRef::Table(TableRef::ListColumn { .. }))
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
@@ -7430,6 +7495,7 @@ impl Vm {
             ObjectRef::Range(_) => "Range".to_string(),
             ObjectRef::Worksheet(_) => "Worksheet".to_string(),
             ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
+            ObjectRef::Table(table) => tables::table_type_name(&table).to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -9258,6 +9324,7 @@ impl Vm {
                 | ObjectRef::Worksheet(_)
                 | ObjectRef::Workbook
                 | ObjectRef::HostWorkbook(_)
+                | ObjectRef::Table(_)
                 | ObjectRef::Nothing => {}
             }
         }
@@ -9428,6 +9495,11 @@ impl Vm {
                 Some(ObjectRef::Range(_)) => {
                     Err(format!("'{}' is a Range object, not a Worksheet", name))
                 }
+                Some(ObjectRef::Table(table)) => Err(format!(
+                    "'{}' is a {} object, not a Worksheet",
+                    name,
+                    tables::table_type_name(&table)
+                )),
                 Some(ObjectRef::Collection(_)) => Err(format!(
                     "'{}' is a Collection object, not a Worksheet",
                     name
@@ -12285,8 +12357,10 @@ impl Vm {
                         self.host_workbooks[index].active_sheet.clone(),
                     ));
                 }
-                if matches!(reference, ObjectRef::Range(_) | ObjectRef::Worksheet(_))
-                    && NAV_MEMBERS.contains(&member.as_str())
+                if matches!(
+                    reference,
+                    ObjectRef::Range(_) | ObjectRef::Worksheet(_) | ObjectRef::Table(_)
+                ) && NAV_MEMBERS.contains(&member.as_str())
                 {
                     return self.object_nav(reference, member, &[]);
                 }
@@ -17114,10 +17188,17 @@ impl Vm {
                     ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
                         if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
                 {
-                    let ObjectRef::Range(range) = self.expr_to_object(source)? else {
-                        return Err("For Each over this object is not supported".to_string());
+                    let values = match self.expr_to_object(source)? {
+                        ObjectRef::Range(range) => range_cell_objects(&range)?,
+                        ObjectRef::Table(table) => self
+                            .table_for_each_items(&table)?
+                            .into_iter()
+                            .map(CollectionValue::Object)
+                            .collect(),
+                        _ => {
+                            return Err("For Each over this object is not supported".to_string());
+                        }
                     };
-                    let values = range_cell_objects(&range)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
@@ -18010,7 +18091,7 @@ impl Vm {
                 value,
             } => {
                 if let Expr::ObjectVarSheet(name) = sheet
-                    && let Some(ObjectRef::Range(base)) = self.object_variable_ref(name)
+                    && let Some(base) = self.object_variable_range(name)?
                 {
                     let target = self.relative_cell_ref(&base, row, col)?;
                     let value = self.eval_expr(value)?;
@@ -18035,9 +18116,8 @@ impl Vm {
                 value,
             } => {
                 if let Expr::ObjectVarSheet(name) = sheet
-                    && let Some(ObjectRef::Range(base)) = self.object_variable_ref(name)
+                    && let Some(target) = self.object_variable_address(name, addr)?
                 {
-                    let target = self.relative_address_ref(&base, addr)?;
                     let value = self.eval_expr(value)?;
                     self.write_range_ref_value(&target, *is_formula, &value)?;
                     return Ok(());
@@ -18640,6 +18720,9 @@ impl Vm {
                     self.set_worksheet_property(&Vm::sheet_key_expr(&key), field, value)?;
                     return Ok(());
                 }
+                if let Some(ObjectRef::Table(table)) = self.object_variable_ref(var) {
+                    return self.table_property_set(table, field, value);
+                }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
                         let v = self.eval_expr(value)?;
@@ -18783,6 +18866,12 @@ impl Vm {
                     "xlshiftdown" => Variant::Integer(-4121),
                     "xlshifttoleft" => Variant::Integer(-4159),
                     "xlshifttoright" => Variant::Integer(-4161),
+                    // ListObjects.Add source type and header flag
+                    "xlsrcrange" => Variant::Integer(1),
+                    "xlsrcexternal" => Variant::Integer(0),
+                    "xlyes" => Variant::Integer(1),
+                    "xlno" => Variant::Integer(2),
+                    "xlguess" => Variant::Integer(0),
                     // Cursor
                     "xlwait" => Variant::Integer(2),
                     "xldefault" => Variant::Integer(1),
@@ -19214,7 +19303,7 @@ impl Vm {
             }
             Expr::SheetCellRead { sheet, row, col } => {
                 if let Expr::ObjectVarSheet(name) = sheet.as_ref()
-                    && let Some(ObjectRef::Range(base)) = self.object_variable_ref(name)
+                    && let Some(base) = self.object_variable_range(name)?
                 {
                     let target = self.relative_cell_ref(&base, row, col)?;
                     return self.read_range_ref_value(&target);
@@ -19232,9 +19321,8 @@ impl Vm {
             }
             Expr::SheetRangeRead { sheet, addr } => {
                 if let Expr::ObjectVarSheet(name) = sheet.as_ref()
-                    && let Some(ObjectRef::Range(base)) = self.object_variable_ref(name)
+                    && let Some(target) = self.object_variable_address(name, addr)?
                 {
-                    let target = self.relative_address_ref(&base, addr)?;
                     return self.read_range_ref_value(&target);
                 }
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
@@ -19612,6 +19700,9 @@ impl Vm {
                         )),
                         other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
+                }
+                if let Some(ObjectRef::Table(table)) = self.object_variable_ref(var) {
+                    return self.object_member_value(ObjectRef::Table(table), field, &[]);
                 }
                 if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(var) {
                     return if field == "count" {
@@ -20821,6 +20912,16 @@ impl Vm {
             &Variant::Empty
         } else {
             value
+        };
+        // `Range("A1:C2").Value = arr`: a VBA array is laid over the range
+        // the way Excel does it (see `vba_array_cells`).
+        let spread;
+        let value = match value {
+            Variant::VbaArray(array) => {
+                spread = Variant::Array(vba_array_cells(array, area)?);
+                &spread
+            }
+            _ => value,
         };
         let incoming = match value {
             Variant::Array(values) => {
@@ -33029,6 +33130,34 @@ mod tests {
     // ── skipped (unmodeled) statements ────────────────────────────────────────
 
     const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Borders.LineStyle = 1\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+
+    #[test]
+    fn range_value_spreads_vba_arrays_like_excel() {
+        let src = "Sub Main()
+    Dim a(1 To 2, 1 To 2)
+    a(1, 1) = 1: a(1, 2) = 2: a(2, 1) = 3: a(2, 2) = 4
+    Range(\"A1:C3\").Value = a
+    Dim r As Range
+    Set r = Range(\"E1:F2\")
+    r.Value = Array(\"x\", 7)
+End Sub
+";
+        let prog = parser::parse(src).unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "Main").unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(4));
+        assert_eq!(vm.get_cell(1, 3), Variant::Error(ExcelError::NA));
+        assert_eq!(vm.get_cell(3, 1), Variant::Error(ExcelError::NA));
+        for row in 1..=2 {
+            assert_eq!(vm.get_cell(row, 5), Variant::Str("x".into()));
+            assert_eq!(vm.get_cell(row, 6), Variant::Integer(7));
+        }
+        let nested =
+            parser::parse("Sub Main()\n    Range(\"A1:B1\").Value = Array(Array(1), 2)\nEnd Sub\n")
+                .unwrap();
+        assert!(vm.run_sub(&nested, "Main").is_err());
+    }
 
     #[test]
     fn skipped_statements_are_recorded_with_counts_and_spans() {

@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: Excel tables (`ListObject`) can be created and edited from a macro:
+  `ws.ListObjects.Add(xlSrcRange, ...).Name = "Sales"`,
+  `ws.ListObjects("Sales")` / `(1)`, `lo.Name`, `lo.Range`,
+  `lo.DataBodyRange`, `lo.HeaderRowRange`, `lo.ListRows.Add` (append),
+  `lo.ListRows(i).Delete`, `lr.Range(1, 2).Value = ...`,
+  `For Each lr In lo.ListRows`, `lo.ListColumns("Qty").Index` / `.Name` /
+  `.DataBodyRange`, `lo.Resize`. Tables are saved with the workbook. Adding a
+  row inside the table and totals rows report an error instead of running.
+- VBA: `Range(...).Value = arr` with a `Dim`'d array or `Array(...)` now
+  writes the elements into the cells (2-D arrays laid over the range, a 1-D
+  array repeated on every row, `#N/A` past the array's edge). It used to
+  write a placeholder into every cell.
+
 - VBA: macros that work across workbooks run when the host passes the other
   workbooks in (CLI `--workbook data.xlsx`, Python `Vm.add_workbook(path)`,
   Rust `Vm::add_host_workbook_file`). `Workbooks.Open` finds a passed-in

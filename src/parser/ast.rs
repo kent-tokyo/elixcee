@@ -398,6 +398,23 @@ pub const NAV_MEMBERS: &[&str] = &[
     "mergearea",
     "worksheet",
     "parent",
+    "listobjects",
+    "listrows",
+    "listcolumns",
+    "databodyrange",
+    "headerrowrange",
+    "totalsrowrange",
+];
+
+/// The table members of [`NAV_MEMBERS`]: an object variable followed by one
+/// of these always starts a navigation chain (`lo.ListRows.Add`).
+pub const TABLE_NAV_MEMBERS: &[&str] = &[
+    "listobjects",
+    "listrows",
+    "listcolumns",
+    "databodyrange",
+    "headerrowrange",
+    "totalsrowrange",
 ];
 
 /// The optional settings of `Range.Find`. Each is evaluated at run time;

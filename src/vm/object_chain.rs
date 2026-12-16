@@ -11,7 +11,7 @@
 use super::*;
 
 /// Excel's last row and column.
-const MAX_ROW: u32 = 1_048_576;
+pub(super) const MAX_ROW: u32 = 1_048_576;
 const MAX_COL: u32 = 16_384;
 
 /// Name of the temporary local variables used to hand evaluated values to a
@@ -66,6 +66,7 @@ impl Vm {
             {
                 self.workbook_sheet(&object, &args[0])
             }
+            ObjectRef::Table(table) => self.table_nav(table, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
                 "Object member '{}' requires a Range or Worksheet",
@@ -239,6 +240,7 @@ impl Vm {
                     .ok_or_else(|| format!("Worksheet.Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
             }
+            "listobjects" => self.worksheet_list_objects(key, args),
             "cells" if args.is_empty() => Ok(whole(key)),
             "cells" => match args {
                 [row, col] => {
@@ -579,6 +581,20 @@ impl Vm {
                     member
                 )),
             },
+            ObjectRef::Table(table) => {
+                if NAV_MEMBERS.contains(&member) || matches!(member, "add" | "item") {
+                    let next = self.table_nav(table, member, args)?;
+                    return self.object_member_value(next, "", &[]);
+                }
+                if member.is_empty() {
+                    // A table object's default value: its range's.
+                    return Err(format!(
+                        "{} has no default value; read .Range.Value",
+                        tables::table_type_name(&table)
+                    ));
+                }
+                self.table_member_value(table, member)
+            }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
             _ => Err(format!("Object property '{}' is not implemented", member)),
@@ -824,6 +840,7 @@ impl Vm {
                 }
                 other => Err(format!("Range property '{}' can't be set here", other)),
             },
+            ObjectRef::Table(table) => self.table_property_set(table, property, value),
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
                 self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
@@ -853,6 +870,7 @@ impl Vm {
                     other => Err(format!("Worksheet method '{}' is not implemented", other)),
                 };
             }
+            ObjectRef::Table(table) => return self.table_method(table, method, args),
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err(format!("Object method '{}' is not implemented", method)),
         };

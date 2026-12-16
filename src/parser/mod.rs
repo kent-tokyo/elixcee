@@ -1392,6 +1392,23 @@ impl Parser {
                 })
             } else if self.is_stmt_end() {
                 Ok(ForEachSource::ObjectVar(name))
+            } else if *self.peek() == Tok::Dot
+                && TABLE_NAV_MEMBERS
+                    .iter()
+                    .any(|member| self.is_ident_at(1, member))
+            {
+                // `For Each lr In lo.ListRows`: an object expression.
+                self.pos -= 1;
+                let (expr, addrs) = self.with_addr_slots(Self::parse_object_chain_expr)?;
+                let expr = expr.ok_or_else(|| "expected a table collection".to_string())?;
+                Ok(ForEachSource::Expr(if addrs.is_empty() {
+                    expr
+                } else {
+                    Expr::WithRangeAddrs {
+                        addrs,
+                        expr: Box::new(expr),
+                    }
+                }))
             } else {
                 // `For Each x In Array(1, 2)` / `In Split(s, ",")` / `In
                 // arr(i)`: any other source is an expression evaluated once
@@ -2625,6 +2642,13 @@ impl Parser {
                         .any(|member| self.is_ident_at(1, member))
                 {
                     self.parse_object_suffix(ObjectExpr::Var(name))
+                } else if *self.peek() == Tok::Dot
+                    && TABLE_NAV_MEMBERS
+                        .iter()
+                        .any(|member| self.is_ident_at(1, member))
+                {
+                    // `lo.ListRows.Add`, `ws.ListObjects("T").DataBodyRange`.
+                    self.parse_object_suffix(ObjectExpr::Var(name))
                 } else if *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
                     self.advance();
                     let member = self.consume_ident()?;
@@ -2711,6 +2735,34 @@ impl Parser {
             {
                 self.advance(); // '.'
                 self.advance(); // member
+                let args = if *self.peek() == Tok::LParen {
+                    self.advance();
+                    let args = self.parse_arg_list()?;
+                    self.expect_tok(Tok::RParen)?;
+                    args
+                } else {
+                    Vec::new()
+                };
+                cur = ObjectExpr::Nav {
+                    base: Box::new(cur),
+                    member,
+                    args,
+                };
+                continue;
+            }
+            // `lo.ListRows.Add` / `ws.ListObjects.Add(...)` / `.ListRows.Item(i)`
+            // used as an object: followed by `(`, `.` or the end of the
+            // statement (a bare-argument `.Add a, b` stays a method call).
+            if let ObjectExpr::Nav { member: list, .. } = &cur
+                && matches!(list.as_str(), "listrows" | "listobjects" | "listcolumns")
+                && (self.is_ident_at(1, "add") || self.is_ident_at(1, "item"))
+                && matches!(
+                    self.peek_at(2),
+                    Tok::LParen | Tok::Dot | Tok::Newline | Tok::Eof | Tok::Colon
+                )
+            {
+                self.advance(); // '.'
+                let member = self.consume_ident()?;
                 let args = if *self.peek() == Tok::LParen {
                     self.advance();
                     let args = self.parse_arg_list()?;
@@ -4441,6 +4493,17 @@ impl Parser {
             return Ok(None);
         };
         if *self.peek() != Tok::Dot {
+            // `lo.ListRows.Add` / `ws.ListObjects.Add(...)` as a statement.
+            if let ObjectExpr::Nav { base, member, args } = &object
+                && member == "add"
+                && self.is_stmt_end()
+            {
+                return Ok(Some(Stmt::ObjectMethod {
+                    object: (**base).clone(),
+                    method: member.clone(),
+                    args: args.clone(),
+                }));
+            }
             return Ok(None);
         }
         let mut path = Vec::new();
@@ -4520,6 +4583,30 @@ impl Parser {
                     expr: Box::new(expr),
                 }
             });
+        }
+        // `lo.ListRows.Count`, `lo.DataBodyRange.Address`: a table chain is
+        // always an object expression.
+        if matches!(self.peek(), Tok::Ident(_))
+            && *self.peek_at(1) == Tok::Dot
+            && (TABLE_NAV_MEMBERS
+                .iter()
+                .any(|member| self.is_ident_at(2, member))
+                // `lo.Range.Address`, `lr.Range.Value`
+                || (self.is_ident_at(2, "range") && *self.peek_at(3) == Tok::Dot))
+        {
+            if let Ok((Some(expr), addrs)) = self.with_addr_slots(Self::parse_object_chain_expr)
+                && *self.peek() != Tok::Dot
+            {
+                return Ok(if addrs.is_empty() {
+                    expr
+                } else {
+                    Expr::WithRangeAddrs {
+                        addrs,
+                        expr: Box::new(expr),
+                    }
+                });
+            }
+            self.pos = start;
         }
         let first = self.with_addr_slots(Self::parse_primary_unwrapped);
         // A chain the dedicated grammar doesn't cover (`Range("A1").Offset(1,
@@ -5154,6 +5241,7 @@ const CHAIN_PROPERTIES: &[&str] = &[
     "value2",
     "formula",
     "name",
+    "displayname",
     "visible",
     "numberformat",
 ];
@@ -5161,6 +5249,8 @@ const CHAIN_PROPERTIES: &[&str] = &[
 /// Methods a chained Range/Worksheet statement can call
 /// (`Stmt::ObjectMethod`); anything else stays `Unsupported`.
 const CHAIN_METHODS: &[&str] = &[
+    "add",
+    "resize",
     "clearcontents",
     "clear",
     "copy",
