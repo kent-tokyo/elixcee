@@ -259,8 +259,10 @@ fn wide_str(buf: &[u8], at: usize) -> Option<(String, usize)> {
 
 fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     String::from_utf16_lossy(&units)
 }
@@ -317,7 +319,9 @@ fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
                 xtis = body
                     .get(4..)
                     .unwrap_or_default()
-                    .chunks_exact(12)
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
                     .take(count)
                     .map(|xti| {
                         (
