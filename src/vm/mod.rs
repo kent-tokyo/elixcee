@@ -81,10 +81,9 @@ fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String>
             let len = only.len().max(0) as usize;
             for _ in 0..rows {
                 for c in 0..cols {
-                    out.push(if c < len {
-                        cell(&array.elements[c])?
-                    } else {
-                        Variant::Error(ExcelError::NA)
+                    out.push(match array.elements.get(c).filter(|_| c < len) {
+                        Some(value) => cell(value)?,
+                        None => Variant::Error(ExcelError::NA),
                     });
                 }
             }
