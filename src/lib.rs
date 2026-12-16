@@ -13576,7 +13576,7 @@ fn build_ods_content(vm: &Vm) -> String {
         let escaped = xml_escape(&vm.sheet_display_name(sheet_name));
         out.push_str(&format!("<table:table table:name=\"{}\">\n", escaped));
 
-        if let Some(cells) = vm.get_sheet_cells(&sheet_name)
+        if let Some(cells) = vm.get_sheet_cells(sheet_name)
             && !cells.is_empty()
         {
             let max_row = cells.keys().map(|(r, _)| *r).max().unwrap_or(0);
