@@ -10,6 +10,12 @@ All notable changes to this project are documented in this file, following the [
   `WorksheetFunction`, and the WASM bridge's read/calculate/diagnose/editor
   exports (a real workbook fixture built by
   `crates/elixcee-wasm/tests/fixtures/make_features.py`).
+- Formulas: 3D references (`SUM(Jan:Mar!B2)`, `'Q1 Jan:Q1 Mar'!B2:B9`)
+  parse and evaluate in workbook recalculation as one reference per sheet of
+  the span, in the workbook's tab order. Outside an aggregate argument or
+  with a missing end sheet they give `#REF!`. Renaming either end sheet
+  updates the span. They previously failed to parse. `SHEET()` in workbook
+  recalculation now also uses tab order.
 - Python: `elixcee.csv` converts TSV as well as CSV. New `read_tsv`,
   `write_tsv`, `tsv_to_xlsx` and `xlsx_to_tsv`, and the CSV functions use a
   tab for `.tsv`/`.tab` paths when no `delimiter` is given.
