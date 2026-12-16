@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Reader: a chart written with the default chart namespace (as openpyxl
+  writes it) now reports its legend; it was always `legend: false`.
 - The XLSX stream writer wrote a date value as the text `Date(45000)` and a
   Null as `Null`; it now writes the date serial number and skips Null.
 - ODS save wrote sheets in alphabetical order under their lowercased names

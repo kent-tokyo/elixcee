@@ -1901,6 +1901,13 @@ mod fixture_tests {
             r#""alignment":{"horizontal":"center","vertical":"top","wrapText":true}"#,
             r#""!numFmts":{"164":"0.0%","165":"yyyy-mm-dd"}"#,
             r#"{"Name":"LocalRate","Ref":"Other!$A$1","Sheet":1}"#,
+            r#""criteria":{"kind":"blank"}"#,
+            r#""criteria":{"kind":"custom","op1":"greaterThanOrEqual","val1":"2","and":true,"op2":"lessThan","val2":"7"}"#,
+            r#""criteria":{"kind":"top10","top":true,"percent":false,"val":2}"#,
+            r#""criteria":{"kind":"custom","op1":"notEqual","val1":"6","and":false}"#,
+            r#""type":"line","title":"Grid","xAxisTitle":"Row","yAxisTitle":"Value","legend":true,"colors":["FF0000","00FF00","0000FF"]"#,
+            r#""formula":"2","formula2":"5","priority":1,"stopIfTrue":true,"dxf":{"font":{"bold":true,"italic":true,"underline":true,"color":{"rgb":"000000FF"}},"fill":{"fgColor":{"rgb":"00DDDDDD"}}}"#,
+            r#""type":"expression","sqref":["C11:C13"],"formula":"C11>4","priority":2,"dxf":{"font":{"color":{"rgb":"00FF0000"}}}"#,
         ] {
             assert!(json.contains(needle), "missing {needle} in {json}");
         }
