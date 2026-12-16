@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- `elixcee-wasm`: `WorkbookEditor.snapshot()` no longer shows a cell that an
+  `undo()` or `abortTransaction()` removed after an earlier snapshot.
+- Tests: more coverage for `validate`, the CLI, VBA object chains,
+  `WorksheetFunction`, and the WASM bridge's read/calculate/diagnose/editor
+  exports (a real workbook fixture built by
+  `crates/elixcee-wasm/tests/fixtures/make_features.py`).
+
 ## [1.0.19] - 2026-12-11
 
 - `elixcee-wasm` 0.1.6 tracks `elixcee` 1.0.19. `elixcee-types` stays at
