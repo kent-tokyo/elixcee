@@ -20823,6 +20823,7 @@ impl Vm {
             &structured_ranges,
             Some(&self.workbook_formula_dirty),
             force_workbook_rebuild,
+            Some(&self.sheet_order),
         )? {
             self.formula_plan.clear();
             self.formula_dirty_cells.clear();
