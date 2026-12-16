@@ -12699,6 +12699,7 @@ fn func_let(
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("LET requires an odd number of arguments: LET(name, val, ..., result)".into());
     }
+    let mut args = args.to_vec();
     let mut frame: HashMap<String, BindingValue> = HashMap::new();
     let mut i = 0;
     while i < args.len() - 1 {
@@ -12706,14 +12707,96 @@ fn func_let(
             FormulaExpr::FuncCall { name, args } if args.is_empty() => name.clone(),
             _ => return Err("LET: name arguments must be identifiers".into()),
         };
-        let val = evaluate(&args[i + 1], cells)?; // evaluated with current scope
-        frame.insert(name, BindingValue::Value(val));
+        if is_reference_expr(&args[i + 1]) {
+            // A name bound to a reference stands for the reference itself, so
+            // SUM(x), ROWS(x) and x*2 see the range and its shape.
+            let reference = args[i + 1].clone();
+            for later in &mut args[i + 2..] {
+                *later = substitute_name(later, &name, &reference);
+            }
+            frame.insert(name, BindingValue::Omitted);
+        } else {
+            push_bindings(frame.clone());
+            let val = evaluate(&args[i + 1], cells); // evaluated with current scope
+            pop_bindings();
+            frame.insert(name, BindingValue::Value(val?));
+        }
         i += 2;
     }
     push_bindings(frame);
     let result = evaluate(&args[args.len() - 1], cells);
     pop_bindings();
     result
+}
+
+/// The LET body with every bound name replaced by its expression, for
+/// working out the shape the LET spills into.
+pub(crate) fn let_reference_body(args: &[FormulaExpr]) -> Option<FormulaExpr> {
+    let (body, bindings) = args.split_last()?;
+    let mut body = body.clone();
+    for pair in bindings.chunks(2).rev() {
+        let [FormulaExpr::FuncCall { name, args }, value] = pair else {
+            return None;
+        };
+        if !args.is_empty() {
+            return None;
+        }
+        body = substitute_name(&body, name, value);
+    }
+    Some(body)
+}
+
+fn is_reference_expr(expr: &FormulaExpr) -> bool {
+    matches!(
+        expr,
+        FormulaExpr::Range { .. } | FormulaExpr::CellRef { .. }
+    )
+}
+
+/// `expr` with every free use of the identifier `name` replaced by
+/// `with`. An inner LET or LAMBDA that rebinds `name` is left alone.
+fn substitute_name(expr: &FormulaExpr, name: &str, with: &FormulaExpr) -> FormulaExpr {
+    match expr {
+        FormulaExpr::FuncCall { name: callee, args }
+            if args.is_empty() && callee.eq_ignore_ascii_case(name) =>
+        {
+            with.clone()
+        }
+        FormulaExpr::FuncCall { name: callee, args } => {
+            let binds_name = (callee.eq_ignore_ascii_case("LET")
+                || callee.eq_ignore_ascii_case("LAMBDA"))
+                && args.iter().any(|arg| {
+                    matches!(arg, FormulaExpr::FuncCall { name: bound, args }
+                        if args.is_empty() && bound.eq_ignore_ascii_case(name))
+                });
+            if binds_name {
+                return expr.clone();
+            }
+            FormulaExpr::FuncCall {
+                name: callee.clone(),
+                args: args
+                    .iter()
+                    .map(|a| substitute_name(a, name, with))
+                    .collect(),
+            }
+        }
+        FormulaExpr::BinOp { op, lhs, rhs } => FormulaExpr::BinOp {
+            op: op.clone(),
+            lhs: Box::new(substitute_name(lhs, name, with)),
+            rhs: Box::new(substitute_name(rhs, name, with)),
+        },
+        FormulaExpr::UnaryMinus(inner) => {
+            FormulaExpr::UnaryMinus(Box::new(substitute_name(inner, name, with)))
+        }
+        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
+            callee: Box::new(substitute_name(callee, name, with)),
+            args: args
+                .iter()
+                .map(|a| substitute_name(a, name, with))
+                .collect(),
+        },
+        other => other.clone(),
+    }
 }
 
 // ── LAMBDA (structural — arg is inspected as AST, not evaluated to a value) ──
@@ -12760,6 +12843,47 @@ fn call_lambda(
 }
 
 fn evaluate_lambda_call(
+    lambda_expr: &FormulaExpr,
+    args: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    if args.iter().any(is_reference_expr) {
+        // reference arguments stand for the reference itself, as in LET
+        let (params, body) = extract_lambda(lambda_expr)?;
+        let mut body = body.clone();
+        for (param, arg) in params.iter().zip(args) {
+            if is_reference_expr(arg) {
+                body = substitute_name(&body, param, arg);
+            }
+        }
+        let mut lambda_args: Vec<FormulaExpr> = params
+            .iter()
+            .map(|param| FormulaExpr::FuncCall {
+                name: param.clone(),
+                args: vec![],
+            })
+            .collect();
+        lambda_args.push(body);
+        let substituted = FormulaExpr::FuncCall {
+            name: "LAMBDA".into(),
+            args: lambda_args,
+        };
+        let remaining = args
+            .iter()
+            .map(|arg| {
+                if is_reference_expr(arg) {
+                    FormulaExpr::Bool(false)
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        return evaluate_lambda_call_values(&substituted, &remaining, cells);
+    }
+    evaluate_lambda_call_values(lambda_expr, args, cells)
+}
+
+fn evaluate_lambda_call_values(
     lambda_expr: &FormulaExpr,
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
@@ -13498,7 +13622,10 @@ fn func_groupby(
         data_cols.saturating_mul(reducer_count)
     };
     let integer_option = |index: usize, default: i64| -> Result<i64, String> {
-        let Some(expr) = args.get(index) else {
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
             return Ok(default);
         };
         match evaluate(expr, cells)? {
@@ -13511,7 +13638,8 @@ fn func_groupby(
     if !(0..=3).contains(&field_headers) {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let total_depth = integer_option(4, 0)?;
+    // Excel shows a grand total row unless total_depth says otherwise
+    let total_depth = integer_option(4, 1)?;
     if !(-2..=2).contains(&total_depth) {
         return Ok(Variant::Error(ExcelError::Value));
     }
@@ -13759,8 +13887,12 @@ fn func_pivotby(
     {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let explicit_field_headers = args.get(4).is_some();
-    let field_headers = match args.get(4).map(|expr| evaluate(expr, cells)).transpose()? {
+    let field_headers_arg = args.get(4).filter(|e| !matches!(e, FormulaExpr::Omitted));
+    let explicit_field_headers = field_headers_arg.is_some();
+    let field_headers = match field_headers_arg
+        .map(|expr| evaluate(expr, cells))
+        .transpose()?
+    {
         None => 3,
         Some(Variant::Integer(value)) => value,
         Some(Variant::Float(value)) if value.is_finite() && value.fract() == 0.0 => value as i64,
@@ -13865,9 +13997,13 @@ fn func_pivotby(
     } else {
         data_cols.saturating_mul(reducer_count)
     };
+    // Excel shows grand totals unless row/col_total_depth says otherwise
     let total_depth = |index: usize| -> Result<i64, String> {
-        let Some(expr) = args.get(index) else {
-            return Ok(0);
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
+            return Ok(1);
         };
         match evaluate(expr, cells)? {
             Variant::Integer(value) => Ok(value),
@@ -13917,7 +14053,10 @@ fn func_pivotby(
         }
     }
     let sort_order = |index: usize| -> Result<Option<Vec<i64>>, String> {
-        let Some(expr) = args.get(index) else {
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
             return Ok(None);
         };
         let parse = |value: Variant| -> i64 {
@@ -14778,7 +14917,11 @@ fn func_sequence(
     if args.is_empty() {
         return Err("SEQUENCE requires at least 1 argument".into());
     }
+    // an omitted dimension is 1, as in Excel
     let dimension = |arg: &FormulaExpr| -> Result<usize, String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok(1);
+        }
         match evaluate(arg, cells)? {
             Variant::Integer(value) if value > 0 => {
                 usize::try_from(value).map_err(|_| "SEQUENCE dimension is too large".to_string())
@@ -14799,15 +14942,13 @@ fn func_sequence(
     } else {
         1usize
     };
-    let start = if args.len() >= 3 {
-        to_float(&evaluate(&args[2], cells)?)?
-    } else {
-        1.0
+    let start = match args.get(2) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
-    let step = if args.len() >= 4 {
-        to_float(&evaluate(&args[3], cells)?)?
-    } else {
-        1.0
+    let step = match args.get(3) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
     let count = rows
         .checked_mul(cols)
@@ -15065,6 +15206,9 @@ fn func_randarray(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let dimension = |arg: &FormulaExpr| -> Result<usize, String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok(1);
+        }
         match evaluate(arg, cells)? {
             Variant::Integer(value) if value > 0 => {
                 usize::try_from(value).map_err(|_| "RANDARRAY dimension is too large".to_string())
@@ -15094,10 +15238,9 @@ fn func_randarray(
     } else {
         0.0
     };
-    let max = if args.len() >= 4 {
-        to_float(&evaluate(&args[3], cells)?)?
-    } else {
-        1.0
+    let max = match args.get(3) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
     let whole = if args.len() >= 5 {
         is_truthy(&evaluate(&args[4], cells)?)
@@ -17890,7 +18033,11 @@ fn slice_array(
     cells: &HashMap<(u32, u32), CellContent>,
     take: bool,
 ) -> Result<Variant, String> {
+    // an omitted count keeps the whole dimension
     let count = |arg: &FormulaExpr, size: usize| -> Result<(usize, usize), String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok((0, size));
+        }
         let n = match evaluate(arg, cells)? {
             Variant::Integer(value) => value,
             Variant::Float(value)
@@ -22717,7 +22864,7 @@ mod tests {
             ((4, 2), Variant::Integer(4)),
         ]);
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,\"SUM\")", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,\"SUM\",,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22726,7 +22873,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,\"COUNT\")", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,\"COUNT\",,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(2),
@@ -22735,7 +22882,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,LAMBDA(values,SUM(values)))", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,LAMBDA(values,SUM(values)),,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22745,7 +22892,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=GROUPBY(A1:A4,B1:B4,HSTACK(LAMBDA(values,SUM(values)),LAMBDA(values,MAX(values))))",
+                "=GROUPBY(A1:A4,B1:B4,HSTACK(LAMBDA(values,SUM(values)),LAMBDA(values,MAX(values))),,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -22759,7 +22906,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=GROUPBY(A1:A4,B1:B4,LAMBDA(values,total,SUM(values)/SUM(total)))",
+                "=GROUPBY(A1:A4,B1:B4,LAMBDA(values,total,SUM(values)/SUM(total)),,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -22770,7 +22917,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,HSTACK(SUM,AVERAGE))", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,HSTACK(SUM,AVERAGE),,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22804,7 +22951,7 @@ mod tests {
             );
         }
         assert_eq!(
-            calc("=GROUPBY(A1:B4,C1:C4,\"SUM\")", &c_multi),
+            calc("=GROUPBY(A1:B4,C1:C4,\"SUM\",,0)", &c_multi),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
@@ -22821,7 +22968,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:B4,C1:D4,\"SUM\")", &c_multi),
+            calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",,0)", &c_multi),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
@@ -23029,7 +23176,7 @@ mod tests {
             ((4, 5), Variant::Boolean(false)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\")", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23060,7 +23207,7 @@ mod tests {
             ((5, 3), Variant::Integer(4)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -23071,7 +23218,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -23082,7 +23229,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,3)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,3,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23096,7 +23243,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\")", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\",,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23166,7 +23313,7 @@ mod tests {
             ((4, 4), Variant::Integer(40)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\")", &composite),
+            calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",,0,,0)", &composite),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Empty,
@@ -23191,7 +23338,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",0)", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",0,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -23351,7 +23498,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE))", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE),,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23372,7 +23519,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(LAMBDA(x,SUM(x)),LAMBDA(x,MAX(x))))",
+                "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(LAMBDA(x,SUM(x)),LAMBDA(x,MAX(x))),,0,,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -23410,7 +23557,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE))", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE),,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),

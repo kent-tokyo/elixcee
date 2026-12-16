@@ -150,3 +150,100 @@ fn trend_and_growth_default_known_x_and_accept_any_x() {
     }
     assert!(calc("=GROWTH({2;0;8})").is_err());
 }
+
+fn grid() -> HashMap<(u32, u32), CellContent> {
+    let mut cells = HashMap::new();
+    for r in 1..=4u32 {
+        for (c, value) in [
+            (1, Variant::Integer(r as i64)),
+            (2, Variant::Integer(2 * r as i64)),
+            (3, Variant::Str(if r % 2 == 1 { "a" } else { "b" }.into())),
+        ] {
+            cells.insert(
+                (r, c),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
+    }
+    cells
+}
+
+fn on_grid(formula: &str) -> Variant {
+    evaluate(&fparse(formula).unwrap(), &grid()).unwrap_or_else(|e| panic!("{formula}: {e}"))
+}
+
+#[test]
+fn names_bound_to_references_stand_for_the_reference() {
+    let ints = |v: &[i64]| Variant::Array(v.iter().map(|&n| Variant::Integer(n)).collect());
+    assert_eq!(on_grid("=LET(x,A1:A3,x*2)"), ints(&[2, 4, 6]));
+    assert_eq!(on_grid("=LET(x,A1:A3,SUM(x))"), Variant::Integer(6));
+    assert_eq!(
+        on_grid("=LET(x,A1:B3,ROWS(x)&\"x\"&COLUMNS(x))"),
+        Variant::Str("3x2".into())
+    );
+    assert_eq!(on_grid("=LET(x,A1:A3,y,SUM(x),y+1)"), Variant::Integer(7));
+    assert_eq!(on_grid("=LET(x,1,y,x+1,y)"), Variant::Integer(2));
+    assert_eq!(on_grid("=LET(x,A2,ROW(x))"), Variant::Integer(2));
+    assert_eq!(on_grid("=LET(x,A1:A4,LET(x,2,x))"), Variant::Integer(2));
+    assert_eq!(
+        on_grid("=LET(x,A1:A4,LAMBDA(x,x+1)(5))"),
+        Variant::Integer(6)
+    );
+    assert_eq!(on_grid("=LAMBDA(x,SUM(x))(A1:A3)"), Variant::Integer(6));
+    assert_eq!(
+        on_grid("=LAMBDA(x,y,SUM(x)*y)(A1:A3,2)"),
+        Variant::Integer(12)
+    );
+    assert_eq!(
+        on_grid("=LAMBDA(x,INDEX(x,2,2))(A1:B3)"),
+        Variant::Integer(4)
+    );
+    assert_eq!(on_grid("=LAMBDA(x,-x)(-A1)"), Variant::Integer(1));
+}
+
+#[test]
+fn groupby_and_pivotby_show_grand_totals_unless_told_not_to() {
+    let s = |t: &str| Variant::Str(t.into());
+    let i = Variant::Integer;
+    assert_eq!(
+        on_grid("=GROUPBY(C1:C4,A1:A4,SUM)"),
+        Variant::Array(vec![s("a"), i(4), s("b"), i(6), s("Total"), i(10)])
+    );
+    assert_eq!(
+        on_grid("=GROUPBY(C1:C4,A1:A4,SUM,,0)"),
+        Variant::Array(vec![s("a"), i(4), s("b"), i(6)])
+    );
+    assert_eq!(
+        on_grid("=GROUPBY(C1:C4,A1:A4,SUM,,-1)"),
+        Variant::Array(vec![s("Total"), i(10), s("a"), i(4), s("b"), i(6)])
+    );
+    let Variant::Array(pivot) = on_grid("=PIVOTBY(C1:C4,C1:C4,A1:A4,SUM)") else {
+        panic!("PIVOTBY did not spill");
+    };
+    // header row, two groups and a total row, each with a total column
+    assert_eq!(pivot.len(), 4 * 4);
+    assert_eq!(pivot[pivot.len() - 4], s("Total"));
+    assert_eq!(pivot[pivot.len() - 1], i(10));
+}
+
+#[test]
+fn omitted_dynamic_array_arguments_take_their_defaults() {
+    let ints = |v: &[i64]| Variant::Array(v.iter().map(|&n| Variant::Integer(n)).collect());
+    assert_eq!(on_grid("=SEQUENCE(,3)"), ints(&[1, 2, 3]));
+    assert_eq!(on_grid("=SEQUENCE(2,,5)"), ints(&[5, 6]));
+    assert_eq!(on_grid("=SEQUENCE(3,1,,2)"), ints(&[1, 3, 5]));
+    assert_eq!(on_grid("=TAKE(A1:B4,,1)"), ints(&[1, 2, 3, 4]));
+    assert_eq!(on_grid("=DROP(A1:B4,,-1)"), ints(&[1, 2, 3, 4]));
+    assert_eq!(on_grid("=TAKE(A1:B4,1,)"), ints(&[1, 2]));
+    let Variant::Array(random) = on_grid("=RANDARRAY(,2,,5)") else {
+        panic!("RANDARRAY did not spill");
+    };
+    assert!(
+        random
+            .iter()
+            .all(|v| matches!(v, Variant::Float(f) if (0.0..=5.0).contains(f)))
+    );
+}

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: a LET name or LAMBDA argument bound to a range now stands for
+  the range (`=LET(x,A1:A3,SUM(x))`, `=LAMBDA(x,ROWS(x))(A1:B3)`); it gave
+  #VALUE!. Later LET bindings can use earlier names (`=LET(x,1,y,x+1,y)`).
+- Spills: element-wise results (`=A1:A3*B1:B3`, `=IF(A1:A3>1,1,0)`), MAP,
+  SCAN, BYROW and LET now spill down a column like their source; they spilled
+  across a row.
+- GROUPBY and PIVOTBY show grand totals when total_depth is omitted, as Excel
+  does; an empty argument slot takes the default instead of #VALUE!.
+- SEQUENCE, RANDARRAY, TAKE and DROP accept omitted arguments
+  (`=SEQUENCE(,3)`, `=TAKE(A1:B6,,1)`).
 - VBA: `Year`/`Month`/`Day`/`DateAdd`/`DateDiff` with a serial outside
   100-01-01..9999-12-31 raise Overflow, and `Space`/`String` with a huge
   count raise Overflow or Out of memory; they panicked.

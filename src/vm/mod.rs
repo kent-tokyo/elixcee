@@ -22312,8 +22312,25 @@ fn formula_spill_shape(
         let shape = ArrayShape::new(rows, cols);
         return (shape.cell_count() == value_len(value)).then_some(shape);
     }
-    let FormulaExpr::FuncCall { name, args } = expr else {
-        return Some(fallback);
+    // The shape of an array operand, when it holds the same number of cells
+    // as the result (element-wise operators, MAP, SCAN, IF).
+    let operand_shape = |operand: Option<&FormulaExpr>| -> Option<ArrayShape> {
+        let operand = operand?;
+        let operand_value = spill_source_value(operand, cells)?;
+        if value_len(&operand_value) != value_len(value) {
+            return None;
+        }
+        formula_spill_shape(operand, cells, &operand_value).or_else(|| operand_value.array_shape())
+    };
+    let (name, args) = match expr {
+        FormulaExpr::FuncCall { name, args } => (name, args),
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            return operand_shape(Some(lhs))
+                .or_else(|| operand_shape(Some(rhs)))
+                .or(Some(fallback));
+        }
+        FormulaExpr::UnaryMinus(inner) => return operand_shape(Some(inner)).or(Some(fallback)),
+        _ => return Some(fallback),
     };
     let name = name.to_ascii_uppercase();
     let dimension = |arg: Option<&FormulaExpr>, default: usize| -> Option<usize> {
@@ -22481,14 +22498,24 @@ fn formula_spill_shape(
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let count = |arg: Option<&formula::FormulaExpr>, size: usize| -> Option<usize> {
-                let value = match formula::evaluate(arg?, cells).ok()? {
+                let arg = arg.filter(|arg| !matches!(arg, FormulaExpr::Omitted))?;
+                let value = match formula::evaluate(arg, cells).ok()? {
                     Variant::Integer(value) => value,
                     Variant::Float(value) if value.is_finite() => value as i64,
                     _ => return None,
                 };
                 (value != 0).then_some((value.unsigned_abs() as usize).min(size))
             };
-            let rows = count(args.get(1), source_shape.rows)?;
+            let rows = match args.get(1) {
+                Some(FormulaExpr::Omitted) => {
+                    if name == "TAKE" {
+                        source_shape.rows
+                    } else {
+                        0
+                    }
+                }
+                arg => count(arg, source_shape.rows)?,
+            };
             let cols = args
                 .get(2)
                 .and_then(|arg| count(Some(arg), source_shape.cols));
@@ -22707,6 +22734,7 @@ fn formula_spill_shape(
             };
             let field_headers = match args
                 .get(4)
+                .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
                 .and_then(|arg| formula::evaluate(arg, cells).ok())
             {
                 None => 3,
@@ -22719,7 +22747,9 @@ fn formula_spill_shape(
             if !(0..=3).contains(&field_headers) {
                 return Some(fallback);
             }
-            let explicit_field_headers = args.get(4).is_some();
+            let explicit_field_headers = args
+                .get(4)
+                .is_some_and(|arg| !matches!(arg, FormulaExpr::Omitted));
             let automatic_input_headers = !explicit_field_headers
                 && data_width_for_headers > 0
                 && matches!(
@@ -22768,16 +22798,18 @@ fn formula_spill_shape(
             } else {
                 true
             };
+            // an omitted total depth means grand totals, as in Excel
             let number = |index: usize| -> Option<i64> {
                 match args
                     .get(index)
+                    .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                 {
                     Some(Variant::Integer(value)) => Some(value),
                     Some(Variant::Float(value)) if value.is_finite() && value.fract() == 0.0 => {
                         Some(value as i64)
                     }
-                    None => Some(0),
+                    None => Some(1),
                     _ => None,
                 }
             };
@@ -22934,6 +22966,13 @@ fn formula_spill_shape(
             };
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
+        "MAP" | "IF" => operand_shape(args.first()).or(Some(fallback)),
+        "LET" => formula::let_reference_body(args)
+            .and_then(|body| operand_shape(Some(&body)))
+            .or(Some(fallback)),
+        "SCAN" => operand_shape(args.get(1)).or(Some(fallback)),
+        "BYROW" => Some(ArrayShape::new(value_len(value), 1)),
+        "BYCOL" => Some(ArrayShape::new(1, value_len(value))),
         _ => Some(fallback),
     }
 }
@@ -31041,7 +31080,7 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=GROUPBY(A1:B3,C1:C3,\"SUM\")")
+        vm.set_cell_formula(1, 5, "=GROUPBY(A1:B3,C1:C3,\"SUM\",,0)")
             .unwrap();
         vm.recalculate_all().unwrap();
         vm.recalculate_all_with_spills().unwrap();
@@ -31066,7 +31105,7 @@ mod tests {
             vm.set_cell_value(row, 1, Variant::Str(key.into())).unwrap();
             vm.set_cell_value(row, 2, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 4, "=GROUPBY(A1:A3,B1:B3,HSTACK(SUM,AVERAGE))")
+        vm.set_cell_formula(1, 4, "=GROUPBY(A1:A3,B1:B3,HSTACK(SUM,AVERAGE),,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 4), Variant::Str("a".into()));
@@ -31100,7 +31139,7 @@ mod tests {
             vm.set_cell_value(row, 3, Variant::Integer(first)).unwrap();
             vm.set_cell_value(row, 4, Variant::Integer(second)).unwrap();
         }
-        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\")")
+        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\",,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 6), Variant::Empty);
@@ -31135,8 +31174,12 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE))")
-            .unwrap();
+        vm.set_cell_formula(
+            1,
+            5,
+            "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE),,0,,0)",
+        )
+        .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Empty);
         assert_eq!(vm.get_cell(1, 6), Variant::Str("x".into()));
@@ -31167,8 +31210,12 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE))")
-            .unwrap();
+        vm.set_cell_formula(
+            1,
+            5,
+            "=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE),,0,,0)",
+        )
+        .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Empty);
         assert_eq!(vm.get_cell(1, 6), Variant::Str("x".into()));
@@ -31209,7 +31256,7 @@ mod tests {
             )
             .unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1)")
+        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Str("a".into()));
@@ -31221,7 +31268,7 @@ mod tests {
             .copied()
             .unwrap();
         assert_eq!(rect.shape, ArrayShape::new(2, 3));
-        vm.set_cell_formula(10, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM)")
+        vm.set_cell_formula(10, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(10, 5), Variant::Str("a".into()));
@@ -31251,7 +31298,7 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 4, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\")")
+        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 6), Variant::Empty);
