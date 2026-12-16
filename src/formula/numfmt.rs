@@ -70,6 +70,97 @@ enum Tok {
     Era(usize),
     /// Year within the Japanese era: `e` (1), `ee` (01).
     EraYear(usize),
+    /// Japanese weekday: `aaa` (水), `aaaa` (水曜日).
+    JpWeekday(bool),
+    /// Chinese or Korean AM/PM marker written out: `上午/下午`, `오전/오후`.
+    CjkAmPm(&'static str, &'static str),
+}
+
+/// Locale picked by a `[$-411]`-style tag: it changes month and day names
+/// and the AM/PM marker the way Excel shows them in that language.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Locale {
+    En,
+    Ja,
+    ZhCn,
+    ZhTw,
+    Ko,
+}
+
+impl Locale {
+    fn from_tag(tag: &str) -> Option<Locale> {
+        // `[$-411]`, `[$-ja-JP]`, `[$-ja-JP-x-gannen]`, `[$-1030411]`
+        // (calendar in the high bytes, language id in the low 16 bits).
+        let tag = tag.to_ascii_lowercase();
+        if let Ok(lcid) = u32::from_str_radix(&tag, 16) {
+            return match lcid & 0xFFFF {
+                0x0411 => Some(Locale::Ja),
+                0x0804 | 0x1004 => Some(Locale::ZhCn),
+                0x0404 | 0x0C04 | 0x1404 => Some(Locale::ZhTw),
+                0x0412 => Some(Locale::Ko),
+                0x0409 | 0x0809 | 0xF800 | 0xF400 => Some(Locale::En),
+                _ => None,
+            };
+        }
+        let lang = tag.split('-').take(2).collect::<Vec<_>>().join("-");
+        match lang.as_str() {
+            "ja-jp" | "ja" => Some(Locale::Ja),
+            "zh-cn" | "zh-sg" | "zh" => Some(Locale::ZhCn),
+            "zh-tw" | "zh-hk" | "zh-mo" => Some(Locale::ZhTw),
+            "ko-kr" | "ko" => Some(Locale::Ko),
+            _ => None,
+        }
+    }
+
+    fn month(self, m: usize, long: bool) -> String {
+        const ZH: [&str; 12] = [
+            "一月",
+            "二月",
+            "三月",
+            "四月",
+            "五月",
+            "六月",
+            "七月",
+            "八月",
+            "九月",
+            "十月",
+            "十一月",
+            "十二月",
+        ];
+        match (self, long) {
+            (Locale::En, true) => MONTHS[m].to_string(),
+            (Locale::En, false) => MONTHS[m][..3].to_string(),
+            (Locale::Ja, _) | (Locale::ZhCn | Locale::ZhTw, false) => format!("{}月", m + 1),
+            (Locale::ZhCn | Locale::ZhTw, true) => ZH[m].to_string(),
+            (Locale::Ko, _) => format!("{}월", m + 1),
+        }
+    }
+
+    fn weekday(self, w: usize, long: bool) -> String {
+        const JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
+        const ZH: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+        const KO: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
+        match (self, long) {
+            (Locale::En, true) => DAYS[w].to_string(),
+            (Locale::En, false) => DAYS[w][..3].to_string(),
+            (Locale::Ja, false) => JA[w].to_string(),
+            (Locale::Ja, true) => format!("{}曜日", JA[w]),
+            (Locale::ZhCn, false) => format!("周{}", ZH[w]),
+            (Locale::ZhTw, false) => format!("週{}", ZH[w]),
+            (Locale::ZhCn | Locale::ZhTw, true) => format!("星期{}", ZH[w]),
+            (Locale::Ko, false) => KO[w].to_string(),
+            (Locale::Ko, true) => format!("{}요일", KO[w]),
+        }
+    }
+
+    fn am_pm(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Locale::Ja => Some(("午前", "午後")),
+            Locale::ZhCn | Locale::ZhTw => Some(("上午", "下午")),
+            Locale::Ko => Some(("오전", "오후")),
+            Locale::En => None,
+        }
+    }
 }
 
 struct Section {
@@ -79,6 +170,10 @@ struct Section {
     kanji: bool,
     /// `[$-ja-JP-x-gannen]`: the first year of an era is 元.
     gannen: bool,
+    /// `[DBNum1]`..`[DBNum3]` for plain numbers: kanji (千二百三十四),
+    /// formal kanji (壱阡弐百参拾四), full-width digits (１２３４).
+    dbnum: u8,
+    locale: Locale,
 }
 
 /// Japanese eras Excel knows, latest first: start serial (1900 system), and
@@ -246,6 +341,8 @@ fn parse_section(src: &str) -> Section {
     let mut cond = None;
     let mut kanji = false;
     let mut gannen = false;
+    let mut dbnum = 0u8;
+    let mut locale = Locale::En;
     let mut i = 0;
     let lower = |c: char| c.to_ascii_lowercase();
     while i < chars.len() {
@@ -297,8 +394,18 @@ fn parse_section(src: &str) -> Section {
                     if low.ends_with("-x-gannen") {
                         gannen = true;
                     }
-                } else if low == "dbnum1" {
-                    kanji = true;
+                    if let Some(tag) = rest.split_once('-').map(|(_, tag)| tag)
+                        && let Some(found) = Locale::from_tag(tag)
+                    {
+                        locale = found;
+                    }
+                } else if let Some(n @ (b'1' | b'2' | b'3')) = low
+                    .strip_prefix("dbnum")
+                    .filter(|d| d.len() == 1)
+                    .map(|d| d.as_bytes()[0])
+                {
+                    kanji = n == b'1';
+                    dbnum = n - b'0';
                 } else if !low.is_empty() && low.chars().all(|c| c == 'h') {
                     toks.push(Tok::Elapsed('h', low.len()));
                 } else if !low.is_empty() && low.chars().all(|c| c == 'm') {
@@ -371,6 +478,33 @@ fn parse_section(src: &str) -> Section {
                 toks.push(Tok::General);
                 i += 7;
             }
+            // `General` as Japanese, Chinese and Korean Excel save it.
+            'G' | 'g'
+                if ["G/標準", "G/通用格式", "G/표준"]
+                    .iter()
+                    .find(|word| src[char_offset(src, i)..].starts_with(**word))
+                    .is_some() =>
+            {
+                let word = ["G/標準", "G/通用格式", "G/표준"]
+                    .into_iter()
+                    .find(|word| src[char_offset(src, i)..].starts_with(*word))
+                    .unwrap_or_default();
+                toks.push(Tok::General);
+                i += word.chars().count();
+            }
+            '上' if src[char_offset(src, i)..].starts_with("上午/下午") => {
+                toks.push(Tok::CjkAmPm("上午", "下午"));
+                i += 5;
+            }
+            '오' if src[char_offset(src, i)..].starts_with("오전/오후") => {
+                toks.push(Tok::CjkAmPm("오전", "오후"));
+                i += 5;
+            }
+            'a' | 'A' if run('a') >= 3 => {
+                let n = run('a');
+                toks.push(Tok::JpWeekday(n >= 4));
+                i += n;
+            }
             _ if src[char_offset(src, i)..]
                 .to_ascii_uppercase()
                 .starts_with("AM/PM") =>
@@ -440,6 +574,8 @@ fn parse_section(src: &str) -> Section {
         cond,
         kanji,
         gannen,
+        dbnum,
+        locale,
     }
 }
 
@@ -496,6 +632,8 @@ fn is_date_time(toks: &[Tok]) -> bool {
                 | Tok::Elapsed(..)
                 | Tok::Era(_)
                 | Tok::EraYear(_)
+                | Tok::JpWeekday(_)
+                | Tok::CjkAmPm(..)
         )
     })
 }
@@ -518,17 +656,114 @@ fn render(section: &Section, value: f64, show_minus: bool) -> String {
                 _ => {}
             }
         }
-        return out;
+        return dbnum_digits(&out, section.dbnum);
     }
     let body = render_number(toks, value);
     let has_digits = toks
         .iter()
         .any(|t| matches!(t, Tok::Zero | Tok::Hash | Tok::Question));
-    if show_minus && (has_digits || toks.contains(&Tok::General)) {
+    let body = if show_minus && (has_digits || toks.contains(&Tok::General)) {
         format!("-{body}")
     } else {
         body
+    };
+    dbnum_digits(&body, section.dbnum)
+}
+
+/// `[DBNum1]`-`[DBNum3]` applied to formatted digits: each run of integer
+/// digits is spelled positionally (千二百三十四 / 壱阡弐百参拾四), digits
+/// after a decimal point one by one, and `[DBNum3]` uses full-width digits.
+fn dbnum_digits(text: &str, dbnum: u8) -> String {
+    if dbnum == 0 {
+        return text.to_string();
     }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut after_point = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if !c.is_ascii_digit() {
+            after_point = c == '.';
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        // `20,500` is one number: a thousands separator between digits
+        // disappears when the digits are spelled in kanji.
+        while i < chars.len()
+            && (chars[i].is_ascii_digit()
+                || (dbnum != 3
+                    && !after_point
+                    && chars[i] == ','
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit)))
+        {
+            i += 1;
+        }
+        let run: String = chars[start..i].iter().filter(|c| **c != ',').collect();
+        match dbnum {
+            3 => out.extend(
+                run.chars()
+                    .map(|d| char::from_u32(d as u32 + 0xFEE0).unwrap_or(d)),
+            ),
+            _ if after_point => out.extend(run.bytes().map(|b| {
+                let digits = if dbnum == 2 {
+                    FORMAL_DIGITS
+                } else {
+                    KANJI_DIGITS
+                };
+                digits[usize::from(b - b'0')]
+            })),
+            _ => out.push_str(&positional_kanji(&run, dbnum == 2)),
+        }
+        after_point = false;
+    }
+    out
+}
+
+const KANJI_DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const FORMAL_DIGITS: [char; 10] = ['〇', '壱', '弐', '参', '四', '伍', '六', '七', '八', '九'];
+
+/// A run of decimal digits spelled with kanji place values: `1234` is
+/// 千二百三十四 (or 壱阡弐百参拾四 in formal kanji), `20500` is 二万五百.
+fn positional_kanji(digits: &str, formal: bool) -> String {
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return "〇".into();
+    }
+    let (set, small, big) = if formal {
+        (FORMAL_DIGITS, ['拾', '百', '阡'], ['萬', '億', '兆', '京'])
+    } else {
+        (KANJI_DIGITS, ['十', '百', '千'], ['万', '億', '兆', '京'])
+    };
+    let values: Vec<usize> = digits.bytes().map(|b| usize::from(b - b'0')).collect();
+    let mut out = String::new();
+    let len = values.len();
+    // Groups of four digits from the right: 万, 億, 兆, 京.
+    for (index, &v) in values.iter().enumerate() {
+        let place = len - 1 - index;
+        let in_group = place % 4;
+        let group = place / 4;
+        if v != 0 {
+            // 一 is left out before 十, 百, 千 in plain kanji (千, not 一千),
+            // but kept in formal kanji (壱阡).
+            if formal || v != 1 || in_group == 0 {
+                out.push(set[v]);
+            }
+            if in_group > 0 {
+                out.push(small[in_group - 1]);
+            }
+        }
+        if in_group == 0 && group > 0 {
+            let start = index + 1 - 4.min(index + 1);
+            let group_digits = &values[start..=index];
+            if group_digits.iter().any(|&d| d != 0) {
+                out.push(big[(group - 1).min(big.len() - 1)]);
+            }
+        }
+    }
+    out
 }
 
 /// Decimal digits of `x` (>= 0) rounded half away from zero to `places`
@@ -914,7 +1149,9 @@ fn render_date_time(section: &Section, serial: f64) -> String {
     let hour = secs_total / 3600;
     let minute = (secs_total / 60) % 60;
     let second = secs_total % 60;
-    let twelve = toks.iter().any(|t| matches!(t, Tok::AmPm { .. }));
+    let twelve = toks
+        .iter()
+        .any(|t| matches!(t, Tok::AmPm { .. } | Tok::CjkAmPm(..)));
     let weekday = (day as i64 - 1).rem_euclid(7) as usize;
     let era = ERAS
         .iter()
@@ -949,12 +1186,22 @@ fn render_date_time(section: &Section, serial: f64) -> String {
             Tok::EraYear(_) if era_year == 1 && section.gannen => out.push('元'),
             Tok::EraYear(n) => out.push_str(&num(i64::from(era_year), *n)),
             Tok::Month(n @ (1 | 2)) => out.push_str(&num(i64::from(m), *n)),
-            Tok::Month(3) => out.push_str(&MONTHS[(m as usize).saturating_sub(1) % 12][..3]),
+            Tok::Month(3) => out.push_str(
+                &section
+                    .locale
+                    .month((m as usize).saturating_sub(1) % 12, false),
+            ),
             Tok::Month(5) => out.push_str(&MONTHS[(m as usize).saturating_sub(1) % 12][..1]),
-            Tok::Month(_) => out.push_str(MONTHS[(m as usize).saturating_sub(1) % 12]),
+            Tok::Month(_) => out.push_str(
+                &section
+                    .locale
+                    .month((m as usize).saturating_sub(1) % 12, true),
+            ),
             Tok::Day(n @ (1 | 2)) => out.push_str(&num(i64::from(d), *n)),
-            Tok::Day(3) => out.push_str(&DAYS[weekday][..3]),
-            Tok::Day(_) => out.push_str(DAYS[weekday]),
+            Tok::Day(3) => out.push_str(&section.locale.weekday(weekday, false)),
+            Tok::Day(_) => out.push_str(&section.locale.weekday(weekday, true)),
+            Tok::JpWeekday(long) => out.push_str(&Locale::Ja.weekday(weekday, *long)),
+            Tok::CjkAmPm(am, pm) => out.push_str(if hour >= 12 { pm } else { am }),
             Tok::Hour(n) => {
                 let h = if twelve {
                     let h = hour % 12;
@@ -969,6 +1216,10 @@ fn render_date_time(section: &Section, serial: f64) -> String {
             Tok::FracSecond(n) => {
                 out.push('.');
                 out.push_str(&format!("{:0width$}", sub, width = *n));
+            }
+            Tok::AmPm { long: true, .. } if section.locale.am_pm().is_some() => {
+                let (am, pm) = section.locale.am_pm().unwrap_or_default();
+                out.push_str(if hour >= 12 { pm } else { am });
             }
             Tok::AmPm { long, upper } => {
                 let pm = hour >= 12;
@@ -1155,6 +1406,50 @@ mod tests {
         }
         assert_eq!(format_number(1234.5, "0.0E+00"), "1.2E+03");
         assert_eq!(format_number(0.000123, "0.00e-00"), "1.23E-04");
+    }
+
+    #[test]
+    fn east_asian_locales_weekdays_and_kanji_numbers() {
+        // 45000.75 = Wednesday 2023-03-15 18:00.
+        let cases: &[(f64, &str, &str)] = &[
+            (45000.75, "aaaa", "水曜日"),
+            (
+                45000.75,
+                "yyyy\"年\"m\"月\"d\"日\"(aaa)",
+                "2023年3月15日(水)",
+            ),
+            (
+                45000.75,
+                "[$-411]dddd mmmm AM/PM h:mm",
+                "水曜日 3月 午後 6:00",
+            ),
+            (45000.75, "[$-ja-JP]ddd", "水"),
+            (
+                45000.75,
+                "[$-804]dddd ddd mmm mmmm AM/PM",
+                "星期三 周三 3月 三月 下午",
+            ),
+            (45000.75, "[$-zh-TW]ddd", "週三"),
+            (45000.75, "[$-412]dddd mmmm AM/PM", "수요일 3월 오후"),
+            (45000.25, "上午/下午h:mm", "上午6:00"),
+            (45000.75, "오전/오후 h:mm", "오후 6:00"),
+            (45000.75, "dddd mmm", "Wednesday Mar"),
+            (1234.0, "[DBNum1]G/標準", "千二百三十四"),
+            (1234.0, "[DBNum1]0", "千二百三十四"),
+            (1234.0, "[DBNum2]0", "壱阡弐百参拾四"),
+            (1234.0, "[DBNum3]0", "１２３４"),
+            (20500.5, "[DBNum1]#,##0.0", "二万五百.五"),
+            (100_000_010.0, "[DBNum1]0", "一億十"),
+            (0.0, "[DBNum1]0", "〇"),
+            (1234.5, "G/標準", "1234.5"),
+            (1234.5, "G/通用格式", "1234.5"),
+        ];
+        for (n, code, want) in cases {
+            assert_eq!(format_number(*n, code), *want, "{n} with {code:?}");
+        }
+        assert!(is_date_format("aaaa"));
+        assert!(is_date_format("上午/下午h:mm"));
+        assert!(!is_date_format("[DBNum1]0"));
     }
 
     #[test]

@@ -18560,6 +18560,12 @@ impl Vm {
                     "vbuppercase" => Variant::Integer(1),
                     "vblowercase" => Variant::Integer(2),
                     "vbpropercase" => Variant::Integer(3),
+                    "vbwide" => Variant::Integer(4),
+                    "vbnarrow" => Variant::Integer(8),
+                    "vbkatakana" => Variant::Integer(16),
+                    "vbhiragana" => Variant::Integer(32),
+                    "vbunicode" => Variant::Integer(64),
+                    "vbfromunicode" => Variant::Integer(128),
                     // Days of the week
                     "vbusesystemdayofweek" => Variant::Integer(0),
                     "vbsunday" => Variant::Integer(1),
@@ -19687,13 +19693,19 @@ impl Vm {
                 };
                 Ok(as_int_if_whole(parse_vba_val_prefix(&s)))
             }
-            "len" => {
-                let s = match vals.first().ok_or("Len requires 1 argument")? {
-                    Variant::Str(s) => s.chars().count() as i64,
+            "len" | "lenb" => {
+                // UTF-16 code units, as VBA strings are: Len("𠮷") is 2.
+                // LenB counts their bytes.
+                let units = match vals.first().ok_or("Len requires 1 argument")? {
+                    Variant::Str(s) => crate::formula::cjk::utf16_len(s) as i64,
                     Variant::Empty => 0,
-                    v => v.to_string().chars().count() as i64,
+                    v => crate::formula::cjk::utf16_len(&v.to_string()) as i64,
                 };
-                Ok(Variant::Integer(s))
+                Ok(Variant::Integer(if name == "lenb" {
+                    units * 2
+                } else {
+                    units
+                }))
             }
             "left" => {
                 let s = vba_to_str(vals.first().ok_or("Left requires 2 arguments")?);
@@ -20311,12 +20323,32 @@ impl Vm {
                 if vals.len() < 2 {
                     return Err("StrConv requires 2 arguments".into());
                 }
-                let s = vba_to_str(&vals[0]);
-                Ok(Variant::Str(match vba_round_arg(&vals[1])? {
+                let mut s = vba_to_str(&vals[0]);
+                let conversion = vba_round_arg(&vals[1])?;
+                // Bits: 1/2/3 case, 4 vbWide, 8 vbNarrow, 16 vbKatakana,
+                // 32 vbHiragana. vbUnicode/vbFromUnicode (64/128) convert to
+                // and from the ANSI code page, which a Rust string can't hold.
+                if !(0..64).contains(&conversion) || conversion & 12 == 12 || conversion & 48 == 48
+                {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                if conversion & 4 != 0 {
+                    s = crate::formula::cjk::to_fullwidth(&s);
+                }
+                if conversion & 16 != 0 {
+                    s = crate::formula::cjk::to_katakana(&s);
+                }
+                if conversion & 32 != 0 {
+                    s = crate::formula::cjk::to_hiragana(&s);
+                }
+                if conversion & 8 != 0 {
+                    s = crate::formula::cjk::to_halfwidth(&s);
+                }
+                Ok(Variant::Str(match conversion & 3 {
                     1 => s.to_uppercase(),
                     2 => s.to_lowercase(),
                     3 => proper_case(&s),
-                    _ => return Err("Invalid procedure call or argument".into()),
+                    _ => s,
                 }))
             }
             "cverr" => {
@@ -23530,11 +23562,82 @@ fn wsf_criteria_match(v: &Variant, criteria: &Variant) -> bool {
     formula::criteria_matches(v, criteria)
 }
 
+/// VBA's `n`/`nn` (minutes) as Excel's `m`/`mm`, outside quoted text.
+fn vba_minutes_as_excel(fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut bracketed = false;
+    for c in fmt.chars() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '"' if !bracketed => quoted = !quoted,
+            '[' if !quoted => bracketed = true,
+            ']' if !quoted => bracketed = false,
+            '\\' if !quoted && !bracketed => escaped = true,
+            'n' | 'N' if !quoted && !bracketed => {
+                out.push('m');
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn format_vba(v: &Variant, fmt: &str) -> String {
     let fmt_l = fmt.to_lowercase();
     // Named numeric formats
     if fmt_l == "general number" || fmt_l == "general" || fmt.is_empty() {
         return vba_to_str(v);
+    }
+    // Dates and times ("yyyy/mm/dd", "hh:nn", "ggge年m月d日(aaa)") and
+    // kanji numerals ("[DBNum1]") go through the worksheet number-format
+    // engine. VBA writes minutes as `n`; Excel's code is `m`.
+    if let Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) = v {
+        let serial = match v {
+            Variant::Integer(n) => *n as f64,
+            Variant::Float(f) => *f,
+            Variant::Date(d) => *d as f64,
+            _ => 0.0,
+        };
+        // Named date and time formats (en-US system settings).
+        let named = match fmt_l.as_str() {
+            "general date" if serial.fract() == 0.0 => Some("m/d/yyyy"),
+            "general date" if serial.abs() < 1.0 => Some("h:mm:ss AM/PM"),
+            "general date" => Some("m/d/yyyy h:mm:ss AM/PM"),
+            "short date" => Some("m/d/yyyy"),
+            "medium date" => Some("d-mmm-yy"),
+            "long date" => Some("dddd, mmmm d, yyyy"),
+            "long time" => Some("h:mm:ss AM/PM"),
+            "medium time" => Some("hh:mm AM/PM"),
+            "short time" => Some("hh:mm"),
+            _ => None,
+        };
+        if let Some(code) = named {
+            return crate::formula::numfmt_format_number(serial, code);
+        }
+        let is_named = matches!(
+            fmt_l.as_str(),
+            "currency"
+                | "fixed"
+                | "standard"
+                | "percent"
+                | "scientific"
+                | "yes/no"
+                | "true/false"
+                | "on/off"
+        );
+        let code = vba_minutes_as_excel(fmt);
+        let lower = code.to_ascii_lowercase();
+        if !is_named && (crate::formula::is_date_format(&code) || lower.contains("[dbnum")) {
+            return crate::formula::numfmt_format_number(serial, &code);
+        }
     }
     // Numeric formatting for patterns like "0.00", "#,##0.00" and "0.0%".
     let num = match v {
@@ -35803,6 +35906,41 @@ End Sub
     }
 
     // ── ObjectRef::Nothing — unset / cleared object variables ───────────────
+
+    #[test]
+    fn strconv_width_and_kana_conversions() {
+        let vm = run(concat!(
+            "Sub MySub()\n",
+            "    a = StrConv(\"abcｱｶﾞ\", vbWide)\n",
+            "    b = StrConv(\"ＡＢＣアガ\", vbNarrow)\n",
+            "    c = StrConv(\"ひらがな\", vbKatakana)\n",
+            "    d = StrConv(\"カタカナ\", vbHiragana)\n",
+            "    e = StrConv(\"ｶﾀｶﾅ\", vbHiragana + vbWide)\n",
+            "    f = StrConv(\"ａｂｃ\", vbUpperCase + vbNarrow)\n",
+            "    g = LenB(\"あいう\")\n",
+            "    h = Len(\"𠮷\")\n",
+            "    i = Format(45000, \"aaaa\")\n",
+            "    j = Format(DateSerial(2019, 5, 1), \"ggge年m月d日(aaa)\")\n",
+            "    k = Format(45000.5, \"yyyy/mm/dd hh:nn\")\n",
+            "    l = Format(1234, \"[DBNum1]0\")\n",
+            "    m = Format(DateSerial(2023, 1, 2), \"Short Date\")\n",
+            "End Sub\n",
+        ));
+        let s = |name: &str| vm.variables[name].clone();
+        assert_eq!(s("a"), Variant::Str("ａｂｃアガ".into()));
+        assert_eq!(s("b"), Variant::Str("ABCｱｶﾞ".into()));
+        assert_eq!(s("c"), Variant::Str("ヒラガナ".into()));
+        assert_eq!(s("d"), Variant::Str("かたかな".into()));
+        assert_eq!(s("e"), Variant::Str("かたかな".into()));
+        assert_eq!(s("f"), Variant::Str("ABC".into()));
+        assert_eq!(s("g"), Variant::Integer(6));
+        assert_eq!(s("h"), Variant::Integer(2));
+        assert_eq!(s("i"), Variant::Str("水曜日".into()));
+        assert_eq!(s("j"), Variant::Str("令和1年5月1日(水)".into()));
+        assert_eq!(s("k"), Variant::Str("2023/03/15 12:00".into()));
+        assert_eq!(s("l"), Variant::Str("千二百三十四".into()));
+        assert_eq!(s("m"), Variant::Str("1/2/2023".into()));
+    }
 
     fn run_err(code: &str) -> String {
         let prog = parser::parse(code).unwrap();

@@ -98,6 +98,29 @@ fn global_defined_name_expands_to_its_range() {
 }
 
 #[test]
+fn defined_names_in_japanese_chinese_and_korean() {
+    let mut wb = book(vec![(
+        "売上",
+        vec![
+            ((1, 1), value(Variant::Integer(5))),
+            ((2, 1), value(Variant::Integer(7))),
+            ((1, 2), formula("SUM(金額)")),
+            ((2, 2), formula("SUM(금액)*2")),
+            ((3, 2), formula("売上!A1+SUM(金额)")),
+        ],
+    )]);
+    let names = HashMap::from([
+        ("金額".to_string(), "売上!$A$1:$A$2".to_string()),
+        ("금액".to_string(), "売上!$A$1:$A$2".to_string()),
+        ("金额".to_string(), "'売上'!$A$1".to_string()),
+    ]);
+    assert!(calculate_workbook(&mut wb, &names).unwrap());
+    assert_eq!(num(&wb["売上"][&(1, 2)].value), 12.0);
+    assert_eq!(num(&wb["売上"][&(2, 2)].value), 24.0);
+    assert_eq!(num(&wb["売上"][&(3, 2)].value), 10.0);
+}
+
+#[test]
 fn sheet_scoped_name_wins_over_global_name_on_its_own_sheet() {
     let mut wb = book(vec![
         (

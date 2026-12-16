@@ -645,6 +645,13 @@ fn to_float(v: &Variant) -> Result<f64, String> {
         Variant::Null => Ok(0.0),
         Variant::Str(s) => s
             .parse::<f64>()
+            .or_else(|e| {
+                // `"１２３"+1`: full-width digits count as numbers, as in
+                // Excel on a Japanese system.
+                super::cjk::normalize_fullwidth_number(s)
+                    .and_then(|ascii| ascii.trim().parse::<f64>().ok())
+                    .ok_or(e)
+            })
             .map_err(|_| format!("Cannot convert '{}' to a number", s)),
         Variant::Array(_) | Variant::VbaArray(_) => Err("Cannot convert array to number".into()),
         Variant::Record(_) => Err("Cannot convert record to number".into()),
@@ -2117,13 +2124,13 @@ fn func_len(
         return Err("LEN requires 1 argument".into());
     }
     Ok(Variant::Integer(
-        to_str(&evaluate(&args[0], cells)?).chars().count() as i64,
+        super::cjk::utf16_len(&to_str(&evaluate(&args[0], cells)?)) as i64,
     ))
 }
 
 // DBCS byte width: ASCII = 1, everything else = 2 (matches Excel's LENB/LEFTB/etc.)
 fn char_byte_width(c: char) -> usize {
-    if (c as u32) <= 0x7F { 1 } else { 2 }
+    super::cjk::dbcs_width(c)
 }
 
 fn str_byte_len(s: &str) -> usize {
@@ -5985,7 +5992,8 @@ fn func_value(
         return Err("VALUE requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    let cleaned = s.replace(',', "");
+    let ascii = super::cjk::normalize_fullwidth_number(&s).unwrap_or_else(|| s.clone());
+    let cleaned = ascii.trim().replace(',', "");
     cleaned
         .parse::<f64>()
         .map(as_integer_if_whole)
@@ -6015,6 +6023,7 @@ fn func_numbervalue(
         return Err("NUMBERVALUE requires 1 to 3 arguments".into());
     }
     let text = to_str(&evaluate(&args[0], cells)?);
+    let text = super::cjk::normalize_fullwidth_number(&text).unwrap_or(text);
     let dec = if args.len() >= 2 {
         to_str(&evaluate(&args[1], cells)?)
     } else {
@@ -6046,7 +6055,8 @@ fn func_char(
         return Err("CHAR requires 1 argument".into());
     }
     let n = to_float(&evaluate(&args[0], cells)?)? as u32;
-    char::from_u32(n)
+    super::cjk::cp1252_high(n)
+        .or_else(|| char::from_u32(n))
         .map(|c| Variant::Str(c.to_string()))
         .ok_or_else(|| format!("CHAR: invalid code {}", n))
 }
@@ -6113,90 +6123,7 @@ fn func_asc(
         return Err("ASC requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    let result: String = s
-        .chars()
-        .map(|c| {
-            let cp = c as u32;
-            // Full-width ASCII/punctuation U+FF01-U+FF5E → half-width U+0021-U+007E
-            if (0xFF01..=0xFF5E).contains(&cp) {
-                char::from_u32(cp - 0xFEE0).unwrap_or(c)
-            // Full-width space U+3000 → half-width space
-            } else if cp == 0x3000 {
-                '\u{0020}'
-            // Full-width katakana (basic) U+30A1-U+30F6 → half-width katakana U+FF71-U+FF9F
-            } else if (0x30A1..=0x30F6).contains(&cp) {
-                let base = [
-                    '\u{FF71}', '\u{FF72}', '\u{FF73}', '\u{FF74}', '\u{FF75}', // ア-オ
-                    '\u{FF76}', '\u{FF77}', '\u{FF78}', '\u{FF79}', '\u{FF7A}', // カ-コ
-                    '\u{FF7B}', '\u{FF7C}', '\u{FF7D}', '\u{FF7E}', '\u{FF7F}', // サ-ソ
-                    '\u{FF80}', '\u{FF81}', '\u{FF82}', '\u{FF83}', '\u{FF84}', // タ-ト
-                    '\u{FF85}', '\u{FF86}', '\u{FF87}', '\u{FF88}', '\u{FF89}', // ナ-ノ
-                    '\u{FF8A}', '\u{FF8B}', '\u{FF8C}', '\u{FF8D}', '\u{FF8E}', // ハ-ホ
-                    '\u{FF8F}', '\u{FF90}', '\u{FF91}', '\u{FF92}', '\u{FF93}', // マ-モ
-                    '\u{FF94}', '\u{FF95}', '\u{FF96}', // ヤユヨ
-                    '\u{FF97}', '\u{FF98}', '\u{FF99}', '\u{FF9A}', '\u{FF9B}', // ラ-ロ
-                    '\u{FF9C}', '\u{FF9D}', // ワン
-                ];
-                // Map full-width katakana code point to half-width index
-                // Only map direct (non-voiced) correspondences; voiced/semi-voiced left as-is
-                let idx_map: &[(u32, usize)] = &[
-                    (0x30A2, 0),
-                    (0x30A4, 1),
-                    (0x30A6, 2),
-                    (0x30A8, 3),
-                    (0x30AA, 4),
-                    (0x30AB, 5),
-                    (0x30AD, 6),
-                    (0x30AF, 7),
-                    (0x30B1, 8),
-                    (0x30B3, 9),
-                    (0x30B5, 10),
-                    (0x30B7, 11),
-                    (0x30B9, 12),
-                    (0x30BB, 13),
-                    (0x30BD, 14),
-                    (0x30BF, 15),
-                    (0x30C1, 16),
-                    (0x30C4, 17),
-                    (0x30C6, 18),
-                    (0x30C8, 19),
-                    (0x30CA, 20),
-                    (0x30CB, 21),
-                    (0x30CC, 22),
-                    (0x30CD, 23),
-                    (0x30CE, 24),
-                    (0x30CF, 25),
-                    (0x30D2, 26),
-                    (0x30D5, 27),
-                    (0x30D8, 28),
-                    (0x30DB, 29),
-                    (0x30DE, 30),
-                    (0x30DF, 31),
-                    (0x30E0, 32),
-                    (0x30E1, 33),
-                    (0x30E2, 34),
-                    (0x30E4, 35),
-                    (0x30E6, 36),
-                    (0x30E8, 37),
-                    (0x30E9, 38),
-                    (0x30EA, 39),
-                    (0x30EB, 40),
-                    (0x30EC, 41),
-                    (0x30ED, 42),
-                    (0x30EF, 43),
-                    (0x30F3, 44),
-                ];
-                idx_map
-                    .iter()
-                    .find(|&&(k, _)| k == cp)
-                    .map(|&(_, i)| base[i])
-                    .unwrap_or(c)
-            } else {
-                c
-            }
-        })
-        .collect();
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(super::cjk::to_halfwidth(&s)))
 }
 
 fn func_jis(
@@ -6207,21 +6134,7 @@ fn func_jis(
         return Err("JIS requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    let result: String = s
-        .chars()
-        .map(|c| {
-            let cp = c as u32;
-            // Half-width ASCII/punctuation U+0021-U+007E → full-width U+FF01-U+FF5E
-            if (0x0021..=0x007E).contains(&cp) {
-                char::from_u32(cp + 0xFEE0).unwrap_or(c)
-            } else if cp == 0x0020 {
-                '\u{3000}' // space → ideographic space
-            } else {
-                c
-            }
-        })
-        .collect();
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(super::cjk::to_fullwidth(&s)))
 }
 
 // ── Date/Time functions ───────────────────────────────────────────────────────
@@ -19407,6 +19320,41 @@ mod tests {
 
     fn calc(formula: &str, cells: &HashMap<(u32, u32), CellContent>) -> Variant {
         evaluate(&fparse(formula).unwrap(), cells).unwrap()
+    }
+
+    #[test]
+    fn cjk_text_functions() {
+        let c = HashMap::new();
+        let text = |f: &str| match calc(f, &c) {
+            Variant::Str(s) => s,
+            other => panic!("{f}: expected text, got {other:?}"),
+        };
+        assert_eq!(text("=ASC(\"ガッコウ　ＡＢＣ\")"), "ｶﾞｯｺｳ ABC");
+        assert_eq!(text("=ASC(\"パーティー。\")"), "ﾊﾟｰﾃｨｰ｡");
+        assert_eq!(text("=JIS(\"ｶﾞｯｺｳ ABC\")"), "ガッコウ　ＡＢＣ");
+        assert_eq!(text("=DBCS(\"ﾊﾟﾝ\")"), "パン");
+        assert_eq!(calc("=LEN(\"𠮷野家\")", &c), Variant::Integer(4));
+        assert_eq!(calc("=LENB(\"ｱｲｳ\")", &c), Variant::Integer(3));
+        assert_eq!(calc("=LENB(\"あいA\")", &c), Variant::Integer(5));
+        assert_eq!(text("=LEFTB(\"ｱあ\",3)"), "ｱあ");
+        assert_eq!(calc("=VALUE(\"１２３\")", &c), Variant::Integer(123));
+        assert!(
+            matches!(calc("=\"１２３\"+1", &c), Variant::Integer(124))
+                || calc("=\"１２３\"+1", &c) == Variant::Float(124.0)
+        );
+        assert_eq!(calc("=NUMBERVALUE(\"１２．５\")", &c), Variant::Float(12.5));
+        assert_eq!(text("=CHAR(128)"), "€");
+        assert_eq!(text("=CHAR(130)"), "‚");
+        assert_eq!(text("=TEXT(45000,\"aaaa\")"), "水曜日");
+        assert_eq!(text("=TEXT(1234,\"[DBNum1]G/標準\")"), "千二百三十四");
+    }
+
+    #[test]
+    fn non_ascii_names_parse_as_names() {
+        let c = HashMap::new();
+        assert_eq!(calc("=LET(税率,0.1,1000*税率)", &c), Variant::Integer(100));
+        assert_eq!(calc("=LET(Tax税率,2,Tax税率*3)", &c), Variant::Integer(6));
+        assert_eq!(calc("=LET(세율,5,세율+1)", &c), Variant::Integer(6));
     }
 
     #[test]

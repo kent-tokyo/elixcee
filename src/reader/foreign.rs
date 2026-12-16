@@ -250,7 +250,11 @@ fn decode_utf16(bytes: &[u8]) -> Option<String> {
 /// Decode a whole text file: a UTF-8 or UTF-16 BOM wins, then valid UTF-8,
 /// then the declared `charset` (HTML/XML) or, failing that, Shift_JIS
 /// (CP932), the usual encoding of Japanese CSV exports.
-fn decode_text(path: &str, bytes: &[u8], declared: Option<&str>) -> Result<String, String> {
+pub(crate) fn decode_text(
+    path: &str,
+    bytes: &[u8],
+    declared: Option<&str>,
+) -> Result<String, String> {
     if has_utf16_bom(bytes) {
         return decode_utf16(bytes).ok_or_else(|| format!("{path}: invalid UTF-16 text"));
     }

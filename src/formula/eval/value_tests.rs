@@ -346,10 +346,10 @@ fn asc_halves_ascii_spaces_and_plain_katakana() {
             "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ".into()
         ))
     );
-    // Voiced kana stay full width.
+    // Voiced kana become a half-width kana plus a half-width voicing mark.
     assert_eq!(
         calc("=ASC(\"ＡＢＣ　１２３ガ\")"),
-        Ok(Variant::Str("ABC 123ガ".into()))
+        Ok(Variant::Str("ABC 123ｶﾞ".into()))
     );
     fails("=ASC(\"a\",\"b\")");
 }

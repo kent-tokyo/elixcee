@@ -30,6 +30,11 @@ pub struct TextOptions {
     /// Writing: start the file with a UTF-8 BOM, which Excel on Windows needs
     /// to detect UTF-8 (default `false`).
     pub bom: bool,
+    /// Text encoding label such as `shift_jis`, `gbk`, `big5` or `euc-kr`
+    /// (WHATWG names; needs the `legacy-formats` feature). Reading without
+    /// one takes a UTF-8/UTF-16 BOM, then UTF-8, then Shift_JIS (CP932);
+    /// writing without one writes UTF-8.
+    pub encoding: Option<String>,
 }
 
 impl Default for TextOptions {
@@ -38,6 +43,7 @@ impl Default for TextOptions {
             delimiter: ',',
             convert: true,
             bom: false,
+            encoding: None,
         }
     }
 }
@@ -175,11 +181,20 @@ fn is_plain_number(text: &str) -> bool {
 }
 
 /// Convert a CSV/TSV file to a single-sheet `.xlsx` (sheet `Sheet1`).
-/// The input must be UTF-8 (a BOM is allowed). Returns the number of rows.
+/// The input is UTF-8 or UTF-16 with a BOM, or, with the `legacy-formats`
+/// feature, Shift_JIS or the encoding named in `options.encoding`. Returns
+/// the number of rows.
 pub fn delimited_to_xlsx(source: &str, dest: &str, options: &TextOptions) -> Result<usize, String> {
     let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("{source}: not UTF-8 text (save it as UTF-8 first)"))?;
+    check_encoding_label(options.encoding.as_deref())?;
+    let label = options.encoding.as_deref().map(encoding_alias);
+    let text = reader::decode_text(source, &bytes, label).map_err(|e| {
+        if options.encoding.is_none() {
+            format!("{e}; name the encoding with --encoding (gbk, big5, euc-kr, ...)")
+        } else {
+            e
+        }
+    })?;
     let rows = parse_delimited(&text, options.delimiter);
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut writer = XlsxStreamWriter::create(dest)?;
@@ -204,13 +219,112 @@ pub fn xlsx_to_delimited(
 ) -> Result<usize, String> {
     let text = workbook_to_delimited(source, sheet, options)?;
     let rows = text.matches("\r\n").count();
+    check_encoding_label(options.encoding.as_deref())?;
     let mut bytes = Vec::with_capacity(text.len() + 3);
-    if options.bom {
-        bytes.extend_from_slice("\u{feff}".as_bytes());
+    match options.encoding.as_deref() {
+        Some(label) if !is_utf8_label(label) => bytes = encode_text(dest, &text, label)?,
+        _ => {
+            if options.bom {
+                bytes.extend_from_slice("\u{feff}".as_bytes());
+            }
+            bytes.extend_from_slice(text.as_bytes());
+        }
     }
-    bytes.extend_from_slice(text.as_bytes());
     std::fs::write(dest, bytes).map_err(|e| format!("{dest}: {e}"))?;
     Ok(rows)
+}
+
+/// Windows code-page names for the WHATWG labels `encoding_rs` knows.
+fn encoding_alias(label: &str) -> &str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "cp932" | "ms932" | "sjis" => "shift_jis",
+        "cp936" | "ms936" => "gbk",
+        "cp949" | "ms949" | "uhc" => "euc-kr",
+        "cp950" | "ms950" => "big5",
+        "utf-16" | "utf16" => "utf-16le",
+        _ => label,
+    }
+}
+
+fn is_utf8_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "utf-8" | "utf8" | "unicode-1-1-utf-8"
+    )
+}
+
+#[cfg(feature = "legacy-formats")]
+fn check_encoding_label(label: Option<&str>) -> Result<(), String> {
+    match label {
+        Some(label)
+            if encoding_rs::Encoding::for_label(encoding_alias(label).trim().as_bytes())
+                .is_none() =>
+        {
+            Err(format!("unknown encoding: {label}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(feature = "legacy-formats"))]
+fn check_encoding_label(label: Option<&str>) -> Result<(), String> {
+    match label {
+        Some(label) if !is_utf8_label(label) => Err(format!(
+            "encoding {label} needs elixcee built with the `legacy-formats` feature"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `text` in a legacy encoding. A character the encoding can't hold is an
+/// error rather than a silent `?` or `&#...;`.
+#[cfg(feature = "legacy-formats")]
+fn encode_text(dest: &str, text: &str, label: &str) -> Result<Vec<u8>, String> {
+    let encoding = encoding_rs::Encoding::for_label(encoding_alias(label).trim().as_bytes())
+        .ok_or_else(|| format!("unknown encoding: {label}"))?;
+    if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+        let mut bytes = if encoding == encoding_rs::UTF_16LE {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&if encoding == encoding_rs::UTF_16LE {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        return Ok(bytes);
+    }
+    let mut encoder = encoding.new_encoder();
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let mut buffer = [0u8; 4096];
+        let (result, read, written) =
+            encoder.encode_from_utf8_without_replacement(rest, &mut buffer, true);
+        out.extend_from_slice(&buffer[..written]);
+        rest = &rest[read..];
+        match result {
+            encoding_rs::EncoderResult::InputEmpty => return Ok(out),
+            encoding_rs::EncoderResult::OutputFull => {}
+            encoding_rs::EncoderResult::Unmappable(c) => {
+                return Err(format!(
+                    "{dest}: {c:?} (U+{:04X}) can't be written in {}; use UTF-8",
+                    c as u32,
+                    encoding.name()
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "legacy-formats"))]
+fn encode_text(_dest: &str, _text: &str, label: &str) -> Result<Vec<u8>, String> {
+    Err(format!(
+        "encoding {label} needs elixcee built with the `legacy-formats` feature"
+    ))
 }
 
 /// The text [`xlsx_to_delimited`] would write (without a BOM).
@@ -387,6 +501,104 @@ fn format_date(serial: f64, code: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn temp_path(name: &str) -> String {
+        let directory =
+            std::env::temp_dir().join(format!("elixcee-delimited-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory.join(name).to_string_lossy().into_owned()
+    }
+
+    fn first_cells(path: &str) -> (String, String) {
+        let sheets = reader::read_workbook(path).unwrap();
+        let text = |r: u32, c: u32| match sheets[0].cells.get(&(r, c)) {
+            Some(SheetCell::Str(s)) => s.clone(),
+            other => format!("{other:?}"),
+        };
+        (text(1, 1), text(2, 1))
+    }
+
+    #[test]
+    fn utf16_with_bom_is_read_without_legacy_formats() {
+        let source = temp_path("u16.csv");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "氏名,金額\r\n山田,1\r\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&source, bytes).unwrap();
+        let dest = temp_path("u16.xlsx");
+        delimited_to_xlsx(&source, &dest, &TextOptions::default()).unwrap();
+        assert_eq!(first_cells(&dest), ("氏名".into(), "山田".into()));
+    }
+
+    #[cfg(feature = "legacy-formats")]
+    #[test]
+    fn legacy_format_cjk_encodings_read_and_write() {
+        let (sjis, _, _) =
+            encoding_rs::SHIFT_JIS.encode("氏名,金額\r\n山田太郎,1000\r\nｶﾀｶﾅ,2\r\n");
+        let source = temp_path("sjis.csv");
+        std::fs::write(&source, &sjis).unwrap();
+        let dest = temp_path("sjis.xlsx");
+        // No encoding given: not UTF-8, so Shift_JIS.
+        assert_eq!(
+            delimited_to_xlsx(&source, &dest, &TextOptions::default()).unwrap(),
+            3
+        );
+        assert_eq!(first_cells(&dest), ("氏名".into(), "山田太郎".into()));
+
+        // Writing back in Shift_JIS (cp932 is accepted as a name) gives the same bytes.
+        let back = temp_path("back.csv");
+        let options = TextOptions {
+            encoding: Some("cp932".into()),
+            ..TextOptions::default()
+        };
+        xlsx_to_delimited(&dest, &back, None, &options).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), sjis.into_owned());
+
+        for (label, encoding, text) in [
+            ("gbk", encoding_rs::GBK, "姓名\t金额\r\n张伟\t1\r\n"),
+            ("big5", encoding_rs::BIG5, "姓名\t金額\r\n張偉\t1\r\n"),
+            ("euc-kr", encoding_rs::EUC_KR, "이름\t금액\r\n김철수\t1\r\n"),
+        ] {
+            let source = temp_path(&format!("{label}.tsv"));
+            std::fs::write(&source, encoding.encode(text).0).unwrap();
+            let dest = temp_path(&format!("{label}.xlsx"));
+            let options = TextOptions {
+                delimiter: '\t',
+                encoding: Some(label.into()),
+                ..TextOptions::default()
+            };
+            delimited_to_xlsx(&source, &dest, &options).unwrap();
+            let expected = text.split(['\t', '\r']).next().unwrap().to_string();
+            assert_eq!(first_cells(&dest).0, expected, "{label}");
+        }
+
+        // A character Shift_JIS can't hold is an error, not a silent `?`.
+        let korean = temp_path("euc-kr.xlsx");
+        let err = xlsx_to_delimited(
+            &korean,
+            &temp_path("ko.csv"),
+            None,
+            &TextOptions {
+                encoding: Some("shift_jis".into()),
+                ..TextOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("can't be written in Shift_JIS"), "{err}");
+        assert!(
+            delimited_to_xlsx(
+                &source,
+                &dest,
+                &TextOptions {
+                    encoding: Some("no-such".into()),
+                    ..TextOptions::default()
+                }
+            )
+            .unwrap_err()
+            .contains("unknown encoding")
+        );
+    }
+
     #[test]
     fn parses_quotes_line_breaks_and_tabs() {
         let rows = parse_delimited("\u{feff}a,\"b,\"\"c\"\"\"\r\n\"x\ny\",\r\n\r\n", ',');
@@ -518,10 +730,6 @@ mod tests {
         );
         let err = workbook_to_delimited(xlsx, Some("nope"), &options).unwrap_err();
         assert!(err.contains("sheet not found: nope"), "{err}");
-        let bad = dir.join("bad.csv");
-        std::fs::write(&bad, [0xffu8, 0xfe]).unwrap();
-        let err = delimited_to_xlsx(bad.to_str().unwrap(), xlsx, &options).unwrap_err();
-        assert!(err.contains("not UTF-8"), "{err}");
         assert!(delimited_to_xlsx("/nonexistent/x.csv", xlsx, &options).is_err());
         assert!(xlsx_to_delimited(xlsx, "/nonexistent/dir/x.csv", None, &options).is_err());
         std::fs::remove_dir_all(&dir).ok();
