@@ -16,6 +16,8 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 pub(crate) mod fast_values;
+#[cfg(not(target_family = "wasm"))]
+pub mod rows;
 pub use fast_values::{
     CellValueRef, ExcelDateTime, SheetValues, TypedValueRef, read_sheet_typed_values,
     read_sheet_values, read_typed_values, read_values,
@@ -51,6 +53,82 @@ pub struct ReadOptions {
     pub timeout_ms: Option<u64>,
     pub cancellation: Option<Arc<AtomicBool>>,
     pub external_links: ExternalLinksPolicy,
+    /// Size limits on the package and its XML (defaults keep a hostile file
+    /// from exhausting memory; raise them to read very large sheets).
+    pub limits: ReadLimits,
+}
+
+/// Size limits the reader enforces before and while it parses a workbook.
+///
+/// The defaults admit any workbook of ordinary size. A sheet of a million
+/// rows by eight columns needs larger ones, for example:
+///
+/// ```
+/// use elixcee::reader::{ReadLimits, ReadOptions};
+/// let options = ReadOptions {
+///     limits: ReadLimits {
+///         max_zip_entry_bytes: 1 << 30,
+///         max_xml_elements: 64_000_000,
+///         max_xml_attributes: 128_000_000,
+///         max_sheet_cells: 20_000_000,
+///         ..ReadLimits::default()
+///     },
+///     ..ReadOptions::default()
+/// };
+/// assert!(options.validate().is_ok());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// Largest uncompressed size of one ZIP entry (default 256 MiB).
+    pub max_zip_entry_bytes: u64,
+    /// Largest uncompressed size of all ZIP entries together (default 1 GiB).
+    pub max_zip_total_bytes: u64,
+    /// Most elements in one XML part (default 16 million).
+    pub max_xml_elements: usize,
+    /// Most attributes in one XML part (default 32 million).
+    pub max_xml_attributes: usize,
+    /// Most non-empty cells in one sheet (default 5 million).
+    pub max_sheet_cells: usize,
+    /// Most entries in the shared-strings table (default 1 million).
+    pub max_shared_strings: usize,
+    /// Largest total text of the shared-strings table (default 256 MiB).
+    pub max_shared_strings_bytes: usize,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_zip_entry_bytes: ZIP_ENTRY_MAX_BYTES,
+            max_zip_total_bytes: ZIP_MAX_TOTAL_BYTES,
+            max_xml_elements: XML_MAX_ELEMENTS,
+            max_xml_attributes: XML_MAX_ATTRIBUTES,
+            max_sheet_cells: SHEET_MAX_CELLS,
+            max_shared_strings: SHARED_STRINGS_MAX_COUNT,
+            max_shared_strings_bytes: SHARED_STRINGS_MAX_TOTAL_BYTES,
+        }
+    }
+}
+
+impl ReadLimits {
+    fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("max_zip_entry_bytes", self.max_zip_entry_bytes),
+            ("max_zip_total_bytes", self.max_zip_total_bytes),
+            ("max_xml_elements", self.max_xml_elements as u64),
+            ("max_xml_attributes", self.max_xml_attributes as u64),
+            ("max_sheet_cells", self.max_sheet_cells as u64),
+            ("max_shared_strings", self.max_shared_strings as u64),
+            (
+                "max_shared_strings_bytes",
+                self.max_shared_strings_bytes as u64,
+            ),
+        ] {
+            if value == 0 {
+                return Err(format!("{name} must be greater than zero"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn workbook_has_external_link_relationship(xml: &str) -> bool {
@@ -64,6 +142,7 @@ impl Default for ReadOptions {
             timeout_ms: None,
             cancellation: None,
             external_links: ExternalLinksPolicy::Preserve,
+            limits: ReadLimits::default(),
         }
     }
 }
@@ -76,7 +155,7 @@ impl ReadOptions {
         if self.timeout_ms == Some(0) {
             return Err("read timeout_ms must be greater than zero".to_string());
         }
-        Ok(())
+        self.limits.validate()
     }
 }
 
@@ -85,6 +164,7 @@ struct ReadBudget {
     deadline: Option<Instant>,
     cancellation: Option<Arc<AtomicBool>>,
     consumed: u64,
+    limits: ReadLimits,
 }
 
 impl ReadBudget {
@@ -97,6 +177,7 @@ impl ReadBudget {
                 .map(|ms| Instant::now() + Duration::from_millis(ms)),
             cancellation: options.cancellation.clone(),
             consumed: 0,
+            limits: options.limits,
         })
     }
 
@@ -1875,12 +1956,17 @@ fn validate_workbook_model_count(sheet_count: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_shared_strings(strings: &[String]) -> Result<(), String> {
-    if strings.len() > SHARED_STRINGS_MAX_COUNT {
+    validate_shared_strings_within(strings, &ReadLimits::default())
+}
+
+fn validate_shared_strings_within(strings: &[String], limits: &ReadLimits) -> Result<(), String> {
+    if strings.len() > limits.max_shared_strings {
         return Err(format!(
             "shared strings table is too large ({}; maximum is {})",
             strings.len(),
-            SHARED_STRINGS_MAX_COUNT
+            limits.max_shared_strings
         ));
     }
     let total_bytes = strings
@@ -1889,16 +1975,16 @@ fn validate_shared_strings(strings: &[String]) -> Result<(), String> {
     let Some(total_bytes) = total_bytes else {
         return Err("shared strings size overflows usize".to_string());
     };
-    if total_bytes > SHARED_STRINGS_MAX_TOTAL_BYTES {
+    if total_bytes > limits.max_shared_strings_bytes {
         return Err(format!(
             "shared strings table is too large ({} bytes; maximum is {} bytes)",
-            total_bytes, SHARED_STRINGS_MAX_TOTAL_BYTES
+            total_bytes, limits.max_shared_strings_bytes
         ));
     }
     Ok(())
 }
 
-#[cfg(any(test, feature = "python"))]
+#[cfg(any(test, feature = "python", not(target_family = "wasm")))]
 fn validate_shared_string_refs(xml: &str, shared: &[String]) -> Result<(), String> {
     let mut iter = XmlIter::new(xml);
     let mut cell_type: Option<String> = None;
@@ -1953,15 +2039,30 @@ fn validate_shared_string_refs(xml: &str, shared: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_sheet_model(
     sheet_name: &str,
     cell_count: usize,
     merged_range_count: usize,
 ) -> Result<(), String> {
-    if cell_count > SHEET_MAX_CELLS {
+    validate_sheet_model_within(
+        sheet_name,
+        cell_count,
+        merged_range_count,
+        &ReadLimits::default(),
+    )
+}
+
+fn validate_sheet_model_within(
+    sheet_name: &str,
+    cell_count: usize,
+    merged_range_count: usize,
+    limits: &ReadLimits,
+) -> Result<(), String> {
+    if cell_count > limits.max_sheet_cells {
         return Err(format!(
             "sheet has too many cells: {sheet_name} ({}; maximum is {})",
-            cell_count, SHEET_MAX_CELLS
+            cell_count, limits.max_sheet_cells
         ));
     }
     if merged_range_count > SHEET_MAX_MERGES {
@@ -1973,11 +2074,28 @@ fn validate_sheet_model(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_zip_entry_metadata(
     name: &str,
     uncompressed: u64,
     compressed: u64,
     total_before: u64,
+) -> Result<u64, String> {
+    validate_zip_entry_metadata_within(
+        name,
+        uncompressed,
+        compressed,
+        total_before,
+        &ReadLimits::default(),
+    )
+}
+
+fn validate_zip_entry_metadata_within(
+    name: &str,
+    uncompressed: u64,
+    compressed: u64,
+    total_before: u64,
+    limits: &ReadLimits,
 ) -> Result<u64, String> {
     if name.starts_with('/')
         || name.starts_with('\\')
@@ -1986,19 +2104,20 @@ fn validate_zip_entry_metadata(
     {
         return Err(format!("ZIP entry has an unsafe path: {name}"));
     }
-    if uncompressed > ZIP_ENTRY_MAX_BYTES {
+    if uncompressed > limits.max_zip_entry_bytes {
         return Err(format!(
-            "ZIP entry is too large: {name} ({} bytes; maximum is {})",
-            uncompressed, ZIP_ENTRY_MAX_BYTES
+            "ZIP entry is too large: {name} ({} bytes; maximum is {}; \
+             raise ReadLimits::max_zip_entry_bytes to read it)",
+            uncompressed, limits.max_zip_entry_bytes
         ));
     }
     let total_uncompressed = total_before
         .checked_add(uncompressed)
         .ok_or_else(|| "ZIP archive uncompressed size overflows u64".to_string())?;
-    if total_uncompressed > ZIP_MAX_TOTAL_BYTES {
+    if total_uncompressed > limits.max_zip_total_bytes {
         return Err(format!(
             "ZIP archive expands beyond the maximum size ({} bytes; maximum is {})",
-            total_uncompressed, ZIP_MAX_TOTAL_BYTES
+            total_uncompressed, limits.max_zip_total_bytes
         ));
     }
     if compressed > 0 && uncompressed / compressed > ZIP_MAX_COMPRESSION_RATIO {
@@ -2034,11 +2153,12 @@ fn validate_zip_archive_with_budget<R: Read + Seek>(
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?;
         budget.charge(entry.size(), &name)?;
-        total_uncompressed = validate_zip_entry_metadata(
+        total_uncompressed = validate_zip_entry_metadata_within(
             &name,
             entry.size(),
             entry.compressed_size(),
             total_uncompressed,
+            &budget.limits,
         )?;
     }
     Ok(())
@@ -2048,6 +2168,8 @@ struct XmlBudgetValidator<'xml> {
     name: String,
     elements: usize,
     attributes: usize,
+    max_elements: usize,
+    max_attributes: usize,
     depth: usize,
     open_tags: Vec<&'xml str>,
     attribute_names: HashSet<&'xml str>,
@@ -2056,11 +2178,17 @@ struct XmlBudgetValidator<'xml> {
 
 impl<'xml> XmlBudgetValidator<'xml> {
     fn new(name: &str, xml: &str) -> Result<Self, String> {
+        Self::within(name, xml, &ReadLimits::default())
+    }
+
+    fn within(name: &str, xml: &str, limits: &ReadLimits) -> Result<Self, String> {
         validate_xml_preamble(name, xml)?;
         Ok(Self {
             name: name.to_string(),
             elements: 0,
             attributes: 0,
+            max_elements: limits.max_xml_elements,
+            max_attributes: limits.max_xml_attributes,
             depth: 0,
             open_tags: Vec::new(),
             attribute_names: HashSet::new(),
@@ -2127,10 +2255,10 @@ impl<'xml> XmlBudgetValidator<'xml> {
             .elements
             .checked_add(1)
             .ok_or_else(|| format!("XML document element count overflows: {}", self.name))?;
-        if self.elements > XML_MAX_ELEMENTS {
+        if self.elements > self.max_elements {
             return Err(format!(
                 "XML document has too many elements: {} (maximum is {})",
-                self.name, XML_MAX_ELEMENTS
+                self.name, self.max_elements
             ));
         }
         if opens {
@@ -2169,10 +2297,10 @@ impl<'xml> XmlBudgetValidator<'xml> {
                 .attributes
                 .checked_add(1)
                 .ok_or_else(|| format!("XML document attribute count overflows: {}", self.name))?;
-            if self.attributes > XML_MAX_ATTRIBUTES {
+            if self.attributes > self.max_attributes {
                 return Err(format!(
                     "XML document has too many attributes: {} (maximum is {})",
-                    self.name, XML_MAX_ATTRIBUTES
+                    self.name, self.max_attributes
                 ));
             }
             if attr.value.len() > XML_MAX_ATTRIBUTE_VALUE_BYTES {
@@ -2228,8 +2356,13 @@ fn validate_xml_preamble(name: &str, xml: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_xml_budget(name: &str, xml: &str) -> Result<(), String> {
-    let mut validator = XmlBudgetValidator::new(name, xml)?;
+    validate_xml_budget_within(name, xml, &ReadLimits::default())
+}
+
+fn validate_xml_budget_within(name: &str, xml: &str, limits: &ReadLimits) -> Result<(), String> {
+    let mut validator = XmlBudgetValidator::within(name, xml, limits)?;
     let mut iter = XmlIter::new(xml);
     while let Some(event) = iter.next_ev() {
         validator.observe(&event)?;
@@ -2263,22 +2396,6 @@ fn zip_entry_by_part_name<'a, R: Read + Seek>(
         .map_err(|e| format!("{}: {}", name, e))
 }
 
-#[cfg(feature = "python")]
-fn zip_read_text<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    name: &str,
-) -> Result<String, String> {
-    let mut entry = zip_entry_by_part_name(archive, name)?;
-    let mut s = String::new();
-    entry
-        .by_ref()
-        .take(ZIP_ENTRY_MAX_BYTES)
-        .read_to_string(&mut s)
-        .map_err(|e| e.to_string())?;
-    validate_xml_budget(name, &s)?;
-    Ok(s)
-}
-
 /// Read wrapper that makes a ZIP entry's decompression loop interruptible at
 /// the underlying reader's byte/chunk boundary. ZIP itself cannot abort a
 /// blocking filesystem read, but every subsequent read observes the shared
@@ -2303,7 +2420,7 @@ fn zip_read_text_with_budget<R: Read + Seek>(
     budget: &ReadBudget,
 ) -> Result<String, String> {
     let s = zip_read_text_unvalidated_with_budget(archive, name, budget)?;
-    validate_xml_budget(name, &s)?;
+    validate_xml_budget_within(name, &s, &budget.limits)?;
     Ok(s)
 }
 
@@ -2319,9 +2436,10 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     // The declared size was already bounded by `validate_zip_archive*`
     // (per-entry cap and compression-ratio limit); reserving it up front
     // avoids repeatedly regrowing and copying a large worksheet buffer.
-    let mut s = String::with_capacity(entry.size().min(ZIP_ENTRY_MAX_BYTES) as usize);
+    let max_bytes = budget.limits.max_zip_entry_bytes;
+    let mut s = String::with_capacity(entry.size().min(max_bytes) as usize);
     BudgetedRead {
-        inner: entry.take(ZIP_ENTRY_MAX_BYTES),
+        inner: entry.take(max_bytes),
         budget,
     }
     .read_to_string(&mut s)
@@ -2329,56 +2447,8 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     Ok(s)
 }
 
-#[cfg(feature = "python")]
-pub(crate) fn validate_zip_archive_for_stream<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<(), String> {
-    validate_zip_archive(archive)
-}
-#[cfg(feature = "python")]
-pub(crate) fn zip_read_text_for_stream<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    name: &str,
-) -> Result<String, String> {
-    zip_read_text(archive, name)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_workbook_sheets_for_stream(
-    xml: &str,
-) -> Vec<(String, String, Option<String>, Option<String>)> {
-    xlsx_workbook_sheets(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_workbook_sheet_elements_for_stream(xml: &str) -> Result<(), String> {
-    validate_workbook_sheet_elements(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_workbook_sheets_for_stream(
-    sheets: &[(String, String, Option<String>, Option<String>)],
-) -> Result<(), String> {
-    validate_workbook_sheets(sheets)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_worksheet_rels_for_stream(xml: &str) -> Result<HashMap<String, String>, String> {
-    xlsx_worksheet_rels(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_sheet_cells_for_stream(xml: &str, shared: &[String]) -> XlsxSheetData {
-    xlsx_sheet_cells(xml, shared, &[])
-}
 pub(crate) fn xlsx_shared_strings_for_stream(xml: &str) -> Vec<String> {
     xlsx_shared_strings(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_shared_strings_for_stream(strings: &[String]) -> Result<(), String> {
-    validate_shared_strings(strings)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_shared_string_refs_for_stream(
-    xml: &str,
-    shared: &[String],
-) -> Result<(), String> {
-    validate_shared_string_refs(xml, shared)
 }
 
 // ── Raw ZIP passthrough (Milestone: safe round-trip) ───────────────────────────
@@ -3907,7 +3977,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
-        validate_shared_strings(&strings)?;
+        validate_shared_strings_within(&strings, &budget.limits)?;
         strings
     } else {
         vec![]
@@ -3959,10 +4029,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
                 None,
             ),
         };
-        validate_sheet_model(
+        validate_sheet_model_within(
             &name,
             list.as_ref().map_or(sheet_data.cells.len(), Vec::len),
             sheet_data.merged_ranges.len(),
+            &budget.limits,
         )?;
         // GitHub #4: resolved from the same style_ids BufferSheet::style_ids already
         // carries -- see WorkbookSheet::cell_number_formats' doc comment.
@@ -5623,7 +5694,7 @@ pub(crate) struct XlsxSheetData {
     raw_style_indices: HashMap<(u32, u32), u32>,
 }
 
-#[cfg(any(test, feature = "python"))]
+#[cfg(any(test, feature = "python", not(target_family = "wasm")))]
 fn xlsx_sheet_cells(xml: &str, shared: &[String], cell_xfs: &[Option<u32>]) -> XlsxSheetData {
     xlsx_sheet_cells_impl(xml, shared, cell_xfs, None, None)
         .expect("worksheet parsing without validation cannot fail")
@@ -5648,7 +5719,10 @@ fn xlsx_sheet_cells_impl(
 ) -> Result<XlsxSheetData, String> {
     let mut iter = XmlIter::new(xml);
     let mut validator = validation_name
-        .map(|name| XmlBudgetValidator::new(name, xml))
+        .map(|name| match validation_budget {
+            Some(budget) => XmlBudgetValidator::within(name, xml, &budget.limits),
+            None => XmlBudgetValidator::new(name, xml),
+        })
         .transpose()?;
     let validate_shared_refs = validation_name.is_some();
     let mut cells: HashMap<(u32, u32), SheetCell> = HashMap::new();
@@ -8374,6 +8448,7 @@ mod from_bytes_tests {
             deadline: Some(Instant::now()),
             cancellation: None,
             consumed: 0,
+            limits: ReadLimits::default(),
         };
         let error = budget.check().unwrap_err();
         assert!(
@@ -8408,6 +8483,7 @@ mod from_bytes_tests {
             deadline: None,
             cancellation: Some(Arc::clone(&cancellation)),
             consumed: 0,
+            limits: ReadLimits::default(),
         };
         let mut reader = BudgetedRead {
             inner: CancelAfterOneRead {

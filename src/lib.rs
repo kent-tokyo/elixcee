@@ -53,7 +53,7 @@ pyo3::create_exception!(
     "An internal elixcee bug was hit (a Rust panic)."
 );
 
-#[cfg(feature = "python")]
+#[cfg(any(feature = "python", not(target_family = "wasm")))]
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
@@ -5017,6 +5017,7 @@ fn read_values(
             timeout_ms,
             cancellation: cancellation.map(|value| value.flag.clone()),
             external_links: reader::ExternalLinksPolicy::Preserve,
+            limits: reader::ReadLimits::default(),
         };
         options
             .validate()
@@ -5176,6 +5177,7 @@ fn load_workbook(
             timeout_ms,
             cancellation: cancellation.map(|value| value.flag.clone()),
             external_links,
+            limits: reader::ReadLimits::default(),
         };
         options
             .validate()

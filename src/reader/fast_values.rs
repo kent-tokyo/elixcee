@@ -24,15 +24,15 @@
 //! with the full reader.
 
 use super::{
-    CellList, ExcelError, ReadBudget, ReadOptions, SHEET_MAX_CELLS, SheetCell,
-    XML_MAX_ATTRIBUTE_VALUE_BYTES, XML_MAX_ATTRIBUTES, XML_MAX_ELEMENTS, XML_MAX_TEXT_NODE_BYTES,
-    XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell, parse_cell_ref,
-    resolve_xlsx_target, validate_shared_strings, validate_sheet_model,
-    validate_workbook_model_count, validate_workbook_sheet_elements, validate_workbook_sheets,
-    validate_xml_preamble, validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings,
-    xlsx_sheet_cells_impl, xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904,
-    xlsx_workbook_sheets, xlsx_worksheet_rels, xml_unescape_cow, zip_part_name,
-    zip_read_text_unvalidated_with_budget, zip_read_text_with_budget,
+    CellList, ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
+    XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell,
+    parse_cell_ref, resolve_xlsx_target, validate_shared_strings_within,
+    validate_sheet_model_within, validate_workbook_model_count, validate_workbook_sheet_elements,
+    validate_workbook_sheets, validate_xml_preamble, validate_zip_archive_with_budget,
+    xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl, xlsx_sheet_cells_validated,
+    xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels,
+    xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
+    zip_read_text_with_budget,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -426,7 +426,7 @@ fn read_values_impl(
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
-        validate_shared_strings(&strings)?;
+        validate_shared_strings_within(&strings, &budget.limits)?;
         strings
     } else {
         Vec::new()
@@ -477,7 +477,7 @@ fn read_values_impl(
         }
     };
     values.date1904 = date1904;
-    validate_sheet_model(name, values.cells.len(), 0)?;
+    validate_sheet_model_within(name, values.cells.len(), 0, &budget.limits)?;
     values.check_grid_size()?;
     Ok(values)
 }
@@ -593,7 +593,7 @@ fn scan_sheet_data<'a>(
     outer.push_str(prefix);
     outer.push_str("<sheetData/>");
     outer.push_str(suffix);
-    let mut validator = XmlBudgetValidator::new(name, &outer)?;
+    let mut validator = XmlBudgetValidator::within(name, &outer, &budget.limits)?;
     let mut iter = XmlIter::new(&outer);
     while let Some(event) = iter.next_ev() {
         validator.observe(&event)?;
@@ -601,9 +601,10 @@ fn scan_sheet_data<'a>(
     let outer_elements = validator.elements;
     let outer_attributes = validator.attributes;
     validator.finish(iter.malformed)?;
-    if scanner.elements.saturating_add(outer_elements) > XML_MAX_ELEMENTS
-        || scanner.attributes.saturating_add(outer_attributes) > XML_MAX_ATTRIBUTES
-        || scanner.cells.len() > SHEET_MAX_CELLS
+    let limits = &budget.limits;
+    if scanner.elements.saturating_add(outer_elements) > limits.max_xml_elements
+        || scanner.attributes.saturating_add(outer_attributes) > limits.max_xml_attributes
+        || scanner.cells.len() > limits.max_sheet_cells
     {
         // Over a structural limit: let the full reader produce its error.
         return Ok(None);

@@ -582,6 +582,7 @@ fn run_snapshot_command(args: &[String]) -> ! {
         timeout_ms,
         cancellation: Some(Arc::clone(&cancellation)),
         external_links,
+        limits: reader::ReadLimits::default(),
     };
     let read_result = reader::read_workbook_with_options(&path, &options);
     watcher_stop.store(true, Ordering::Relaxed);
@@ -1273,6 +1274,7 @@ fn main() {
         timeout_ms: None,
         cancellation: Some(Arc::clone(&cancellation)),
         external_links,
+        limits: reader::ReadLimits::default(),
     };
 
     // Load spreadsheet data if provided

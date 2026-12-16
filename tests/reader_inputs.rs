@@ -229,3 +229,125 @@ fn ods_date_cells_are_read() {
         .collect();
     assert_eq!(dates, vec![(2, 1, 46327.0), (3, 1, 0.5)]);
 }
+
+#[test]
+fn read_limits_are_configurable() {
+    use elixcee::reader::{ReadLimits, ReadOptions, read_sheet_values};
+    let body: String = (1..=200)
+        .map(|r| {
+            format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><v>{r}.5</v></c></row>"#)
+        })
+        .collect();
+    let path = xlsx("limits.xlsx", "xl/worksheets/sheet1.xml", &body, &[]);
+    let tight = ReadOptions {
+        limits: ReadLimits {
+            max_zip_entry_bytes: 4096,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    let error = read_sheet_values(&path, None, &tight).err().unwrap();
+    assert!(error.contains("ZIP entry is too large"), "{error}");
+    assert!(error.contains("max_zip_entry_bytes"), "{error}");
+    let few_cells = ReadOptions {
+        limits: ReadLimits {
+            max_sheet_cells: 100,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    let error = read_sheet_values(&path, None, &few_cells).err().unwrap();
+    assert!(error.contains("too many cells"), "{error}");
+    let few_elements = ReadOptions {
+        limits: ReadLimits {
+            max_xml_elements: 300,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    let error = read_sheet_values(&path, None, &few_elements).err().unwrap();
+    assert!(error.contains("too many elements"), "{error}");
+    let roomy = ReadOptions {
+        limits: ReadLimits {
+            max_zip_entry_bytes: 1 << 20,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    assert_eq!(read_sheet_values(&path, None, &roomy).unwrap().len(), 400);
+    let zero = ReadOptions {
+        limits: ReadLimits {
+            max_sheet_cells: 0,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    assert!(zero.validate().unwrap_err().contains("max_sheet_cells"));
+}
+
+#[test]
+fn row_reader_streams_rows() {
+    use elixcee::reader::SheetCell;
+    use elixcee::reader::rows::{RowReader, RowReaderOptions};
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>得意先</t><rPh sb="0" eb="3"><t>トクイサキ</t></rPh></si></sst>"#;
+    let path = xlsx(
+        "rows.xlsx",
+        "xl/worksheets/Sheet1.xml",
+        r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>3</v></c></row><row><c><v>2</v></c></row><row r="5"/><row><c t="b"><v>1</v></c></row>"#,
+        &[("xl/sharedStrings.xml", sst)],
+    );
+    let rows: Vec<_> = RowReader::open(&path, Some("sheet1"), RowReaderOptions::default())
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|row| (row.row, row.cells))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                1,
+                vec![
+                    Some(SheetCell::Str("得意先".to_string())),
+                    None,
+                    Some(SheetCell::Integer(3))
+                ]
+            ),
+            (2, vec![Some(SheetCell::Integer(2))]),
+            (5, vec![]),
+            (6, vec![Some(SheetCell::Bool(true))]),
+        ]
+    );
+
+    let mut limited = RowReader::open(
+        &path,
+        None,
+        RowReaderOptions {
+            max_rows: Some(2),
+            ..RowReaderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(limited.by_ref().count(), 2);
+    assert!(limited.limit_reached());
+    assert_eq!(limited.rows_read(), 2);
+
+    let narrow = RowReader::open(
+        &path,
+        None,
+        RowReaderOptions {
+            max_columns: 2,
+            ..RowReaderOptions::default()
+        },
+    )
+    .unwrap();
+    let results: Vec<_> = narrow.collect();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].as_ref().unwrap_err().contains("2 columns"));
+
+    assert!(
+        RowReader::open(&path, Some("missing"), RowReaderOptions::default())
+            .err()
+            .unwrap()
+            .contains("unknown sheet")
+    );
+}
