@@ -197,7 +197,7 @@ fn ole_format(path: &str) -> Result<SourceFormat, String> {
 fn ole_stream_names(path: &str) -> Result<Vec<String>, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut names = Vec::new();
-    for entry in bytes.chunks_exact(128).skip(4) {
+    for entry in bytes.as_chunks::<128>().0.iter().skip(4) {
         let name_len = u16::from_le_bytes([entry[64], entry[65]]) as usize;
         if !(4..=64).contains(&name_len)
             || !name_len.is_multiple_of(2)
@@ -206,8 +206,10 @@ fn ole_stream_names(path: &str) -> Result<Vec<String>, String> {
             continue;
         }
         let units: Vec<u16> = entry[..name_len - 2]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         if entry[name_len - 2..name_len] != [0, 0] || units.contains(&0) {
             continue;
@@ -233,11 +235,11 @@ fn decode_head(head: &[u8]) -> String {
 
 fn decode_utf16(bytes: &[u8]) -> Option<String> {
     let little = bytes.starts_with(&[0xFF, 0xFE]);
-    let units = bytes[2..].chunks_exact(2).map(|pair| {
+    let units = bytes[2..].as_chunks::<2>().0.iter().map(|pair| {
         if little {
-            u16::from_le_bytes([pair[0], pair[1]])
+            u16::from_le_bytes(*pair)
         } else {
-            u16::from_be_bytes([pair[0], pair[1]])
+            u16::from_be_bytes(*pair)
         }
     });
     char::decode_utf16(units)
@@ -248,7 +250,11 @@ fn decode_utf16(bytes: &[u8]) -> Option<String> {
 /// Decode a whole text file: a UTF-8 or UTF-16 BOM wins, then valid UTF-8,
 /// then the declared `charset` (HTML/XML) or, failing that, Shift_JIS
 /// (CP932), the usual encoding of Japanese CSV exports.
-fn decode_text(path: &str, bytes: &[u8], declared: Option<&str>) -> Result<String, String> {
+pub(crate) fn decode_text(
+    path: &str,
+    bytes: &[u8],
+    declared: Option<&str>,
+) -> Result<String, String> {
     if has_utf16_bom(bytes) {
         return decode_utf16(bytes).ok_or_else(|| format!("{path}: invalid UTF-16 text"));
     }

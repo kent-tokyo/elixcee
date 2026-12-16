@@ -100,7 +100,7 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 - `ASC`／`JIS` は濁点・半濁点・小書きのカナに対応し、`LENB` は半角カナを1バイトと数えます。`VALUE("１２３")` のような全角数字も数値になります。
 - `TEXT` と VBA の `Format` で和暦（令和元年）、`aaa`／`aaaa`（水／水曜日）、`[DBNum1]`〜`[DBNum3]`（千二百三十四／壱阡弐百参拾四／１２３４）、`G/標準`、`[$-411]` の月・曜日・午前午後が使えます。
 - VBA の `StrConv` で `vbWide`／`vbNarrow`／`vbKatakana`／`vbHiragana` が使えます。
-- `.xls` として保存された Shift_JIS の CSV／HTML を読めます（`legacy-formats` 機能。Python 版は標準で有効）。
+- Shift_JIS の CSV／TSV は、エンコーディングを指定しなくてもそのまま読めます。`elixcee convert --encoding shift_jis` や Python の `write_csv(..., encoding="cp932")` で Shift_JIS の書き出しもできます。
 
 詳細と未対応の項目は [docs/cjk.md](docs/cjk.md) にあります。
 

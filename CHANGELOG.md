@@ -25,6 +25,12 @@ All notable changes to this project are documented in this file, following the [
   `vbHiragana`; `LenB` is available; `Format` handles date and time codes
   (`yyyy/mm/dd hh:nn`, `ggge年m月d日(aaa)`), `[DBNum]` codes and the named
   date formats (`Short Date`, `Long Date`, ...).
+- CSV/TSV encodings: `elixcee convert` reads UTF-16 (BOM) and, with
+  `legacy-formats`, Shift_JIS without an option, and takes `--encoding`
+  (`shift_jis`/`cp932`, `gbk`/`cp936`, `big5`, `euc-kr`, ...) for reading and
+  writing; `TextOptions` gains `encoding`. Python `read_csv`/`read_tsv`
+  default to `encoding=None`, which reads UTF-16 (BOM), UTF-8 or else
+  Shift_JIS; they used to fail on Shift_JIS files.
 - Docs: [docs/cjk.md](docs/cjk.md) lists the Japanese, Chinese and Korean
   support and its gaps.
 - Reader: the text of a shared string's phonetic (furigana) runs

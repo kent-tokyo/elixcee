@@ -96,6 +96,7 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 - `TEXT` 和 VBA `Format` 支持 `[$-804]`／`[$-zh-CN]`、`[$-404]`／`[$-zh-TW]` 的月份和星期名称（三月、星期三、周三）、`上午/下午`、`G/通用格式`，以及 `[DBNum1]`〜`[DBNum3]` 数字格式。
 - `LENB` 按双字节计算，`VALUE("１２３")` 等全角数字可以作为数值使用。
 - 日文假名注音（furigana）不会混入单元格的值，保存时也会保留。
+- GBK、Big5 编码的 CSV／TSV 可以用 `elixcee convert --encoding gbk` 或 Python `read_csv(..., encoding="gbk")` 读写。
 
 详情和尚未支持的功能见 [docs/cjk.md](docs/cjk.md)。
 

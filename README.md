@@ -151,7 +151,8 @@ Workbooks in Japanese, Chinese and Korean work end to end:
   weekdays (水曜日), `[DBNum1-3]` kanji numerals (千二百三十四), and
   `[$-411]`/`[$-804]`/`[$-412]` month and weekday names (星期三, 수요일).
 - VBA `StrConv` with `vbWide`/`vbNarrow`/`vbKatakana`/`vbHiragana`.
-- Shift_JIS CSV/HTML saved as `.xls` with the `legacy-formats` feature.
+- CSV/TSV in Shift_JIS, GBK, Big5 or EUC-KR, read and written by
+  `elixcee convert --encoding` and `elixcee.csv`.
 
 Details and known gaps: [docs/cjk.md](docs/cjk.md).
 
