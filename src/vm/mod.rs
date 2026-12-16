@@ -20,13 +20,13 @@ mod builtin_sweep_tests;
 #[cfg(test)]
 mod edit_queue_tests;
 mod object_chain;
+mod range_rules;
 #[cfg(test)]
 mod sheet_state_tests;
 #[cfg(test)]
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
-mod range_rules;
 mod tables;
 mod workbooks;
 pub use range_rules::RuleRef;
@@ -19016,9 +19016,6 @@ impl Vm {
                     // ListObjects.Add source type and header flag
                     "xlsrcrange" => Variant::Integer(1),
                     "xlsrcexternal" => Variant::Integer(0),
-                    "xlyes" => Variant::Integer(1),
-                    "xlno" => Variant::Integer(2),
-                    "xlguess" => Variant::Integer(0),
                     // Cursor
                     "xlwait" => Variant::Integer(2),
                     "xldefault" => Variant::Integer(1),
@@ -19115,17 +19112,6 @@ impl Vm {
                     "xldot" => Variant::Integer(-4118),
                     "xldouble" => Variant::Integer(-4119),
                     "xllinestylenone" => Variant::Integer(-4142),
-                    // Format conditions
-                    "xlcellvalue" => Variant::Integer(1),
-                    "xlexpression" => Variant::Integer(2),
-                    "xlbetween" => Variant::Integer(1),
-                    "xlnotbetween" => Variant::Integer(2),
-                    "xlequal" => Variant::Integer(3),
-                    "xlnotequal" => Variant::Integer(4),
-                    "xlgreater" => Variant::Integer(5),
-                    "xlless" => Variant::Integer(6),
-                    "xlgreaterequal" => Variant::Integer(7),
-                    "xllessequal" => Variant::Integer(8),
                     // Reference style, file formats, page orientation
                     "xla1" | "xlportrait" => Variant::Integer(1),
                     "xlr1c1" => Variant::Integer(-4150),
