@@ -17,6 +17,13 @@ All notable changes to this project are documented in this file, following the [
   or copied, with `Unique:=True`), and copying `SpecialCells(xlCellTypeVisible)`
   of a filtered list as one block. A bare `.AutoFilter` on a filtered sheet
   now turns the filter off, as in Excel.
+- VBA: a macro that writes cells and then reads a formula cell now gets the
+  recalculated result, as in Excel's automatic calculation (it got the value
+  from before the write until the macro ended). Applies to `Range`/`Cells`
+  reads on any sheet, cross-sheet formulas, filters and `WorksheetFunction`
+  range arguments. Reads of plain values never trigger a recalculation;
+  under `Application.Calculation = xlCalculationManual` values stay as they
+  were until it is switched back.
 - Formulas: `SUBTOTAL` leaves out rows a filter hides (101–111 also rows
   hidden by hand), and `AGGREGATE` options 1, 3, 5 and 7 leave out hidden
   rows. Before, hidden rows were always counted.

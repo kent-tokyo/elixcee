@@ -607,6 +607,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The one-cell rectangle at `(row, col)`.
+    pub fn cell(row: u32, col: u32) -> Self {
+        Rect {
+            start_row: row,
+            start_col: col,
+            end_row: row,
+            end_col: col,
+        }
+    }
+
     pub fn rows(&self) -> u32 {
         self.end_row - self.start_row + 1
     }
@@ -2532,6 +2542,14 @@ pub struct Vm {
     /// Ranges filtered in place by `Range.AdvancedFilter`, per sheet (the
     /// list including its header row), until `ShowAllData`.
     pub(crate) advanced_filters: HashMap<String, MergeRect>,
+    /// Sheets edited since their formulas were last calculated. In automatic
+    /// calculation a macro's next cell read recalculates them first, so it
+    /// sees what Excel would (`refresh_formulas_for_read`).
+    recalc_pending: HashSet<String>,
+    /// Whether any cell may hold a formula: set when a run starts and when a
+    /// formula is written, so macros on formula-free workbooks never pay for
+    /// recalculation on reads.
+    formula_cells_present: bool,
     /// Per-sheet origin facts (0.10.0-A), keyed the same way as `merged_ranges`.
     /// Populated unconditionally by `populate_from_sheets` for every sheet that came from
     /// a real `WorkbookSheet` (unlike `merged_ranges`/`sheet_visibility`/
@@ -2835,6 +2853,8 @@ impl Vm {
             autofilters: HashMap::new(),
             autofilters_touched: HashSet::new(),
             advanced_filters: HashMap::new(),
+            recalc_pending: HashSet::new(),
+            formula_cells_present: false,
             worksheet_origins: HashMap::new(),
             object_variables: HashMap::new(),
             object_variable_types: HashMap::new(),
@@ -3097,6 +3117,7 @@ impl Vm {
     pub fn cells_mut(&mut self) -> &mut HashMap<(u32, u32), CellContent> {
         self.cell_index_dirty = true;
         self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.insert(self.active_sheet.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -5454,6 +5475,7 @@ impl Vm {
         self.update_cached_tiles_for_rect(&sheet_key, (r1, c1), values);
         if formula_structure_changed {
             self.formula_plan.remove(&sheet_key);
+            self.recalc_pending.insert(sheet_key.to_string());
             self.formula_dirty_cells.remove(&sheet_key);
         } else {
             self.mark_formula_dependents(&sheet_key, &changed);
@@ -6592,6 +6614,36 @@ impl Vm {
         self.formula_plan.clear();
         self.formula_dirty_cells.clear();
         self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.extend(self.sheet_order.iter().cloned());
+    }
+
+    /// Before a macro reads a cell: in automatic calculation, recalculates
+    /// the sheets edited since the last calculation, as Excel would have
+    /// done after each edit. Only cancellation is reported; any other
+    /// recalculation failure leaves the cached values, as before.
+    fn refresh_formulas_for_read(&mut self) -> Result<(), String> {
+        if self.recalc_pending.is_empty() {
+            return Ok(());
+        }
+        if !self.formula_cells_present || self.calc_mode != CalculationMode::Automatic {
+            if !self.formula_cells_present {
+                self.recalc_pending.clear();
+            }
+            return Ok(());
+        }
+        let mut pending: Vec<String> = self.recalc_pending.drain().collect();
+        pending.sort();
+        for sheet in pending {
+            if !self.sheets.contains_key(&sheet) {
+                continue;
+            }
+            match self.with_active_sheet(&sheet, |vm| vm.recalculate_all()) {
+                Err(error) if error.starts_with("CANCELED") => return Err(error),
+                _ => {}
+            }
+        }
+        self.recalc_pending.clear();
+        Ok(())
     }
 
     /// The hidden rows of every sheet for SUBTOTAL/AGGREGATE, with `host` as
@@ -13088,10 +13140,11 @@ impl Vm {
     /// time — see `eval_object_expr`) rather than `self.active_sheet`,
     /// which may have changed since. A multi-area range has no single
     /// `.Value` in real VBA either (`Areas(n)` first).
-    fn read_range_ref_value(&self, r: &RangeRef) -> Result<Variant, String> {
+    fn read_range_ref_value(&mut self, r: &RangeRef) -> Result<Variant, String> {
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — read through .Areas(n) instead".to_string()
         })?;
+        self.settle_formulas_in(&r.sheet, area)?;
         let sheet_cells = self.sheets.get(&r.sheet);
         let get = |row: u32, col: u32| {
             sheet_cells
@@ -14111,6 +14164,7 @@ impl Vm {
     fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut HashMap<(u32, u32), CellContent>> {
         self.cell_index_dirty = true;
         let key = name.to_lowercase();
+        self.recalc_pending.insert(key.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -14676,6 +14730,13 @@ impl Vm {
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.formula_cells_present = self
+            .sheets
+            .values()
+            .any(|cells| cells.values().any(|cell| cell.formula.is_some()));
+        if self.formula_cells_present {
+            self.recalc_pending.extend(self.sheet_order.iter().cloned());
+        }
         self.dir_listing = None;
         // Best effort: a source file that vanished after load only loses
         // code-name lookups, not the run.
@@ -19440,6 +19501,8 @@ impl Vm {
             Expr::CellRead { row, col } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 Ok(self.get_cell(r, c))
             }
             Expr::ObjectRead {
@@ -19660,6 +19723,16 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeRead: invalid address '{}'", addr))?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(
+                    &active,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 if r1 == r2 && c1 == c2 {
                     Ok(self.get_cell(r1, c1))
                 } else {
@@ -19692,6 +19765,7 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                self.settle_formulas_in(&key, Rect::cell(r, c))?;
                 Ok(self
                     .sheets
                     .get(&key)
@@ -19709,6 +19783,15 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let ((r1, c1), (r2, c2)) = parse_range_addr(addr)
                     .ok_or_else(|| format!("SheetRangeRead: invalid address '{}'", addr))?;
+                self.settle_formulas_in(
+                    &key,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 let cells = self.sheets.get(&key);
                 let get = |r: u32, c: u32| {
                     cells
@@ -21413,6 +21496,7 @@ impl Vm {
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?
@@ -21511,6 +21595,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
@@ -21603,6 +21688,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         if self.sheet_cells_mut(sheet).is_none() {
             return Err(format!("sheet '{}' not found", sheet));
@@ -21735,8 +21821,10 @@ impl Vm {
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
         self.formula_plan.remove(&active);
+        self.recalc_pending.insert(active.to_string());
         self.formula_dirty_cells.remove(&active);
         let source = formula.to_string();
+        self.formula_cells_present = true;
         self.cells_mut().insert(
             (row, col),
             CellContent {
@@ -22055,6 +22143,7 @@ impl Vm {
         // The restored cells are edits like any other: their formulas need
         // re-planning and their dependents recalculating.
         self.formula_plan.remove(&sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(&sheet);
         self.workbook_formula_dirty
             .entry(sheet.clone())
@@ -22094,6 +22183,47 @@ impl Vm {
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }
 
+    /// Under automatic calculation, brings formula results up to date before
+    /// a macro reads cells of `rect` on `sheet` that hold a formula, the way
+    /// Excel recalculates after every write. Reads of plain values never
+    /// trigger a recalculation.
+    pub(crate) fn settle_formulas_in(&mut self, sheet: &str, rect: Rect) -> Result<(), String> {
+        if self.recalc_pending.is_empty() || self.calc_mode != CalculationMode::Automatic {
+            return Ok(());
+        }
+        let Some(cells) = self.sheets.get(sheet) else {
+            return Ok(());
+        };
+        let area = rect.rows() as u64 * rect.cols() as u64;
+        let has_formula = if area <= cells.len() as u64 {
+            (rect.start_row..=rect.end_row).any(|row| {
+                (rect.start_col..=rect.end_col).any(|col| {
+                    cells
+                        .get(&(row, col))
+                        .is_some_and(|cell| cell.formula.is_some())
+                })
+            })
+        } else {
+            cells.iter().any(|(&(row, col), cell)| {
+                cell.formula.is_some()
+                    && (rect.start_row..=rect.end_row).contains(&row)
+                    && (rect.start_col..=rect.end_col).contains(&col)
+            })
+        };
+        if has_formula {
+            self.refresh_formulas_for_read()?;
+        }
+        Ok(())
+    }
+
+    /// `settle_formulas_in` for every area of `range`.
+    pub(crate) fn settle_formulas_in_range(&mut self, range: &RangeRef) -> Result<(), String> {
+        for area in range.areas.clone() {
+            self.settle_formulas_in(&range.sheet, area)?;
+        }
+        Ok(())
+    }
+
     pub fn recalculate_all(&mut self) -> Result<(), String> {
         if self
             .cancellation
@@ -22126,6 +22256,7 @@ impl Vm {
             self.workbook_formula_tracking_valid = true;
             self.workbook_formula_structure_dirty = false;
             self.cell_index_dirty = true;
+            self.recalc_pending.clear();
             return Ok(());
         }
         // `cells_mut()` intentionally exposes the public cell map for
@@ -22159,6 +22290,7 @@ impl Vm {
             });
         if plan_stale {
             self.formula_plan.remove(&active);
+            self.recalc_pending.insert(active.to_string());
             self.formula_dirty_cells.remove(&active);
         }
         if let Some(plan) = self.formula_plan.get(&active).cloned() {

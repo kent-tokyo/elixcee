@@ -26,6 +26,7 @@ impl Vm {
                 continue;
             }
             if let Some(range) = self.arg_range(arg)? {
+                self.settle_formulas_in_range(&range)?;
                 match &sheet {
                     Some(current) if *current != range.sheet => {
                         return Err(format!(

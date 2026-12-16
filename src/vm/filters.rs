@@ -1314,4 +1314,37 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn formula_reads_inside_a_macro_see_edits_and_filters() {
+        assert_eq!(
+            messages(
+                "Range(\"E1\").Formula = \"=SUM(B2:B6)\"\nRange(\"E2\").Formula = \"=SUBTOTAL(9,B2:B6)\"\n\
+                 Range(\"B2\").Value = 100\nMsgBox Range(\"E1\").Value\n\
+                 Range(\"A1:C6\").AutoFilter Field:=3, Criteria1:=\"West\"\nMsgBox Cells(2, 5).Value\n\
+                 ActiveSheet.ShowAllData\nMsgBox Range(\"E2\").Value\n\
+                 MsgBox WorksheetFunction.Sum(Range(\"E1:E2\"))"
+            ),
+            vec!["143", "20", "143", "286"]
+        );
+        // Another sheet, and a formula reading across sheets.
+        assert_eq!(
+            messages(
+                "Worksheets.Add\nWorksheets(\"Sheet1\").Range(\"E1\").Formula = \"=SUM(B2:B6)\"\n\
+                 Range(\"A1\").Formula = \"=Sheet1!E1*2\"\n\
+                 Worksheets(\"Sheet1\").Range(\"B3\").Value = 0\n\
+                 MsgBox Worksheets(\"Sheet1\").Range(\"E1\").Value & \" \" & Range(\"A1\").Value"
+            ),
+            vec!["36 72"]
+        );
+        // Manual calculation keeps the old value until it is switched back.
+        assert_eq!(
+            messages(
+                "Application.Calculation = xlCalculationManual\nRange(\"E1\").Formula = \"=SUM(B2:B6)\"\n\
+                 Range(\"B2\").Value = 100\nMsgBox Range(\"E1\").Value\n\
+                 Application.Calculation = xlCalculationAutomatic\nMsgBox Range(\"E1\").Value"
+            ),
+            vec!["48", "143"]
+        );
+    }
 }
