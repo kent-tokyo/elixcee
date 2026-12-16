@@ -357,3 +357,33 @@ fn database_and_if_criteria_follow_excels_operators() {
         assert_eq!(eval(formula), Variant::Integer(expected), "{formula}");
     }
 }
+
+#[test]
+fn approximate_lookups_order_text_like_excel() {
+    for (formula, expected) in [
+        (
+            "=VLOOKUP(\"b\",{\"a\",1;\"c\",2;\"e\",3},2,TRUE)",
+            Variant::Integer(1),
+        ),
+        (
+            "=VLOOKUP(\"c\",{\"a\",1;\"c\",2;\"e\",3},2)",
+            Variant::Integer(2),
+        ),
+        (
+            "=HLOOKUP(\"d\",{\"a\",\"c\",\"e\";1,2,3},2)",
+            Variant::Integer(2),
+        ),
+        ("=MATCH(\"d\",{\"a\",\"c\",\"e\"})", Variant::Integer(2)),
+        ("=MATCH(\"d\",{\"e\",\"c\",\"a\"},-1)", Variant::Integer(1)),
+        (
+            "=LOOKUP(\"d\",{\"a\",\"c\",\"e\"},{1,2,3})",
+            Variant::Integer(2),
+        ),
+        (
+            "=VLOOKUP(2.5,{1,\"x\";2,\"y\";3,\"z\"},2)",
+            Variant::Str("y".into()),
+        ),
+    ] {
+        assert_eq!(calc(formula), Ok(expected), "{formula}");
+    }
+}

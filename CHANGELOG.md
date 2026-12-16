@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: approximate VLOOKUP/HLOOKUP/MATCH/LOOKUP order text and mixed
+  columns the way Excel does, so `=VLOOKUP("c",A:B,2)` on a text column finds
+  its row instead of #VALUE!, and an error in the lookup column is skipped.
+  Array comparisons such as `FILTER(A:A,B:B>"m")` compare text too.
 - VBA: `Optional ByVal x` / `Optional ByRef x` (the order VBA uses) now
   parse; they were a parse error. A Function's return value starts as its
   type's default, so `Total = Total + x` works and an unassigned `As Long`

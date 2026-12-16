@@ -711,6 +711,12 @@ fn variant_eq(a: &Variant, b: &Variant) -> bool {
     }
 }
 
+/// Ordering for approximate lookups (VLOOKUP/HLOOKUP/MATCH/LOOKUP): Excel's
+/// operator order, so text keys and mixed columns work.
+fn lookup_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {
+    Ok(operator_cmp(a, b))
+}
+
 fn variant_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {
     let af = to_float(a)?;
     let bf = to_float(b)?;
@@ -2459,7 +2465,7 @@ fn func_vlookup(
         for row in r1..r2 {
             let left = cell_val(cells, row, c1);
             let right = cell_val(cells, row + 1, c1);
-            let order = match variant_cmp(&left, &right) {
+            let order = match lookup_cmp(&left, &right) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2476,7 +2482,7 @@ fn func_vlookup(
         let mut best: Option<u32> = None;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            match variant_cmp(&cell_val(cells, mid as u32, c1), &key) {
+            match lookup_cmp(&cell_val(cells, mid as u32, c1), &key) {
                 Ok(Ordering::Less) | Ok(Ordering::Equal) => {
                     best = Some(mid as u32);
                     lo = mid + 1;
@@ -2534,7 +2540,7 @@ fn func_hlookup(
         for col in c1..c2 {
             let left = cell_val(cells, r1, col);
             let right = cell_val(cells, r1, col + 1);
-            let order = match variant_cmp(&left, &right) {
+            let order = match lookup_cmp(&left, &right) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2551,7 +2557,7 @@ fn func_hlookup(
         let mut best: Option<u32> = None;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            match variant_cmp(&cell_val(cells, r1, mid as u32), &key) {
+            match lookup_cmp(&cell_val(cells, r1, mid as u32), &key) {
                 Ok(Ordering::Less) | Ok(Ordering::Equal) => {
                     best = Some(mid as u32);
                     lo = mid + 1;
@@ -2714,7 +2720,7 @@ fn func_match_fn(
         let ascending = mtype == 1;
         let mut sorted = true;
         for pair in vals.windows(2) {
-            let order = match variant_cmp(&pair[0], &pair[1]) {
+            let order = match lookup_cmp(&pair[0], &pair[1]) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2746,7 +2752,7 @@ fn func_match_fn(
             let mut best = None;
             for (i, v) in vals.iter().enumerate() {
                 if matches!(
-                    variant_cmp(v, &key),
+                    lookup_cmp(v, &key),
                     Ok(Ordering::Less) | Ok(Ordering::Equal)
                 ) {
                     best = Some(i);
@@ -2760,7 +2766,7 @@ fn func_match_fn(
             let mut best = None;
             for (i, v) in vals.iter().enumerate() {
                 if matches!(
-                    variant_cmp(v, &key),
+                    lookup_cmp(v, &key),
                     Ok(Ordering::Greater) | Ok(Ordering::Equal)
                 ) {
                     best = Some(i);
@@ -7036,7 +7042,7 @@ fn func_lookup(
 
     let mut sorted = true;
     for pair in lookup.windows(2) {
-        let order = match variant_cmp(&pair[0], &pair[1]) {
+        let order = match lookup_cmp(&pair[0], &pair[1]) {
             Ok(order) => order,
             Err(_) => return Ok(Variant::Error(ExcelError::Value)),
         };
@@ -7051,7 +7057,7 @@ fn func_lookup(
 
     let mut best: Option<usize> = None;
     for (i, v) in lookup.iter().enumerate() {
-        match variant_cmp(v, &key) {
+        match lookup_cmp(v, &key) {
             Ok(std::cmp::Ordering::Less) | Ok(std::cmp::Ordering::Equal) => best = Some(i),
             _ => break,
         }
@@ -13159,18 +13165,10 @@ fn compare_element(op: &BinOpKind, l: &Variant, r: &Variant) -> bool {
     match op {
         BinOpKind::Eq => variant_eq(l, r),
         BinOpKind::Ne => !variant_eq(l, r),
-        BinOpKind::Lt => variant_cmp(l, r)
-            .map(|o| o == Ordering::Less)
-            .unwrap_or(false),
-        BinOpKind::Le => variant_cmp(l, r)
-            .map(|o| o != Ordering::Greater)
-            .unwrap_or(false),
-        BinOpKind::Gt => variant_cmp(l, r)
-            .map(|o| o == Ordering::Greater)
-            .unwrap_or(false),
-        BinOpKind::Ge => variant_cmp(l, r)
-            .map(|o| o != Ordering::Less)
-            .unwrap_or(false),
+        BinOpKind::Lt => operator_cmp(l, r) == Ordering::Less,
+        BinOpKind::Le => operator_cmp(l, r) != Ordering::Greater,
+        BinOpKind::Gt => operator_cmp(l, r) == Ordering::Greater,
+        BinOpKind::Ge => operator_cmp(l, r) != Ordering::Less,
         _ => is_truthy(l),
     }
 }
@@ -20249,9 +20247,10 @@ mod tests {
             ((1, 1), Variant::Integer(10)),
             ((2, 1), Variant::Error(ExcelError::DivZero)),
         ]);
+        // an error in the lookup column is skipped, as in Excel
         assert_eq!(
             calc("=MATCH(20,A1:A2,1)", &incomparable),
-            Variant::Error(ExcelError::Value)
+            Variant::Integer(1)
         );
 
         let matrix = cells_from(&[
@@ -21444,10 +21443,7 @@ mod tests {
             ((1, 1), Variant::Integer(1)),
             ((2, 1), Variant::Error(ExcelError::DivZero)),
         ]);
-        assert_eq!(
-            calc("=LOOKUP(2,A1:A2)", &errored),
-            Variant::Error(ExcelError::Value)
-        );
+        assert_eq!(calc("=LOOKUP(2,A1:A2)", &errored), Variant::Integer(1));
 
         let matrix = cells_from(&[
             ((1, 1), Variant::Integer(1)),
