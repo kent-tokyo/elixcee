@@ -765,7 +765,12 @@ mod more_tests {
              MsgBox InputBox(\"other\", Default:=7)",
         )
         .unwrap();
-        assert_eq!(out, ["[]", "False", "False", "True", "False", "String", "String", "7", "7"]);
+        assert_eq!(
+            out,
+            [
+                "[]", "False", "False", "True", "False", "String", "String", "7", "7"
+            ]
+        );
         let err = messages(&mut vm, "x = Application.InputBox(\"badbool\", Type:=4)").unwrap_err();
         assert!(err.contains("not a valid Boolean"), "{err}");
         let err = messages(&mut vm, "x = InputBox(\"a\", Bogus:=1)").unwrap_err();
@@ -776,7 +781,10 @@ mod more_tests {
     fn dir_argument_errors() {
         let mut vm = Vm::new();
         let err = messages(&mut vm, "x = Dir(\"a\", 0, 1)").unwrap_err();
-        assert!(err.contains("at most 2 arguments") || err.contains("Dir"), "{err}");
+        assert!(
+            err.contains("at most 2 arguments") || err.contains("Dir"),
+            "{err}"
+        );
         let err = messages(&mut vm, "x = Dir()").unwrap_err();
         assert!(!err.is_empty());
     }
