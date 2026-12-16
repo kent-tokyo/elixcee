@@ -16,6 +16,7 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 pub(crate) mod fast_values;
+mod foreign;
 #[cfg(not(target_family = "wasm"))]
 pub mod rows;
 pub use fast_values::{
@@ -1304,11 +1305,14 @@ pub enum SheetCell {
     Error(ExcelError),
 }
 
-/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods.
+/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods (and .xls/.xlsb
+/// with the `legacy-formats` feature).
 ///
-/// The extension is validated before opening the path. This keeps the path-based
-/// API's format boundary explicit and avoids treating an XLSX payload as an
-/// arbitrary input format. Extension matching is case-insensitive.
+/// The extension is validated before opening the path (matching is
+/// case-insensitive), then the content decides how the file is read: an
+/// `.xls` that is really an HTML table, XML Spreadsheet 2003 or CSV text (as
+/// many web systems export) is read as what it is, and a password-protected
+/// workbook or an Excel 2.x–4.0 worksheet gets an error that says so.
 pub fn read_workbook(path: &str) -> Result<Vec<WorkbookSheet>, String> {
     read_workbook_with_options(path, &ReadOptions::default())
 }
@@ -1322,16 +1326,33 @@ pub fn read_workbook_with_options(
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(|value| value.to_str());
-    if extension.is_some_and(|value| value.eq_ignore_ascii_case("ods")) {
-        read_ods(path, options)
-    } else if extension.is_some_and(|value| {
+    let ooxml = extension.is_some_and(|value| {
         value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
-    }) {
-        read_xlsx(path, options)
-    } else if extension.is_some_and(is_legacy_extension) {
-        read_legacy(path, options)
+    });
+    let ods = extension.is_some_and(|value| value.eq_ignore_ascii_case("ods"));
+    if !ooxml && !ods && !extension.is_some_and(is_legacy_extension) {
+        return Err(unsupported_input_extension());
+    }
+    // An .xlsx/.xlsm/.ods that is a ZIP file is read as named, without
+    // opening it twice; anything else is judged by its content.
+    let format = if (ooxml || ods) && foreign::starts_like_zip(path)? {
+        if ods {
+            foreign::SourceFormat::Ods
+        } else {
+            foreign::SourceFormat::Xlsx
+        }
     } else {
-        Err(unsupported_input_extension())
+        foreign::detect(path)?
+    };
+    match format {
+        foreign::SourceFormat::Xlsx => read_xlsx(path, options),
+        foreign::SourceFormat::Ods => read_ods(path, options),
+        foreign::SourceFormat::Xls | foreign::SourceFormat::Xlsb => {
+            read_legacy(path, options, format == foreign::SourceFormat::Xlsb)
+        }
+        foreign::SourceFormat::Html => foreign::read_html(path, options),
+        foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
+        foreign::SourceFormat::Text => foreign::read_text(path, options),
     }
 }
 
@@ -1357,7 +1378,11 @@ pub(crate) fn unsupported_input_extension() -> String {
 }
 
 #[cfg(not(feature = "legacy-formats"))]
-fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+fn read_legacy(
+    _path: &str,
+    _options: &ReadOptions,
+    _xlsb: bool,
+) -> Result<Vec<WorkbookSheet>, String> {
     Err("reading .xls/.xlsb needs elixcee built with the `legacy-formats` feature".to_string())
 }
 
@@ -1365,12 +1390,28 @@ fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>
 /// serials with a date number format), sheet visibility and `.xls` merges.
 /// Styles, comments, tables and other objects are not imported.
 #[cfg(feature = "legacy-formats")]
-fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+fn read_legacy(
+    path: &str,
+    options: &ReadOptions,
+    xlsb: bool,
+) -> Result<Vec<WorkbookSheet>, String> {
     use calamine::{Data, Reader, SheetType, SheetVisible};
 
     let budget = ReadBudget::new(options)?;
     budget.check()?;
-    let mut workbook = calamine::open_workbook_auto(path).map_err(|e| e.to_string())?;
+    // Chosen by content, not extension: an .xls may hold an .xlsb package.
+    let mut workbook = if xlsb {
+        calamine::open_workbook::<calamine::Xlsb<_>, _>(path)
+            .map(calamine::Sheets::Xlsb)
+            .map_err(|e| e.to_string())
+    } else {
+        calamine::open_workbook::<calamine::Xls<_>, _>(path)
+            .map(calamine::Sheets::Xls)
+            .map_err(|e| match e {
+                calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
+                other => other.to_string(),
+            })
+    }?;
     let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
     let mut sheets = Vec::new();
     for meta in &metadata {
@@ -3917,8 +3958,10 @@ pub(crate) fn read_workbook_for_vm(
         .and_then(|value| value.to_str());
     if !extension.is_some_and(|value| {
         value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
-    }) {
-        // .ods, .xls/.xlsb, or an unsupported extension (same error).
+    }) || !foreign::starts_like_zip(path)?
+    {
+        // .ods, .xls/.xlsb, an unsupported extension (same error), or an
+        // .xlsx that is not a ZIP package (judged by its content).
         return Ok(VmWorkbook {
             sheets: read_workbook_with_options(path, options)?
                 .into_iter()

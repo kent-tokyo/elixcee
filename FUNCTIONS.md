@@ -569,7 +569,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `REPLACE` | Replace by position | Classic |
 | `REPLACEB` | Replace by DBCS byte position and length | Classic |
 | `CONCATENATE` | Concatenate strings (legacy) | Classic |
-| `TEXT` | Format a value with an Excel number-format code: sections (`pos;neg;zero;text`) and `[>n]` conditions, `0 # ?`, thousands separator and `,` scaling, `%`, `E+00`, fractions, literals, `[$€-407]`, dates, times, `AM/PM`, elapsed `[h]:mm`, fractional seconds (en-US names) | Classic |
+| `TEXT` | Format a value with an Excel number-format code: sections (`pos;neg;zero;text`) and `[>n]` conditions, `0 # ?`, thousands separator and `,` scaling, `%`, `E+00`, fractions, literals, `[$€-407]`, dates, times, `AM/PM`, elapsed `[h]:mm`, fractional seconds (en-US names), Japanese eras (`g`/`gg`/`ggg`, `e`/`ee`, `[$-ja-JP-x-gannen]` 元年) and `[DBNum1]` kanji numerals in dates | Classic |
 | `VALUE` | Parse string to number | Classic |
 | `EXACT` | Case-sensitive equality | Classic |
 | `CHAR` | Character from code point | Classic |

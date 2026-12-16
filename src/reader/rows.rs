@@ -132,6 +132,7 @@ impl RowReader {
         // for whole-file reads.
         budget.max_work_units = None;
         budget.check()?;
+        super::foreign::require_zip_package(path)?;
         let file = File::open(path).map_err(|e| e.to_string())?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         validate_zip_archive_with_budget(&mut archive, &mut budget)?;

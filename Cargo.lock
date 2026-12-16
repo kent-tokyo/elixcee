@@ -290,6 +290,7 @@ dependencies = [
  "calamine",
  "criterion",
  "elixcee-types",
+ "encoding_rs",
  "libc",
  "proptest",
  "pyo3",

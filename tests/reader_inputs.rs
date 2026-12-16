@@ -351,3 +351,161 @@ fn row_reader_streams_rows() {
             .contains("unknown sheet")
     );
 }
+
+fn write_bytes(name: &str, bytes: &[u8]) -> String {
+    let path = temp_path(name);
+    std::fs::write(&path, bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn xls_files_holding_html_spreadsheetml_or_csv_are_read() {
+    let html = write_bytes(
+        "export_html.xls",
+        "<html><head><meta charset=\"utf-8\"></head><body><table><tr><td>Name</td><td>Qty</td></tr><tr><td>りんご</td><td>3</td></tr></table></body></html>".as_bytes(),
+    );
+    assert_eq!(
+        values(&html),
+        vec![
+            (1, 1, "Str(\"Name\")".to_string()),
+            (1, 2, "Str(\"Qty\")".to_string()),
+            (2, 1, "Str(\"りんご\")".to_string()),
+            (2, 2, "Int(3)".to_string()),
+        ]
+    );
+    let sheets = elixcee::reader::read_workbook(&html).unwrap();
+    assert_eq!(sheets[0].name, "export_html");
+
+    let xml = write_bytes(
+        "export_xml.xls",
+        br#"<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Worksheet ss:Name="Orders"><Table><Row><Cell><Data ss:Type="String">Total</Data></Cell><Cell><Data ss:Type="Number">12.5</Data></Cell></Row></Table></Worksheet>
+</Workbook>"#,
+    );
+    assert_eq!(
+        values(&xml),
+        vec![
+            (1, 1, "Str(\"Total\")".to_string()),
+            (1, 2, "Float(12.5)".to_string()),
+        ]
+    );
+    assert_eq!(
+        elixcee::reader::read_workbook(&xml).unwrap()[0].name,
+        "Orders"
+    );
+
+    let csv = write_bytes(
+        "export_csv.xls",
+        b"\xEF\xBB\xBFcode,name,qty\r\n00123,\"a, b\",4\r\n,\"say \"\"hi\"\"\",\n",
+    );
+    assert_eq!(
+        values(&csv),
+        vec![
+            (1, 1, "Str(\"code\")".to_string()),
+            (1, 2, "Str(\"name\")".to_string()),
+            (1, 3, "Str(\"qty\")".to_string()),
+            (2, 1, "Str(\"00123\")".to_string()),
+            (2, 2, "Str(\"a, b\")".to_string()),
+            (2, 3, "Int(4)".to_string()),
+            (3, 2, "Str(\"say \\\"hi\\\"\")".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn shift_jis_csv_needs_the_legacy_formats_feature() {
+    let csv = write_bytes(
+        "export_sjis.xls",
+        b"\x96\xbc\x91O,\x90\x94\x97\xca\r\n\x83e\x83X\x83g,5\r\n",
+    );
+    let result = read_values(&csv, None);
+    if cfg!(feature = "legacy-formats") {
+        let got: Vec<_> = result
+            .unwrap()
+            .iter()
+            .map(|(r, c, v)| (r, c, format!("{v:?}")))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, 1, "Str(\"名前\")".to_string()),
+                (1, 2, "Str(\"数量\")".to_string()),
+                (2, 1, "Str(\"テスト\")".to_string()),
+                (2, 2, "Int(5)".to_string()),
+            ]
+        );
+    } else {
+        let error = result.err().unwrap();
+        assert!(error.contains("not UTF-8"), "{error}");
+    }
+}
+
+/// A compound file whose directory holds `streams`.
+fn ole_file(streams: &[&str]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 512 + 128 * (streams.len() + 1)];
+    bytes[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    for (index, name) in std::iter::once(&"Root Entry").chain(streams).enumerate() {
+        let offset = 512 + 128 * index;
+        let units: Vec<u16> = name.encode_utf16().collect();
+        for (i, unit) in units.iter().enumerate() {
+            bytes[offset + i * 2..offset + i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        let len = ((units.len() + 1) * 2) as u16;
+        bytes[offset + 64..offset + 66].copy_from_slice(&len.to_le_bytes());
+        bytes[offset + 66] = if index == 0 { 5 } else { 2 };
+    }
+    bytes
+}
+
+#[test]
+fn unreadable_files_say_what_they_are() {
+    let encrypted = write_bytes(
+        "secret.xlsx",
+        &ole_file(&["EncryptionInfo", "EncryptedPackage"]),
+    );
+    for result in [
+        read_values(&encrypted, None).err(),
+        elixcee::reader::read_workbook(&encrypted).err(),
+        elixcee::reader::rows::RowReader::open(
+            &encrypted,
+            None,
+            elixcee::reader::rows::RowReaderOptions::default(),
+        )
+        .err(),
+    ] {
+        let error = result.unwrap();
+        assert!(error.contains("password-protected"), "{error}");
+    }
+
+    let word = write_bytes("letter.xls", &ole_file(&["WordDocument"]));
+    let error = read_values(&word, None).err().unwrap();
+    assert!(error.contains("without a Workbook stream"), "{error}");
+
+    let biff4 = write_bytes(
+        "old.xls",
+        &[0x09, 0x04, 0x06, 0x00, 0x00, 0x00, 0x10, 0x00, 0x01, 0x02],
+    );
+    let error = read_values(&biff4, None).err().unwrap();
+    assert!(error.contains("BIFF2-4"), "{error}");
+
+    let empty = write_bytes("empty.xls", b"");
+    assert!(read_values(&empty, None).err().unwrap().contains("empty"));
+
+    // Text saved as .xlsx is read as what it is; the row streamer, which
+    // only reads packages, names it.
+    let not_a_book = write_bytes("notes.xlsx", b"just some text\n");
+    assert_eq!(
+        values(&not_a_book),
+        vec![(1, 1, "Str(\"just some text\")".to_string())]
+    );
+    let error = elixcee::reader::rows::RowReader::open(
+        &not_a_book,
+        None,
+        elixcee::reader::rows::RowReaderOptions::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("delimited text"), "{error}");
+}
