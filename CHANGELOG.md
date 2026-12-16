@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Reader: a small workbook whose cells all point at one huge shared string
+  (Apache POI's `poc-shared-strings.xlsx`: 110 KB, one 1 MB string, 12,000
+  cells) used up all memory while every cell got its own copy and the
+  process was killed. Loading now stops with an error once a sheet's copied
+  text passes the new `ReadLimits::max_sheet_text_bytes` (default 1 GiB).
+  `read_values` still keeps such strings shared on its fast path.
 - Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
   load + one-cell edit + save takes about 40% less time and 40% less peak
   memory, `read_values` about a third less time, `load_workbook` about 18%
