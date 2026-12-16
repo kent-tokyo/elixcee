@@ -16,7 +16,10 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 pub(crate) mod fast_values;
-pub use fast_values::{CellValueRef, SheetValues, read_sheet_values, read_values};
+pub use fast_values::{
+    CellValueRef, ExcelDateTime, SheetValues, TypedValueRef, read_sheet_typed_values,
+    read_sheet_values, read_typed_values, read_values,
+};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -1211,6 +1214,7 @@ pub(crate) fn render_table_xml(table: &TableDef, table_id: u32) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub enum SheetCell {
     Integer(i64),
     Float(f64),
@@ -2233,14 +2237,38 @@ fn validate_xml_budget(name: &str, xml: &str) -> Result<(), String> {
     validator.finish(iter.malformed)
 }
 
+/// The archive's own name for the part `name`. OPC part names are
+/// case-insensitive, and some Windows tools write `xl/worksheets/Sheet1.xml`
+/// while the relationship says `worksheets/sheet1.xml`: an exact match wins,
+/// otherwise the first entry equal to `name` ignoring ASCII case.
+pub(crate) fn zip_part_name<R: Read + Seek>(archive: &ZipArchive<R>, name: &str) -> Option<String> {
+    if archive.index_for_name(name).is_some() {
+        return Some(name.to_string());
+    }
+    archive
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|candidate| candidate.eq_ignore_ascii_case(name))
+        .map(|candidate| candidate.into_owned())
+}
+
+/// `archive.by_name(name)`, falling back to a case-insensitive match.
+fn zip_entry_by_part_name<'a, R: Read + Seek>(
+    archive: &'a mut ZipArchive<R>,
+    name: &str,
+) -> Result<zip::read::ZipFile<'a, R>, String> {
+    let actual = zip_part_name(archive, name).unwrap_or_else(|| name.to_string());
+    archive
+        .by_name(&actual)
+        .map_err(|e| format!("{}: {}", name, e))
+}
+
 #[cfg(feature = "python")]
 fn zip_read_text<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
 ) -> Result<String, String> {
-    let mut entry = archive
-        .by_name(name)
-        .map_err(|e| format!("{}: {}", name, e))?;
+    let mut entry = zip_entry_by_part_name(archive, name)?;
     let mut s = String::new();
     entry
         .by_ref()
@@ -2287,9 +2315,7 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     name: &str,
     budget: &ReadBudget,
 ) -> Result<String, String> {
-    let entry = archive
-        .by_name(name)
-        .map_err(|e| format!("{}: {}", name, e))?;
+    let entry = zip_entry_by_part_name(archive, name)?;
     // The declared size was already bounded by `validate_zip_archive*`
     // (per-entry cap and compression-ratio limit); reserving it up front
     // avoids repeatedly regrowing and copying a large worksheet buffer.
@@ -3877,7 +3903,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
 
-    let shared: Vec<String> = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
+    let shared: Vec<String> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
@@ -3887,7 +3913,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         vec![]
     };
 
-    let styles = if archive.index_for_name("xl/styles.xml").is_some() {
+    let styles = if zip_part_name(&archive, "xl/styles.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/styles.xml", &budget)?;
         budget.check()?;
         xlsx_styles(&xml)
@@ -3901,13 +3927,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             .get(&rid)
             .ok_or_else(|| format!("worksheet relationship is missing for {name} ({rid})"))?;
         let zip_path = resolve_xlsx_target(target)?;
-        let sheet_xml = if archive.index_for_name(&zip_path).is_some() {
-            let xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
-            budget.check()?;
-            xml
-        } else {
+        let Some(zip_path) = zip_part_name(&archive, &zip_path) else {
             return Err(format!("worksheet part is missing: {zip_path}"));
         };
+        let sheet_xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
+        budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
         // The scanner also hands back the worksheet without its
@@ -3955,7 +3979,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         // missing `.rels`/unresolvable target/unparseable table part -- each just
         // contributes nothing, matching this reader's convention elsewhere.
         let sheet_rels_name = crate::part_rels_name(&zip_path);
-        let has_sheet_rels = archive.index_for_name(&sheet_rels_name).is_some();
+        let has_sheet_rels = zip_part_name(&archive, &sheet_rels_name).is_some();
         let sheet_rels_xml = if has_sheet_rels {
             Some(zip_read_text_with_budget(
                 &mut archive,
@@ -4029,7 +4053,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         if let Some(sheet_rels_xml) = &sheet_rels_xml {
             for target in xlsx_rels(sheet_rels_xml, "/comments").into_values() {
                 let resolved = resolve_part_target(&sheet_rels_base, &target);
-                let exists = archive.index_for_name(&resolved).is_some();
+                let exists = zip_part_name(&archive, &resolved).is_some();
                 if exists {
                     let comments_xml = zip_read_text_with_budget(&mut archive, &resolved, &budget)?;
                     comment_cells.extend(xlsx_comment_cells(&comments_xml));
@@ -4632,6 +4656,9 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
     let mut strings = vec![];
     let mut in_si = false;
     let mut in_t = false;
+    // Phonetic (furigana) runs: `<rPh><t>トクイサキ</t></rPh>` is a reading
+    // hint Excel never shows in the cell, so its text is not part of the value.
+    let mut phonetic_depth = 0usize;
     let mut current = String::new();
 
     while let Some(ev) = iter.next_ev() {
@@ -4641,11 +4668,13 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                 match local {
                     "si" => {
                         in_si = true;
+                        phonetic_depth = 0;
                         current.clear();
                     }
                     "t" => {
                         in_t = true;
                     }
+                    "rPh" if matches!(ev, Ev::Open(..)) => phonetic_depth += 1,
                     _ => {}
                 }
             }
@@ -4659,11 +4688,12 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                     "t" => {
                         in_t = false;
                     }
+                    "rPh" => phonetic_depth = phonetic_depth.saturating_sub(1),
                     _ => {}
                 }
             }
             Ev::Text(text) => {
-                if in_si && in_t {
+                if in_si && in_t && phonetic_depth == 0 {
                     current.push_str(text);
                 }
             }
@@ -5652,6 +5682,8 @@ fn xlsx_sheet_cells_impl(
     let mut cur_formula = String::new();
     let mut in_is_t = false; // inside <is><t>
     let mut is_text = String::new();
+    // Inside an inline string's `<rPh>` (furigana reading, not part of the value).
+    let mut in_phonetic = false;
     let event_checks = validation_budget.is_some_and(ReadBudget::needs_event_checks);
 
     while let Some(ev) = iter.next_ev() {
@@ -5675,7 +5707,13 @@ fn xlsx_sheet_cells_impl(
                             if first_row.is_none() && cur_row != 0 {
                                 first_row = Some(cur_row);
                             }
+                        } else {
+                            // `r` is optional: a row without it is the one
+                            // after the previous row.
+                            cur_row = cur_row.saturating_add(1);
                         }
+                        // Cells without `r` count from column A of each row.
+                        cur_col = 0;
                         let hidden = attr_is_true(attrs, "hidden");
                         if hidden {
                             pending_hidden_row_run = Some(match pending_hidden_row_run {
@@ -5735,13 +5773,20 @@ fn xlsx_sheet_cells_impl(
                         cur_type.clear();
                         cur_type.push_str(attr_get(attrs, "t").unwrap_or(""));
                         in_v = false;
-                        if let Some(r) = attr_get(attrs, "r")
-                            && let Some((row, col)) = parse_cell_ref(r)
-                        {
-                            cur_row = row;
-                            cur_col = col;
+                        match attr_get(attrs, "r") {
+                            Some(r) => {
+                                if let Some((row, col)) = parse_cell_ref(r) {
+                                    cur_row = row;
+                                    cur_col = col;
+                                }
+                            }
+                            // `r` is optional: a cell without it is the one
+                            // after the previous cell of the row.
+                            None if cur_row > 0 => cur_col = cur_col.saturating_add(1),
+                            None => {}
                         }
                         is_text.clear();
+                        in_phonetic = false;
                         in_f = false;
                         cur_formula.clear();
                         // s="N" is a 0-based index into <cellXfs> (Milestone read-item 6)
@@ -5789,11 +5834,11 @@ fn xlsx_sheet_cells_impl(
                             cur_formula.clear();
                         }
                     }
-                    "t" => {
-                        // inside <is> for inline strings
+                    "t" if !in_phonetic && matches!(ev, Ev::Open(..)) => {
+                        // inside <is> for inline strings (rich runs append)
                         in_is_t = true;
-                        is_text.clear();
                     }
+                    "rPh" if matches!(ev, Ev::Open(..)) => in_phonetic = true,
                     "mergeCell" => {
                         if let Some(rect) = attr_get(attrs, "ref").and_then(parse_merge_ref) {
                             merged_ranges.push(rect);
@@ -5843,6 +5888,7 @@ fn xlsx_sheet_cells_impl(
                     "t" => {
                         in_is_t = false;
                     }
+                    "rPh" => in_phonetic = false,
                     "f" => {
                         if in_f && cur_row > 0 && cur_col > 0 && !cur_formula.is_empty() {
                             formulas.insert((cur_row, cur_col), cur_formula.clone());
@@ -6971,7 +7017,13 @@ fn ods_parse(xml: &str) -> Vec<WorkbookSheet> {
                             .filter(|n| *n >= 1)
                             .unwrap_or(1);
                         let cell_type = attr_get(attrs, "value-type").unwrap_or("").to_string();
-                        let val_attr = attr_get(attrs, "value").unwrap_or("").to_string();
+                        // Dates and times carry their value in their own attribute.
+                        let value_attr = match cell_type.as_str() {
+                            "date" => "date-value",
+                            "time" => "time-value",
+                            _ => "value",
+                        };
+                        let val_attr = attr_get(attrs, value_attr).unwrap_or("").to_string();
                         let bool_attr = attr_get(attrs, "boolean-value").unwrap_or("").to_string();
                         cell_text.clear();
                         in_text_p = false;
@@ -7065,6 +7117,11 @@ fn emit_ods_cell(sheets: &mut [WorkbookSheet], state: OdsCellState) {
     let cell = ods_make_cell(&state);
     if let Some(c) = cell {
         // Only write the first column for repeated cells (the rest are assumed identical/empty)
+        if let Some(code) = ods_date_number_format(&state.cell_type, &c) {
+            sheet
+                .cell_number_formats
+                .insert((state.row, state.col), code.to_string());
+        }
         sheet.cells.insert((state.row, state.col), c);
     }
     // Additional repeated columns: skip (usually trailing empties)
@@ -7084,8 +7141,118 @@ fn ods_make_cell(s: &OdsCellState) -> Option<SheetCell> {
             }
         }
         "boolean" => Some(SheetCell::Bool(s.bool_attr == "true")),
+        "date" => ods_date_serial(&s.val_attr).map(num_to_cell),
+        "time" => ods_duration_days(&s.val_attr).map(num_to_cell),
         _ => None, // empty / formula result not available / etc.
     }
+}
+
+/// The number format a date/time cell read from `.ods` gets, so the value is
+/// still shown (and typed) as a date, like the `.xls` reader does.
+fn ods_date_number_format(cell_type: &str, cell: &SheetCell) -> Option<&'static str> {
+    let serial = match cell {
+        SheetCell::Integer(n) => *n as f64,
+        SheetCell::Float(f) => *f,
+        _ => return None,
+    };
+    match cell_type {
+        "date" if serial.fract() == 0.0 => Some("yyyy-mm-dd"),
+        "date" => Some("yyyy-mm-dd hh:mm:ss"),
+        "time" if (0.0..1.0).contains(&serial) => Some("hh:mm:ss"),
+        "time" => Some("[h]:mm:ss"),
+        _ => None,
+    }
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// An `office:date-value` (`2026-11-01` or `2026-11-01T12:30:00.5`) as an
+/// Excel 1900-system serial. `None` for anything unparseable or before
+/// 1900-01-01 (Excel has no serial for it).
+fn ods_date_serial(value: &str) -> Option<f64> {
+    let (date, time) = match value.split_once('T') {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let mut parts = date.splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.get(..2)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > crate::types::days_in_month(year as i32, month)
+    {
+        return None;
+    }
+    // Serial 25569 is 1970-01-01; serials before 1900-03-01 are one lower
+    // because Excel counts the fictitious 1900-02-29.
+    let mut serial = days_from_civil(year, month, day) + 25_569;
+    if serial < 61 {
+        serial -= 1;
+    }
+    if serial < 1 {
+        return None;
+    }
+    let mut serial = serial as f64;
+    if let Some(time) = time {
+        let time = time.trim_end_matches('Z');
+        let mut fields = time.splitn(3, ':');
+        let hours: f64 = fields.next()?.parse().ok()?;
+        let minutes: f64 = fields.next().unwrap_or("0").parse().ok()?;
+        let seconds: f64 = fields.next().unwrap_or("0").parse().ok()?;
+        serial += (hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0;
+    }
+    Some(serial)
+}
+
+/// An `office:time-value` ISO 8601 duration (`PT12H30M00S`, `P1DT2H`,
+/// `-PT1H`) in days.
+fn ods_duration_days(value: &str) -> Option<f64> {
+    let (negative, rest) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let rest = rest.strip_prefix('P')?;
+    let mut seconds = 0.0f64;
+    let mut in_time = false;
+    let mut number = String::new();
+    let mut seen = false;
+    for c in rest.chars() {
+        match c {
+            'T' => in_time = true,
+            '0'..='9' | '.' | ',' => number.push(if c == ',' { '.' } else { c }),
+            unit => {
+                let n: f64 = number.parse().ok()?;
+                number.clear();
+                seen = true;
+                seconds += n * match (in_time, unit) {
+                    (false, 'Y') => 365.0 * 86_400.0,
+                    (false, 'M') => 30.0 * 86_400.0,
+                    (false, 'W') => 7.0 * 86_400.0,
+                    (false, 'D') => 86_400.0,
+                    (true, 'H') => 3600.0,
+                    (true, 'M') => 60.0,
+                    (true, 'S') => 1.0,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    if !number.is_empty() || !seen {
+        return None;
+    }
+    let days = seconds / 86_400.0;
+    Some(if negative { -days } else { days })
 }
 
 #[cfg(test)]
@@ -7531,6 +7698,99 @@ mod merge_tests {
         let data = xlsx_sheet_cells(xml, &[], &[]);
         assert_eq!(data.row_heights.get(&5), Some(&20.0));
         assert_eq!(data.hidden_rows, vec![(5, 5)]);
+    }
+
+    #[test]
+    fn ods_parse_reads_date_and_time_cells_as_serials() {
+        let xml = r#"<office:spreadsheet>
+<table:table table:name="Sheet1">
+<table:table-row>
+<table:table-cell office:value-type="date" office:date-value="2026-11-01" calcext:value-type="date"><text:p>2026/11/01</text:p></table:table-cell>
+<table:table-cell office:value-type="date" office:date-value="2026-11-01T18:00:00"><text:p>x</text:p></table:table-cell>
+<table:table-cell office:value-type="time" office:time-value="PT12H30M00S"><text:p>12:30</text:p></table:table-cell>
+<table:table-cell office:value-type="date" office:date-value="1900-01-01"/>
+<table:table-cell office:value-type="date" office:date-value="1900-03-01"/>
+<table:table-cell office:value-type="time" office:time-value="P1DT6H"/>
+</table:table-row>
+</table:table>
+</office:spreadsheet>"#;
+        let sheets = ods_parse(xml);
+        let cells = &sheets[0].cells;
+        assert_eq!(cells.get(&(1, 1)), Some(&SheetCell::Integer(46327)));
+        assert_eq!(cells.get(&(1, 2)), Some(&SheetCell::Float(46327.75)));
+        assert_eq!(cells.get(&(1, 3)), Some(&SheetCell::Float(12.5 / 24.0)));
+        assert_eq!(cells.get(&(1, 4)), Some(&SheetCell::Integer(1)));
+        assert_eq!(cells.get(&(1, 5)), Some(&SheetCell::Integer(61)));
+        assert_eq!(cells.get(&(1, 6)), Some(&SheetCell::Float(1.25)));
+        let formats = &sheets[0].cell_number_formats;
+        assert_eq!(formats.get(&(1, 1)).map(String::as_str), Some("yyyy-mm-dd"));
+        assert_eq!(
+            formats.get(&(1, 2)).map(String::as_str),
+            Some("yyyy-mm-dd hh:mm:ss")
+        );
+        assert_eq!(formats.get(&(1, 3)).map(String::as_str), Some("hh:mm:ss"));
+        assert_eq!(formats.get(&(1, 6)).map(String::as_str), Some("[h]:mm:ss"));
+    }
+
+    #[test]
+    fn shared_strings_leave_out_phonetic_readings() {
+        let xml = concat!(
+            r#"<sst><si><t xml:space="preserve">得意先</t><rPh sb="0" eb="3"><t>トクイサキ</t></rPh><phoneticPr fontId="1"/></si>"#,
+            r#"<si><r><t>豊田</t></r><r><t>車会社</t></r><rPh sb="0" eb="2"><t>トヨタ</t></rPh><rPh sb="2" eb="5"><t>クルマカイシャ</t></rPh></si>"#,
+            r#"<si><t>plain</t></si></sst>"#
+        );
+        assert_eq!(
+            xlsx_shared_strings(xml),
+            vec![
+                "得意先".to_string(),
+                "豊田車会社".to_string(),
+                "plain".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_strings_concatenate_runs_and_leave_out_phonetic_readings() {
+        let xml = concat!(
+            r#"<worksheet><sheetData><row r="1">"#,
+            r#"<c r="A1" t="inlineStr"><is><t>得意先</t><rPh sb="0" eb="3"><t>トクイサキ</t></rPh></is></c>"#,
+            r#"<c r="B1" t="inlineStr"><is><r><t>a</t></r><r><t>b</t></r></is></c>"#,
+            r#"</row></sheetData></worksheet>"#
+        );
+        let cells = xlsx_sheet_cells(xml, &[], &[]).cells;
+        assert_eq!(cells[&(1, 1)], SheetCell::Str("得意先".to_string()));
+        assert_eq!(cells[&(1, 2)], SheetCell::Str("ab".to_string()));
+    }
+
+    #[test]
+    fn cells_and_rows_without_references_are_placed_by_position() {
+        let shared = vec!["Name".to_string(), "Date".to_string()];
+        let xml = concat!(
+            r#"<worksheet><sheetData>"#,
+            r#"<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>"#,
+            r#"<row><c><v>46327</v></c><c t="str"><v>x</v></c></row>"#,
+            r#"<row r="5"><c><v>5</v></c><c r="D5"><v>7</v></c><c><v>8</v></c></row>"#,
+            r#"<row><c><v>6</v></c></row>"#,
+            r#"</sheetData></worksheet>"#
+        );
+        let mut cells: Vec<_> = xlsx_sheet_cells(xml, &shared, &[])
+            .cells
+            .into_iter()
+            .collect();
+        cells.sort_by_key(|(pos, _)| *pos);
+        assert_eq!(
+            cells,
+            vec![
+                ((1, 1), SheetCell::Str("Name".to_string())),
+                ((1, 2), SheetCell::Str("Date".to_string())),
+                ((2, 1), SheetCell::Integer(46327)),
+                ((2, 2), SheetCell::Str("x".to_string())),
+                ((5, 1), SheetCell::Integer(5)),
+                ((5, 4), SheetCell::Integer(7)),
+                ((5, 5), SheetCell::Integer(8)),
+                ((6, 1), SheetCell::Integer(6)),
+            ]
+        );
     }
 
     #[test]

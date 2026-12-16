@@ -26,11 +26,12 @@
 use super::{
     CellList, ExcelError, ReadBudget, ReadOptions, SHEET_MAX_CELLS, SheetCell,
     XML_MAX_ATTRIBUTE_VALUE_BYTES, XML_MAX_ATTRIBUTES, XML_MAX_ELEMENTS, XML_MAX_TEXT_NODE_BYTES,
-    XlsxSheetData, XmlBudgetValidator, XmlIter, num_to_cell, parse_cell_ref, resolve_xlsx_target,
-    validate_shared_strings, validate_sheet_model, validate_workbook_model_count,
-    validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
-    validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
-    xlsx_sheet_cells_validated, xlsx_workbook_sheets, xlsx_worksheet_rels, xml_unescape_cow,
+    XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell, parse_cell_ref,
+    resolve_xlsx_target, validate_shared_strings, validate_sheet_model,
+    validate_workbook_model_count, validate_workbook_sheet_elements, validate_workbook_sheets,
+    validate_xml_preamble, validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings,
+    xlsx_sheet_cells_impl, xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904,
+    xlsx_workbook_sheets, xlsx_worksheet_rels, xml_unescape_cow, zip_part_name,
     zip_read_text_unvalidated_with_budget, zip_read_text_with_budget,
 };
 use std::borrow::Cow;
@@ -60,6 +61,9 @@ pub(crate) enum FastCell {
     Owned(u32),
     Bool(bool),
     Error(ExcelError),
+    /// A number shown with a date or time format (typed reads only): the
+    /// serial as stored, in the workbook's own date system.
+    Date(f64),
 }
 
 /// One cell value borrowed from a [`SheetValues`].
@@ -70,6 +74,74 @@ pub enum CellValueRef<'a> {
     Str(&'a str),
     Bool(bool),
     Error(&'a ExcelError),
+}
+
+/// One cell value of a typed read ([`read_typed_values`]): like
+/// [`CellValueRef`], with numbers shown as dates or times kept apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum TypedValueRef<'a> {
+    Int(i64),
+    Float(f64),
+    Str(&'a str),
+    Bool(bool),
+    Error(&'a ExcelError),
+    /// A number whose cell format is a date or time format.
+    DateTime(ExcelDateTime),
+}
+
+/// A date and/or time cell value: an Excel serial in the 1900 date system
+/// (a `date1904` workbook's serials are already converted), so serial 1 is
+/// 1900-01-01 and the fraction is the time of day.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExcelDateTime {
+    serial: f64,
+}
+
+impl ExcelDateTime {
+    /// Wrap a 1900-system serial.
+    pub fn from_serial(serial: f64) -> Self {
+        Self { serial }
+    }
+
+    /// The 1900-system serial (`46327.0` for 2026-11-01).
+    pub fn serial(&self) -> f64 {
+        self.serial
+    }
+
+    /// Whether the value has no date part (a time of day such as `0.5`).
+    pub fn is_time_only(&self) -> bool {
+        (0.0..1.0).contains(&self.serial)
+    }
+
+    /// `(year, month, day)` of the date part, or `None` before serial 1.
+    /// Serial 60 is Excel's fictitious 1900-02-29.
+    pub fn date(&self) -> Option<(i32, u32, u32)> {
+        let (days, _) = self.split()?;
+        (days >= 1).then(|| crate::types::serial_to_ymd(days))
+    }
+
+    /// `(hour, minute, second, nanosecond)` of the time part, rounded to
+    /// the millisecond as Excel stores it.
+    pub fn time(&self) -> Option<(u32, u32, u32, u32)> {
+        let (_, millis) = self.split()?;
+        let secs = (millis / 1000) as u32;
+        Some((
+            secs / 3600,
+            secs / 60 % 60,
+            secs % 60,
+            (millis % 1000) as u32 * 1_000_000,
+        ))
+    }
+
+    /// Whole days and milliseconds into the day.
+    fn split(&self) -> Option<(i64, i64)> {
+        if !self.serial.is_finite() || self.serial < 0.0 || self.serial >= 3_000_000.0 {
+            return None;
+        }
+        let total = (self.serial * 86_400_000.0).round() as i64;
+        Some((total / 86_400_000, total % 86_400_000))
+    }
 }
 
 /// The values of one worksheet, sorted by `(row, col)` with no duplicates.
@@ -84,6 +156,8 @@ pub struct SheetValues {
     /// Last used row / column (0 for an empty sheet). The grid starts at A1.
     pub(crate) rows: u32,
     pub(crate) cols: u32,
+    /// The workbook uses the 1904 date system.
+    date1904: bool,
 }
 
 impl SheetValues {
@@ -107,6 +181,34 @@ impl SheetValues {
         self.cells.is_empty()
     }
 
+    /// Whether the workbook uses the 1904 date system. Only known for typed
+    /// reads ([`read_typed_values`]); `false` otherwise.
+    pub fn date1904(&self) -> bool {
+        self.date1904
+    }
+
+    /// The non-empty cells with dates and times told apart from numbers.
+    /// Cells come back as [`TypedValueRef::DateTime`] only from a typed read
+    /// ([`read_typed_values`]); after [`read_values`] every number is a number.
+    pub fn iter_typed(&self) -> impl Iterator<Item = (u32, u32, TypedValueRef<'_>)> + '_ {
+        let offset = if self.date1904 { 1462.0 } else { 0.0 };
+        self.cells.iter().map(move |(row, col, cell)| {
+            let value = match cell {
+                FastCell::Date(serial) => {
+                    TypedValueRef::DateTime(ExcelDateTime::from_serial(serial + offset))
+                }
+                other => match self.value(other) {
+                    CellValueRef::Int(n) => TypedValueRef::Int(n),
+                    CellValueRef::Float(f) => TypedValueRef::Float(f),
+                    CellValueRef::Str(s) => TypedValueRef::Str(s),
+                    CellValueRef::Bool(b) => TypedValueRef::Bool(b),
+                    CellValueRef::Error(e) => TypedValueRef::Error(e),
+                },
+            };
+            (*row, *col, value)
+        })
+    }
+
     /// The non-empty cells as `(row, col, value)`, 1-based, in row-major order.
     pub fn iter(&self) -> impl Iterator<Item = (u32, u32, CellValueRef<'_>)> + '_ {
         self.cells
@@ -120,6 +222,10 @@ impl SheetValues {
             FastCell::Float(f) => CellValueRef::Float(*f),
             FastCell::Bool(b) => CellValueRef::Bool(*b),
             FastCell::Error(e) => CellValueRef::Error(e),
+            FastCell::Date(f) => match num_to_cell(*f) {
+                SheetCell::Integer(n) => CellValueRef::Int(n),
+                _ => CellValueRef::Float(*f),
+            },
             FastCell::Shared(_) | FastCell::Slice { .. } | FastCell::Owned(_) => {
                 CellValueRef::Str(self.text(cell))
             }
@@ -136,12 +242,19 @@ impl SheetValues {
         }
     }
 
-    fn from_sheet_cells(cells: HashMap<(u32, u32), SheetCell>, shared: Vec<String>) -> Self {
+    /// `is_date(row, col)` marks the numbers shown as dates (typed reads).
+    fn from_sheet_cells(
+        cells: HashMap<(u32, u32), SheetCell>,
+        shared: Vec<String>,
+        is_date: impl Fn(u32, u32) -> bool,
+    ) -> Self {
         let mut owned = Vec::new();
         let mut list: Vec<(u32, u32, FastCell)> = cells
             .into_iter()
             .map(|((row, col), cell)| {
                 let value = match cell {
+                    SheetCell::Integer(n) if is_date(row, col) => FastCell::Date(n as f64),
+                    SheetCell::Float(f) if is_date(row, col) => FastCell::Date(f),
                     SheetCell::Integer(n) => FastCell::Int(n),
                     SheetCell::Float(f) => FastCell::Float(f),
                     SheetCell::Bool(b) => FastCell::Bool(b),
@@ -162,6 +275,7 @@ impl SheetValues {
             cells: list,
             rows: 0,
             cols: 0,
+            date1904: false,
         };
         values.compute_extent();
         values
@@ -212,6 +326,58 @@ pub fn read_sheet_values(
     sheet: Option<&str>,
     options: &ReadOptions,
 ) -> Result<SheetValues, String> {
+    read_values_impl(path, sheet, options, false)
+}
+
+/// [`read_values`] that also reads each cell's number format, so numbers
+/// shown as dates or times come back as [`TypedValueRef::DateTime`] from
+/// [`SheetValues::iter_typed`] (with the workbook's `date1904` flag applied).
+/// A cell is a date when its format has a date or time part: the built-in
+/// date formats (ids 14–22, 27–36, 45–47, 50–58) and custom codes such as
+/// `yyyy/mm/dd`, `ggge"年"m"月"d"日"` or `[DBNum1][$-411]yyyy"年"m"月"d"日"`.
+///
+/// ```no_run
+/// use elixcee::reader::{TypedValueRef, read_typed_values};
+/// let values = read_typed_values("book.xlsx", None).unwrap();
+/// for (row, col, value) in values.iter_typed() {
+///     if let TypedValueRef::DateTime(when) = value {
+///         println!("{row},{col}: {:?} {:?}", when.date(), when.time());
+///     }
+/// }
+/// ```
+pub fn read_typed_values(path: &str, sheet: Option<&str>) -> Result<SheetValues, String> {
+    read_sheet_typed_values(path, sheet, &ReadOptions::default())
+}
+
+/// [`read_typed_values`] with explicit read limits.
+pub fn read_sheet_typed_values(
+    path: &str,
+    sheet: Option<&str>,
+    options: &ReadOptions,
+) -> Result<SheetValues, String> {
+    read_values_impl(path, sheet, options, true)
+}
+
+/// Built-in number formats (ids without a `<numFmt>` entry) that show dates
+/// or times, including the East Asian ones (27–36, 50–58).
+fn builtin_format_is_date(id: u32) -> bool {
+    matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58)
+}
+
+/// Whether the number format `id` (custom codes in `custom`) shows a date.
+fn format_id_is_date(id: u32, custom: &HashMap<u32, String>) -> bool {
+    match custom.get(&id) {
+        Some(code) => crate::formula::is_date_format(code),
+        None => builtin_format_is_date(id),
+    }
+}
+
+fn read_values_impl(
+    path: &str,
+    sheet: Option<&str>,
+    options: &ReadOptions,
+    typed: bool,
+) -> Result<SheetValues, String> {
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
     let extension = std::path::Path::new(path)
@@ -224,7 +390,13 @@ pub fn read_sheet_values(
         let mut sheets = super::read_workbook_with_options(path, options)?;
         let chosen = choose_sheet(sheets.iter().map(|s| s.name.as_str()), sheet)?;
         let ws = sheets.swap_remove(chosen);
-        let values = SheetValues::from_sheet_cells(ws.cells, Vec::new());
+        let formats = ws.cell_number_formats;
+        let values = SheetValues::from_sheet_cells(ws.cells, Vec::new(), |row, col| {
+            typed
+                && formats
+                    .get(&(row, col))
+                    .is_some_and(|code| crate::formula::is_date_format(code))
+        });
         values.check_grid_size()?;
         return Ok(values);
     }
@@ -234,6 +406,7 @@ pub fn read_sheet_values(
     budget.check()?;
     let wb_xml = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
     validate_workbook_sheet_elements(&wb_xml)?;
+    let date1904 = typed && xlsx_workbook_date1904(&wb_xml);
     let sheet_refs = xlsx_workbook_sheets(&wb_xml);
     validate_workbook_sheets(&sheet_refs)?;
     validate_workbook_model_count(sheet_refs.len())?;
@@ -245,11 +418,11 @@ pub fn read_sheet_values(
         .get(rid)
         .ok_or_else(|| format!("worksheet relationship is missing for {name} ({rid})"))?;
     let zip_path = resolve_xlsx_target(target)?;
-    if archive.index_for_name(&zip_path).is_none() {
+    let Some(zip_path) = zip_part_name(&archive, &zip_path) else {
         return Err(format!("worksheet part is missing: {zip_path}"));
-    }
+    };
 
-    let shared: Vec<String> = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
+    let shared: Vec<String> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
@@ -259,9 +432,23 @@ pub fn read_sheet_values(
         Vec::new()
     };
 
+    // Typed reads: which cellXfs entries (a cell's `s`) show dates.
+    let styles = if typed && zip_part_name(&archive, "xl/styles.xml").is_some() {
+        let xml = zip_read_text_with_budget(&mut archive, "xl/styles.xml", &budget)?;
+        budget.check()?;
+        xlsx_styles(&xml)
+    } else {
+        XlsxStyles::default()
+    };
+    let date_xfs: Vec<bool> = styles
+        .cell_xfs
+        .iter()
+        .map(|id| id.is_some_and(|id| format_id_is_date(id, &styles.number_formats)))
+        .collect();
+
     let xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
     budget.check()?;
-    let values = match scan_worksheet(&zip_path, &xml, shared.len(), &budget)? {
+    let mut values = match scan_worksheet(&zip_path, &xml, shared.len(), &budget, &date_xfs)? {
         Some(scan) => {
             let mut values = SheetValues {
                 xml,
@@ -270,6 +457,7 @@ pub fn read_sheet_values(
                 cells: scan.cells,
                 rows: 0,
                 cols: 0,
+                date1904: false,
             };
             if !scan.sorted {
                 normalise_order(&mut values.cells);
@@ -278,10 +466,17 @@ pub fn read_sheet_values(
             values
         }
         None => {
-            let data = xlsx_sheet_cells_validated(&zip_path, &xml, &shared, &[], &budget)?;
-            SheetValues::from_sheet_cells(data.cells, shared)
+            let data =
+                xlsx_sheet_cells_validated(&zip_path, &xml, &shared, &styles.cell_xfs, &budget)?;
+            let style_ids = data.style_ids;
+            SheetValues::from_sheet_cells(data.cells, shared, |row, col| {
+                style_ids
+                    .get(&(row, col))
+                    .is_some_and(|id| format_id_is_date(*id, &styles.number_formats))
+            })
         }
     };
+    values.date1904 = date1904;
     validate_sheet_model(name, values.cells.len(), 0)?;
     values.check_grid_size()?;
     Ok(values)
@@ -338,9 +533,10 @@ fn scan_worksheet(
     xml: &str,
     shared_len: usize,
     budget: &ReadBudget,
+    date_xfs: &[bool],
 ) -> Result<Option<Scan>, String> {
     Ok(
-        scan_sheet_data(name, xml, shared_len, budget, None)?.map(|(scanner, _)| Scan {
+        scan_sheet_data(name, xml, shared_len, budget, None, date_xfs)?.map(|(scanner, _)| Scan {
             cells: scanner.cells,
             owned: scanner.owned,
             sorted: scanner.sorted,
@@ -356,6 +552,7 @@ fn scan_sheet_data<'a>(
     shared_len: usize,
     budget: &'a ReadBudget,
     full: Option<FullState<'a>>,
+    date_xfs: &'a [bool],
 ) -> Result<Option<(Scanner<'a>, String)>, String> {
     // Control characters and DTD/entity declarations are rejected anywhere in
     // the document, cell text included, exactly as the full reader does.
@@ -372,6 +569,7 @@ fn scan_sheet_data<'a>(
     }
     let mut scanner = Scanner::new(xml, after_name, shared_len, budget);
     scanner.full = full;
+    scanner.date_xfs = date_xfs;
     let Some((self_close, attrs)) = scanner.tag_attrs() else {
         return Ok(None);
     };
@@ -455,6 +653,9 @@ struct Scanner<'a> {
     /// Load-path mode: also collect formulas, style indices and row
     /// properties (`sheet_cells_fast`). Off for `read_values`.
     full: Option<FullState<'a>>,
+    /// Typed reads: `date_xfs[s]` marks a cell style that shows dates, so
+    /// its numbers become `FastCell::Date`. Empty otherwise.
+    date_xfs: &'a [bool],
 }
 
 /// What the full reader records from `<sheetData>` besides values, with the
@@ -511,6 +712,7 @@ impl<'a> Scanner<'a> {
             elements: 1,
             attributes: 0,
             full: None,
+            date_xfs: &[],
         }
     }
 
@@ -856,6 +1058,17 @@ impl<'a> Scanner<'a> {
                     FastCell::Shared(index as u32)
                 }
                 "" | "n" => match raw.parse::<f64>() {
+                    Ok(f)
+                        if !self.date_xfs.is_empty()
+                            && attrs
+                                .s
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .and_then(|index| self.date_xfs.get(index))
+                                .copied()
+                                .unwrap_or(false) =>
+                    {
+                        FastCell::Date(f)
+                    }
                     Ok(f) => match num_to_cell(f) {
                         SheetCell::Integer(n) => FastCell::Int(n),
                         SheetCell::Float(f) => FastCell::Float(f),
@@ -918,6 +1131,8 @@ impl FullState<'_> {
             if self.first_row.is_none() && self.cur_row != 0 {
                 self.first_row = Some(self.cur_row);
             }
+        } else {
+            self.cur_row = self.cur_row.saturating_add(1);
         }
         let cur_row = self.cur_row;
         if is_true(attrs.hidden) {
@@ -971,7 +1186,7 @@ pub(super) fn sheet_cells_fast(
         style_ids: HashMap::new(),
         raw_style_indices: HashMap::new(),
     };
-    let Some((scanner, outer)) = scan_sheet_data(name, xml, shared.len(), budget, Some(full))?
+    let Some((scanner, outer)) = scan_sheet_data(name, xml, shared.len(), budget, Some(full), &[])?
     else {
         return Ok(None);
     };
@@ -1012,6 +1227,7 @@ pub(super) fn sheet_cells_fast(
             FastCell::Float(f) => SheetCell::Float(f),
             FastCell::Bool(b) => SheetCell::Bool(b),
             FastCell::Error(e) => SheetCell::Error(e),
+            FastCell::Date(f) => num_to_cell(f),
             FastCell::Shared(index) => SheetCell::Str(shared[index as usize].clone()),
             FastCell::Slice { start, end } => {
                 SheetCell::Str(sheet_xml[start as usize..end as usize].to_string())
@@ -1050,7 +1266,7 @@ mod tests {
 
     fn scan(xml: &str, shared: &[String]) -> Option<SheetValues> {
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
-        let scan = scan_worksheet("sheet.xml", xml, shared.len(), &budget).unwrap()?;
+        let scan = scan_worksheet("sheet.xml", xml, shared.len(), &budget, &[]).unwrap()?;
         let mut values = SheetValues {
             xml: xml.to_string(),
             shared: shared.to_vec(),
@@ -1058,6 +1274,7 @@ mod tests {
             cells: scan.cells,
             rows: 0,
             cols: 0,
+            date1904: false,
         };
         if !scan.sorted {
             normalise_order(&mut values.cells);
@@ -1077,6 +1294,7 @@ mod tests {
                     FastCell::Float(f) => SheetCell::Float(*f),
                     FastCell::Bool(b) => SheetCell::Bool(*b),
                     FastCell::Error(e) => SheetCell::Error(e.clone()),
+                    FastCell::Date(f) => num_to_cell(*f),
                     other => SheetCell::Str(values.text(other).to_string()),
                 };
                 ((*row, *col), v)
@@ -1179,9 +1397,9 @@ mod tests {
     fn malformed_markup_outside_sheet_data_is_still_rejected() {
         let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData><pageMargins></worksheet>";
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
-        assert!(scan_worksheet("sheet.xml", xml, 0, &budget).is_err());
+        assert!(scan_worksheet("sheet.xml", xml, 0, &budget, &[]).is_err());
         let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"str\"><v>a\u{1}b</v></c></row></sheetData></worksheet>";
-        assert!(scan_worksheet("sheet.xml", xml, 0, &budget).is_err());
+        assert!(scan_worksheet("sheet.xml", xml, 0, &budget, &[]).is_err());
     }
 
     #[test]
