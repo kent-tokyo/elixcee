@@ -95,11 +95,7 @@ impl Vm {
 
     /// `add_host_workbook_file` from values already in memory: one
     /// `(sheet name, cells)` pair per sheet, in tab order.
-    pub fn add_host_workbook(
-        &mut self,
-        name: &str,
-        sheets: Vec<HostSheet>,
-    ) -> Result<(), String> {
+    pub fn add_host_workbook(&mut self, name: &str, sheets: Vec<HostSheet>) -> Result<(), String> {
         if name.is_empty() || name.contains([']', '[']) {
             return Err(format!("invalid workbook name '{}'", name));
         }
@@ -632,6 +628,20 @@ mod tests {
         let cells = vm.host_workbook_cells("data.xlsx", "data").unwrap();
         assert_eq!(cells[&(1, 3)].value, Variant::Str("written".into()));
         assert_eq!(cells[&(1, 4)].value, Variant::Integer(4));
+    }
+
+    #[test]
+    fn sheet_variables_keep_their_workbook_while_another_is_active() {
+        let mut vm = vm_with_host();
+        run(
+            &mut vm,
+            "    Set mine = ThisWorkbook.Worksheets(1)\n    Set wb = Workbooks.Open(\"data.xlsx\")\n    \
+             Set theirs = wb.Worksheets(2)\n    mine.Range(\"A1\").Value = mine.Name & mine.Index & \"/\" & theirs.Name & theirs.Index\n    \
+             mine.Activate\n    Range(\"A2\").Value = ActiveWorkbook.Name = wb.Name",
+        )
+        .unwrap();
+        assert_eq!(vm.get_cell(1, 1), Variant::Str("sheet11/Other2".into()));
+        assert_eq!(vm.get_cell(2, 1), Variant::Boolean(false));
     }
 
     #[test]

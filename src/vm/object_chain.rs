@@ -568,8 +568,7 @@ impl Vm {
             ObjectRef::Range(range) => self.range_property(range, member, args),
             ObjectRef::Worksheet(key) => match member {
                 "name" | "index" | "visible" | "codename" => {
-                    let display = self.sheet_display_name(&key);
-                    self.eval_worksheet_property(&Expr::Str(display), member)
+                    self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
@@ -826,8 +825,7 @@ impl Vm {
                 other => Err(format!("Range property '{}' can't be set here", other)),
             },
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
-                let display = self.sheet_display_name(&key);
-                self.set_worksheet_property(&Expr::Str(display), property, value)
+                self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!("Object property '{}' can't be set here", property)),
@@ -845,13 +843,12 @@ impl Vm {
         let range = match object {
             ObjectRef::Range(range) => range,
             ObjectRef::Worksheet(key) => {
-                let display = self.sheet_display_name(&key);
                 return match method {
                     "activate" | "select" => self.exec_stmt_inner(&Stmt::SheetActivate {
-                        sheet: Expr::Str(display),
+                        sheet: Vm::sheet_key_expr(&key),
                     }),
                     "delete" => self.exec_stmt_inner(&Stmt::SheetsDelete {
-                        sheet: Expr::Str(display),
+                        sheet: Vm::sheet_key_expr(&key),
                     }),
                     other => Err(format!("Worksheet method '{}' is not implemented", other)),
                 };

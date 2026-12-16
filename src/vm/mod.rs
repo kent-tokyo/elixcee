@@ -7348,9 +7348,8 @@ impl Vm {
     /// `Range.Select` / `Range.Activate`: activates the range's sheet and
     /// makes the range its selection.
     pub(super) fn select_range(&mut self, range: RangeRef) -> Result<(), String> {
-        let display = self.sheet_display_name(&range.sheet);
         self.exec_stmt_inner(&Stmt::SheetActivate {
-            sheet: Expr::Str(display),
+            sheet: Vm::sheet_key_expr(&range.sheet),
         })?;
         self.selections.insert(range.sheet.clone(), range);
         Ok(())
@@ -9563,12 +9562,13 @@ impl Vm {
         self.require_sheet_exists(&display, &key)?;
         match property {
             "name" => Ok(Variant::Str(self.sheet_display_name(&key))),
-            "index" => self
-                .sheet_order
-                .iter()
-                .position(|candidate| candidate == &key)
-                .map(|index| Variant::Integer(index as i64 + 1))
-                .ok_or_else(|| format!("Sheet '{}' is missing from workbook order", display)),
+            "index" => match self.host_of_key(&key) {
+                Some(index) => self.host_workbooks[index].sheet_keys.iter(),
+                None => self.sheet_order.iter(),
+            }
+            .position(|candidate| candidate == &key)
+            .map(|index| Variant::Integer(index as i64 + 1))
+            .ok_or_else(|| format!("Sheet '{}' is missing from workbook order", display)),
             "visible" => Ok(Variant::Integer(
                 match self.sheet_states.get(&key).copied().unwrap_or_default() {
                     SheetState::Visible => -1,
