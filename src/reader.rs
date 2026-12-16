@@ -18,6 +18,8 @@ use zip::ZipArchive;
 pub(crate) mod fast_values;
 mod foreign;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use foreign::decode_text;
+#[cfg(not(target_family = "wasm"))]
 pub mod rows;
 pub use fast_values::{
     CellValueRef, ExcelDateTime, SheetValues, TypedValueRef, read_sheet_typed_values,
@@ -2490,6 +2492,48 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
 
 pub(crate) fn xlsx_shared_strings_for_stream(xml: &str) -> Vec<String> {
     xlsx_shared_strings(xml)
+}
+
+/// Shared strings that carry furigana (`<rPh>` readings), keyed by their
+/// visible text, with the whole source `<si>` element as the value. The
+/// writer reuses that element when it rebuilds the table, so Japanese
+/// readings (used by `PHONETIC` and by Excel's sort) survive a save.
+pub(crate) fn xlsx_phonetic_shared_strings(xml: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut rest = xml;
+    while let Some(start) = find_si_start(rest) {
+        let tail = &rest[start..];
+        let Some(end) = tail.find("</si>") else {
+            break;
+        };
+        let element = &tail[..end + "</si>".len()];
+        rest = &tail[end + "</si>".len()..];
+        if !element.contains("<rPh") {
+            continue;
+        }
+        let text = xlsx_shared_strings(&format!("<sst>{element}</sst>"))
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        out.entry(text).or_insert_with(|| element.to_string());
+    }
+    out
+}
+
+/// Byte offset of the next unprefixed `<si>` or `<si ...>` start tag.
+fn find_si_start(xml: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = xml[from..].find("<si") {
+        let at = from + i;
+        if matches!(
+            xml.as_bytes().get(at + 3),
+            Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+        ) {
+            return Some(at);
+        }
+        from = at + 3;
+    }
+    None
 }
 
 // ── Raw ZIP passthrough (Milestone: safe round-trip) ───────────────────────────

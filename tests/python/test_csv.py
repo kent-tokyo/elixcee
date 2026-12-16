@@ -86,6 +86,21 @@ def main() -> None:
         xcsv.write_csv(tsv_xlsx, semi, delimiter=";")
         with open(semi, encoding="utf-8", newline="") as handle:
             assert handle.read().startswith("code;name;qty"), semi
+        # Shift_JIS files from Japanese Excel are read without naming the encoding;
+        # other encodings take encoding=, and writing can target cp932.
+        sjis = os.path.join(tmp, "sjis.csv")
+        with open(sjis, "wb") as handle:
+            handle.write("氏名,金額\r\n山田太郎,1000\r\n".encode("cp932"))
+        assert xcsv.read_csv(sjis).get_range("A1:B2") == [["氏名", "金額"], ["山田太郎", 1000]]
+        gbk = os.path.join(tmp, "gbk.tsv")
+        with open(gbk, "wb") as handle:
+            handle.write("姓名\t金额\r\n张伟\t1\r\n".encode("gbk"))
+        assert xcsv.read_tsv(gbk, encoding="gbk").get_range("A2:B2") == [["张伟", 1]]
+        sjis_out = os.path.join(tmp, "sjis_out.csv")
+        xcsv.write_csv(xcsv.read_csv(sjis), sjis_out, encoding="cp932")
+        with open(sjis_out, "rb") as handle:
+            assert handle.read().decode("cp932") == "氏名,金額\r\n山田太郎,1000\r\n"
+
     print("csv ok")
 
 

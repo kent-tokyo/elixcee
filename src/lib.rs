@@ -8328,6 +8328,8 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let mut passthrough_source_names: Vec<String> = Vec::new();
     let mut source_archive_for_save: Option<zip::ZipArchive<std::fs::File>> = None;
     let mut defer_source_shared_strings = false;
+    let mut source_phonetic_strings: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut has_vba = false;
     let mut carried_overrides: Vec<(String, String)> = Vec::new();
     // Other workbook-level relationships (theme, calcChain, etc.) whose target part
@@ -8610,6 +8612,9 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
             defer_source_shared_strings =
                 shared_string_table_matches_index(&source_strings, &str_index);
+            if !defer_source_shared_strings {
+                source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
+            }
         }
         if vm.ooxml_structural_edit_dirty
             && has_unrewritable_structural_ooxml_refs(&raw_entries, allow_sheet_rename)
@@ -10175,8 +10180,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             inner: std::io::BufWriter::with_capacity(64 * 1024, &mut zip),
         };
         let mut strings_sink = strings_writer;
-        write_xlsx_shared_strings_from_index(&mut strings_sink, &str_index)
-            .map_err(|e| e.to_string())?;
+        write_xlsx_shared_strings_from_index(
+            &mut strings_sink,
+            &str_index,
+            &source_phonetic_strings,
+        )
+        .map_err(|e| e.to_string())?;
         strings_sink.inner.into_inner().map_err(|e| e.to_string())?;
     }
 
@@ -12058,6 +12067,7 @@ fn write_cell_value<W: XmlSink, T: std::fmt::Display>(
 fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     out: &mut W,
     index: &std::collections::HashMap<String, usize>,
+    phonetic: &std::collections::HashMap<String, String>,
 ) -> std::io::Result<()> {
     let count = index.len();
     write!(
@@ -12073,7 +12083,10 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
         .collect();
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
-        if s.trim() != s.as_str() {
+        if let Some(element) = phonetic.get(s.as_str()) {
+            // The source `<si>` with its furigana (`<rPh>`) readings.
+            writeln!(out, "{element}")?;
+        } else if s.trim() != s.as_str() {
             writeln!(
                 out,
                 "<si><t xml:space=\"preserve\">{}</t></si>",
@@ -12161,8 +12174,31 @@ mod shared_strings_tests {
             .collect::<HashMap<_, _>>();
         let expected = build_xlsx_shared_strings(&values);
         let mut actual = Vec::new();
-        write_xlsx_shared_strings_from_index(&mut actual, &index).unwrap();
+        write_xlsx_shared_strings_from_index(&mut actual, &index, &Default::default()).unwrap();
         assert_eq!(String::from_utf8(actual).unwrap(), expected);
+    }
+
+    #[test]
+    fn rebuilt_table_keeps_furigana_from_the_source_table() {
+        let source = concat!(
+            "<sst><si><t>plain</t></si>",
+            "<si><t>山田</t><rPh sb=\"0\" eb=\"2\"><t>ヤマダ</t></rPh><phoneticPr fontId=\"1\"/></si>",
+            "</sst>"
+        );
+        let phonetic = crate::reader::xlsx_phonetic_shared_strings(source);
+        assert_eq!(phonetic.len(), 1);
+        let index = [("new".to_string(), 0), ("山田".to_string(), 1)]
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let mut out = Vec::new();
+        write_xlsx_shared_strings_from_index(&mut out, &index, &phonetic).unwrap();
+        let xml = String::from_utf8(out).unwrap();
+        assert!(xml.contains("<si><t>new</t></si>"));
+        assert!(xml.contains("<rPh sb=\"0\" eb=\"2\"><t>ヤマダ</t></rPh>"));
+        assert_eq!(
+            crate::reader::xlsx_shared_strings_for_stream(&xml),
+            ["new", "山田"]
+        );
     }
 
     #[test]
