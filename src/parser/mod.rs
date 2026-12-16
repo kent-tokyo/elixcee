@@ -206,6 +206,7 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 while pos < chars.len() && chars[pos].is_ascii_digit() {
                     pos += 1;
                 }
+                let mut is_float = false;
                 if pos < chars.len()
                     && chars[pos] == '.'
                     && pos + 1 < chars.len()
@@ -215,8 +216,26 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                     while pos < chars.len() && chars[pos].is_ascii_digit() {
                         pos += 1;
                     }
+                    is_float = true;
+                }
+                // Scientific notation: `1E3`, `1.5E-2`, `2e+10`.
+                if pos < chars.len() && matches!(chars[pos], 'e' | 'E') {
+                    let sign = usize::from(matches!(chars.get(pos + 1), Some('+' | '-')));
+                    if chars.get(pos + 1 + sign).is_some_and(char::is_ascii_digit) {
+                        pos += 1 + sign;
+                        while pos < chars.len() && chars[pos].is_ascii_digit() {
+                            pos += 1;
+                        }
+                        is_float = true;
+                    }
+                }
+                if is_float {
                     let s: String = chars[start..pos].iter().collect();
-                    toks.push(Tok::Float(s.parse().unwrap()));
+                    let value: f64 = s.parse().unwrap_or(f64::INFINITY);
+                    if !value.is_finite() {
+                        return Err(format!("Overflow: numeric literal {s} is too large"));
+                    }
+                    toks.push(Tok::Float(value));
                 } else {
                     let s: String = chars[start..pos].iter().collect();
                     // A literal wider than i64 — reuse the existing Float

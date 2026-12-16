@@ -506,3 +506,42 @@ fn range_formatting_reads_writes_and_limits() {
         "is not implemented",
     );
 }
+
+#[test]
+fn scientific_notation_literals() {
+    says(
+        "MsgBox 1E+3\nMsgBox 1.5E-2 * 100\nMsgBox 2e3 + 1\nMsgBox 3E0",
+        &["1000", "1.5", "2001", "3"],
+    );
+    let err = crate::parser::parse("Sub T()\nx = 1E999\nEnd Sub\n").unwrap_err();
+    assert!(err.to_string().contains("Overflow"), "{err}");
+    // An identifier that merely starts with E after a number stays an error.
+    assert!(crate::parser::parse("Sub T()\nx = 1Ex\nEnd Sub\n").is_err());
+}
+
+#[test]
+fn worksheet_function_argument_shapes() {
+    says(
+        "Dim a(2)\na(0) = 1: a(1) = 2: a(2) = 3\nMsgBox WorksheetFunction.Sum(a)\n\
+         MsgBox WorksheetFunction.Max(Array(1, Empty, 3))\n\
+         MsgBox WorksheetFunction.Sum(DateSerial(2020, 1, 1), 1)\nMsgBox WorksheetFunction.Sum(Null)\n\
+         Set r = Range(\"A1:A2\")\nr.Value = 2\nMsgBox WorksheetFunction.Sum(r)\n\
+         MsgBox Application.Sum(Range(\"A1:A2\"))",
+        &["6", "3", "43832", "0", "4", "4"],
+    );
+    says(
+        "Worksheets.Add\nSheets(1).Range(\"A1\").Value = 1\n\
+         MsgBox WorksheetFunction.Sum(Sheets(1).Range(\"A1\"), Sheets(2).Range(\"A1\"))",
+        &["1"],
+    );
+    fails(
+        "MsgBox WorksheetFunction.Sum(1 / 0)",
+        "",
+        "Division by zero",
+    );
+    fails(
+        "MsgBox WorksheetFunction.Round(2.345, )",
+        "",
+        "omitted argument",
+    );
+}
