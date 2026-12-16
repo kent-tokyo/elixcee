@@ -9814,7 +9814,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
     let workbook_pr = workbook_source_xml
         .as_deref()
-        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"));
+        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"))
+        // A source with no workbook.xml (.xlsb, .xls) still keeps its date system.
+        .or_else(|| {
+            (workbook_source_xml.is_none() && vm.workbook_date1904())
+                .then(|| r#"<workbookPr date1904="1"/>"#.to_string())
+        });
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
