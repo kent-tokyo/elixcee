@@ -1377,6 +1377,13 @@ pub(super) fn sheet_cells_fast(
     if let Some(run) = full.pending_hidden_row_run.take() {
         full.hidden_rows.push(run);
     }
+    // Each cell will hold its own copy of its shared string.
+    let mut text_budget = super::SheetTextBudget::new(&budget.limits);
+    for (_, _, cell) in &fast_cells {
+        if let FastCell::Shared(index) = cell {
+            text_budget.charge(shared[*index as usize].len())?;
+        }
+    }
     let sorted = scanner_sorted;
     let mut fast_cells = fast_cells;
     if !sorted && list_cells {

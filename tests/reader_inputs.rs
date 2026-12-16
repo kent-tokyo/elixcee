@@ -509,3 +509,67 @@ fn unreadable_files_say_what_they_are() {
     .unwrap();
     assert!(error.contains("delimited text"), "{error}");
 }
+
+#[test]
+fn a_shared_string_repeated_in_every_cell_is_bounded() {
+    use elixcee::reader::{ReadLimits, ReadOptions, read_sheet_values, read_workbook_with_options};
+    // One 1 KiB shared string referenced by 200 cells: 200 KiB once copied
+    // into every cell, from a file of a few KiB.
+    let big = "x".repeat(1024);
+    let shared = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="200" uniqueCount="1"><si><t>{big}</t></si></sst>"#
+    );
+    let rows: String = (1..=100)
+        .map(|r| {
+            format!(
+                r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c><c r="B{r}" t="s"><v>0</v></c></row>"#
+            )
+        })
+        .collect();
+    let extra = [("xl/sharedStrings.xml", shared.as_str())];
+    // The byte scanner's path and (a comment sends the sheet there) the full reader's.
+    let fast = xlsx(
+        "shared-fast.xlsx",
+        "xl/worksheets/sheet1.xml",
+        &rows,
+        &extra,
+    );
+    let full = xlsx(
+        "shared-full.xlsx",
+        "xl/worksheets/sheet1.xml",
+        &format!("<!-- c -->{rows}"),
+        &extra,
+    );
+    let tight = ReadOptions {
+        limits: ReadLimits {
+            max_sheet_text_bytes: 100 * 1024,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    for path in [&fast, &full] {
+        let error = read_workbook_with_options(path, &tight).err().unwrap();
+        assert!(error.contains("max_sheet_text_bytes"), "{error}");
+        let mut vm = elixcee::vm::Vm::new();
+        let error = vm
+            .load_workbook_file_with_options(path, &tight)
+            .unwrap_err();
+        assert!(error.contains("max_sheet_text_bytes"), "{error}");
+        let sheets = read_workbook_with_options(path, &ReadOptions::default()).unwrap();
+        assert_eq!(sheets[0].cells.len(), 200);
+    }
+    // read_values keeps the string shared on its fast path.
+    assert_eq!(read_sheet_values(&fast, None, &tight).unwrap().len(), 200);
+    let zero = ReadOptions {
+        limits: ReadLimits {
+            max_sheet_text_bytes: 0,
+            ..ReadLimits::default()
+        },
+        ..ReadOptions::default()
+    };
+    assert!(
+        zero.validate()
+            .unwrap_err()
+            .contains("max_sheet_text_bytes")
+    );
+}
