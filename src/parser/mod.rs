@@ -206,6 +206,7 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 while pos < chars.len() && chars[pos].is_ascii_digit() {
                     pos += 1;
                 }
+                let mut is_float = false;
                 if pos < chars.len()
                     && chars[pos] == '.'
                     && pos + 1 < chars.len()
@@ -215,8 +216,26 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                     while pos < chars.len() && chars[pos].is_ascii_digit() {
                         pos += 1;
                     }
+                    is_float = true;
+                }
+                // Scientific notation: `1E3`, `1.5E-2`, `2e+10`.
+                if pos < chars.len() && matches!(chars[pos], 'e' | 'E') {
+                    let sign = usize::from(matches!(chars.get(pos + 1), Some('+' | '-')));
+                    if chars.get(pos + 1 + sign).is_some_and(char::is_ascii_digit) {
+                        pos += 1 + sign;
+                        while pos < chars.len() && chars[pos].is_ascii_digit() {
+                            pos += 1;
+                        }
+                        is_float = true;
+                    }
+                }
+                if is_float {
                     let s: String = chars[start..pos].iter().collect();
-                    toks.push(Tok::Float(s.parse().unwrap()));
+                    let value: f64 = s.parse().unwrap_or(f64::INFINITY);
+                    if !value.is_finite() {
+                        return Err(format!("Overflow: numeric literal {s} is too large"));
+                    }
+                    toks.push(Tok::Float(value));
                 } else {
                     let s: String = chars[start..pos].iter().collect();
                     // A literal wider than i64 — reuse the existing Float
@@ -960,6 +979,13 @@ impl Parser {
         let mut param_types = vec![];
         let mut param_modes = vec![];
         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
+            // VBA writes `Optional ByVal x`; `ByVal Optional x` is accepted too
+            let optional_first = if self.is_ident("optional") {
+                self.advance();
+                true
+            } else {
+                false
+            };
             let mode = if self.is_ident("byval") {
                 self.advance();
                 ParamMode::ByVal
@@ -974,7 +1000,7 @@ impl Parser {
                 self.advance();
                 true
             } else {
-                false
+                optional_first
             };
             let param_array = if self.is_ident("paramarray") {
                 self.advance();
@@ -2980,7 +3006,7 @@ impl Parser {
                                     String::new()
                                 }
                             };
-                            descending = val.contains("descend");
+                            descending = val.to_ascii_lowercase().contains("descend");
                         }
                         "header" => {
                             let val = match self.peek().clone() {
@@ -2993,7 +3019,7 @@ impl Parser {
                                     String::new()
                                 }
                             };
-                            header = val.contains("yes");
+                            header = val.to_ascii_lowercase().contains("yes");
                         }
                         _ => {
                             self.parse_expr()?;
@@ -3254,7 +3280,7 @@ impl Parser {
             "calculation" => {
                 self.expect_tok(Tok::Eq)?;
                 let val = self.consume_ident()?;
-                let mode = if val.contains("automatic") {
+                let mode = if val.to_ascii_lowercase().contains("automatic") {
                     CalcModeValue::Automatic
                 } else {
                     CalcModeValue::Manual
@@ -4045,9 +4071,7 @@ impl Parser {
         // `<var> Is Nothing` — an object-identity comparison, at the same
         // precedence tier as the value comparisons below (Microsoft's own
         // comparison-operators reference lists `result = object1 Is object2`
-        // alongside them). Only the `Is Nothing` right-hand side is modeled;
-        // a general `a Is b` is left unparsed rather than guessed at, and
-        // `Case Is > 5` never reaches here (parse_case_match consumes its own
+        // alongside them). A general `a Is b` is handled below; `Case Is > 5` never reaches here (parse_case_match consumes its own
         // `Is` before ever calling parse_expr).
         if self.is_ident("is")
             && self.is_ident_at(1, "nothing")
@@ -4074,6 +4098,15 @@ impl Parser {
             lhs = Expr::FuncCall {
                 name: "__is_nothing".to_string(),
                 args: vec![lhs],
+            };
+        }
+        // `a Is b`: object identity between two object expressions
+        if self.is_ident("is") && !self.is_ident_at(1, "nothing") {
+            self.advance(); // 'is'
+            let rhs = self.parse_concat()?;
+            lhs = Expr::FuncCall {
+                name: "__is_same".to_string(),
+                args: vec![lhs, rhs],
             };
         }
         loop {

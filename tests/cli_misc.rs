@@ -222,3 +222,140 @@ fn run_mode_reports_a_missing_sheet_and_workbook() {
     let out = elixcee(&[vba, "M", "--file", "/definitely/not/here.xlsx"]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn subcommand_errors_and_options() {
+    let m1 = temp("dup1.bas", b"Function F()\nEnd Function\n");
+    let m2 = temp(
+        "dup2.bas",
+        b"Function F()\nEnd Function\nSub Main()\nEnd Sub\n",
+    );
+    let bad = temp("bad.bas", b"Sub (\n");
+    let csv = temp("in.csv", b"a,b\n1,2\n");
+    let dir = std::env::temp_dir();
+    let xlsx = dir.join("elixcee_cli_misc_out.xlsx");
+    let back = dir.join("elixcee_cli_misc_back.csv");
+    let missing = dir.join("elixcee_cli_misc_missing.xlsx");
+    let (m1, m2, bad, csv) = (
+        m1.to_str().unwrap(),
+        m2.to_str().unwrap(),
+        bad.to_str().unwrap(),
+        csv.to_str().unwrap(),
+    );
+    let (xlsx, back, missing) = (
+        xlsx.to_str().unwrap(),
+        back.to_str().unwrap(),
+        missing.to_str().unwrap(),
+    );
+    let toml = dir.join("elixcee_cli_misc_missing.toml");
+    let toml = toml.to_str().unwrap();
+
+    // (arguments, text expected on stdout or stderr, exit success)
+    let cases: Vec<(Vec<&str>, &str, bool)> = vec![
+        (
+            vec!["check", m1, m2],
+            "duplicate Function 'f' across modules",
+            false,
+        ),
+        (
+            vec!["check", m1, m2, "--entry", "Nope"],
+            "Sub 'Nope' not found",
+            false,
+        ),
+        (
+            vec!["check", bad, "--json"],
+            "\"kind\":\"parse_error\"",
+            false,
+        ),
+        (
+            vec!["check", missing, "--json"],
+            "\"kind\":\"io_error\"",
+            false,
+        ),
+        (
+            vec!["convert", csv, xlsx, "--delimiter", "semicolon"],
+            "2 row(s)",
+            true,
+        ),
+        (
+            vec!["convert", csv, xlsx, "--delimiter", "tab"],
+            "2 row(s)",
+            true,
+        ),
+        (vec!["convert", csv, xlsx], "2 row(s)", true),
+        (
+            vec!["convert", xlsx, back, "--delimiter", "|"],
+            "2 row(s)",
+            true,
+        ),
+        (
+            vec!["convert", csv, xlsx, "--delimiter", "ab"],
+            "takes one character",
+            false,
+        ),
+        (
+            vec!["convert", csv, xlsx, "--delimiter"],
+            "requires a value",
+            false,
+        ),
+        (
+            vec!["convert", csv, back],
+            "writes .xlsx from CSV/TSV input",
+            false,
+        ),
+        (
+            vec!["convert", csv, xlsx, "--sheet", "X"],
+            "workbook input only",
+            false,
+        ),
+        (
+            vec!["convert", xlsx, "out.pdf"],
+            "from workbook input",
+            false,
+        ),
+        (
+            vec!["diagnose", m2, "Main", "--file", missing, "--json"],
+            "\"kind\":\"io_error\"",
+            false,
+        ),
+        (
+            vec!["diagnose", m2, "Main", "--file", missing],
+            "cannot read",
+            false,
+        ),
+        (
+            vec!["diagnose", bad, "Main", "--file", xlsx],
+            "parse error in",
+            false,
+        ),
+        (vec!["diagnose", m2, "Main"], "Usage:", false),
+        (
+            vec!["test-workbook", toml, "--json"],
+            "\"kind\":\"io_error\"",
+            false,
+        ),
+        (vec!["test-workbook"], "Usage:", false),
+        (vec!["diagnose-workbook", toml], "cannot read", false),
+        (
+            vec![m2, "Main", "--file", xlsx, "--sheet", "Nope", "--json"],
+            "sheet_setup_error",
+            false,
+        ),
+        (
+            vec![m2, "Main", "--file", xlsx, "--sheet", "Nope"],
+            "Sheet 'Nope' not found",
+            false,
+        ),
+        (
+            vec![m2, "Main", "--file", missing, "--json"],
+            "\"kind\":\"io_error\"",
+            false,
+        ),
+    ];
+    for (args, expected, success) in cases {
+        let out = elixcee(&args);
+        let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(all.contains(expected), "{args:?}: {all}");
+        assert_eq!(out.status.success(), success, "{args:?}: {all}");
+    }
+}

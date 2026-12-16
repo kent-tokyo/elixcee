@@ -1578,3 +1578,149 @@ mod tests {
         assert!(text.contains("RANGE_CONTAINS_HIDDEN_CELLS"));
     }
 }
+
+#[cfg(test)]
+mod render_tests {
+    //! Plain-text and JSON rendering of every root-cause kind.
+    use super::*;
+
+    fn rect(r1: u32, c1: u32, r2: u32, c2: u32) -> Rect {
+        Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        }
+    }
+
+    fn evidence(suggested: Option<&str>) -> ResolutionEvidence {
+        ResolutionEvidence {
+            expression: "Worksheets(\"Sheet9\")".into(),
+            requested: "Sheet9".into(),
+            available: vec!["Sheet1".into(), "Data".into()],
+            suggested: suggested.map(str::to_string),
+        }
+    }
+
+    fn kinds() -> Vec<ResolutionFailureKind> {
+        use ResolutionFailureKind as K;
+        vec![
+            K::WorksheetNotFound(evidence(Some("Sheet1"))),
+            K::WorkbookNotFound(evidence(None)),
+            K::ArrayIndexOutOfBounds {
+                name: "arr".into(),
+                index: 7,
+                lower: 0,
+                upper: 3,
+            },
+            K::PasteShapeMismatch {
+                source_addr: "A1:B2".into(),
+                source_rows: 2,
+                source_cols: 2,
+                dest_addr: "D1:D3".into(),
+                dest_rows: 3,
+                dest_cols: 1,
+                dest_row1: 1,
+                dest_col1: 4,
+                transpose: true,
+                copy_span: None,
+            },
+            K::PasteWithoutCopy {
+                dest_addr: "C3".into(),
+            },
+            K::SheetProtected {
+                sheet: "Locked".into(),
+            },
+            K::PasteIntoNonAnchorMergedCell {
+                dest_addr: "B2".into(),
+                dest_sheet: "Sheet1".into(),
+                merged_range: ((1, 1), (3, 3)),
+                copy_span: None,
+            },
+            K::PastePartialMergedRange {
+                dest_addr: "A1:B2".into(),
+                dest_sheet: "Sheet1".into(),
+                conflicts: vec![((2, 2), (4, 4)), ((1, 5), (1, 6))],
+                copy_span: None,
+            },
+            K::PasteMergeLayoutMismatch {
+                source_addr: "A1:B2".into(),
+                source_sheet: "Src".into(),
+                dest_addr: "D1:E2".into(),
+                dest_sheet: "Dst".into(),
+                conflicts: vec![((1, 1), (1, 2))],
+                copy_span: None,
+            },
+            K::MultiAreaToSingleAreaPaste {
+                source_areas: vec![rect(1, 1, 2, 2), rect(5, 5, 6, 6)],
+                destination_areas: vec![rect(1, 8, 2, 9)],
+            },
+            K::MultiAreaCountMismatch {
+                source_areas: vec![rect(1, 1, 1, 1), rect(3, 3, 3, 3)],
+                destination_areas: vec![rect(1, 8, 1, 8), rect(3, 8, 3, 8), rect(5, 8, 5, 8)],
+            },
+            K::MultiAreaShapeMismatch {
+                area_index: 1,
+                source_area: rect(1, 1, 2, 2),
+                destination_area: rect(1, 8, 1, 8),
+            },
+            K::MultiAreaPasteUnsupported {
+                source_areas: vec![rect(1, 1, 1, 1), rect(2, 2, 2, 2)],
+                destination_areas: vec![rect(1, 8, 1, 8), rect(2, 9, 2, 9)],
+            },
+        ]
+    }
+
+    fn failed(kind: ResolutionFailureKind) -> Diagnosis {
+        Diagnosis {
+            ok: false,
+            message: Some("Subscript out of range".into()),
+            span: None,
+            copy_span: None,
+            root_cause: Some(RootCause::from_kind(kind)),
+            hidden_cells: None,
+            messages: vec!["note \"quoted\"".into()],
+            debug_output: vec!["dbg".into()],
+            argument_failure: None,
+            error_evidence: None,
+            trace: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_root_cause_renders_as_text_and_json() {
+        let at = SourceLocation {
+            file: "m.bas".into(),
+            line: 4,
+            column: 2,
+        };
+        let copied = SourceLocation {
+            file: "m.bas".into(),
+            line: 3,
+            column: 5,
+        };
+        for kind in kinds() {
+            let diag = failed(kind);
+            let code = diag.root_cause.as_ref().unwrap().code;
+            for (loc, copy) in [(None, None), (Some(&at), Some(&copied))] {
+                let text = to_plain_text(&diag, loc, copy);
+                assert!(text.starts_with("FAILED: Subscript out of range"), "{text}");
+                assert!(text.contains(code), "{code}: {text}");
+                let json = to_json(&diag, loc, copy);
+                assert!(json.contains(code), "{code}: {json}");
+                assert!(json.contains("\"ok\":false"), "{json}");
+            }
+        }
+    }
+
+    #[test]
+    fn failures_without_a_root_cause_and_successes_render() {
+        let mut diag = failed(ResolutionFailureKind::SheetProtected { sheet: "S".into() });
+        diag.root_cause = None;
+        diag.message = None;
+        assert!(to_plain_text(&diag, None, None).contains("(unknown error)"));
+        assert!(to_json(&diag, None, None).contains("\"ok\":false"));
+        diag.ok = true;
+        assert!(to_plain_text(&diag, None, None).starts_with("OK"));
+    }
+}
