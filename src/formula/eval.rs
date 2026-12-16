@@ -4532,12 +4532,29 @@ fn func_percentrank(
     if nums.is_empty() {
         return Err("PERCENTRANK: no values".into());
     }
-    let below = nums.iter().filter(|&&v| v < x).count();
-    let equal = nums.iter().filter(|&&v| v == x).count();
-    if equal == 0 {
-        return Err("PERCENTRANK: value not in array".into());
+    if sig < 1 {
+        return Err("PERCENTRANK: significance must be at least 1".into());
     }
-    let rank = below as f64 / (nums.len() - 1) as f64;
+    let mut nums = nums;
+    nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    if !x.is_finite() || x < nums[0] || x > nums[nums.len() - 1] {
+        return Err("PERCENTRANK: value is outside the array".into());
+    }
+    let rank = if nums.len() == 1 {
+        1.0
+    } else {
+        let below = nums.partition_point(|v| *v < x);
+        let position = if nums[below] == x {
+            below as f64
+        } else {
+            // Between two values: interpolate from the last one below x,
+            // as Excel does.
+            let lo = nums[below - 1];
+            let hi = nums[below];
+            (below - 1) as f64 + (x - lo) / (hi - lo)
+        };
+        position / (nums.len() - 1) as f64
+    };
     let mult = 10_f64.powi(sig as i32);
     Ok(Variant::Float((rank * mult).floor() / mult))
 }
@@ -5728,11 +5745,16 @@ fn func_replace(
         return Err("REPLACE requires 4 arguments".into());
     }
     let text = to_str(&evaluate(&args[0], cells)?);
-    let start = (to_float(&evaluate(&args[1], cells)?)? as usize).saturating_sub(1);
-    let len = to_float(&evaluate(&args[2], cells)?)? as usize;
+    let start = to_float(&evaluate(&args[1], cells)?)?;
+    let len = to_float(&evaluate(&args[2], cells)?)?;
+    if start.is_nan() || start < 1.0 || len.is_nan() || len < 0.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     let new = to_str(&evaluate(&args[3], cells)?);
     let chars: Vec<char> = text.chars().collect();
-    let end = (start + len).min(chars.len());
+    // A start past the end appends, as in Excel.
+    let start = ((start as usize) - 1).min(chars.len());
+    let end = start.saturating_add(len as usize).min(chars.len());
     let result: String = chars[..start]
         .iter()
         .chain(new.chars().collect::<Vec<_>>().iter())
@@ -6474,11 +6496,21 @@ fn func_datedif(
         "MD" => {
             let d2i = d2 as i32;
             let d1i = d1 as i32;
-            (if d2i >= d1i {
-                d2i - d1i
+            if d2i >= d1i {
+                (d2i - d1i) as i64
             } else {
-                days_in_month(y2, m2) as i32 - d1i + d2i
-            }) as i64
+                // Excel counts from DATE(end year, end month - 1, start day),
+                // letting a day past that month's end roll forward (so
+                // 31-Jan to 1-Mar gives -2, as in Excel).
+                let (py, pm) = if m2 == 1 { (y2 - 1, 12) } else { (y2, m2 - 1) };
+                let dim = days_in_month(py, pm);
+                let base = if d1 <= dim {
+                    date_to_serial(py, pm, d1)
+                } else {
+                    date_to_serial(y2, m2, d1 - dim)
+                };
+                s2 - base
+            }
         }
         "YM" => {
             let mut m = m2 as i32 - m1 as i32;
@@ -9525,8 +9557,10 @@ fn func_poisson_dist(
         return Ok(Variant::Error(ExcelError::Num));
     }
     let x = x as i64;
-    let probability =
-        |k: i64| (-mean).exp() * mean.powi(k as i32) / (1..=k).fold(1.0, |v, i| v * i as f64);
+    // In log space: mean^k and k! overflow long before k reaches the
+    // thousands, which made large inputs NaN (and the old running product
+    // made the cumulative sum quadratic).
+    let probability = |k: i64| (k as f64 * mean.ln() - mean - lgamma(k as f64 + 1.0)).exp();
     let result = if cumulative {
         (0..=x).map(probability).sum()
     } else {
@@ -14764,6 +14798,9 @@ fn func_sequence(
     let count = rows
         .checked_mul(cols)
         .ok_or_else(|| "SEQUENCE dimensions are too large".to_string())?;
+    if count > MAX_ARRAY_ELEMENTS {
+        return Err("SEQUENCE dimensions exceed the element limit".into());
+    }
     let result: Vec<Variant> = (0..count)
         .map(|i| as_integer_if_whole(start + i as f64 * step))
         .collect();
@@ -15059,6 +15096,9 @@ fn func_randarray(
     let n = rows
         .checked_mul(cols)
         .ok_or_else(|| "RANDARRAY dimensions are too large".to_string())?;
+    if n > MAX_ARRAY_ELEMENTS {
+        return Err("RANDARRAY dimensions exceed the element limit".into());
+    }
     let result: Vec<Variant> = (0..n)
         .map(|_| {
             let v = min + next_rand_f64() * (max - min);
@@ -15696,17 +15736,22 @@ fn coupon_arguments(
     ))
 }
 
-fn coupon_boundaries(settlement: i64, maturity: i64, frequency: i32) -> (i64, i64) {
+/// The coupon dates around `settlement`, or `None` when the schedule would
+/// have to start before 1900-01-01 (the serial calendar's first day).
+fn coupon_boundaries(settlement: i64, maturity: i64, frequency: i32) -> Option<(i64, i64)> {
     let months = 12 / frequency;
     let mut next = maturity;
     while next > settlement {
         let previous = coupon_month_shift(next, -months);
+        if previous >= next {
+            return None;
+        }
         if previous <= settlement {
-            return (previous, next);
+            return Some((previous, next));
         }
         next = previous;
     }
-    (next, coupon_month_shift(next, months))
+    Some((next, coupon_month_shift(next, months)))
 }
 
 fn coupon_day_count(start: i64, end: i64, basis: i32) -> f64 {
@@ -15820,7 +15865,9 @@ fn func_coupdaybs(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYBS")?;
-    let (previous, _) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(
         previous, settlement, basis,
     )))
@@ -15831,7 +15878,9 @@ fn func_coupdays(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYS")?;
-    let (previous, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(previous, next, basis)))
 }
 
@@ -15840,7 +15889,9 @@ fn func_coupdaysnc(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYSNC")?;
-    let (_, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(settlement, next, basis)))
 }
 
@@ -15849,7 +15900,9 @@ fn func_coupncd(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNCD")?;
-    let (_, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Date(next))
 }
 
@@ -15859,7 +15912,9 @@ fn func_coupnum(
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNUM")?;
     let months = 12 / frequency;
-    let (_, mut next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, mut next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     let mut count = 0_i64;
     while next <= maturity {
         count += 1;
@@ -15876,7 +15931,9 @@ fn func_couppcd(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPPCD")?;
-    let (previous, _) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Date(previous))
 }
 
@@ -16048,7 +16105,11 @@ fn func_duration(
     let frequency = frequency as i32;
     let basis = basis as i32;
     let maturity_serial = maturity as i64;
-    let (previous, next_coupon) = coupon_boundaries(settlement as i64, maturity_serial, frequency);
+    let Some((previous, next_coupon)) =
+        coupon_boundaries(settlement as i64, maturity_serial, frequency)
+    else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     let period_days = coupon_day_count(previous, next_coupon, basis);
     let first_days = coupon_day_count(settlement as i64, next_coupon, basis);
     if period_days <= 0.0 || first_days <= 0.0 {
@@ -16107,7 +16168,9 @@ fn bond_price_for_yield(
     {
         return Err(Variant::Error(ExcelError::Num));
     }
-    let (previous, next_coupon) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, next_coupon)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Err(Variant::Error(ExcelError::Num));
+    };
     let period_days = coupon_day_count(previous, next_coupon, basis);
     let first_days = coupon_day_count(settlement, next_coupon, basis);
     if period_days <= 0.0 || first_days <= 0.0 {
@@ -19163,6 +19226,13 @@ fn func_wraprows(
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
+mod value_tests;
 
 #[cfg(test)]
 mod tests {

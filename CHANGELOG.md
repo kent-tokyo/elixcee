@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `DURATION`, `MDURATION` and the `COUP*` functions no longer hang
+  when the coupon schedule would start before 1900; they return `#NUM!`.
+- Formulas: `INDIRECT` with text that isn't an address (for example `<a>1`)
+  returns `#REF!` instead of panicking (`elixcee-types` `parse_cell_addr`
+  now rejects non-letter columns).
+- Formulas: `REPLACE` appends when the start is past the end of the text, and
+  returns `#VALUE!` for a start below 1 or a negative length, instead of
+  panicking.
+- Formulas: `SEQUENCE` and `RANDARRAY` refuse results over the 10,000,000
+  element limit instead of trying to allocate them.
+- Formulas: `POISSON`/`POISSON.DIST` stay finite for large counts (they
+  returned NaN past a few hundred, and the cumulative form was quadratic).
+- Formulas: `PERCENTRANK`/`PERCENTRANK.INC` interpolate between values as
+  Excel does, instead of failing when `x` isn't in the array.
+- Formulas: `DATEDIF(..., "MD")` counts from the start day in the month
+  before the end date, as Excel does (31-Mar to 1-Apr is 1, not 0).
+- Tests: every function in the formula dispatch table is swept with a spread
+  of bad and edge-case arguments; none may panic or hang.
 - `elixcee-wasm`: `WorkbookEditor.snapshot()` no longer shows a cell that an
   `undo()` or `abortTransaction()` removed after an earlier snapshot.
 - Tests: more coverage for `validate`, the CLI, VBA object chains,
