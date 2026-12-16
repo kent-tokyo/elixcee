@@ -27,6 +27,8 @@ mod sheet_state_tests;
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+#[cfg(test)]
+mod stmt_sweep_tests;
 mod tables;
 mod workbooks;
 pub use range_rules::RuleRef;
@@ -18752,7 +18754,10 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices
+                    .first()
+                    .ok_or_else(|| format!("'{name}' is not an array"))?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let oob_len = match self.variables.get(name) {
                     Some(Variant::Array(arr)) if idx >= arr.len() => Some(arr.len()),
                     Some(Variant::Array(_)) => None,
@@ -19162,7 +19167,7 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" | "timer" | "dir" => {
+                    "date" | "now" | "time" | "timer" | "dir" | "rnd" => {
                         return self.eval_vba_func(name, &[]);
                     }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
@@ -19552,13 +19557,14 @@ impl Vm {
             } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let sheet = self.active_sheet.clone();
                 let result = match (dir, prop) {
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
-                    (XlDir::Down, XlEndProp::Row) => self.first_empty_row(c, r).saturating_sub(1),
+                    // Ctrl+Down/Right: the end of the filled block, or the
+                    // next filled cell, or the sheet edge
+                    (XlDir::Down, XlEndProp::Row) => self.range_end(&sheet, r, c, -4121)?.0,
                     (XlDir::Left, XlEndProp::Column) => self.last_nonempty_col(r, c),
-                    (XlDir::Right, XlEndProp::Column) => {
-                        self.first_empty_col(r, c).saturating_sub(1)
-                    }
+                    (XlDir::Right, XlEndProp::Column) => self.range_end(&sheet, r, c, -4161)?.1,
                     (XlDir::Up, XlEndProp::Column) | (XlDir::Down, XlEndProp::Column) => c,
                     (XlDir::Left, XlEndProp::Row) | (XlDir::Right, XlEndProp::Row) => r,
                 };
@@ -19941,7 +19947,9 @@ impl Vm {
                     }
                     return self.eval_object_read(&object, last, &[]);
                 }
-                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Worksheet(_) | ObjectRef::Table(_)) =
+                    self.object_variable_ref(var)
+                {
                     let (last, path) = fields.split_last().expect("nested fields");
                     let mut object = ObjectExpr::Var(var.clone());
                     for member in path {
@@ -20018,7 +20026,12 @@ impl Vm {
                 indices,
                 field,
             } => {
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices.first().ok_or_else(|| {
+                    format!(
+                        "'{name}().{field}' is not supported: assign the result to a variable first"
+                    )
+                })?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let values = self.variables.get(name).or_else(|| {
                     self.module_variable_key(name)
                         .and_then(|key| self.module_variables.get(&key))
@@ -20199,6 +20212,25 @@ impl Vm {
                 }
                 let factor = 10f64.powi(digits);
                 Ok(as_int_if_whole((f * factor).round_ties_even() / factor))
+            }
+            "ccur" => {
+                // Currency keeps four decimal places, rounding half to even
+                let f = to_f64(vals.first().ok_or("CCur requires 1 argument")?)?;
+                Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
+            }
+            "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
+            "atn" | "sin" | "cos" | "tan" => {
+                let f = to_f64(vals.first().ok_or("Atn/Sin/Cos/Tan requires 1 argument")?)?;
+                Ok(Variant::Float(match name {
+                    "atn" => f.atan(),
+                    "sin" => f.sin(),
+                    "cos" => f.cos(),
+                    _ => f.tan(),
+                }))
+            }
+            "clnglng" => {
+                let v = vals.first().ok_or("CLngLng requires 1 argument")?;
+                Ok(Variant::Integer(to_i64_rounded(v)?))
             }
             "cdbl" | "csng" => {
                 let f = to_f64(vals.first().ok_or("CDbl requires 1 argument")?)?;
@@ -20539,6 +20571,99 @@ impl Vm {
                 let frac = unix_seconds_of_day() as f64 / 86400.0;
                 // Same TypeName caveat as "time" above.
                 Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
+            }
+            // Rnd([n]): a number in [0, 1).
+            "rnd" => Ok(Variant::Float(crate::formula::random_unit())),
+            // MonthName(month [, abbreviate])
+            "monthname" => {
+                let month = vba_round_arg(vals.first().ok_or("MonthName requires 1 argument")?)?;
+                if !(1..=12).contains(&month) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let full = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ][month as usize - 1];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // WeekdayName(weekday [, abbreviate [, firstdayofweek]])
+            "weekdayname" => {
+                let weekday =
+                    vba_round_arg(vals.first().ok_or("WeekdayName requires 1 argument")?)?;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                if !(1..=7).contains(&weekday) || !(0..=7).contains(&first) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let first = if first == 0 { 1 } else { first };
+                let names = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                let full = names[((weekday - 1 + first - 1) % 7) as usize];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // DatePart(interval, date [, firstdayofweek])
+            "datepart" => {
+                if vals.len() < 2 {
+                    return Err("DatePart requires 2 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                if matches!(vals[1], Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let serial = vba_date_value(&vals[1])?;
+                let days = serial.floor() as i64;
+                let (y, m, d) = vba_ymd_from_days(days);
+                let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                let first = if first == 0 { 1 } else { first };
+                let weekday = |days: i64| ((days + 6).rem_euclid(7) + 1 - first).rem_euclid(7) + 1;
+                let jan1 = vba_days_from_ymd(y, 1, 1);
+                Ok(Variant::Integer(match interval.as_str() {
+                    "yyyy" => y,
+                    "q" => (m - 1) / 3 + 1,
+                    "m" => m,
+                    "y" => days - jan1 + 1,
+                    "d" => d,
+                    "w" => weekday(days),
+                    // the week holding Jan 1 is week 1
+                    "ww" => (days - jan1 + weekday(jan1) - 1) / 7 + 1,
+                    "h" => secs / 3600 % 24,
+                    "n" => secs / 60 % 60,
+                    "s" => secs % 60,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                }))
             }
             "timer" => {
                 if !vals.is_empty() {
@@ -20925,10 +21050,25 @@ impl Vm {
                 } else {
                     " ".to_string()
                 };
-                let parts = s
-                    .split(delim.as_str())
-                    .map(|p| Variant::Str(p.to_string()))
-                    .collect();
+                // Limit (the third argument) caps the number of pieces; -1
+                // means all. Split("") is an empty array (UBound -1).
+                let limit = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => to_f64(v)? as i64,
+                    _ => -1,
+                };
+                let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
+                    Vec::new()
+                } else if delim.is_empty() {
+                    vec![Variant::Str(s)]
+                } else if limit > 0 {
+                    s.splitn(limit as usize, delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                } else {
+                    s.split(delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                };
                 Ok(Variant::VbaArray(VbaArray::from_vec(parts)))
             }
             "join" => {
@@ -22006,25 +22146,6 @@ impl Vm {
             .unwrap_or(1)
     }
 
-    /// Find the first empty row in `col` at or below `start_row` (xlDown helper).
-    pub fn first_empty_row(&mut self, col: u32, start_row: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(rows) = self.col_rows.get(&col) {
-            let mut prev = start_row.saturating_sub(1);
-            for &r in rows.range(start_row..) {
-                if r != prev + 1 {
-                    return prev + 1;
-                } // gap found
-                prev = r;
-            }
-            prev + 1
-        } else {
-            start_row // column is entirely empty
-        }
-    }
-
     /// Find the last non-empty column in `row` at or left of `max_col` (xlToLeft).
     pub fn last_nonempty_col(&mut self, row: u32, max_col: u32) -> u32 {
         if self.cell_index_dirty {
@@ -22034,25 +22155,6 @@ impl Vm {
             .get(&row)
             .and_then(|cols| cols.range(..=max_col).next_back().copied())
             .unwrap_or(1)
-    }
-
-    /// Find the first empty column in `row` at or right of `start_col` (xlToRight helper).
-    pub fn first_empty_col(&mut self, row: u32, start_col: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(cols) = self.row_cols.get(&row) {
-            let mut prev = start_col.saturating_sub(1);
-            for &c in cols.range(start_col..) {
-                if c != prev + 1 {
-                    return prev + 1;
-                }
-                prev = c;
-            }
-            prev + 1
-        } else {
-            start_col
-        }
     }
 }
 
@@ -23069,15 +23171,16 @@ fn formula_spill_shape(
         },
         "FILTER" => {
             let source = args.first()?;
-            if let FormulaExpr::Range { c1, c2, .. } = source {
-                let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
-                return (cols > 0 && value_len(value).is_multiple_of(cols))
-                    .then_some(ArrayShape::new(value_len(value) / cols, cols))
-                    .or(Some(fallback));
-            }
-            let source_value = spill_source_value(source, cells)?;
-            let source_shape = formula_spill_shape(source, cells, &source_value)
-                .or_else(|| source_value.array_shape())?;
+            let source_shape = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                ArrayShape::new(
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)?;
+                formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())?
+            };
             let include = args
                 .get(1)
                 .and_then(|arg| formula::evaluate(arg, cells).ok());
@@ -23090,7 +23193,12 @@ fn formula_spill_shape(
                 } else {
                     (1, include_len)
                 };
-            let column_include = include_rows == 1 && include_cols == source_shape.cols;
+            // the same test as FILTER itself: a column as tall as the data
+            // picks rows, otherwise a row as wide as the data picks columns
+            let row_include = include_len == source_shape.rows
+                && ((include_rows == source_shape.rows && include_cols == 1)
+                    || source_shape.cols == 1);
+            let column_include = !row_include && include_len == source_shape.cols;
             let shape = if column_include {
                 let count = match include {
                     Some(Variant::Array(values)) => {
@@ -23108,8 +23216,21 @@ fn formula_spill_shape(
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
         "INDEX" => {
-            let FormulaExpr::Range { c1, r1, c2, r2, .. } = args.first()? else {
-                return Some(fallback);
+            let source = args.first()?;
+            let (rows, cols) = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                (
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)
+                    .or_else(|| formula::evaluate(source, cells).ok())?;
+                match formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())
+                {
+                    Some(shape) => (shape.rows, shape.cols),
+                    None => formula::array_shape_for_expr(source, cells, value_len(&source_value)),
+                }
             };
             let number = |arg: Option<&FormulaExpr>| -> Option<i64> {
                 match formula::evaluate(arg?, cells).ok()? {
@@ -23124,8 +23245,6 @@ fn formula_spill_shape(
             } else {
                 1
             };
-            let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
-            let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
             let shape = match (row, col) {
                 (0, 0) => ArrayShape::new(rows, cols),
                 (0, _) => ArrayShape::new(rows, 1),
@@ -23246,14 +23365,19 @@ fn formula_spill_shape(
                 exact(source_shape.rows, source_shape.cols).or(Some(fallback))
             }
         }
+        "MUNIT" => {
+            let n = match formula::evaluate(args.first()?, cells).ok()? {
+                Variant::Integer(value) if value > 0 => value as usize,
+                Variant::Float(value) if value.is_finite() && value >= 1.0 => value as usize,
+                _ => return Some(fallback),
+            };
+            exact(n, n).or(Some(fallback))
+        }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if source_shape.rows <= 1 || source_shape.cols <= 1 {
-                return Some(fallback);
-            }
             let mut count = 0usize;
             for arg in &args[1..] {
                 let n = match formula::evaluate(arg, cells).ok()? {
@@ -23608,7 +23732,47 @@ fn formula_spill_shape(
             };
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
-        "MAP" | "IF" => operand_shape(args.first()).or(Some(fallback)),
+        "MAP" | "IF" | "IFERROR" | "IFNA" | "MINVERSE" => {
+            operand_shape(args.first()).or(Some(fallback))
+        }
+        // rows of the first matrix by columns of the second
+        "MMULT" => {
+            let shape_of = |arg: Option<&FormulaExpr>| -> Option<ArrayShape> {
+                let arg = arg?;
+                let arg_value = spill_source_value(arg, cells)?;
+                formula_spill_shape(arg, cells, &arg_value).or_else(|| arg_value.array_shape())
+            };
+            match (shape_of(args.first()), shape_of(args.get(1))) {
+                (Some(a), Some(b)) if a.rows * b.cols == value_len(value) => {
+                    Some(ArrayShape::new(a.rows, b.cols))
+                }
+                _ => Some(fallback),
+            }
+        }
+        // EXPAND(array, rows, [columns]): an omitted size keeps the source's.
+        "EXPAND" => {
+            let source = args.first()?;
+            let source_value = spill_source_value(source, cells)?;
+            let source_shape = formula_spill_shape(source, cells, &source_value)
+                .or_else(|| source_value.array_shape())?;
+            let size = |arg: Option<&FormulaExpr>, default: usize| match arg {
+                None | Some(FormulaExpr::Omitted) => Some(default),
+                Some(arg) => match formula::evaluate(arg, cells).ok()? {
+                    Variant::Integer(n) if n >= 1 => Some(n as usize),
+                    Variant::Float(n) if n.is_finite() && n >= 1.0 => Some(n as usize),
+                    _ => None,
+                },
+            };
+            match (
+                size(args.get(1), source_shape.rows),
+                size(args.get(2), source_shape.cols),
+            ) {
+                (Some(rows), Some(cols)) if rows * cols == value_len(value) => {
+                    Some(ArrayShape::new(rows, cols))
+                }
+                _ => Some(fallback),
+            }
+        }
         "LET" => formula::let_reference_body(args)
             .and_then(|body| operand_shape(Some(&body)))
             .or(Some(fallback)),
@@ -24649,8 +24813,32 @@ fn as_int_if_whole(f: f64) -> Variant {
 /// prefix (`Val("1 2 3")` == 123) isn't attempted — no evidence it's
 /// needed, and this project doesn't guess at rarely-exercised VBA quirks.
 fn parse_vba_val_prefix(s: &str) -> f64 {
-    let trimmed = s.trim_start();
-    let bytes = trimmed.as_bytes();
+    // Val ignores blanks, tabs and line feeds anywhere in the string.
+    let compact: String = s
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
+        .collect();
+    let bytes = compact.as_bytes();
+    // `&H1F` / `&O17`: a hex or octal prefix, signed like an Integer or Long.
+    if bytes.len() > 2 && bytes[0] == b'&' {
+        let radix = match bytes[1].to_ascii_uppercase() {
+            b'H' => 16,
+            b'O' => 8,
+            _ => return 0.0,
+        };
+        let digits: String = compact[2..]
+            .chars()
+            .take_while(|c| c.is_digit(radix))
+            .collect();
+        let Ok(value) = u64::from_str_radix(&digits, radix) else {
+            return 0.0;
+        };
+        return if value <= 0xFFFF && digits.len() <= if radix == 16 { 4 } else { 6 } {
+            f64::from(value as u16 as i16)
+        } else {
+            f64::from(value as u32 as i32)
+        };
+    }
     let mut i = 0;
     if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
         i += 1;
@@ -24672,11 +24860,28 @@ fn parse_vba_val_prefix(s: &str) -> f64 {
             end = j;
             seen_digit = true;
         }
+        i = j;
     }
     if !seen_digit {
         return 0.0;
     }
-    trimmed[..end].parse::<f64>().unwrap_or(0.0)
+    let mut text = compact[..end].to_string();
+    // An exponent (`1e2`, `1D2`) counts when digits follow it.
+    if i == end && i < bytes.len() && matches!(bytes[i], b'e' | b'E' | b'd' | b'D') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        let digits_start = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > digits_start {
+            text.push('e');
+            text.push_str(&compact[i + 1..j]);
+        }
+    }
+    text.parse::<f64>().unwrap_or(0.0)
 }
 
 /// Whole days since the Unix epoch, for `Date`/`Now` — same

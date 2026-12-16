@@ -939,6 +939,9 @@ fn needs_quoting(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod damaged_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
