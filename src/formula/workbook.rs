@@ -61,8 +61,9 @@ pub(crate) struct FormulaIoCandidate {
 #[cfg(any(feature = "python", test))]
 pub(crate) fn formula_io_candidates(
     sheets: &HashMap<String, SheetCells>,
+    sheet_order: Option<&[String]>,
 ) -> (Vec<FormulaIoCandidate>, Vec<FormulaIoCandidate>) {
-    let edges = formula_dependencies(sheets);
+    let edges = formula_dependencies(sheets, sheet_order);
     let formula_cells = sheets
         .iter()
         .flat_map(|(sheet, cells)| {
@@ -160,8 +161,11 @@ pub(crate) fn formula_io_candidates(
 /// text and parser diagnostics separately rather than treating an incomplete
 /// graph as authoritative.
 #[cfg(any(feature = "python", test))]
-pub(crate) fn formula_dependencies(sheets: &HashMap<String, SheetCells>) -> Vec<FormulaDependency> {
-    let order = tab_order(sheets, None);
+pub(crate) fn formula_dependencies(
+    sheets: &HashMap<String, SheetCells>,
+    sheet_order: Option<&[String]>,
+) -> Vec<FormulaDependency> {
+    let order = tab_order(sheets, sheet_order);
     let mut edges = Vec::new();
     for (sheet, cells) in sheets {
         for (&(row, col), cell) in cells {
@@ -235,12 +239,13 @@ pub(crate) fn formula_dependencies(sheets: &HashMap<String, SheetCells>) -> Vec<
 #[cfg(any(feature = "python", test))]
 pub(crate) fn formula_dependency_diagnostics(
     sheets: &HashMap<String, SheetCells>,
+    sheet_order: Option<&[String]>,
 ) -> Vec<FormulaDependencyDiagnostic> {
     let sheet_names = sheets
         .keys()
         .map(|name| name.to_ascii_lowercase())
         .collect::<HashSet<_>>();
-    let order = tab_order(sheets, None);
+    let order = tab_order(sheets, sheet_order);
     let mut diagnostics = Vec::new();
     for (sheet, cells) in sheets {
         for (&(row, col), cell) in cells {
@@ -282,7 +287,7 @@ pub(crate) fn formula_dependency_diagnostics(
             }
         }
     }
-    if has_formula_cycle(sheets) {
+    if has_formula_cycle(sheets, sheet_order) {
         diagnostics.push(FormulaDependencyDiagnostic {
             source_sheet: String::new(),
             source_row: 0,
@@ -360,7 +365,7 @@ pub(crate) fn recalculate(
     }
 
     // Tab order, so SHEET() and 3D spans agree with the workbook.
-    let names = order;
+    let names = order.names;
     let mut offsets = HashMap::new();
     for (index, name) in names.iter().enumerate() {
         let offset = (index as u32)
@@ -579,8 +584,11 @@ pub(crate) fn recalculate(
 ///
 /// This is intentionally diagnostic-only: recalculation keeps its historical
 /// best-effort behavior and evaluates cyclic nodes using their cached values.
-pub(crate) fn has_formula_cycle(sheets: &HashMap<String, SheetCells>) -> bool {
-    let order = tab_order(sheets, None);
+pub(crate) fn has_formula_cycle(
+    sheets: &HashMap<String, SheetCells>,
+    sheet_order: Option<&[String]>,
+) -> bool {
+    let order = tab_order(sheets, sheet_order);
     let mut formulas = HashMap::new();
     let mut nodes_by_sheet: HashMap<String, Vec<NodeKey>> = HashMap::new();
     for (sheet, cells) in sheets {
@@ -890,17 +898,29 @@ fn expand_named_ranges(
     })
 }
 
-/// Sheet names in tab order: `order` when the host knows it (the VM), else
-/// alphabetical (a plain `HashMap` workbook has no tab order).
-fn tab_order(sheets: &HashMap<String, SheetCells>, order: Option<&[String]>) -> Vec<String> {
-    let mut names: Vec<String> = match order {
-        Some(order) => order
-            .iter()
-            .filter(|name| sheets.keys().any(|k| k.eq_ignore_ascii_case(name)))
-            .cloned()
-            .collect(),
-        None => Vec::new(),
-    };
+/// Sheet names in tab order, as far as the caller knows it.
+///
+/// `names` lists every sheet: first those of `order` (the host's tab order, as
+/// the VM or a reader knows it), then any remaining sheets alphabetically, so
+/// `SHEET()` offsets stay deterministic. Only the first `known` names have a
+/// real tab position; a 3D span reaching past them can't be resolved (a plain
+/// `HashMap` workbook has no tab order), and becomes `#REF!` rather than a
+/// silently wrong sum over alphabetically ordered sheets.
+struct TabOrder {
+    names: Vec<String>,
+    known: usize,
+}
+
+fn tab_order(sheets: &HashMap<String, SheetCells>, order: Option<&[String]>) -> TabOrder {
+    let mut names: Vec<String> = Vec::new();
+    for name in order.unwrap_or_default() {
+        if sheets.keys().any(|k| k.eq_ignore_ascii_case(name))
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            names.push(name.clone());
+        }
+    }
+    let known = names.len();
     let mut rest: Vec<String> = sheets
         .keys()
         .filter(|k| !names.iter().any(|n| n.eq_ignore_ascii_case(k)))
@@ -908,7 +928,7 @@ fn tab_order(sheets: &HashMap<String, SheetCells>, order: Option<&[String]>) -> 
         .collect();
     rest.sort_by_key(|name| name.to_ascii_lowercase());
     names.extend(rest);
-    names
+    TabOrder { names, known }
 }
 
 fn is_3d(qualifier: Option<&SheetQualifier>) -> bool {
@@ -916,12 +936,17 @@ fn is_3d(qualifier: Option<&SheetQualifier>) -> bool {
 }
 
 /// The sheets a 3D span `First:Last` covers, in tab order; `None` when an
-/// end isn't a sheet of this workbook.
-fn sheets_in_span(span: &str, order: &[String]) -> Option<Vec<String>> {
+/// end isn't a sheet of this workbook, or when the span crosses sheets whose
+/// tab position the caller didn't supply (see `TabOrder`).
+fn sheets_in_span(span: &str, order: &TabOrder) -> Option<Vec<String>> {
     let (first, last) = span.split_once(':')?;
-    let a = order.iter().position(|n| n.eq_ignore_ascii_case(first))?;
-    let b = order.iter().position(|n| n.eq_ignore_ascii_case(last))?;
-    Some(order[a.min(b)..=a.max(b)].to_vec())
+    let names = &order.names;
+    let a = names.iter().position(|n| n.eq_ignore_ascii_case(first))?;
+    let b = names.iter().position(|n| n.eq_ignore_ascii_case(last))?;
+    if a != b && (a >= order.known || b >= order.known) {
+        return None;
+    }
+    Some(names[a.min(b)..=a.max(b)].to_vec())
 }
 
 /// Rewrites 3D references (`SUM(Sheet1:Sheet3!A1)`) as one reference per
@@ -929,7 +954,7 @@ fn sheets_in_span(span: &str, order: &[String]) -> Option<Vec<String>> {
 /// references as arguments of aggregate functions, where that is exactly
 /// their meaning. A 3D reference anywhere else, or naming a missing sheet,
 /// becomes `#REF!`.
-fn expand_3d(expr: FormulaExpr, order: &[String]) -> FormulaExpr {
+fn expand_3d(expr: FormulaExpr, order: &TabOrder) -> FormulaExpr {
     let ref_error = || FormulaExpr::FuncCall {
         name: "#REF!".into(),
         args: vec![],
@@ -1016,7 +1041,7 @@ fn contains_3d(expr: &FormulaExpr) -> bool {
 }
 
 /// Parses a cell formula with its 3D references expanded (see `expand_3d`).
-fn parse_in_workbook(source: &str, order: &[String]) -> Result<FormulaExpr, String> {
+fn parse_in_workbook(source: &str, order: &TabOrder) -> Result<FormulaExpr, String> {
     let expr = parse(source)?;
     Ok(if contains_3d(&expr) {
         expand_3d(expr, order)
@@ -1410,14 +1435,14 @@ mod tests {
             .get_mut("Sheet1")
             .unwrap()
             .insert((1, 2), cell(Variant::Empty, Some("=A1+1")));
-        assert!(has_formula_cycle(&cyclic));
+        assert!(has_formula_cycle(&cyclic, None));
 
         let mut acyclic = cyclic.clone();
         acyclic
             .get_mut("Sheet1")
             .unwrap()
             .insert((1, 2), cell(Variant::Integer(1), None));
-        assert!(!has_formula_cycle(&acyclic));
+        assert!(!has_formula_cycle(&acyclic, None));
     }
 
     #[test]
@@ -1432,13 +1457,13 @@ mod tests {
                 HashMap::from([((1, 1), cell(Variant::Empty, Some("=Input!A1+1")))]),
             ),
         ]);
-        assert!(has_formula_cycle(&sheets));
+        assert!(has_formula_cycle(&sheets, None));
 
         sheets
             .get_mut("Calc")
             .unwrap()
             .insert((1, 1), cell(Variant::Integer(1), None));
-        assert!(!has_formula_cycle(&sheets));
+        assert!(!has_formula_cycle(&sheets, None));
     }
 
     #[test]
@@ -1636,7 +1661,7 @@ mod tests {
                 cell(Variant::Empty, Some("=Sheet2!B2+Sheet1!A1:A2")),
             )]),
         )]);
-        let edges = formula_dependencies(&sheets);
+        let edges = formula_dependencies(&sheets, None);
         assert_eq!(edges.len(), 2);
         assert_eq!(edges[0].target_kind, "range");
         assert_eq!(edges[0].target_sheet, "sheet1");
@@ -1655,7 +1680,7 @@ mod tests {
                 ((3, 1), cell(Variant::Empty, Some("=SUM(A1:A2)"))),
             ]),
         )]);
-        let (inputs, outputs) = formula_io_candidates(&sheets);
+        let (inputs, outputs) = formula_io_candidates(&sheets, None);
         assert_eq!(inputs.len(), 2);
         assert_eq!(
             (inputs[0].sheet.as_str(), inputs[0].row, inputs[0].col),
@@ -1681,7 +1706,7 @@ mod tests {
                 ((1, 4), cell(Variant::Empty, Some("=+"))),
             ]),
         )]);
-        let diagnostics = formula_dependency_diagnostics(&sheets);
+        let diagnostics = formula_dependency_diagnostics(&sheets, None);
         assert!(
             diagnostics
                 .iter()
@@ -1743,10 +1768,97 @@ mod tests {
                 "Error(Ref)"
             ]
         );
-        assert!(!has_formula_cycle(&sheets));
-        let diags = formula_dependency_diagnostics(&sheets);
+        let order = ["S1".to_string(), "S2".to_string()];
+        assert!(!has_formula_cycle(&sheets, Some(&order)));
+        let diags = formula_dependency_diagnostics(&sheets, Some(&order));
         assert!(diags.is_empty(), "{diags:?}");
-        let deps = formula_dependencies(&sheets);
-        assert!(!deps.is_empty());
+        let deps = formula_dependencies(&sheets, Some(&order));
+        assert!(
+            deps.iter()
+                .any(|d| d.source_row == 3 && d.target_sheet == "s2" && d.target_row == 1),
+            "{deps:?}"
+        );
+    }
+
+    /// A 3D span follows the tab order the caller supplies, not sheet names:
+    /// with tabs Jan, Feb, Mar, Jun, `Jan:Mar` covers Jan+Feb+Mar. Without a
+    /// tab order the span is unknowable and is `#REF!`, never an alphabetical
+    /// guess (which would have summed Jan+Jun+Mar).
+    #[test]
+    fn three_d_span_follows_supplied_tab_order_and_refuses_to_guess() {
+        let build = || {
+            let mut sheets: HashMap<String, SheetCells> = HashMap::new();
+            for (name, n) in [("Jan", 1), ("Feb", 2), ("Mar", 3), ("Jun", 4)] {
+                sheets.insert(
+                    name.to_string(),
+                    HashMap::from([
+                        ((1, 1), cell(Variant::Integer(n), None)),
+                        ((2, 1), cell(Variant::Integer(n * 10), None)),
+                    ]),
+                );
+            }
+            sheets.insert(
+                "Total".to_string(),
+                HashMap::from([
+                    ((1, 1), cell(Variant::Empty, Some("=SUM(Jan:Mar!A1)"))),
+                    ((2, 1), cell(Variant::Empty, Some("=SUM(Jan:Mar!A1:A2)"))),
+                    ((3, 1), cell(Variant::Empty, Some("=SUM(Mar:Mar!A1)"))),
+                    ((4, 1), cell(Variant::Empty, Some("=SUM(Mar:Jan!A1)"))),
+                ]),
+            );
+            sheets
+        };
+        let run = |order: Option<&[String]>| {
+            let mut sheets = build();
+            recalculate(
+                &mut sheets,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+                None,
+                true,
+                order,
+            )
+            .unwrap();
+            (1..=4)
+                .map(|r| sheets["Total"][&(r, 1)].value.clone())
+                .collect::<Vec<_>>()
+        };
+        let tabs: Vec<String> = ["Jan", "Feb", "Mar", "Jun", "Total"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            run(Some(&tabs)),
+            [
+                Variant::Integer(6),
+                Variant::Integer(66),
+                Variant::Integer(3),
+                Variant::Integer(6)
+            ]
+        );
+        // Moving Jun between Jan and Feb pulls it into the span.
+        let moved: Vec<String> = ["Jan", "Jun", "Feb", "Mar", "Total"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(run(Some(&moved))[0], Variant::Integer(10));
+        // A partial order: Jun's position is unknown, so a span touching it can't
+        // be resolved; spans inside the known prefix still work.
+        let partial: Vec<String> = ["Jan", "Feb", "Mar"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(run(Some(&partial))[0], Variant::Integer(6));
+        let ref_error = Variant::Error(crate::types::ExcelError::Ref);
+        assert_eq!(
+            run(None),
+            [
+                ref_error.clone(),
+                ref_error.clone(),
+                Variant::Integer(3),
+                ref_error
+            ]
+        );
     }
 }

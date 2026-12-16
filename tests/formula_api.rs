@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use elixcee::formula::{
     calculate_workbook, calculate_workbook_with_context, calculate_workbook_with_scoped_names,
-    workbook_has_formula_cycle,
+    calculate_workbook_with_sheet_order, workbook_has_formula_cycle,
 };
 use elixcee::types::{CellContent, Variant};
 
@@ -447,14 +447,94 @@ fn three_d_references_aggregate_across_the_sheet_span() {
                 ((2, 1), value(Variant::Integer(n * 10))),
             ]
         };
-        // A plain map has no tab order: sheets are taken alphabetically.
         let mut wb = book(vec![
             ("S1", sheet(1)),
             ("S2", sheet(2)),
             ("S3", sheet(3)),
             ("Total", vec![((1, 1), formula(source))]),
         ]);
-        calculate_workbook(&mut wb, &HashMap::new()).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let tabs: Vec<String> = ["S1", "S2", "S3", "Total"].map(String::from).to_vec();
+        calculate_workbook_with_sheet_order(
+            &mut wb,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &tabs,
+        )
+        .unwrap_or_else(|e| panic!("{source}: {e}"));
         assert_eq!(&wb["Total"][&(1, 1)].value, expected, "{source}");
     }
+}
+
+/// Excel resolves a 3D span by tab position. With tabs Jan, Feb, Mar, Jun,
+/// `Jan:Mar` is Jan+Feb+Mar = 6; sorting names (Feb, Jan, Jun, Mar) would give
+/// Jan+Jun+Mar = 8. A plain map has no tab order, so the span is `#REF!` there
+/// rather than a silently wrong number.
+#[test]
+fn three_d_references_follow_tab_order_not_sheet_names() {
+    use elixcee::types::ExcelError;
+    let months = || {
+        book(vec![
+            ("Jan", vec![((1, 1), value(Variant::Integer(1)))]),
+            ("Feb", vec![((1, 1), value(Variant::Integer(2)))]),
+            ("Mar", vec![((1, 1), value(Variant::Integer(3)))]),
+            ("Jun", vec![((1, 1), value(Variant::Integer(4)))]),
+            (
+                "Total",
+                vec![
+                    ((1, 1), formula("=SUM(Jan:Mar!A1)")),
+                    ((2, 1), formula("=SUM(Feb:Feb!A1)")),
+                ],
+            ),
+        ])
+    };
+    let tabs: Vec<String> = ["Jan", "Feb", "Mar", "Jun", "Total"]
+        .map(String::from)
+        .to_vec();
+    let mut wb = months();
+    calculate_workbook_with_sheet_order(
+        &mut wb,
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &tabs,
+    )
+    .unwrap();
+    assert_eq!(wb["Total"][&(1, 1)].value, Variant::Integer(6));
+    assert_eq!(wb["Total"][&(2, 1)].value, Variant::Integer(2));
+
+    // Inserting a sheet inside the span, or moving one out, changes the result
+    // exactly as in Excel.
+    let mut wb = months();
+    let moved: Vec<String> = ["Jun", "Jan", "Feb", "Mar", "Total"]
+        .map(String::from)
+        .to_vec();
+    calculate_workbook_with_sheet_order(
+        &mut wb,
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &moved,
+    )
+    .unwrap();
+    assert_eq!(wb["Total"][&(1, 1)].value, Variant::Integer(6));
+    let mut wb = months();
+    let inserted: Vec<String> = ["Jan", "Jun", "Feb", "Mar", "Total"]
+        .map(String::from)
+        .to_vec();
+    calculate_workbook_with_sheet_order(
+        &mut wb,
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &inserted,
+    )
+    .unwrap();
+    assert_eq!(wb["Total"][&(1, 1)].value, Variant::Integer(10));
+
+    // No tab order: a multi-sheet span is #REF!, a one-sheet span still works.
+    let mut wb = months();
+    calculate_workbook(&mut wb, &HashMap::new()).unwrap();
+    assert_eq!(wb["Total"][&(1, 1)].value, Variant::Error(ExcelError::Ref));
+    assert_eq!(wb["Total"][&(2, 1)].value, Variant::Integer(2));
 }
