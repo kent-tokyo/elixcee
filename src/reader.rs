@@ -2487,7 +2487,16 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     }
     .read_to_string(&mut s)
     .map_err(|e| e.to_string())?;
+    strip_utf8_bom(&mut s);
     Ok(s)
+}
+
+/// Drop a leading UTF-8 byte order mark. Excel accepts XML parts that start
+/// with one, and .NET writers (ClosedXML, EPPlus, the Open XML SDK) emit it.
+pub(crate) fn strip_utf8_bom(s: &mut String) {
+    if s.starts_with('\u{feff}') {
+        s.drain(..'\u{feff}'.len_utf8());
+    }
 }
 
 pub(crate) fn xlsx_shared_strings_for_stream(xml: &str) -> Vec<String> {
@@ -2882,6 +2891,34 @@ pub(crate) const OFFICE_REL_NS: &str =
 /// binding, which isn't worth the risk for a shape no real producer has ever been seen to
 /// generate; the caller falls back to the writer's own safe hardcoded root tag instead of
 /// risking a subtly wrong rebind.
+/// Root attributes for a source whose `xmlns`/`xmlns:r` the writer cannot
+/// reuse (Strict OOXML binds both to `purl.oclc.org` URIs): the writer's own
+/// Transitional bindings, plus every other declaration and attribute the
+/// source had. Fragments copied verbatim from the source (`<workbookView
+/// xr2:uid=...>`) keep the prefixes they use bound.
+pub(crate) fn transitional_root_attrs(attrs: &str) -> String {
+    let mut out = format!("xmlns=\"{SPREADSHEETML_MAIN_NS}\" xmlns:r=\"{OFFICE_REL_NS}\"");
+    for attr in parse_attrs(attrs) {
+        if matches!(attr.name, "xmlns" | "xmlns:r" | "conformance") {
+            continue;
+        }
+        out.push_str(&format!(
+            " {}=\"{}\"",
+            attr.name,
+            xml_attr_escape(&attr.value)
+        ));
+    }
+    out
+}
+
+fn xml_attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+}
+
+const SPREADSHEETML_MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
 pub(crate) fn ensure_r_prefix_bound(attrs: &str) -> Option<String> {
     match parse_attrs(attrs).into_iter().find(|a| a.name == "xmlns:r") {
         Some(a) if a.value == OFFICE_REL_NS => Some(attrs.to_string()),
@@ -2911,7 +2948,7 @@ pub(crate) fn extract_raw_element(xml: &str, local_name: &str) -> Option<String>
     loop {
         let (tag_start, tag_close_rel, full_name) = find_next_open_tag(xml, search_from)?;
         if full_name.rsplit(':').next().unwrap_or(full_name) != local_name {
-            search_from = tag_start + 1;
+            search_from = skip_extension_list(xml, tag_start, tag_close_rel, full_name, local_name);
             continue;
         }
         let name_end = tag_start + 1 + full_name.len();
@@ -2946,7 +2983,7 @@ pub(crate) fn extract_all_raw_elements(xml: &str, local_name: &str) -> Vec<Strin
     let mut search_from = 0;
     while let Some((tag_start, tag_close_rel, full_name)) = find_next_open_tag(xml, search_from) {
         if full_name.rsplit(':').next().unwrap_or(full_name) != local_name {
-            search_from = tag_start + 1;
+            search_from = skip_extension_list(xml, tag_start, tag_close_rel, full_name, local_name);
             continue;
         }
         let name_end = tag_start + 1 + full_name.len();
@@ -2968,6 +3005,36 @@ pub(crate) fn extract_all_raw_elements(xml: &str, local_name: &str) -> Vec<Strin
         search_from = end;
     }
     out
+}
+
+/// Where an element scan continues after the non-matching tag at `tag_start`.
+/// An `<extLst>` is skipped whole (unless it is what the caller asked for):
+/// extension lists hold Office-specific copies of elements such as
+/// `<x14:conditionalFormatting>` or `<x14:dataValidations>`, which are not
+/// the top-level elements the callers extract and are invalid outside it.
+fn skip_extension_list(
+    xml: &str,
+    tag_start: usize,
+    tag_close_rel: usize,
+    full_name: &str,
+    local_name: &str,
+) -> usize {
+    if local_name == "extLst" || full_name.rsplit(':').next().unwrap_or(full_name) != "extLst" {
+        return tag_start + 1;
+    }
+    let name_end = tag_start + 1 + full_name.len();
+    let start_tag_end = name_end + tag_close_rel + 1;
+    if xml[name_end..name_end + tag_close_rel]
+        .trim_end()
+        .ends_with('/')
+    {
+        return start_tag_end;
+    }
+    let close_tag = format!("</{full_name}>");
+    match xml[start_tag_end..].find(&close_tag) {
+        Some(rel) => start_tag_end + rel + close_tag.len(),
+        None => tag_start + 1,
+    }
 }
 
 /// Shared scan primitive for `extract_root_attrs`/`extract_raw_element`: finds the next
@@ -3136,6 +3203,37 @@ mod opaque_fragment_tests {
             !attrs.ends_with('/'),
             "self-closing slash must not leak in: {attrs:?}"
         );
+    }
+
+    #[test]
+    fn decode_xstring_reads_excel_escapes() {
+        assert_eq!(decode_xstring("plain"), "plain");
+        assert_eq!(decode_xstring("ABC_x000D_\nDEF"), "ABC\r\nDEF");
+        assert_eq!(decode_xstring("_x005F_x0041_"), "_x0041_");
+        assert_eq!(decode_xstring("_x00G1_ and _x12"), "_x00G1_ and _x12");
+        assert_eq!(decode_xstring("日本_x0009_語"), "日本\t語");
+    }
+
+    #[test]
+    fn transitional_root_attrs_keeps_other_namespace_declarations() {
+        let attrs = concat!(
+            "xmlns=\"http://purl.oclc.org/ooxml/spreadsheetml/main\" ",
+            "xmlns:r=\"http://purl.oclc.org/ooxml/officeDocument/relationships\" ",
+            "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" ",
+            "mc:Ignorable=\"xr2\" ",
+            "xmlns:xr2=\"http://schemas.microsoft.com/office/spreadsheetml/2015/revision2\" ",
+            "conformance=\"strict\""
+        );
+        let out = transitional_root_attrs(attrs);
+        assert!(out.starts_with(&format!(
+            "xmlns=\"{SPREADSHEETML_MAIN_NS}\" xmlns:r=\"{OFFICE_REL_NS}\""
+        )));
+        assert!(out.contains(
+            "xmlns:xr2=\"http://schemas.microsoft.com/office/spreadsheetml/2015/revision2\""
+        ));
+        assert!(out.contains("mc:Ignorable=\"xr2\""));
+        assert!(!out.contains("purl.oclc.org"));
+        assert!(!out.contains("conformance"));
     }
 
     #[test]
@@ -3313,6 +3411,26 @@ mod opaque_fragment_tests {
         assert!(all[0].starts_with("<conditionalFormatting sqref=\"A1:A5\">"));
         assert!(all[0].ends_with("</conditionalFormatting>"));
         assert!(all[1].starts_with("<conditionalFormatting sqref=\"B1:B5\">"));
+    }
+
+    #[test]
+    fn extract_all_raw_elements_skips_extension_list_copies() {
+        // Excel 2010+ icon sets live in <extLst> as <x14:conditionalFormatting>;
+        // lifting them to the top level produced XML that no reader accepts.
+        let xml = concat!(
+            "<worksheet><sheetData/>",
+            "<conditionalFormatting sqref=\"A1\"><cfRule type=\"top10\"/></conditionalFormatting>",
+            "<extLst><ext uri=\"{78C0D931-6437-407d-A8EE-F0AAD7539E65}\" xmlns:x14=\"urn:x14\">",
+            "<x14:conditionalFormattings><x14:conditionalFormatting>",
+            "<x14:cfRule type=\"iconSet\"/></x14:conditionalFormatting></x14:conditionalFormattings>",
+            "</ext></extLst></worksheet>",
+        );
+        let all = extract_all_raw_elements(xml, "conditionalFormatting");
+        assert_eq!(all.len(), 1);
+        assert!(all[0].starts_with("<conditionalFormatting sqref=\"A1\">"));
+        assert!(extract_raw_element(xml, "extLst").is_some());
+        let only_ext = "<worksheet><extLst><ext><x14:dataValidations/></ext></extLst></worksheet>";
+        assert_eq!(extract_raw_element(only_ext, "dataValidations"), None);
     }
 
     #[test]
@@ -4841,7 +4959,7 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                 let local = tag.split(':').next_back().unwrap_or(tag);
                 match local {
                     "si" => {
-                        strings.push(current.clone());
+                        strings.push(decode_xstring(&current).into_owned());
                         in_si = false;
                     }
                     "t" => {
@@ -6088,7 +6206,10 @@ fn xlsx_sheet_cells_impl(
             && tag.split(':').next_back() == Some("c")
         {
             if cur_type == "inlineStr" && !is_text.is_empty() && cur_row > 0 && cur_col > 0 {
-                cells.insert((cur_row, cur_col), SheetCell::Str(is_text.clone()));
+                cells.insert(
+                    (cur_row, cur_col),
+                    SheetCell::Str(decode_xstring(&is_text).into_owned()),
+                );
                 is_text.clear();
             }
             cur_type.clear();
@@ -6119,6 +6240,38 @@ fn xlsx_sheet_cells_impl(
     })
 }
 
+/// Decodes OOXML's `_xHHHH_` escapes (ECMA-376 Part 1, 22.9.2.19 ST_Xstring).
+/// Excel writes characters XML cannot carry, such as a carriage return in a
+/// cell (`_x000D_`), this way, and a literal `_x` that would look like an
+/// escape as `_x005F_`.
+pub(crate) fn decode_xstring(s: &str) -> Cow<'_, str> {
+    if !s.contains("_x") {
+        return Cow::Borrowed(s);
+    }
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if bytes[i] == b'_'
+            && i + 7 <= s.len()
+            && bytes[i + 1] == b'x'
+            && bytes[i + 6] == b'_'
+            && bytes[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
+            && let Some(ch) = u32::from_str_radix(&s[i + 2..i + 6], 16)
+                .ok()
+                .and_then(char::from_u32)
+        {
+            out.push(ch);
+            i += 7;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Cow::Owned(out)
+}
+
 fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
     match t {
         "s" => {
@@ -6126,7 +6279,7 @@ fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
             Some(SheetCell::Str(shared.get(idx)?.clone()))
         }
         "b" => Some(SheetCell::Bool(v == "1")),
-        "str" => Some(SheetCell::Str(v.to_string())),
+        "str" => Some(SheetCell::Str(decode_xstring(v).into_owned())),
         // One of the 7 classic error strings -> a real error-typed cell; anything else
         // (a newer dynamic-array error like #SPILL!, or malformed input) falls back to a
         // plain string rather than guessing -- see ExcelError::from_str's doc comment.

@@ -249,10 +249,12 @@ fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                     }
                 }
             }
-            c if c.is_ascii_alphabetic() => {
+            // VBA identifiers may use any letter of the code page, so Japanese,
+            // Chinese, Korean and accented names (`Sub 集計()`, `zamówienia`)
+            // are identifiers too.
+            c if c.is_alphabetic() => {
                 let start = pos;
-                while pos < chars.len() && (chars[pos].is_ascii_alphanumeric() || chars[pos] == '_')
-                {
+                while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
                     pos += 1;
                 }
                 if pos - start > MAX_VBA_IDENTIFIER_CHARS {
@@ -660,7 +662,10 @@ impl Parser {
                 continue;
             }
             // Access/scope modifiers before Sub, Function, or Type
+            // `Global` is the legacy spelling of `Public` (module variables
+            // and constants), still common in older workbooks.
             if self.is_ident("public")
+                || self.is_ident("global")
                 || self.is_ident("private")
                 || self.is_ident("friend")
                 || self.is_ident("static")
@@ -1090,6 +1095,14 @@ impl Parser {
             let s = self.parse_ident_stmt()?;
             self.eat_stmt_end()?;
             return Ok(Some(s));
+        }
+
+        // `Attribute Macro1.VB_ProcData.VB_Invoke_Func = "q\n14"` and
+        // `Attribute Macro1.VB_Description = "..."` sit inside recorded macros
+        // in every exported module. They are metadata, not code.
+        if self.is_ident("attribute") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            self.skip_to_eol();
+            return Ok(None);
         }
 
         // Block constructs self-manage their own terminator (End X / Next /

@@ -332,7 +332,13 @@ pub fn evaluate(
             .map(|c| c.value.clone())
             .unwrap_or(Variant::Empty)),
         FormulaExpr::Range { .. } => Err("Range cannot be used as a scalar value".into()),
-        FormulaExpr::UnaryMinus(inner) => match evaluate(inner, cells)? {
+        FormulaExpr::UnaryMinus(inner) => match if matches!(**inner, FormulaExpr::Range { .. }) {
+            // `--(A1:A3)` negates every cell of the range, as in
+            // `SUMPRODUCT(--(A1:A3))`.
+            Variant::Array(collect_values(inner, cells)?)
+        } else {
+            evaluate(inner, cells)?
+        } {
             Variant::Integer(n) => Ok(Variant::Integer(-n)),
             Variant::Float(f) => Ok(Variant::Float(-f)),
             Variant::Array(values) => Ok(Variant::Array(
@@ -397,6 +403,8 @@ pub(crate) fn evaluate_cell(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     match evaluate(expr, cells) {
+        // A formula never shows a blank: `=A1` on an empty A1 is 0 in Excel.
+        Ok(Variant::Empty) => Ok(Variant::Integer(0)),
         Ok(value) => Ok(value),
         Err(message) if message.starts_with("CANCELED") => Err(message),
         Err(_) => Ok(Variant::Error(ExcelError::Value)),
@@ -1238,8 +1246,10 @@ fn eval_func(
         "TINV" => func_t_inv_2t(args, cells),
         "TTEST" | "T.TEST" => func_ttest(args, cells),
         // ── Rounding ─────────────────────────────────────────────────────────
-        "FLOOR" | "FLOOR.MATH" => func_floor(args, cells),
-        "CEILING" | "CEILING.MATH" => func_ceiling(args, cells),
+        "FLOOR" => func_floor(args, cells),
+        "FLOOR.MATH" => func_round_math(args, cells, false),
+        "CEILING" => func_ceiling(args, cells),
+        "CEILING.MATH" => func_round_math(args, cells, true),
         "FLOOR.PRECISE" | "ISO.FLOOR" => func_precise_round(args, cells, false),
         "CEILING.PRECISE" | "ISO.CEILING" | "ECMA.CEILING" => func_precise_round(args, cells, true),
         "EVEN" => func_even_odd(args, cells, true),
@@ -3228,10 +3238,15 @@ fn func_countif(
         return Err("COUNTIF requires 2 arguments".into());
     }
     let vals = flatten_values(collect_values(&args[0], cells)?);
-    let pcrit = parse_criteria(&evaluate(&args[1], cells)?);
-    Ok(Variant::Integer(
-        vals.iter().filter(|v| matches_parsed(v, &pcrit)).count() as i64,
-    ))
+    let count = |crit: &Variant| {
+        let pcrit = parse_criteria(crit);
+        Variant::Integer(vals.iter().filter(|v| matches_parsed(v, &pcrit)).count() as i64)
+    };
+    // `COUNTIF(A:A, {"x","y"})` gives one count per criterion, as in Excel.
+    match evaluate(&args[1], cells)? {
+        Variant::Array(items) => Ok(Variant::Array(items.iter().map(count).collect())),
+        crit => Ok(count(&crit)),
+    }
 }
 
 fn func_sumif(
@@ -3321,31 +3336,60 @@ fn func_countifs(
     if args.len() < 2 || !args.len().is_multiple_of(2) {
         return Err("COUNTIFS requires pairs of (range,criteria)".into());
     }
-    let first_vals = flatten_values(collect_values(&args[0], cells)?);
     let first_shape = expression_shape(&args[0], cells)?;
-    let n = first_vals.len();
-    let mut mask = vec![true; n];
-    let pcrit0 = parse_criteria(&evaluate(&args[1], cells)?);
-    for (j, rv) in first_vals.iter().enumerate() {
-        if !matches_parsed(rv, &pcrit0) {
-            mask[j] = false;
-        }
-    }
-    let mut i = 2;
+    let mut ranges = Vec::new();
+    let mut criteria = Vec::new();
+    let mut i = 0;
     while i + 1 < args.len() {
-        if ensure_same_shape(first_shape, &args[i], cells, "COUNTIFS").is_err() {
+        if i > 0 && ensure_same_shape(first_shape, &args[i], cells, "COUNTIFS").is_err() {
             return Ok(Variant::Error(ExcelError::Value));
         }
-        let range_vals = flatten_values(collect_values(&args[i], cells)?);
-        let pcrit = parse_criteria(&evaluate(&args[i + 1], cells)?);
-        for (j, rv) in range_vals.iter().enumerate() {
-            if j < n && !matches_parsed(rv, &pcrit) {
-                mask[j] = false;
-            }
-        }
+        ranges.push(flatten_values(collect_values(&args[i], cells)?));
+        criteria.push(evaluate(&args[i + 1], cells)?);
         i += 2;
     }
-    Ok(Variant::Integer(mask.iter().filter(|&&b| b).count() as i64))
+    let count = |picks: &[&Variant]| -> i64 {
+        let n = ranges[0].len();
+        let mut mask = vec![true; n];
+        for (range_vals, crit) in ranges.iter().zip(picks) {
+            let parsed = parse_criteria(crit);
+            for (j, rv) in range_vals.iter().enumerate() {
+                if j < n && !matches_parsed(rv, &parsed) {
+                    mask[j] = false;
+                }
+            }
+        }
+        mask.iter().filter(|&&b| b).count() as i64
+    };
+    // An array criterion (`COUNTIFS(A:A, {"x","y"})`) gives one count per
+    // element, as in Excel; `SUM(COUNTIFS(...))` then adds them up.
+    let array_len = criteria
+        .iter()
+        .filter_map(|c| match c {
+            Variant::Array(items) => Some(items.len()),
+            _ => None,
+        })
+        .max();
+    match array_len {
+        None => {
+            let picks: Vec<&Variant> = criteria.iter().collect();
+            Ok(Variant::Integer(count(&picks)))
+        }
+        Some(len) => {
+            let mut out = Vec::with_capacity(len);
+            for k in 0..len {
+                let picks: Vec<&Variant> = criteria
+                    .iter()
+                    .map(|c| match c {
+                        Variant::Array(items) => items.get(k).unwrap_or(&Variant::Empty),
+                        other => other,
+                    })
+                    .collect();
+                out.push(Variant::Integer(count(&picks)));
+            }
+            Ok(Variant::Array(out))
+        }
+    }
 }
 
 fn func_median(
@@ -6019,7 +6063,13 @@ fn func_value(
     if args.len() != 1 {
         return Err("VALUE requires 1 argument".into());
     }
-    let s = to_str(&evaluate(&args[0], cells)?);
+    let value = evaluate(&args[0], cells)?;
+    match value {
+        Variant::Error(_) => return Ok(value),
+        Variant::Integer(_) | Variant::Float(_) => return Ok(value),
+        _ => {}
+    }
+    let s = to_str(&value);
     let ascii = super::cjk::normalize_fullwidth_number(&s).unwrap_or_else(|| s.clone());
     let cleaned = ascii.trim().replace(',', "");
     cleaned
@@ -10382,7 +10432,52 @@ fn func_floor(
     if sig == 0.0 {
         return Ok(Variant::Integer(0));
     }
+    // A positive number with a negative significance is #NUM! in Excel.
+    if num > 0.0 && sig < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     Ok(as_integer_if_whole((num / sig).floor() * sig))
+}
+
+/// FLOOR.MATH / CEILING.MATH (number, [significance], [mode]). The sign of
+/// the significance is ignored; for a negative number a nonzero mode rounds
+/// toward zero (FLOOR.MATH) or away from zero (CEILING.MATH).
+fn func_round_math(
+    args: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+    ceiling: bool,
+) -> Result<Variant, String> {
+    let name = if ceiling {
+        "CEILING.MATH"
+    } else {
+        "FLOOR.MATH"
+    };
+    if args.is_empty() || args.len() > 3 {
+        return Err(format!("{name} requires 1 to 3 arguments"));
+    }
+    let num = to_float(&evaluate(&args[0], cells)?)?;
+    let sig = match args.get(1) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => {
+            to_float(&evaluate(arg, cells)?)?.abs()
+        }
+        _ => 1.0,
+    };
+    let mode = match args.get(2) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 0.0,
+    };
+    if sig == 0.0 {
+        return Ok(Variant::Integer(0));
+    }
+    let q = num / sig;
+    let up = if num < 0.0 && mode != 0.0 {
+        !ceiling
+    } else {
+        ceiling
+    };
+    Ok(as_integer_if_whole(
+        if up { q.ceil() } else { q.floor() } * sig,
+    ))
 }
 
 fn func_ceiling(
@@ -10400,6 +10495,9 @@ fn func_ceiling(
     };
     if sig == 0.0 {
         return Ok(Variant::Integer(0));
+    }
+    if num > 0.0 && sig < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(as_integer_if_whole((num / sig).ceil() * sig))
 }
@@ -15121,6 +15219,49 @@ fn next_rand_f64() -> f64 {
         // Map to [0, 1)
         (s >> 11) as f64 / (1u64 << 53) as f64
     })
+}
+
+thread_local! {
+    static RAND_LAST: Cell<f64> = const { Cell::new(0.0) };
+}
+
+fn seed_rand(seed: u64) {
+    // splitmix64 spreads small seeds (`Randomize 1`, `Rnd(-1)`) across the state.
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    RAND_STATE.with(|state| state.set(if z == 0 { 1 } else { z }));
+}
+
+/// VBA `Rnd([number])`: below zero reseeds from the number, so the same
+/// negative argument always gives the same value; zero repeats the most
+/// recent value; above zero or omitted gives the next value. Values are in
+/// [0, 1). The sequence is not the one Excel's VBA produces.
+pub(crate) fn vba_rnd(number: Option<f64>) -> f64 {
+    match number {
+        Some(0.0) => RAND_LAST.with(Cell::get),
+        Some(n) if n < 0.0 => {
+            seed_rand(n.to_bits());
+            let v = next_rand_f64();
+            RAND_LAST.with(|last| last.set(v));
+            v
+        }
+        _ => {
+            let v = next_rand_f64();
+            RAND_LAST.with(|last| last.set(v));
+            v
+        }
+    }
+}
+
+/// VBA `Randomize [seed]`: reseeds the generator, from the seed when given
+/// and from the clock otherwise.
+pub(crate) fn vba_randomize(seed: Option<f64>) {
+    match seed {
+        Some(n) => seed_rand(n.to_bits() ^ 0x5a5a_5a5a_5a5a_5a5a),
+        None => RAND_STATE.with(|state| state.set(0)),
+    }
 }
 
 fn func_randarray(

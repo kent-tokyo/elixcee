@@ -1344,7 +1344,9 @@ fn walk_body(
         }
 
         let bare_reason = match &s.stmt {
-            Stmt::BareCall { name, .. } if !is_user_procedure(name, prog, other_module_names) => {
+            Stmt::BareCall { name, .. }
+                if name != "randomize" && !is_user_procedure(name, prog, other_module_names) =>
+            {
                 Some(parser::bare_statement_reason(name))
             }
             _ => None,
