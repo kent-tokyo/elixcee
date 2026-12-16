@@ -21,6 +21,8 @@ mod builtin_sweep_tests;
 mod edit_queue_tests;
 mod object_chain;
 #[cfg(test)]
+mod sheet_state_tests;
+#[cfg(test)]
 mod stmt_error_tests;
 mod worksheet_function;
 use crate::reader::{
