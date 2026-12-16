@@ -208,3 +208,128 @@ fn formula_literal(value: &Variant) -> Result<String, String> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser;
+
+    /// Runs `body` after A1..A3 = 1, 2, 3 and returns B1 or the error.
+    fn b1(body: &str) -> Result<Variant, String> {
+        let source = format!(
+            "Function Twice(x)\n    Twice = x * 2\nEnd Function\n\
+             Sub Mark()\n    Range(\"E1\").Value = \"ran\"\nEnd Sub\n\
+             Sub M()\n    Range(\"A1\").Value = 1\n    Range(\"A2\").Value = 2\n    \
+             Range(\"A3\").Value = 3\n{body}\nEnd Sub\n"
+        );
+        let program = parser::parse(&source)?;
+        let mut vm = Vm::new();
+        vm.run_sub(&program, "M")?;
+        Ok(vm
+            .get_sheet_cells("sheet1")
+            .and_then(|cells| cells.get(&(1, 2)))
+            .map(|cell| cell.value.clone())
+            .unwrap_or(Variant::Empty))
+    }
+
+    fn num(value: Variant) -> f64 {
+        match value {
+            Variant::Integer(i) => i as f64,
+            Variant::Float(f) => f,
+            other => panic!("not a number: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn whole_line_ranges_and_range_variables_become_formula_references() {
+        let sum = |body: &str| num(b1(body).unwrap());
+        assert_eq!(
+            sum("Set c = ActiveSheet.Columns(1)\nRange(\"B1\").Value = WorksheetFunction.Sum(c)"),
+            6.0
+        );
+        assert_eq!(
+            sum("Set w = ActiveSheet.Rows(2)\nRange(\"B1\").Value = WorksheetFunction.Sum(w)"),
+            2.0
+        );
+        assert_eq!(
+            sum("Set r = Range(\"A1:A2\")\nRange(\"B1\").Value = WorksheetFunction.Sum(r)"),
+            3.0
+        );
+        assert_eq!(
+            sum("Range(\"B1\").Value = WorksheetFunction.Sum(Range(\"A1\"), Range(\"A3\"))"),
+            4.0
+        );
+    }
+
+    #[test]
+    fn scalar_and_array_arguments_become_formula_literals() {
+        let value = |body: &str| b1(body).unwrap();
+        assert_eq!(
+            num(value(
+                "Range(\"B1\").Value = WorksheetFunction.Sum(1.5, 2.25)"
+            )),
+            3.75
+        );
+        assert_eq!(
+            num(value(
+                "Range(\"B1\").Value = WorksheetFunction.Sum(Array(1, 2, 3))"
+            )),
+            6.0
+        );
+        assert_eq!(
+            num(value(
+                "Range(\"B1\").Value = WorksheetFunction.Sum(Array(1, Empty, 3))"
+            )),
+            4.0
+        );
+        assert_eq!(
+            num(value(
+                "Range(\"B1\").Value = WorksheetFunction.Max(DateSerial(2024, 1, 1), 1)"
+            )),
+            45292.0
+        );
+        assert_eq!(
+            num(value("Range(\"B1\").Value = Application.Max(Empty, 2)")),
+            2.0
+        );
+        assert_eq!(
+            value("Range(\"B1\").Value = Application.IfError(CVErr(2007), \"x\")"),
+            Variant::Str("x".to_string())
+        );
+    }
+
+    #[test]
+    fn application_run_and_evaluate() {
+        assert_eq!(
+            num(b1("Range(\"B1\").Value = Application.Run(\"Module1.Twice\", 4)").unwrap()),
+            8.0
+        );
+        b1("Application.Run \"'Book.xlsm'!Mark\"").unwrap();
+        assert_eq!(
+            num(b1("Range(\"B1\").Value = Application.Evaluate(\"SUM(A1:A3)\")").unwrap()),
+            6.0
+        );
+        assert_eq!(
+            num(b1("Range(\"B1\").Value = Application.Evaluate(\"=A2*10\")").unwrap()),
+            20.0
+        );
+    }
+
+    #[test]
+    fn worksheet_function_errors_are_reported() {
+        for (body, needle) in [
+            ("x = Application.Run(\"\")", "requires a macro name"),
+            (
+                "x = Application.Evaluate(\"1\", \"2\")",
+                "takes one argument",
+            ),
+            (
+                "x = WorksheetFunction.VLookup(99, Range(\"A1:A3\"), 1, False)",
+                "WorksheetFunction class",
+            ),
+        ] {
+            let error = b1(body).expect_err(body);
+            assert!(error.contains(needle), "{body}: {error}");
+        }
+    }
+}

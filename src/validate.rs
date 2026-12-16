@@ -1627,4 +1627,277 @@ mod tests {
         assert_eq!(row_order.len(), MAX_PER_CODE_AND_PART + 1, "{row_order:#?}");
         assert!(row_order.last().unwrap().message.contains("more like this"));
     }
+
+    const SST_CT: &str = r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/><Override PartName="/xl/tables/table2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#;
+
+    /// A two-sheet package with shared strings, styles and two tables, which each
+    /// test then breaks in its own way through `edit`.
+    fn rich_package(edit: impl Fn(&str, String) -> String) -> Vec<Finding> {
+        let ct = CT.replace("</Types>", SST_CT);
+        let wb_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+        let wb = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="More" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="X">Data!$A$1</definedName></definedNames></workbook>"#;
+        let sheet = format!(
+            r#"<worksheet {NS}><sheetData><row r="1" s="0" customFormat="1"><c r="A1" t="s" s="0"><v>0</v></c><c r="B1" t="b"><v>1</v></c><c r="C1" t="str"><v>x</v></c></row></sheetData><tableParts count="2"><tablePart r:id="rId1"/><tablePart r:id="rId2"/></tableParts></worksheet>"#
+        );
+        let sheet_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table2.xml"/></Relationships>"#;
+        let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>a</t></si></sst>"#;
+        let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf/></cellXfs></styleSheet>"#;
+        let t1 = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T1x" displayName="Sales" ref="A1:B3"/>"#;
+        let t2 = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="2" name="Other" displayName="Costs" ref="D1:E3"/>"#;
+        let parts: Vec<(&str, String)> = vec![
+            ("[Content_Types].xml", ct),
+            ("_rels/.rels", ROOT_RELS.to_string()),
+            ("xl/workbook.xml", wb.to_string()),
+            ("xl/_rels/workbook.xml.rels", wb_rels.to_string()),
+            ("xl/worksheets/sheet1.xml", sheet),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                sheet_rels.to_string(),
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                format!("<worksheet {NS}><sheetData/></worksheet>"),
+            ),
+            ("xl/sharedStrings.xml", sst.to_string()),
+            ("xl/styles.xml", styles.to_string()),
+            ("xl/tables/table1.xml", t1.to_string()),
+            ("xl/tables/table2.xml", t2.to_string()),
+        ];
+        let parts: Vec<(&str, String)> = parts
+            .into_iter()
+            .map(|(name, body)| (name, edit(name, body)))
+            .collect();
+        let borrowed: Vec<(&str, &str)> = parts.iter().map(|(n, b)| (*n, b.as_str())).collect();
+        validate_bytes(&package(&borrowed)).unwrap()
+    }
+
+    fn assert_codes(findings: &[Finding], expected: &[&str]) {
+        let codes = codes(findings);
+        for code in expected {
+            assert!(codes.contains(code), "{code} missing from {findings:#?}");
+        }
+    }
+
+    #[test]
+    fn the_rich_package_is_clean() {
+        let findings = rich_package(|_, body| body);
+        assert!(findings.is_empty(), "{findings:#?}");
+    }
+
+    #[test]
+    fn finds_cell_style_and_shared_string_problems() {
+        let findings = rich_package(|name, body| {
+            match name {
+            "xl/worksheets/sheet1.xml" => body
+                .replace(r#"<v>0</v>"#, "<v>5</v>")
+                .replace(r#"t="b"><v>1</v>"#, r#"t="b" s="9"><v>2</v>"#)
+                .replace(r#"t="str""#, r#"t="zz" s="q""#)
+                .replace(r#"row r="1" s="0""#, r#"row r="1" s="7""#)
+                .replace(
+                    "</row></sheetData>",
+                    r#"<c r="Q9"><v>1</v></c><c r="!!"><v>1</v></c><c t="s"><v>nope</v></c></row><row r="0"/><row r="2000000"/><row><c r="A3"/></row></sheetData><sheetData/><mergeCells><mergeCell ref="bogus"/></mergeCells>"#,
+                ),
+            _ => body,
+        }
+        });
+        assert_codes(
+            &findings,
+            &[
+                "shared-string-index",
+                "cell-value-invalid",
+                "cell-type-invalid",
+                "style-index",
+                "cell-ref-invalid",
+                "cell-row-mismatch",
+                "row-invalid",
+                "worksheet-element-repeated",
+                "merge-ref-invalid",
+            ],
+        );
+    }
+
+    #[test]
+    fn finds_workbook_level_problems() {
+        let findings = rich_package(|name, body| {
+            match name {
+            "xl/workbook.xml" => body
+                .replace(r#"name="More" sheetId="2""#, r#"name="data" sheetId="1" state="hidden""#)
+                .replace(r#"name="Data" sheetId="1" r:id="rId1""#, r#"name="Data" sheetId="1" state="hidden" r:id="rId1""#)
+                .replace(
+                    "</definedNames>",
+                    r#"<definedName name="X">Data!$B$1</definedName><definedName name="">1</definedName><definedName name="Y" localSheetId="7">1</definedName><definedName name="Z" localSheetId="q">1</definedName></definedNames>"#,
+                ),
+            "xl/tables/table2.xml" => body
+                .replace(r#"id="2""#, r#"id="1""#)
+                .replace(r#"displayName="Costs""#, r#"displayName="sales""#)
+                .replace(r#"ref="D1:E3""#, r#"ref="B2:C4""#),
+            "xl/tables/table1.xml" => body.replace(r#"displayName="Sales""#, r#"displayName="Data""#),
+            _ => body,
+        }
+        });
+        assert_codes(
+            &findings,
+            &[
+                "sheet-name-duplicate",
+                "sheet-id-duplicate",
+                "no-visible-sheet",
+                "defined-name-duplicate",
+                "defined-name-invalid",
+                "defined-name-scope",
+                "table-id-duplicate",
+                "table-name-clash",
+            ],
+        );
+    }
+
+    #[test]
+    fn finds_table_overlap_and_bad_refs() {
+        let findings = rich_package(|name, body| match name {
+            "xl/tables/table2.xml" => body
+                .replace(r#"displayName="Costs""#, r#"displayName="sales""#)
+                .replace(r#"ref="D1:E3""#, r#"ref="B2:C4""#),
+            _ => body,
+        });
+        assert_codes(&findings, &["table-name-duplicate", "table-overlap"]);
+        let findings = rich_package(|name, body| match name {
+            "xl/workbook.xml" => body.replace(r#"sheetId="2""#, r#"sheetId="x""#),
+            "xl/tables/table2.xml" => body
+                .replace(r#"displayName="Costs""#, r#"displayName="R1C1""#)
+                .replace(r#"ref="D1:E3""#, r#"ref="nope""#),
+            _ => body,
+        });
+        assert_codes(
+            &findings,
+            &[
+                "table-name-invalid",
+                "table-ref-invalid",
+                "sheet-id-invalid",
+            ],
+        );
+    }
+
+    #[test]
+    fn finds_missing_workbook_parts_and_relationship_problems() {
+        let findings = validate_bytes(&package(&[
+            ("[Content_Types].xml", CT),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x/other" Target="nowhere.xml"/><Relationship Type="x/y"/></Relationships>"#),
+            ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#),
+            ("stray.rels", ROOT_RELS),
+            ("xl/_rels/ghost.xml.rels", WB_RELS),
+        ]))
+        .unwrap();
+        assert_codes(
+            &findings,
+            &[
+                "office-document-missing",
+                "relationship-incomplete",
+                "relationships-misplaced",
+                "relationships-orphan",
+                "content-type-orphan",
+            ],
+        );
+
+        let findings = validate_bytes(&package(&[("xl/workbook.xml", WB)])).unwrap();
+        assert_codes(
+            &findings,
+            &["content-types-missing", "relationships-missing"],
+        );
+    }
+
+    #[test]
+    fn finds_content_type_problems() {
+        let ct = CT
+            .replace(
+                "</Types>",
+                r#"<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="text/plain"/><Override PartName="xl/x.xml" ContentType="a/b"/></Types>"#,
+            )
+            .replace(
+                r#"<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#,
+                r#"<Override PartName="/xl/worksheets/sheet1.xml" ContentType="text/plain"/>"#,
+            );
+        let findings = validate_bytes(&package(&[
+            ("[Content_Types].xml", &ct),
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", WB),
+            ("xl/_rels/workbook.xml.rels", WB_RELS),
+            (
+                "xl/worksheets/sheet1.xml",
+                &format!("<worksheet {NS}><sheetData/></worksheet>"),
+            ),
+        ]))
+        .unwrap();
+        assert_codes(
+            &findings,
+            &[
+                "content-type-duplicate",
+                "content-type-bad-part-name",
+                "content-type-wrong",
+            ],
+        );
+    }
+
+    #[test]
+    fn duplicate_part_names_and_xml_encodings() {
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "<a/>".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_xml_bytes(&utf16).unwrap(), "<a/>");
+        let mut utf16be = vec![0xFE, 0xFF];
+        for unit in "<b/>".encode_utf16() {
+            utf16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_xml_bytes(&utf16be).unwrap(), "<b/>");
+        assert!(decode_xml_bytes(&[0xFF, 0xFE, 0x00, 0xD8]).is_err());
+
+        let findings = validate_bytes(&package(&[
+            ("[Content_Types].xml", CT),
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", WB),
+            ("XL/Workbook.xml", WB),
+            ("xl/_rels/workbook.xml.rels", WB_RELS),
+            (
+                "xl/worksheets/sheet1.xml",
+                &format!("<worksheet {NS}><sheetData/></worksheet>"),
+            ),
+        ]))
+        .unwrap();
+        assert_codes(&findings, &["zip-duplicate-part"]);
+    }
+
+    #[test]
+    fn xml_parser_reports_specific_errors() {
+        for (bad, needle) in [
+            ("<a/>text", "text outside"),
+            ("<![CDATA[x]]><a/>", "CDATA outside"),
+            ("<a><!DOCTYPE x></a>", "declaration inside"),
+            ("<!DOCTYPE x", "unterminated <!"),
+            ("<!-- only -->", "no root element"),
+            ("< a/>", "not followed by an element name"),
+            ("<a x=\"1\"", "unterminated start tag"),
+            ("<a / >", "stray '/'"),
+            ("<a x=\"1\"y=\"2\"/>", "missing space"),
+            ("<a =\"1\"/>", "bad attribute"),
+            ("<a x />", "has no value"),
+            ("<a x=\"<\"/>", "'<' in the value"),
+            ("<a>\u{FFFE}</a>", "not allowed in XML"),
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
+        assert!(parse("<a x = \"1\" />").is_ok());
+    }
+
+    #[test]
+    fn helpers_cover_edge_inputs() {
+        assert_eq!(Severity::Error.as_str(), "error");
+        assert_eq!(Severity::Warning.as_str(), "warning");
+        assert_eq!(percent_decode("a%20b%zz%4"), "a b%zz%4");
+        assert!(sheet_name_problem("History").is_some());
+        assert!(sheet_name_problem("'quoted").is_some());
+        assert!(sheet_name_problem(&"x".repeat(32)).is_some());
+        assert_eq!(sheet_name_problem("Fine"), None);
+        assert!(validate_path("/definitely/not/here.xlsx").is_err());
+        assert!(validate_bytes(b"not a zip").is_err());
+    }
 }
