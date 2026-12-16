@@ -8326,6 +8326,27 @@ fn relationship_owner_graph_is_connected(
 /// unchanged value is spliced back RAW (not round-tripped through unescape+escape), so a
 /// source file's own escaping style (e.g. `&#38;` vs `&amp;`, both valid XML for the same
 /// character) survives byte-for-byte when nothing about it needed to change.
+/// `<definedNames>` for names read from an `.xls` (no workbook.xml to copy).
+fn binary_source_defined_names_xml(names: &[reader::XlsxDefinedName]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let mut xml = String::from("<definedNames>");
+    for name in names {
+        xml.push_str("<definedName name=\"");
+        xml.push_str(&xml_escape(&name.name));
+        xml.push('"');
+        if let Some(sheet) = name.local_sheet_id {
+            xml.push_str(&format!(" localSheetId=\"{sheet}\""));
+        }
+        xml.push('>');
+        xml.push_str(&xml_escape(&name.raw_text));
+        xml.push_str("</definedName>");
+    }
+    xml.push_str("</definedNames>");
+    Some(xml)
+}
+
 fn rewrite_defined_names_xml(
     container_xml: &str,
     renames: &std::collections::HashMap<String, String>,
@@ -9878,10 +9899,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .keys()
         .all(|original_key| vm.sheet_order.contains(original_key));
     let defined_names_raw = if no_sheet_was_deleted && !vm.defined_names_may_be_stale {
-        workbook_source_xml
-            .as_deref()
-            .and_then(|xml| reader::extract_raw_element(xml, "definedNames"))
-            .map(|xml| xml.to_owned())
+        match workbook_source_xml.as_deref() {
+            Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
+            // An .xls source: write the names it was loaded with.
+            None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
+        }
     } else {
         None
     };

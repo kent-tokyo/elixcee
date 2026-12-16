@@ -23,7 +23,29 @@ All notable changes to this project are documented in this file, following the [
 - Filters compare text without regard to case, as Excel does (`"apple"`
   matched only `apple`, not `Apple`); this also applies to filters set from
   Python.
-
+- Reader: `.xls` workbooks are read by elixcee's own reader (OLE compound
+  file and BIFF8/BIFF5 records) instead of calamine, which is no longer a
+  dependency of the library (only of its tests). `.xls` now opens in every
+  build; the `legacy-formats` feature only adds code-page decoding
+  (Shift_JIS/GBK/Big5/EUC-KR text files and Excel 5.0/95 text). Checked
+  against calamine on ten `.xls` files from Excel, LibreOffice, xlwt and
+  SheetJS: every value matches. Also new: each cell keeps its real number
+  format, defined names are loaded (so `=Total*2` calculates) and written
+  to the saved `.xlsx`, the 1904 date system is kept, 3D references
+  (`SUM(Jan:Mar!A1)`) and whole columns (`A:A`) are written as Excel does
+  (calamine dropped the second sheet and wrote `A$1:A$65536`), and an array
+  formula stays on its top-left cell. Reading is faster: 1.2 million cells
+  in 0.24 s (0.40 s through calamine). Excel 5.0/95 formulas are read
+  too. On 623 real-world `.xls` files (Apache POI, calamine, xlrd and
+  ExcelDataReader test data) 563 open (554 before, and one panicked inside
+  calamine), and 82% of recalculated formulas match Excel's cached value
+  (69% before, mostly because defined names were missing). Damaged files
+  read further: an unreadable number format, a damaged text cell or a byte
+  left over before a `CONTINUE` record no longer refuses the workbook, and
+  overlapping shared formulas take the one their cell points to.
+- Formulas: a reference to a sheet whose name has non-ASCII capital
+  letters (`=Расходы!A1`) failed recalculation with "unknown worksheet";
+  sheet names are now compared case-insensitively in Unicode.
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename
