@@ -101,6 +101,7 @@ pub fn calculate_workbook_with_context(
         structured_ranges,
         None,
         true,
+        None,
     )? {
         return Ok(true);
     }
