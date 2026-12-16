@@ -179,7 +179,10 @@ fn the_parser_survives_damaged_programs() {
         let lines: Vec<&str> = source.lines().collect();
         for index in 0..lines.len() {
             let line = lines[index];
-            let half = line.char_indices().nth(line.chars().count() / 2).map_or(0, |(i, _)| i);
+            let half = line
+                .char_indices()
+                .nth(line.chars().count() / 2)
+                .map_or(0, |(i, _)| i);
             for replacement in [
                 String::new(),
                 line[..half].to_string(),
