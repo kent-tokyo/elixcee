@@ -873,6 +873,17 @@ fn expand_named_ranges(
                 .map(|arg| expand_named_ranges(arg, named_ranges, scoped_named_ranges))
                 .collect::<Result<_, _>>()?,
         },
+        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
+            callee: Box::new(expand_named_ranges(
+                *callee,
+                named_ranges,
+                scoped_named_ranges,
+            )?),
+            args: args
+                .into_iter()
+                .map(|arg| expand_named_ranges(arg, named_ranges, scoped_named_ranges))
+                .collect::<Result<_, _>>()?,
+        },
         other => other,
     })
 }
@@ -1676,5 +1687,64 @@ mod tests {
         );
         assert!(diagnostics.iter().any(|item| item.kind == "cycle"));
         assert!(diagnostics.iter().any(|item| item.kind == "parse_error"));
+    }
+
+    #[test]
+    fn lambda_calls_with_qualified_3d_and_named_arguments() {
+        let mut sheets = HashMap::from([
+            (
+                "S1".to_string(),
+                HashMap::from([
+                    ((1, 1), cell(Variant::Integer(2), None)),
+                    (
+                        (2, 1),
+                        cell(Variant::Empty, Some("=LAMBDA(x,x+S2!A1)(Data)")),
+                    ),
+                    (
+                        (3, 1),
+                        cell(Variant::Empty, Some("=LAMBDA(x,x*2)(SUM(S1:S2!A1))")),
+                    ),
+                    ((4, 1), cell(Variant::Empty, Some("=LAMBDA(x,-x)(-S2!A1)"))),
+                    (
+                        (5, 1),
+                        cell(Variant::Empty, Some("=LAMBDA(x,x)(INDIRECT(\"S2!A1\"))")),
+                    ),
+                    ((6, 1), cell(Variant::Empty, Some("=SUM(S1:S9!A1)"))),
+                ]),
+            ),
+            (
+                "S2".to_string(),
+                HashMap::from([((1, 1), cell(Variant::Integer(5), None))]),
+            ),
+        ]);
+        let names = HashMap::from([("data".to_string(), "S1!$A$1".to_string())]);
+        recalculate(
+            &mut sheets,
+            &names,
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            true,
+            Some(&["S1".to_string(), "S2".to_string()]),
+        )
+        .unwrap();
+        let got: Vec<String> = (2..=6)
+            .map(|r| format!("{:?}", sheets["S1"][&(r, 1)].value))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "Integer(7)",
+                "Integer(14)",
+                "Integer(5)",
+                "Integer(5)",
+                "Error(Ref)"
+            ]
+        );
+        assert!(!has_formula_cycle(&sheets));
+        let diags = formula_dependency_diagnostics(&sheets);
+        assert!(diags.is_empty(), "{diags:?}");
+        let deps = formula_dependencies(&sheets);
+        assert!(!deps.is_empty());
     }
 }

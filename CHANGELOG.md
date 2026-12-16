@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Workbook recalculation: a defined name passed to a called LAMBDA
+  (`=LAMBDA(x,x+1)(Data)`) now resolves; it gave #NAME?.
 - VBA: numeric literals in scientific notation (`1E+3`, `1.5E-2`, `2e3`)
   now parse; they were a parse error. A literal too large for a Double is
   an overflow error.
