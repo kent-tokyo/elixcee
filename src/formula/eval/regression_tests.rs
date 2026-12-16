@@ -722,7 +722,7 @@ fn rare_argument_shapes() {
             let value = fparse(formula)
                 .and_then(|expr| evaluate(&expr, &cells))
                 .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
-            format!("{formula} => {}\n", render(&value))
+            format!("{formula} => {}\n", render(&rounded(value)))
         })
         .collect();
     if std::env::var_os("UPDATE_EXPECT").is_some() {
@@ -730,4 +730,16 @@ fn rare_argument_shapes() {
         return;
     }
     assert_eq!(got, include_str!("rare_arguments_expected.txt"));
+}
+
+/// Floats rounded to 12 significant digits: the last digits of libm results
+/// (ACOSH, ...) differ between platforms.
+fn rounded(value: Variant) -> Variant {
+    match value {
+        Variant::Float(f) if f.is_finite() => {
+            Variant::Float(format!("{f:.11e}").parse().unwrap_or(f))
+        }
+        Variant::Array(items) => Variant::Array(items.into_iter().map(rounded).collect()),
+        other => other,
+    }
 }
