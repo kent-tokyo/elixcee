@@ -420,4 +420,21 @@ mod tests {
         assert!(err.contains("more than"), "{err}");
         assert!(merges(&vm).is_empty());
     }
+
+    #[test]
+    fn a_reversed_address_means_the_same_cells() {
+        let mut vm = Vm::new();
+        let out = run(
+            &mut vm,
+            "Dim a As String\n\
+             a = \"C4:A3\"\n\
+             Range(\"D2:B1\").Value = 7\n\
+             MsgBox Range(\"B2:D1\").Address & \" \" & Range(\"B1\").Value & Range(\"D2\").Value\n\
+             Range(a).Merge\n\
+             MsgBox Range(Cells(5, 4), Cells(3, 2)).Address",
+        )
+        .unwrap();
+        assert_eq!(out, ["$B$1:$D$2 77", "$B$3:$D$5"]);
+        assert_eq!(merges(&vm), ["A3:C4"]);
+    }
 }

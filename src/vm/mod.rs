@@ -17128,10 +17128,11 @@ impl Vm {
                 }
                 // Sheet names keep their case; the A1 part is uppercased,
                 // the same as a literal address.
-                Ok(match text.rsplit_once('!') {
+                let text = match text.rsplit_once('!') {
                     Some((sheet, cells)) => format!("{}!{}", sheet, cells.to_uppercase()),
                     None => text.to_uppercase(),
-                })
+                };
+                Ok(parser::normalize_range_span(&text))
             })
             .collect()
     }
@@ -22569,12 +22570,13 @@ fn whole_line_areas(addr: &str) -> Option<Vec<Rect>> {
 pub fn parse_multi_area_addr(addr: &str) -> Option<Vec<Rect>> {
     addr.split(',')
         .map(|piece| {
-            let ((start_row, start_col), (end_row, end_col)) = parse_range_addr(piece)?;
+            let ((r1, c1), (r2, c2)) = parse_range_addr(piece)?;
+            // Excel reads `B2:D1` (or `D2:B1`) as `B1:D2`.
             Some(Rect {
-                start_row,
-                start_col,
-                end_row,
-                end_col,
+                start_row: r1.min(r2),
+                start_col: c1.min(c2),
+                end_row: r1.max(r2),
+                end_col: c1.max(c2),
             })
         })
         .collect()

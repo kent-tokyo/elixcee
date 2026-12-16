@@ -9,6 +9,9 @@ All notable changes to this project are documented in this file, following the [
   Range, Range variable, `Selection` or `With` block, and the merges are saved
   with the workbook. They used to be skipped (I1002). As in Excel, merging keeps
   only the upper-left value and absorbs any merge the range touches.
+- VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
+  `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
+  Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename
