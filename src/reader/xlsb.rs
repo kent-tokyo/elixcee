@@ -16,7 +16,7 @@ use std::io::{Read, Seek};
 use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
-use super::biff_ftab::FTAB;
+use super::ptg::{self, Dialect, FormulaContext, PTG_EXP, utf16};
 use super::{
     BudgetedRead, MergeRect, ReadBudget, ReadOptions, SheetCell, WorkbookSheet, num_to_cell,
     resolve_number_format, resolve_xlsx_target, validate_shared_strings_within,
@@ -78,8 +78,12 @@ pub(super) fn read_xlsb(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
     };
 
     let context = FormulaContext {
+        dialect: Dialect::Xlsb,
         sheets: &workbook.extern_sheets,
         names: &workbook.names,
+        extern_names: &[],
+        biff5_sheets: &[],
+        codepage: 0,
     };
     let mut sheets = Vec::new();
     for bundle in &workbook.sheets {
@@ -104,6 +108,7 @@ pub(super) fn read_xlsb(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
             .filter_map(|(&key, &xf)| {
                 let fmt = *styles.xf_formats.get(xf as usize)?;
                 resolve_number_format(u32::from(fmt), &styles.custom_formats)
+                    .filter(|code| !code.eq_ignore_ascii_case("General"))
                     .map(|code| (key, code))
             })
             .collect();
@@ -257,16 +262,6 @@ fn wide_str(buf: &[u8], at: usize) -> Option<(String, usize)> {
     Some((utf16(buf.get(start..end)?), end))
 }
 
-fn utf16(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
 fn malformed(what: &str) -> String {
     format!("xlsb: malformed {what} record")
 }
@@ -350,8 +345,8 @@ fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
                     .and_then(|i| sheet_names.get(i).copied())
             };
             match (name(first), name(last)) {
-                (Some(a), Some(_)) if first == last => Some(sheet_qualifier(a)),
-                (Some(a), Some(b)) => Some(sheet_span_qualifier(a, b)),
+                (Some(a), Some(_)) if first == last => Some(ptg::sheet_qualifier(a)),
+                (Some(a), Some(b)) => Some(ptg::sheet_span_qualifier(a, b)),
                 _ => None,
             }
         })
@@ -513,7 +508,7 @@ fn parse_worksheet(
         if let Some(rgce) = formula_at.and_then(|at| formula_tokens(body, at)) {
             if rgce.first() == Some(&PTG_EXP) {
                 pending.push((row, col));
-            } else if let Some(text) = decode_formula(rgce, (row, col), context) {
+            } else if let Some(text) = ptg::decode(rgce, (row, col), context) {
                 data.formulas.insert(key, text);
             }
         }
@@ -530,7 +525,7 @@ fn parse_worksheet(
         if range.array && (row, col) != range.first {
             continue;
         }
-        if let Some(text) = decode_formula(&range.rgce, (row, col), context) {
+        if let Some(text) = ptg::decode(&range.rgce, (row, col), context) {
             data.formulas.insert((row + 1, col + 1), text);
         }
     }
@@ -555,17 +550,21 @@ fn formula_tokens(body: &[u8], at: usize) -> Option<&[u8]> {
 /// An `RkNumber` ([MS-XLSB] 2.5.122): a 30-bit integer or the high 30 bits
 /// of an f64, optionally divided by 100.
 fn rk_value(body: &[u8]) -> Option<SheetCell> {
-    let raw = u32_at(body, 8)?;
+    Some(rk_number(u32_at(body, 8)?))
+}
+
+/// An `RkNumber` value (shared with BIFF8 `RK`/`MULRK`).
+pub(super) fn rk_number(raw: u32) -> SheetCell {
     let div100 = raw & 1 != 0;
     let value = if raw & 2 != 0 {
         f64::from((raw as i32) >> 2)
     } else {
         f64::from_bits(u64::from(raw & 0xFFFF_FFFC) << 32)
     };
-    Some(num_to_cell(if div100 { value / 100.0 } else { value }))
+    num_to_cell(if div100 { value / 100.0 } else { value })
 }
 
-fn error_cell(code: u8) -> SheetCell {
+pub(super) fn error_cell(code: u8) -> SheetCell {
     SheetCell::Error(match code {
         0x00 => ExcelError::Null,
         0x07 => ExcelError::DivZero,
@@ -578,457 +577,12 @@ fn error_cell(code: u8) -> SheetCell {
     })
 }
 
-fn error_text(code: u8) -> Option<&'static str> {
-    Some(match code {
-        0x00 => "#NULL!",
-        0x07 => "#DIV/0!",
-        0x0F => "#VALUE!",
-        0x17 => "#REF!",
-        0x1D => "#NAME?",
-        0x24 => "#NUM!",
-        0x2A => "#N/A",
-        _ => return None,
-    })
-}
-
-// ── Formulas ────────────────────────────────────────────────────────────────
-
-const PTG_EXP: u8 = 0x01;
-
-struct FormulaContext<'a> {
-    sheets: &'a [Option<String>],
-    names: &'a [String],
-}
-
-/// Decodes a parsed formula ([MS-XLSB] 2.2.2) to the text Excel writes in
-/// an `.xlsx` `<f>` element (no leading `=`). `cell` is the 0-based position
-/// the formula is evaluated at, which the relative `PtgRefN`/`PtgAreaN`
-/// tokens of shared formulas are offsets from.
-///
-/// Returns `None` for a token this decoder does not know or a malformed
-/// stream: the cell then keeps its cached value without a formula, rather
-/// than getting formula text that means something else.
-fn decode_formula(rgce: &[u8], cell: (u32, u32), context: &FormulaContext<'_>) -> Option<String> {
-    let mut stack: Vec<String> = Vec::new();
-    let mut at = 0usize;
-    while at < rgce.len() {
-        let ptg = rgce[at];
-        at += 1;
-        // Reference and value tokens come in reference, value and array
-        // classes (0x2X, 0x4X, 0x6X); the text is the same for each.
-        let base = if ptg >= 0x20 {
-            (ptg & 0x1F) | 0x20
-        } else {
-            ptg
-        };
-        match base {
-            0x03..=0x11 => {
-                let right = stack.pop()?;
-                let left = stack.pop()?;
-                let op = [
-                    "+", "-", "*", "/", "^", "&", "<", "<=", "=", ">=", ">", "<>", " ", ",", ":",
-                ][usize::from(ptg - 0x03)];
-                stack.push(format!("{left}{op}{right}"));
-            }
-            0x12 => {
-                let operand = stack.pop()?;
-                stack.push(format!("+{operand}"));
-            }
-            0x13 => {
-                let operand = stack.pop()?;
-                stack.push(format!("-{operand}"));
-            }
-            0x14 => {
-                let operand = stack.pop()?;
-                stack.push(format!("{operand}%"));
-            }
-            0x15 => {
-                let operand = stack.pop()?;
-                stack.push(format!("({operand})"));
-            }
-            0x16 => stack.push(String::new()),
-            0x17 => {
-                let count = usize::from(u16_at(rgce, at)?);
-                let end = at + 2 + count * 2;
-                let text = utf16(rgce.get(at + 2..end)?);
-                stack.push(format!("\"{}\"", text.replace('"', "\"\"")));
-                at = end;
-            }
-            0x18 => return None, // PtgExtend (structured references, …)
-            0x19 => {
-                let kind = *rgce.get(at)?;
-                at += 1;
-                match kind {
-                    // PtgAttrChoose: a jump table of (count + 1) offsets.
-                    0x04 => {
-                        let count = usize::from(u16_at(rgce, at)?);
-                        at += 2 + (count + 1) * 2;
-                    }
-                    // PtgAttrSum: SUM with a single argument.
-                    0x10 => {
-                        let operand = stack.pop()?;
-                        stack.push(format!("SUM({operand})"));
-                        at += 2;
-                    }
-                    // Semi(volatile), If, Goto, Baxcel, Space, SpaceSemi:
-                    // no effect on the text.
-                    0x01 | 0x02 | 0x08 | 0x20 | 0x21 | 0x40 | 0x41 => at += 2,
-                    _ => return None,
-                }
-                if at > rgce.len() {
-                    return None;
-                }
-            }
-            0x1C => {
-                stack.push(error_text(*rgce.get(at)?)?.to_string());
-                at += 1;
-            }
-            0x1D => {
-                let value = *rgce.get(at)?;
-                stack.push(if value != 0 { "TRUE" } else { "FALSE" }.to_string());
-                at += 1;
-            }
-            0x1E => {
-                stack.push(u16_at(rgce, at)?.to_string());
-                at += 2;
-            }
-            0x1F => {
-                stack.push(format_number(f64_at(rgce, at)?));
-                at += 8;
-            }
-            // PtgArray: the constant values sit in the extra data after the
-            // tokens, which is not decoded here.
-            0x20 => return None,
-            0x21 => {
-                let index = usize::from(u16_at(rgce, at)?);
-                at += 2;
-                let (name, argc) = *FTAB.get(index)?;
-                if argc >= 128 {
-                    return None;
-                }
-                push_call(&mut stack, name, usize::from(argc))?;
-            }
-            0x22 => {
-                let argc = usize::from(*rgce.get(at)?);
-                let index = usize::from(u16_at(rgce, at + 1)? & 0x7FFF);
-                at += 3;
-                if index == 255 {
-                    // A user-defined or newer function: its name is the
-                    // first operand (a `PtgName` such as `_xlfn.XLOOKUP`).
-                    if argc == 0 || stack.len() < argc {
-                        return None;
-                    }
-                    let args = stack.split_off(stack.len() - (argc - 1));
-                    let name = stack.pop()?;
-                    if name.is_empty() {
-                        return None;
-                    }
-                    stack.push(format!("{name}({})", args.join(",")));
-                } else {
-                    let (name, _) = *FTAB.get(index)?;
-                    push_call(&mut stack, name, argc)?;
-                }
-            }
-            0x23 => {
-                let index = u32_at(rgce, at)? as usize;
-                at += 4;
-                stack.push(context.names.get(index.checked_sub(1)?)?.clone());
-            }
-            0x24 | 0x2C => {
-                let (row, col) = (u32_at(rgce, at)?, u16_at(rgce, at + 4)?);
-                at += 6;
-                stack.push(cell_ref(row, col, cell, base == 0x2C)?);
-            }
-            0x25 | 0x2D => {
-                let (r1, r2) = (u32_at(rgce, at)?, u32_at(rgce, at + 4)?);
-                let (c1, c2) = (u16_at(rgce, at + 8)?, u16_at(rgce, at + 10)?);
-                at += 12;
-                stack.push(area_ref(r1, r2, c1, c2, cell, base == 0x2D)?);
-            }
-            // PtgMemArea, PtgMemErr, PtgMemNoMem: 4 unused bytes and the
-            // length of the reference subexpression that follows, which is
-            // decoded as ordinary tokens.
-            0x26..=0x28 => at += 6,
-            // PtgMemFunc: the same without the unused bytes.
-            0x29 => at += 2,
-            0x2A => {
-                at += 6;
-                stack.push("#REF!".to_string());
-            }
-            0x2B => {
-                at += 12;
-                stack.push("#REF!".to_string());
-            }
-            0x3A => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                let (row, col) = (u32_at(rgce, at + 2)?, u16_at(rgce, at + 6)?);
-                at += 8;
-                stack.push(format!("{sheet}!{}", cell_ref(row, col, cell, false)?));
-            }
-            0x3B => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                let (r1, r2) = (u32_at(rgce, at + 2)?, u32_at(rgce, at + 6)?);
-                let (c1, c2) = (u16_at(rgce, at + 10)?, u16_at(rgce, at + 12)?);
-                at += 14;
-                stack.push(format!(
-                    "{sheet}!{}",
-                    area_ref(r1, r2, c1, c2, cell, false)?
-                ));
-            }
-            0x3C => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                at += 8;
-                stack.push(format!("{sheet}!#REF!"));
-            }
-            0x3D => {
-                let sheet = extern_sheet(context, u16_at(rgce, at)?)?;
-                at += 14;
-                stack.push(format!("{sheet}!#REF!"));
-            }
-            // PtgExp outside a lone-token formula, PtgTbl (data tables),
-            // PtgNameX (external names) and anything unknown.
-            _ => return None,
-        }
-        if at > rgce.len() {
-            return None;
-        }
-    }
-    if stack.len() == 1 { stack.pop() } else { None }
-}
-
-fn push_call(stack: &mut Vec<String>, name: &str, argc: usize) -> Option<()> {
-    if stack.len() < argc {
-        return None;
-    }
-    let args = stack.split_off(stack.len() - argc);
-    stack.push(format!("{name}({})", args.join(",")));
-    Some(())
-}
-
-fn extern_sheet<'a>(context: &FormulaContext<'a>, ixti: u16) -> Option<&'a str> {
-    context.sheets.get(usize::from(ixti))?.as_deref()
-}
-
-const ROW_RELATIVE: u16 = 0x8000;
-const COL_RELATIVE: u16 = 0x4000;
-const COL_MASK: u16 = 0x3FFF;
-
-/// Resolves one corner of a reference to a 0-based `(row, col)` plus its
-/// relative flags. In the `N` forms (shared formulas) a relative row is a
-/// signed offset and a relative column a signed 14-bit offset from `cell`.
-fn resolve_corner(
-    row: u32,
-    col: u16,
-    cell: (u32, u32),
-    offsets: bool,
-) -> Option<(u32, u32, bool, bool)> {
-    let row_rel = col & ROW_RELATIVE != 0;
-    let col_rel = col & COL_RELATIVE != 0;
-    let mut r = row;
-    let mut c = u32::from(col & COL_MASK);
-    if offsets {
-        if row_rel {
-            r = (i64::from(cell.0) + i64::from(row as i32)).rem_euclid(i64::from(MAX_ROW) + 1)
-                as u32;
-        }
-        if col_rel {
-            let delta = i64::from(((col << 2) as i16) >> 2);
-            c = (i64::from(cell.1) + delta).rem_euclid(i64::from(MAX_COL) + 1) as u32;
-        }
-    }
-    (r <= MAX_ROW && c <= MAX_COL).then_some((r, c, row_rel, col_rel))
-}
-
-fn cell_ref(row: u32, col: u16, cell: (u32, u32), offsets: bool) -> Option<String> {
-    let (r, c, row_rel, col_rel) = resolve_corner(row, col, cell, offsets)?;
-    Some(format!(
-        "{}{}{}{}",
-        if col_rel { "" } else { "$" },
-        super::col_letters(c + 1),
-        if row_rel { "" } else { "$" },
-        r + 1
-    ))
-}
-
-/// An area, written as whole columns (`A:C`) or whole rows (`1:3`) when it
-/// spans the full height or width of the sheet, as Excel writes it.
-fn area_ref(r1: u32, r2: u32, c1: u16, c2: u16, cell: (u32, u32), offsets: bool) -> Option<String> {
-    let first = resolve_corner(r1, c1, cell, offsets)?;
-    let last = resolve_corner(r2, c2, cell, offsets)?;
-    let col = |c: u32, rel: bool| {
-        format!(
-            "{}{}",
-            if rel { "" } else { "$" },
-            super::col_letters(c + 1)
-        )
-    };
-    let row = |r: u32, rel: bool| format!("{}{}", if rel { "" } else { "$" }, r + 1);
-    if first.0 == 0 && last.0 == MAX_ROW {
-        return Some(format!("{}:{}", col(first.1, first.3), col(last.1, last.3)));
-    }
-    if first.1 == 0 && last.1 == MAX_COL {
-        return Some(format!("{}:{}", row(first.0, first.2), row(last.0, last.2)));
-    }
-    Some(format!(
-        "{}{}:{}{}",
-        col(first.1, first.3),
-        row(first.0, first.2),
-        col(last.1, last.3),
-        row(last.0, last.2)
-    ))
-}
-
-/// A number constant as Excel writes it in formula text.
-fn format_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        let text = format!("{value}");
-        if text.contains('e') {
-            format!("{value:E}")
-        } else {
-            text
-        }
-    }
-}
-
-/// `Name`, quoted with `'…'` when a formula needs it.
-fn sheet_qualifier(name: &str) -> String {
-    if needs_quoting(name) {
-        format!("'{}'", name.replace('\'', "''"))
-    } else {
-        name.to_string()
-    }
-}
-
-fn sheet_span_qualifier(first: &str, last: &str) -> String {
-    if needs_quoting(first) || needs_quoting(last) {
-        format!(
-            "'{}:{}'",
-            first.replace('\'', "''"),
-            last.replace('\'', "''")
-        )
-    } else {
-        format!("{first}:{last}")
-    }
-}
-
-fn needs_quoting(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_alphabetic() || c == '_' => {}
-        _ => return true,
-    }
-    if !chars.all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
-        return true;
-    }
-    // A name that reads as a cell reference (`A1`, `XFD100`) or an R1C1
-    // reference (`R1C1`, `R`, `C`) must be quoted.
-    let upper = name.to_ascii_uppercase();
-    let letters = upper.chars().take_while(char::is_ascii_alphabetic).count();
-    let digits = &upper[letters..];
-    if (1..=3).contains(&letters)
-        && !digits.is_empty()
-        && digits.chars().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    upper == "R"
-        || upper == "C"
-        || upper.starts_with('R') && upper[1..].chars().all(|c| c.is_ascii_digit() || c == 'C')
-}
-
 #[cfg(test)]
 mod damaged_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn context<'a>(sheets: &'a [Option<String>], names: &'a [String]) -> FormulaContext<'a> {
-        FormulaContext { sheets, names }
-    }
-
-    fn ref_token(ptg: u8, row: u32, col: u16) -> Vec<u8> {
-        let mut t = vec![ptg];
-        t.extend_from_slice(&row.to_le_bytes());
-        t.extend_from_slice(&col.to_le_bytes());
-        t
-    }
-
-    #[test]
-    fn decodes_operators_functions_and_references() {
-        // SUM(A1:B2)*2 & "x""y"
-        let mut rgce = vec![0x25];
-        rgce.extend_from_slice(&0u32.to_le_bytes());
-        rgce.extend_from_slice(&1u32.to_le_bytes());
-        rgce.extend_from_slice(&(0xC000u16).to_le_bytes());
-        rgce.extend_from_slice(&(0xC001u16).to_le_bytes());
-        rgce.extend_from_slice(&[0x19, 0x10, 0, 0]); // AttrSum
-        rgce.extend_from_slice(&[0x1E, 2, 0, 0x05]); // 2, *
-        rgce.extend_from_slice(&[0x17, 3, 0]);
-        for unit in "x\"y".encode_utf16() {
-            rgce.extend_from_slice(&unit.to_le_bytes());
-        }
-        rgce.push(0x08); // &
-        assert_eq!(
-            decode_formula(&rgce, (0, 0), &context(&[], &[])).as_deref(),
-            Some("SUM(A1:B2)*2&\"x\"\"y\"")
-        );
-    }
-
-    #[test]
-    fn decodes_shared_formula_offsets_and_absolute_refs() {
-        // RefN one row up, same column, evaluated at C6.
-        let rgce = ref_token(0x4C, (-1i32) as u32, 0xC000);
-        assert_eq!(
-            decode_formula(&rgce, (5, 2), &context(&[], &[])).as_deref(),
-            Some("C5")
-        );
-        let rgce = ref_token(0x44, 1, 2);
-        assert_eq!(
-            decode_formula(&rgce, (0, 0), &context(&[], &[])).as_deref(),
-            Some("$C$2")
-        );
-    }
-
-    #[test]
-    fn writes_whole_columns_and_quoted_sheets() {
-        let sheets = [Some(sheet_qualifier("My Data"))];
-        let mut rgce = vec![0x3B, 0, 0];
-        rgce.extend_from_slice(&0u32.to_le_bytes());
-        rgce.extend_from_slice(&MAX_ROW.to_le_bytes());
-        rgce.extend_from_slice(&0u16.to_le_bytes());
-        rgce.extend_from_slice(&2u16.to_le_bytes());
-        assert_eq!(
-            decode_formula(&rgce, (0, 0), &context(&sheets, &[])).as_deref(),
-            Some("'My Data'!$A:$C")
-        );
-    }
-
-    #[test]
-    fn user_defined_function_takes_its_name_from_the_first_operand() {
-        let names = ["_xlfn.XLOOKUP".to_string()];
-        let mut rgce = vec![0x23, 1, 0, 0, 0];
-        rgce.extend_from_slice(&ref_token(0x44, 0, 0xC000));
-        rgce.extend_from_slice(&[0x22, 2, 0xFF, 0x00]);
-        assert_eq!(
-            decode_formula(&rgce, (0, 0), &context(&[], &names)).as_deref(),
-            Some("_xlfn.XLOOKUP(A1)")
-        );
-    }
-
-    #[test]
-    fn unknown_or_truncated_tokens_give_no_formula() {
-        let ctx = context(&[], &[]);
-        assert_eq!(decode_formula(&[0x20, 0, 0], (0, 0), &ctx), None); // PtgArray
-        assert_eq!(decode_formula(&[0x44, 0, 0], (0, 0), &ctx), None);
-        assert_eq!(decode_formula(&[0x03], (0, 0), &ctx), None);
-        assert_eq!(
-            decode_formula(&[0x1E, 1, 0, 0x1E, 2, 0], (0, 0), &ctx),
-            None
-        );
-    }
 
     #[test]
     fn rk_numbers() {
@@ -1053,16 +607,6 @@ mod tests {
         match rk_value(&body(raw)) {
             Some(SheetCell::Float(v)) => assert_eq!(v, 1.25),
             _ => panic!("expected 1.25"),
-        }
-    }
-
-    #[test]
-    fn sheet_names_that_need_quotes() {
-        for name in ["My Data", "A1", "xfd100", "R1C1", "1st", "a-b", "R"] {
-            assert!(needs_quoting(name), "{name}");
-        }
-        for name in ["Sheet1", "Data", "売上", "_x", "ABCD1"] {
-            assert!(!needs_quoting(name), "{name}");
         }
     }
 

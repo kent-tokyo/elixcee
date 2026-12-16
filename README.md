@@ -124,9 +124,10 @@ links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
-formats, merges, sheet visibility) and saved as `.xlsx`. `.xlsb` works in every
-build; `.xls` is in the Python wheel and the CLI, and Rust users enable the
-`legacy-formats` feature for it. CSV and TSV import and export is in
+formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust
+users reading Shift_JIS/GBK/Big5/EUC-KR text files or Excel 5.0/95 workbooks in
+those code pages enable the `legacy-formats` feature (the Python wheel and the
+CLI include it). CSV and TSV import and export is in
 `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`, and the
 tab-separated `read_tsv`, `write_tsv`, `tsv_to_xlsx`, `xlsx_to_tsv`; a `.tsv`
 path is tab-separated in the CSV functions too). From the command line,
