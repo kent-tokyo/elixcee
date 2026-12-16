@@ -17,6 +17,10 @@ mod host_io;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
+#[cfg(test)]
+mod edit_queue_tests;
+#[cfg(test)]
+mod stmt_error_tests;
 mod object_chain;
 mod worksheet_function;
 use crate::reader::{

@@ -1,0 +1,216 @@
+//! Runtime errors and less common paths of statements, procedure calls and
+//! class members: each case runs `T` in a small program (with an optional
+//! class module named `Thing`) and checks the error text or cell values.
+
+use super::*;
+use crate::parser;
+
+const CLASS_HEAD: &str =
+    "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Thing\"\n";
+
+fn run(main: &str, class: &str) -> Result<Vm, String> {
+    let main_src = if main.contains("Sub T(") {
+        format!("Attribute VB_Name = \"Main\"\n{main}\n")
+    } else {
+        format!("Attribute VB_Name = \"Main\"\nSub T()\n{main}\nEnd Sub\n")
+    };
+    let mut modules = vec![("main".to_string(), parser::parse(&main_src).map_err(|e| e.to_string())?)];
+    if !class.is_empty() {
+        let class_src = format!("{CLASS_HEAD}{class}\n");
+        modules.push(("thing".to_string(), parser::parse(&class_src).map_err(|e| e.to_string())?));
+    }
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    vm.run_sub_multi(&modules, "T")?;
+    Ok(vm)
+}
+
+#[track_caller]
+fn fails(main: &str, class: &str, expected: &str) {
+    match run(main, class) {
+        Ok(_) => panic!("expected an error containing {expected:?}"),
+        Err(e) => assert!(e.contains(expected), "error {e:?} lacks {expected:?}"),
+    }
+}
+
+#[track_caller]
+fn cells(main: &str, class: &str, a1: Variant, b1: Variant) {
+    let vm = run(main, class).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.get_cell(1, 1), a1, "A1");
+    assert_eq!(vm.get_cell(1, 2), b1, "B1");
+}
+
+#[test]
+fn loop_and_lookup_errors() {
+    fails("For i = 1 To 5 Step 0\nNext i", "", "step cannot be zero");
+    fails("For Each x In Application\nNext x", "", "Nothing");
+    fails("Call NoSuchThing", "", "'nosuchthing' not found");
+    fails("Dim c As New Collection\nc.Add 1, \"k\"\nc.Add 2, \"k\"", "", "already associated");
+    fails("Dim c As New Collection\nc.Remove 5", "", "Invalid procedure call");
+    fails("Dim a(2)\na(5) = 1", "", "Subscript out of range");
+    fails("Dim a(2)\nx = a(5)", "", "Subscript out of range");
+    fails("x = 5\nx(1) = 2", "", "'x' is not an array");
+    fails("Set obj = Nothing\nobj.Foo = 1", "", "Object variable or With block variable not set");
+    fails("Set obj = Nothing\nSet obj.Foo = Nothing", "", "Object variable or With block variable not set");
+}
+
+#[test]
+fn arrays_resize_and_erase() {
+    cells(
+        "Dim a() As Integer\nReDim a(1 To 3, 1 To 2)\na(3, 2) = 9\nRange(\"A1\").Value = a(3, 2)\n\
+         ReDim Preserve a(1 To 3, 1 To 4)\nRange(\"B1\").Value = UBound(a, 2)",
+        "",
+        Variant::Integer(9),
+        Variant::Integer(4),
+    );
+    cells(
+        "Dim a(1 To 2) As String\nErase a\nRange(\"A1\").Value = \"[\" & a(1) & \"]\"",
+        "",
+        Variant::Str("[]".into()),
+        Variant::Empty,
+    );
+    cells("Dim x\nReDim Preserve x(3)", "", Variant::Empty, Variant::Empty);
+}
+
+#[test]
+fn worksheet_edits_through_statements() {
+    cells(
+        "Range(\"A1\").Value = 1\nColumns(1).Insert\nRange(\"A1\").Value = Range(\"B1\").Value",
+        "",
+        Variant::Integer(1),
+        Variant::Integer(1),
+    );
+    cells(
+        "Range(\"A1:B2\").Value = 3\nRange(\"A1:B2\").Sort Key1:=Range(\"A1\"), Order1:=xlDescending",
+        "",
+        Variant::Integer(3),
+        Variant::Integer(3),
+    );
+    cells(
+        "With Range(\"A1\")\n.NumberFormat = \"0.00\"\n.Value = 3\nEnd With",
+        "",
+        Variant::Integer(3),
+        Variant::Empty,
+    );
+    cells(
+        "With ActiveSheet\n.Name = \"Renamed\"\n.Range(\"A1\").Value = .Name\nEnd With",
+        "",
+        Variant::Str("Renamed".into()),
+        Variant::Empty,
+    );
+    cells(
+        "With Range(\"A1:B2\")\n.Value = 1\n.Font.Bold = True\n.Interior.Color = 255\n.Formula = \"=1+1\"\nEnd With",
+        "",
+        Variant::Integer(2),
+        Variant::Integer(2),
+    );
+    cells("Rows(2).Delete\nColumns(\"B\").Delete", "", Variant::Empty, Variant::Empty);
+    cells("ActiveSheet.Calculate", "", Variant::Empty, Variant::Empty);
+}
+
+#[test]
+fn procedure_argument_errors() {
+    fails(
+        "Function F(a, b)\nF = a + b\nEnd Function\nSub T()\nRange(\"A1\").Value = F(1)\nEnd Sub",
+        "",
+        "'f' expects 2 argument(s), got 1",
+    );
+    fails(
+        "Function F(a, Optional b)\nF = 1\nEnd Function\nSub T()\nx = F()\nEnd Sub",
+        "",
+        "'f' expects 1..2 argument(s), got 0",
+    );
+    fails(
+        "Function F(a)\nF = a\nEnd Function\nSub T()\nx = F(1, 2, 3)\nEnd Sub",
+        "",
+        "'f' expects 1 argument(s), got 3",
+    );
+    fails("Sub S(ByRef o As Object)\nEnd Sub\nSub T()\nS 5\nEnd Sub", "", "must be an object variable");
+    fails(
+        "Function G(ByRef x As Collection)\nG = x.Count\nEnd Function\nSub T()\nx = G(3)\nEnd Sub",
+        "",
+        "must be an object variable",
+    );
+    fails(
+        "Sub Bump(ByRef v)\nv = v + 1\nEnd Sub\nSub T()\nDim a(3)\nBump a(7)\nEnd Sub",
+        "",
+        "Subscript out of range",
+    );
+}
+
+#[test]
+fn explicit_byref_arguments() {
+    // An expression passed to an explicit ByRef parameter is rejected
+    // rather than silently becoming ByVal (see
+    // `explicit_byref_expression_is_rejected_instead_of_becoming_byval`).
+    fails(
+        "Function G(ByRef x)\nG = x\nEnd Function\nSub T()\nx = G(1 + 2)\nEnd Sub",
+        "",
+        "ByRef argument 1 of 'g'",
+    );
+    fails("Sub Bump(ByRef v)\nEnd Sub\nSub T()\nx = 5\nBump x * 1\nEnd Sub", "", "ByRef argument 1 of 'bump'");
+    cells(
+        "Sub Bump(ByRef v)\nv = v + 1\nEnd Sub\nSub T()\nDim a(3)\nBump a(1)\nBump a(1)\n\
+         Range(\"A1\").Value = a(1)\nDim m(1, 1)\nBump m(1, 1)\nRange(\"B1\").Value = m(1, 1)\nEnd Sub",
+        "",
+        Variant::Integer(2),
+        Variant::Integer(1),
+    );
+    cells(
+        "Function G(ByRef x)\nx = x + 1\nG = x\nEnd Function\nSub T()\ny = 1\n\
+         Range(\"A1\").Value = G(y) + y\nRange(\"B1\").Value = y\nEnd Sub",
+        "",
+        Variant::Integer(4),
+        Variant::Integer(2),
+    );
+}
+
+#[test]
+fn class_member_errors() {
+    let twice = "Public Function Twice(n)\nTwice = n * 2\nEnd Function";
+    fails("Dim t As New Thing\nx = t.Twice()", twice, "'twice' expects at least 1 argument(s), got 0");
+    fails("Dim t As New Thing\nx = t.Twice(1, 2)", twice, "got 2");
+    let present = "Public Sub Present()\nEnd Sub";
+    fails("Dim t As New Thing\nt.Missing 1", present, "'Get missing' not found");
+    fails("Dim t As New Thing\nx = t.Missing(1)", present, "'Get missing' not found");
+    fails(
+        "Dim t As New Thing\nWith t\n.Field = 5\nRange(\"A1\").Value = .Field\n.Nope = 1\nEnd With",
+        "Public Field As Long",
+        "Class member 'nope' not found",
+    );
+    fails(
+        "Dim t As New Thing\nSet t.Child = Nothing\nSet t.Nope = Nothing",
+        "Public Property Set Child(v As Object)\nEnd Property",
+        "Class member 'nope' not found",
+    );
+    fails(
+        "Dim t As New Thing\nt.Item = 3",
+        "Public Property Let Item(i, v)\nEnd Property",
+        "Property Let 'item': missing argument 'i'",
+    );
+    fails(
+        "Dim t As New Thing\nRange(\"A1\").Value = t.Child",
+        "Private m As Object\nPublic Property Get Child() As Object\nSet Child = m\nEnd Property",
+        "Object Property Get 'child' requires Set",
+    );
+}
+
+#[test]
+fn class_properties_get_let_and_set() {
+    cells(
+        "Dim t As New Thing\nt.Size = 4\nRange(\"A1\").Value = t.Size\nRange(\"B1\").Value = t.Item(2)",
+        "Private m As Long\nPublic Property Get Size() As Long\nSize = m\nEnd Property\n\
+         Public Property Let Size(v As Long)\nm = v\nEnd Property\n\
+         Public Property Get Item(i) As Long\nItem = m * i\nEnd Property",
+        Variant::Integer(4),
+        Variant::Integer(8),
+    );
+    cells(
+        "Dim t As New Thing\nSet t.Child = New Collection\nSet c = t.Child\nc.Add 5\n\
+         Range(\"A1\").Value = c.Count\nRange(\"B1\").Value = c(1)",
+        "Private m As Object\nPublic Property Get Child() As Object\nSet Child = m\nEnd Property\n\
+         Public Property Set Child(v As Object)\nSet m = v\nEnd Property",
+        Variant::Integer(1),
+        Variant::Integer(5),
+    );
+}
