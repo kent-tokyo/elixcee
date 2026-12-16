@@ -55,7 +55,7 @@ pyo3::create_exception!(
     "An internal elixcee bug was hit (a Rust panic)."
 );
 
-#[cfg(feature = "python")]
+#[cfg(any(feature = "python", not(target_family = "wasm")))]
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
@@ -5020,6 +5020,7 @@ fn read_values(
             timeout_ms,
             cancellation: cancellation.map(|value| value.flag.clone()),
             external_links: reader::ExternalLinksPolicy::Preserve,
+            limits: reader::ReadLimits::default(),
         };
         options
             .validate()
@@ -5096,6 +5097,11 @@ fn values_to_py(py: Python<'_>, values: &reader::fast_values::SheetValues) -> Py
                 let object = match cell {
                     FastCell::Int(n) => n.into_pyobject(py)?.into_any().unbind(),
                     FastCell::Float(f) => f.into_pyobject(py)?.into_any().unbind(),
+                    // `read_values` is untyped: a date is its serial number.
+                    FastCell::Date(f) if f.fract() == 0.0 && f.abs() < 9e15 => {
+                        (*f as i64).into_pyobject(py)?.into_any().unbind()
+                    }
+                    FastCell::Date(f) => f.into_pyobject(py)?.into_any().unbind(),
                     FastCell::Shared(index) => shared[*index as usize]
                         .get_or_insert_with(|| {
                             pyo3::types::PyString::new(py, &values.shared[*index as usize])
@@ -5174,6 +5180,7 @@ fn load_workbook(
             timeout_ms,
             cancellation: cancellation.map(|value| value.flag.clone()),
             external_links,
+            limits: reader::ReadLimits::default(),
         };
         options
             .validate()

@@ -38,7 +38,7 @@ python = ["dep:pyo3", "pyo3/extension-module"]
 # Read legacy `.xls` (BIFF) and binary `.xlsb` workbooks through calamine.
 # Values, formulas, dates, sheet visibility and (for .xls) merges are imported;
 # saving always writes .xlsx/.xlsm/.ods.
-legacy-formats = ["dep:calamine"]
+legacy-formats = ["dep:calamine", "dep:encoding_rs"]
 
 [dependencies]
 elixcee-types = { path = "crates/elixcee-types", version = "0.4.2" }
@@ -57,6 +57,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 libc = "0.2"
 regex = "1.12"
 calamine = { version = "0.39", optional = true }
+# Decodes Shift_JIS and other non-UTF-8 text (CSV/HTML saved as .xls) under
+# `legacy-formats`; calamine already depends on it, so the tree is unchanged.
+encoding_rs = { version = "0.8", optional = true }
 
 [dev-dependencies]
 calamine   = "0.39"

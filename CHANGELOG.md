@@ -4,6 +4,43 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Reader: the text of a shared string's phonetic (furigana) runs
+  (`<rPh>`) is no longer appended to the value: `得意先` instead of
+  `得意先トクイサキ` (#107). Inline strings concatenate all their rich-text
+  runs and leave out `<rPh>` too.
+- Reader: `.ods` date and time cells (`office:value-type="date"` /
+  `"time"`) are read as serial numbers with a date or time number format,
+  like the `.xlsx` and `.xls` readers (#108).
+- Reader: cells and rows without an `r` attribute are placed by position,
+  and a worksheet part whose name differs only in letter case from its
+  relationship target (`Sheet1.xml` vs `sheet1.xml`) is found (#109).
+- Rust: `reader::read_typed_values` / `read_sheet_typed_values` read each
+  cell's number format, and `SheetValues::iter_typed` returns numbers shown
+  as dates or times as `TypedValueRef::DateTime(ExcelDateTime)` (1900-system
+  serial with `date()` and `time()`; the workbook's `date1904` flag is
+  applied). `read_values` is unchanged (#110).
+- Number formats: Japanese era names and years (`g`, `gg`, `ggg`, `e`,
+  `ee`), `[$-ja-JP-x-gannen]` (元年), `[DBNum1]` kanji numerals in dates,
+  and the locale prefixes `[$-411]` / `[$-1030411]`. `TEXT(43586,
+  "ggge""年""m""月""d""日""")` gives `令和1年5月1日`. These formats, and the
+  East Asian built-in date formats (ids 27–36, 50–58), count as dates (#110).
+- Rust: `ReadOptions::limits` (`ReadLimits`) makes the ZIP entry and total
+  sizes, XML element and attribute counts, cells per sheet and shared
+  strings limits configurable; the defaults are unchanged (#111). Code that
+  builds `ReadOptions` with a struct literal needs `..ReadOptions::default()`.
+- Rust: `reader::rows::RowReader` streams one worksheet row by row in
+  constant memory, with `max_rows`, `max_row_bytes`, `max_columns` and
+  cancellation (`RowReaderOptions`). Python's `open_stream` now uses it, so
+  it also handles rows and cells without `r` attributes (#111).
+- Reader: the format is judged from the file's content, not only its
+  extension. An `.xls` that is really an HTML table, an XML Spreadsheet 2003
+  file or CSV/TSV text (UTF-8, UTF-16, or Shift_JIS with `legacy-formats`)
+  is read as what it is. A password-protected workbook, an Excel 2.x–4.0
+  (BIFF2–4) worksheet, an empty file, or a ZIP/OLE file that holds no
+  workbook gets an error that says so (#112). Decrypting password-protected
+  files is not supported.
+- `legacy-formats` now also enables `encoding_rs` (already a dependency of
+  calamine) to decode non-UTF-8 text files.
 - `elixcee-wasm`: `WorkbookEditor.snapshot()` no longer shows a cell that an
   `undo()` or `abortTransaction()` removed after an earlier snapshot.
 - Tests: more coverage for `validate`, the CLI, VBA object chains,
