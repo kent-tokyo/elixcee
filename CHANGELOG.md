@@ -34,6 +34,25 @@ All notable changes to this project are documented in this file, following the [
   edge (they returned the row above). `F().Prop` on a function result is an
   error instead of a crash.
 
+- Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
+  `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
+  sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
+  Jan, Jun and Mar (8 instead of 6) with no error. New
+  `formula::calculate_workbook_with_sheet_order` takes the tab order; the
+  WASM bridge passes the workbook's own. `calculate_workbook` on a plain map
+  has no tab order, so a span over several sheets is now `#REF!` there
+  rather than a guess.
+- Formulas: moving, inserting, copying or deleting a sheet recalculates 3D
+  references in the VM (`move_sheet` left `SUM(Jan:Mar!A1)` at its old value).
+  Python's dependency graph and cycle check also follow the tab order.
+- Reader: `.xlsb` workbooks are read by elixcee's own binary-record reader
+  instead of calamine, so they open in every build without the
+  `legacy-formats` feature. Values and formulas (shared formulas included)
+  match what calamine read; in addition, each cell keeps its real number
+  format (calamine reduced dates to a generic code), merged ranges and the
+  1904 date system are imported, an array formula stays on its top-left cell
+  only (as in an `.xlsx`), and a formula with a token the decoder does not
+  know keeps its cached value instead of getting wrong text.
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

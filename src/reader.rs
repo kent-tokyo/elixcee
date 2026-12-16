@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
+mod biff_ftab;
 pub(crate) mod fast_values;
 mod foreign;
+mod xlsb;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use foreign::decode_text;
 #[cfg(test)]
@@ -1351,9 +1353,8 @@ pub fn read_workbook_with_options(
     match format {
         foreign::SourceFormat::Xlsx => read_xlsx(path, options),
         foreign::SourceFormat::Ods => read_ods(path, options),
-        foreign::SourceFormat::Xls | foreign::SourceFormat::Xlsb => {
-            read_legacy(path, options, format == foreign::SourceFormat::Xlsb)
-        }
+        foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
+        foreign::SourceFormat::Xls => read_legacy(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text => foreign::read_text(path, options),
@@ -1368,7 +1369,8 @@ pub(crate) fn is_legacy_path(path: &str) -> bool {
         .is_some_and(is_legacy_extension)
 }
 
-/// `.xls` and `.xlsb`, read through calamine when the `legacy-formats` feature is on.
+/// `.xls` and `.xlsb`: binary workbooks with no OOXML parts. `.xlsb` is read
+/// natively; `.xls` through calamine when the `legacy-formats` feature is on.
 pub(crate) fn is_legacy_extension(extension: &str) -> bool {
     extension.eq_ignore_ascii_case("xls") || extension.eq_ignore_ascii_case("xlsb")
 }
@@ -1377,45 +1379,29 @@ pub(crate) fn unsupported_input_extension() -> String {
     if cfg!(feature = "legacy-formats") {
         "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
     } else {
-        "unsupported input extension; use .xlsx, .xlsm, or .ods".to_string()
+        "unsupported input extension; use .xlsx, .xlsm, .xlsb, or .ods".to_string()
     }
 }
 
 #[cfg(not(feature = "legacy-formats"))]
-fn read_legacy(
-    _path: &str,
-    _options: &ReadOptions,
-    _xlsb: bool,
-) -> Result<Vec<WorkbookSheet>, String> {
-    Err("reading .xls/.xlsb needs elixcee built with the `legacy-formats` feature".to_string())
+fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    Err("reading .xls needs elixcee built with the `legacy-formats` feature".to_string())
 }
 
-/// Reads `.xls`/`.xlsb` with calamine: cell values, formula text, date cells (as
-/// serials with a date number format), sheet visibility and `.xls` merges.
+/// Reads `.xls` with calamine: cell values, formula text, date cells (as
+/// serials with a date number format), sheet visibility and merges.
 /// Styles, comments, tables and other objects are not imported.
 #[cfg(feature = "legacy-formats")]
-fn read_legacy(
-    path: &str,
-    options: &ReadOptions,
-    xlsb: bool,
-) -> Result<Vec<WorkbookSheet>, String> {
+fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
     use calamine::{Data, Reader, SheetType, SheetVisible};
 
     let budget = ReadBudget::new(options)?;
     budget.check()?;
-    // Chosen by content, not extension: an .xls may hold an .xlsb package.
-    let mut workbook = if xlsb {
-        calamine::open_workbook::<calamine::Xlsb<_>, _>(path)
-            .map(calamine::Sheets::Xlsb)
-            .map_err(|e| e.to_string())
-    } else {
-        calamine::open_workbook::<calamine::Xls<_>, _>(path)
-            .map(calamine::Sheets::Xls)
-            .map_err(|e| match e {
-                calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
-                other => other.to_string(),
-            })
-    }?;
+    let mut workbook =
+        calamine::open_workbook::<calamine::Xls<_>, _>(path).map_err(|e| match e {
+            calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
+            other => other.to_string(),
+        })?;
     let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
     let mut sheets = Vec::new();
     for meta in &metadata {
@@ -1483,15 +1469,12 @@ fn read_legacy(
                 }
             }
         }
-        let merged_ranges = match &mut workbook {
-            calamine::Sheets::Xls(xls) => xls
-                .merge_cells_by_sheet_name(&meta.name)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|d| ((d.start.0 + 1, d.start.1 + 1), (d.end.0 + 1, d.end.1 + 1)))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let merged_ranges = workbook
+            .merge_cells_by_sheet_name(&meta.name)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| ((d.start.0 + 1, d.start.1 + 1), (d.end.0 + 1, d.end.1 + 1)))
+            .collect();
         let sheet_state = match meta.visible {
             SheetVisible::Visible => None,
             SheetVisible::Hidden => Some("hidden".to_string()),
@@ -4008,12 +3991,10 @@ pub(crate) fn read_workbook_for_vm(
     {
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
+        let sheets = read_workbook_with_options(path, options)?;
         return Ok(VmWorkbook {
-            sheets: read_workbook_with_options(path, options)?
-                .into_iter()
-                .map(|sheet| (sheet, None))
-                .collect(),
-            date1904: false,
+            sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
+            date1904: is_legacy_path(path) && xlsx_date1904_for_path(path)?,
             defined_names: Vec::new(),
         });
     }
@@ -4339,6 +4320,9 @@ fn xlsx_workbook_date1904(xml: &str) -> bool {
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
     if is_legacy_path(path) {
+        if foreign::detect(path)? == foreign::SourceFormat::Xlsb {
+            return xlsb::date1904_for_path(path);
+        }
         return Ok(false);
     }
     let Some(bytes) = read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {

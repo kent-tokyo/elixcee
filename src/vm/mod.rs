@@ -4846,6 +4846,8 @@ impl Vm {
                     .insert(i.min(self.sheet_order.len()), key.clone()),
                 None => self.sheet_order.push(key.clone()),
             }
+            // A sheet inserted inside a 3D span joins it.
+            self.workbook_formula_structure_dirty = true;
             // GitHub #2: a sheet created here (via `Sheets.Add`, or Python's
             // `set_sheet()`) has no `WorksheetOrigin` from a loaded file, so
             // `save_xlsx_impl`'s display-name fallback used the lowercased `key`
@@ -10016,6 +10018,8 @@ impl Vm {
             self.next_append_rows.remove(key);
             self.formula_ast_cache.remove(key);
             self.sheet_order.retain(|n| n != key);
+            // A deleted sheet inside a 3D span drops out of it.
+            self.workbook_formula_structure_dirty = true;
             self.merged_ranges.remove(key);
             self.sheet_visibility.remove(key);
             self.cell_style_indices.remove(key);
@@ -12059,6 +12063,7 @@ impl Vm {
             self.formula_ast_cache.insert(new_key.clone(), cache);
         }
         self.sheet_order.push(new_key.clone());
+        self.workbook_formula_structure_dirty = true;
 
         if let Some(v) = self.merged_ranges.get(&source_key).cloned() {
             self.merged_ranges.insert(new_key.clone(), v);
@@ -12192,6 +12197,8 @@ impl Vm {
         let idx = new_index.min(self.sheet_order.len());
         self.sheet_order.insert(idx, key);
         self.defined_names_may_be_stale = true;
+        // Tab order decides which sheets a 3D span (`SUM(Jan:Mar!A1)`) covers.
+        self.workbook_formula_structure_dirty = true;
         Ok(())
     }
 
@@ -32876,6 +32883,38 @@ mod tests {
         let prog = parser::parse("Sub MySub()\n    Range(1).Value = 1\nEnd Sub\n").unwrap();
         let err = Vm::new().run_sub(&prog, "mysub").unwrap_err();
         assert!(err.contains("expects an address string"), "{err}");
+    }
+
+    /// 3D spans follow the live tab order through sheet moves, inserts and
+    /// deletes, as in Excel: tabs Jan, Feb, Mar, Jun (A1 = 1, 2, 3, 4).
+    #[test]
+    fn three_d_references_track_tab_moves_inserts_and_deletes() {
+        let mut vm = Vm::new();
+        for (name, n) in [("Jan", 1), ("Feb", 2), ("Mar", 3), ("Jun", 4)] {
+            vm.ensure_sheet(name);
+            vm.write_rect(name, (1, 1), &[vec![Variant::Integer(n)]]);
+        }
+        vm.set_active_sheet("sheet1").unwrap();
+        vm.set_cell_formula(1, 1, "=SUM(Jan:Mar!A1)").unwrap();
+        let total = |vm: &mut Vm| {
+            vm.recalculate_all().unwrap();
+            vm.set_active_sheet("sheet1").unwrap();
+            vm.get_cell(1, 1)
+        };
+        assert_eq!(total(&mut vm), Variant::Integer(6));
+        // Tabs: Sheet1, Jan, Jun, Feb, Mar -> Jun joins the span.
+        vm.move_sheet("Jun", 2).unwrap();
+        assert_eq!(total(&mut vm), Variant::Integer(10));
+        // Back to the end: Jun leaves it again.
+        vm.move_sheet("Jun", 4).unwrap();
+        assert_eq!(total(&mut vm), Variant::Integer(6));
+        // A sheet inserted inside the span is summed.
+        vm.ensure_sheet_at("Extra", Some(3));
+        vm.write_rect("Extra", (1, 1), &[vec![Variant::Integer(100)]]);
+        assert_eq!(total(&mut vm), Variant::Integer(106));
+        // Deleting a sheet inside the span drops it.
+        vm.delete_sheet("Feb").unwrap();
+        assert_eq!(total(&mut vm), Variant::Integer(104));
     }
 
     #[test]
