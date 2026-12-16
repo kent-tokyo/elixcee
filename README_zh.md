@@ -100,6 +100,13 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 
 详情和尚未支持的功能见 [docs/cjk.md](docs/cjk.md)。
 
+## 欧洲语言
+
+- `[$-40E]`（`[$-hu-HU]`）、`[$-407]`、`[$-40C]` 等 23 种欧洲语言的区域标记，会显示与 Excel 相同的月份、星期和上午/下午名称（március、Mittwoch、du.），所有名称均已与 Excel 实测结果核对。
+- 可读写以 `;` 分隔、小数点为逗号、使用 Windows-1250 等代码页的 CSV／TSV：`elixcee convert in.csv out.xlsx --encoding windows-1250 --decimal , --thousands space`，Python 中为 `read_csv(..., encoding="cp1250", decimal=",")`。
+
+详情和尚未支持的功能见 [docs/european.md](docs/european.md)。
+
 ## 开发
 
 当前优先事项和发布条件见[路线图](ROADMAP.md)。未发布变更见[CHANGELOG.md](CHANGELOG.md)。

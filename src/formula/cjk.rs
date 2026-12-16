@@ -248,6 +248,29 @@ pub(crate) fn normalize_fullwidth_number(s: &str) -> Option<String> {
     )
 }
 
+/// Upper case one character at a time, as Excel's `UPPER` and VBA's `UCase`
+/// do: a letter whose upper case is longer stays as it is (`ß` stays `ß`,
+/// not `SS`), so the text keeps its length.
+pub(crate) fn excel_upper(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// Lower case one character at a time, as Excel's `LOWER` and VBA's
+/// `LCase` do: `İ` becomes `i`, without a combining dot.
+pub(crate) fn excel_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

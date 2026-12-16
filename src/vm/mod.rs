@@ -20364,12 +20364,12 @@ impl Vm {
                 };
                 Ok(Variant::Str(s.chars().skip(start).take(len).collect()))
             }
-            "ucase" => Ok(Variant::Str(
-                vba_to_str(vals.first().ok_or("UCase requires 1 argument")?).to_uppercase(),
-            )),
-            "lcase" => Ok(Variant::Str(
-                vba_to_str(vals.first().ok_or("LCase requires 1 argument")?).to_lowercase(),
-            )),
+            "ucase" => Ok(Variant::Str(crate::formula::cjk::excel_upper(&vba_to_str(
+                vals.first().ok_or("UCase requires 1 argument")?,
+            )))),
+            "lcase" => Ok(Variant::Str(crate::formula::cjk::excel_lower(&vba_to_str(
+                vals.first().ok_or("LCase requires 1 argument")?,
+            )))),
             "trim" => {
                 let s = vba_to_str(vals.first().ok_or("Trim requires 1 argument")?);
                 Ok(Variant::Str(s.trim().to_string()))
@@ -21068,8 +21068,8 @@ impl Vm {
                     s = crate::formula::cjk::to_halfwidth(&s);
                 }
                 Ok(Variant::Str(match conversion & 3 {
-                    1 => s.to_uppercase(),
-                    2 => s.to_lowercase(),
+                    1 => crate::formula::cjk::excel_upper(&s),
+                    2 => crate::formula::cjk::excel_lower(&s),
                     3 => proper_case(&s),
                     _ => s,
                 }))

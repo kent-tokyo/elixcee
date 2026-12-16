@@ -10,8 +10,12 @@
 //! fractional seconds. Locale is en-US (`.` decimal, `,` grouping, English
 //! month and day names), plus the Japanese calendar: era names `g`/`gg`/`ggg`
 //! and era years `e`/`ee` (`[$-ja-JP-x-gannen]` shows year one as 元), and
-//! `[DBNum1]` kanji numerals in dates and times.
+//! `[DBNum1]` kanji numerals in dates and times. A `[$-40E]` / `[$-hu-HU]`
+//! tag switches month and day names and the AM/PM marker to Japanese,
+//! Chinese, Korean or one of 23 European languages (numbers keep `.` and
+//! `,`, as in Excel, where separators follow the system, not the tag).
 
+use super::numfmt_locales::{EU_LOCALES, EuNames};
 use crate::types::serial_to_ymd;
 
 const MONTHS: [&str; 12] = [
@@ -85,6 +89,8 @@ enum Locale {
     ZhCn,
     ZhTw,
     Ko,
+    /// A European language: an index into [`EU_LOCALES`].
+    Eu(u8),
 }
 
 impl Locale {
@@ -99,7 +105,10 @@ impl Locale {
                 0x0404 | 0x0C04 | 0x1404 => Some(Locale::ZhTw),
                 0x0412 => Some(Locale::Ko),
                 0x0409 | 0x0809 | 0xF800 | 0xF400 => Some(Locale::En),
-                _ => None,
+                id => EU_LOCALES
+                    .iter()
+                    .position(|names| names.lcid == id)
+                    .map(|i| Locale::Eu(i as u8)),
             };
         }
         let lang = tag.split('-').take(2).collect::<Vec<_>>().join("-");
@@ -108,7 +117,28 @@ impl Locale {
             "zh-cn" | "zh-sg" | "zh" => Some(Locale::ZhCn),
             "zh-tw" | "zh-hk" | "zh-mo" => Some(Locale::ZhTw),
             "ko-kr" | "ko" => Some(Locale::Ko),
+            // `[$-hu-HU]` or `[$-hu]`; `pt` alone is ambiguous (pt-PT, pt-BR).
+            lang => EU_LOCALES
+                .iter()
+                .position(|names| {
+                    names.tag == lang || (lang != "pt" && names.tag.split('-').next() == Some(lang))
+                })
+                .map(|i| Locale::Eu(i as u8)),
+        }
+    }
+
+    fn eu(self) -> Option<&'static EuNames> {
+        match self {
+            Locale::Eu(i) => EU_LOCALES.get(usize::from(i)),
             _ => None,
+        }
+    }
+
+    /// `mmmmm`: the first letter of the month name.
+    fn month_initial(self, m: usize) -> String {
+        match self.eu() {
+            Some(names) => names.months[m].chars().take(1).collect(),
+            None => MONTHS[m][..1].to_string(),
         }
     }
 
@@ -133,6 +163,15 @@ impl Locale {
             (Locale::Ja, _) | (Locale::ZhCn | Locale::ZhTw, false) => format!("{}月", m + 1),
             (Locale::ZhCn | Locale::ZhTw, true) => ZH[m].to_string(),
             (Locale::Ko, _) => format!("{}월", m + 1),
+            (Locale::Eu(_), long) => {
+                let names = self.eu().unwrap_or(&EU_LOCALES[0]);
+                if long {
+                    names.months[m]
+                } else {
+                    names.months_short[m]
+                }
+                .to_string()
+            }
         }
     }
 
@@ -150,6 +189,15 @@ impl Locale {
             (Locale::ZhCn | Locale::ZhTw, true) => format!("星期{}", ZH[w]),
             (Locale::Ko, false) => KO[w].to_string(),
             (Locale::Ko, true) => format!("{}요일", KO[w]),
+            (Locale::Eu(_), long) => {
+                let names = self.eu().unwrap_or(&EU_LOCALES[0]);
+                if long {
+                    names.days[w]
+                } else {
+                    names.days_short[w]
+                }
+                .to_string()
+            }
         }
     }
 
@@ -158,6 +206,7 @@ impl Locale {
             Locale::Ja => Some(("午前", "午後")),
             Locale::ZhCn | Locale::ZhTw => Some(("上午", "下午")),
             Locale::Ko => Some(("오전", "오후")),
+            Locale::Eu(_) => self.eu().and_then(|names| names.am_pm),
             Locale::En => None,
         }
     }
@@ -1191,7 +1240,11 @@ fn render_date_time(section: &Section, serial: f64) -> String {
                     .locale
                     .month((m as usize).saturating_sub(1) % 12, false),
             ),
-            Tok::Month(5) => out.push_str(&MONTHS[(m as usize).saturating_sub(1) % 12][..1]),
+            Tok::Month(5) => out.push_str(
+                &section
+                    .locale
+                    .month_initial((m as usize).saturating_sub(1) % 12),
+            ),
             Tok::Month(_) => out.push_str(
                 &section
                     .locale
@@ -1217,12 +1270,19 @@ fn render_date_time(section: &Section, serial: f64) -> String {
                 out.push('.');
                 out.push_str(&format!("{:0width$}", sub, width = *n));
             }
-            Tok::AmPm { long: true, .. } if section.locale.am_pm().is_some() => {
+            // A European locale's own marker also replaces `A/P` (Excel
+            // shows `6 du.` for `[$-40E]h A/P`, `6 PM` for `[$-407]h A/P`).
+            Tok::AmPm { long, .. }
+                if section.locale.am_pm().is_some()
+                    && (*long || matches!(section.locale, Locale::Eu(_))) =>
+            {
                 let (am, pm) = section.locale.am_pm().unwrap_or_default();
                 out.push_str(if hour >= 12 { pm } else { am });
             }
             Tok::AmPm { long, upper } => {
                 let pm = hour >= 12;
+                // Under a European locale tag `A/P` shows the full marker too.
+                let long = *long || matches!(section.locale, Locale::Eu(_));
                 let s = match (long, pm) {
                     (true, false) => "AM",
                     (true, true) => "PM",
@@ -1406,6 +1466,62 @@ mod tests {
         }
         assert_eq!(format_number(1234.5, "0.0E+00"), "1.2E+03");
         assert_eq!(format_number(0.000123, "0.00e-00"), "1.23E-04");
+    }
+
+    /// Every European locale tag against what Excel for Mac 16.108 showed
+    /// (docs/measurements/excel-mac-locale-names-2026-12-16.json).
+    #[test]
+    fn european_locales_match_excel() {
+        let doc = include_str!("../../docs/measurements/excel-mac-locale-names-2026-12-16.json");
+        // Each locale is one line of the file: `"40E": {"a": "...", ...}`.
+        let mut checked = 0;
+        for line in doc.lines().filter(|l| l.contains("\"g\": \"1,234.50\"")) {
+            let tag = line.trim().split('"').nth(1).unwrap();
+            let field = |key: &str| -> Vec<&str> {
+                let start = line.find(&format!("\"{key}\": \"")).unwrap() + key.len() + 5;
+                line[start..]
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .split('|')
+                    .collect()
+            };
+            let check = |want: Vec<&str>, serials: Vec<f64>, code: &str| {
+                assert_eq!(want.len(), serials.len());
+                for (w, n) in want.iter().zip(serials) {
+                    let code = format!("[$-{tag}]{code}");
+                    assert_eq!(format_number(n, &code), *w, "{n} with {code:?}");
+                }
+            };
+            // DATE(2023,m,1), DATE(2023,m,15) and 2023-01-01 (a Sunday) onward.
+            let firsts: Vec<f64> = [
+                44927, 44958, 44986, 45017, 45047, 45078, 45108, 45139, 45170, 45200, 45231, 45261,
+            ]
+            .iter()
+            .map(|&n| f64::from(n))
+            .collect();
+            let fifteenths: Vec<f64> = firsts.iter().map(|n| n + 14.0).collect();
+            let week: Vec<f64> = (0..7).map(|i| 44927.0 + f64::from(i)).collect();
+            check(field("a"), firsts.clone(), "mmmm");
+            check(field("b"), firsts.clone(), "mmm");
+            check(field("c"), fifteenths, "d mmmm");
+            check(field("d"), week.clone(), "dddd");
+            check(field("e"), week, "ddd");
+            check(field("h"), firsts, "mmmmm");
+            let f = field("f");
+            check(vec![f[0], f[1]], vec![0.25, 0.75], "h AM/PM");
+            check(vec![f[2]], vec![0.75], "h A/P");
+            check(field("g"), vec![1234.5], "#,##0.00");
+            checked += 1;
+        }
+        assert_eq!(checked, 24);
+        assert_eq!(
+            format_number(45000.0, "[$-hu]yyyy. mmmm d., dddd"),
+            "2023. március 15., szerda"
+        );
+        assert_eq!(format_number(45000.0, "[$€-407]mmm"), "€Mär");
+        // `pt` alone could be either Portuguese; it stays English.
+        assert_eq!(format_number(45000.0, "[$-pt]mmmm"), "March");
     }
 
     #[test]

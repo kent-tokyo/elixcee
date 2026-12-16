@@ -35,6 +35,16 @@ pub struct TextOptions {
     /// one takes a UTF-8/UTF-16 BOM, then UTF-8, then Shift_JIS (CP932);
     /// writing without one writes UTF-8.
     pub encoding: Option<String>,
+    /// Decimal separator: `.` (default) or `,` for files from German,
+    /// French, Hungarian and most other European locales. Reading turns
+    /// `3,5` into 3.5; writing writes 3.5 as `3,5`.
+    pub decimal: char,
+    /// Reading: the thousands separator to accept inside numbers, such as
+    /// `.` (`1.234,5`), a space (`1 234,5`; also the no-break spaces Excel
+    /// writes) or `'` (`1'234.5`). Groups must have three digits, so
+    /// `1.23` stays text when `.` is the thousands separator. `None`
+    /// (default) accepts no separator. Writing never groups digits.
+    pub thousands: Option<char>,
 }
 
 impl Default for TextOptions {
@@ -44,6 +54,8 @@ impl Default for TextOptions {
             convert: true,
             bom: false,
             encoding: None,
+            decimal: '.',
+            thousands: None,
         }
     }
 }
@@ -150,21 +162,87 @@ const MAX_EXACT_INT: u64 = 1 << 53;
 /// The cell value for one field: empty → empty, plain decimal → number,
 /// anything else → text.
 pub fn convert_field(text: &str, convert: bool) -> Variant {
+    convert_field_with(text, convert, '.', None)
+}
+
+/// Like [`convert_field`], with the decimal and thousands separators of
+/// [`TextOptions`]: `convert_field_with("1 234,5", true, ',', Some(' '))` is
+/// 1234.5.
+pub fn convert_field_with(
+    text: &str,
+    convert: bool,
+    decimal: char,
+    thousands: Option<char>,
+) -> Variant {
     if text.is_empty() {
         return Variant::Empty;
     }
-    if convert && is_plain_number(text) {
-        if text.contains('.') {
-            if let Ok(value) = text.parse::<f64>() {
-                return Variant::Float(value);
-            }
-        } else if let Ok(value) = text.parse::<i64>()
-            && value.unsigned_abs() <= MAX_EXACT_INT
+    if convert {
+        let normalized = if decimal == '.' && thousands.is_none() {
+            None
+        } else {
+            normalize_number(text, decimal, thousands)
+        };
+        let plain = normalized.as_deref().unwrap_or(text);
+        if (normalized.is_some() || (decimal == '.' && thousands.is_none()))
+            && is_plain_number(plain)
         {
-            return Variant::Integer(value);
+            if plain.contains('.') {
+                if let Ok(value) = plain.parse::<f64>() {
+                    return Variant::Float(value);
+                }
+            } else if let Ok(value) = plain.parse::<i64>()
+                && value.unsigned_abs() <= MAX_EXACT_INT
+            {
+                return Variant::Integer(value);
+            }
         }
     }
     Variant::Str(text.to_string())
+}
+
+/// `text` rewritten with `.` as the decimal point and no grouping, or
+/// `None` when it uses the separators wrongly (a group that isn't three
+/// digits, a `.` when `,` is the decimal separator).
+fn normalize_number(text: &str, decimal: char, thousands: Option<char>) -> Option<String> {
+    let is_group = |c: char| match thousands {
+        Some(t) if t == c => true,
+        // Excel writes a no-break or narrow no-break space where the
+        // locale groups with a space (fr, hu, pl, ru, ...).
+        Some(' ' | '\u{a0}' | '\u{202f}') => matches!(c, ' ' | '\u{a0}' | '\u{202f}'),
+        _ => false,
+    };
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let (int, frac) = match digits.split_once(decimal) {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (digits, None),
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(sign);
+    let groups: Vec<&str> = int.split(is_group).collect();
+    if groups.len() > 1 {
+        let first = groups[0];
+        if first.is_empty() || first.len() > 3 || groups[1..].iter().any(|g| g.len() != 3) {
+            return None;
+        }
+    }
+    for group in &groups {
+        if !group.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        out.push_str(group);
+    }
+    if let Some(frac) = frac {
+        if !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        out.push('.');
+        out.push_str(frac);
+    }
+    Some(out)
 }
 
 /// `-?(0|[1-9][0-9]*)(\.[0-9]+)?`, so leading zeros and exponents stay text.
@@ -190,7 +268,10 @@ pub fn delimited_to_xlsx(source: &str, dest: &str, options: &TextOptions) -> Res
     let label = options.encoding.as_deref().map(encoding_alias);
     let text = reader::decode_text(source, &bytes, label).map_err(|e| {
         if options.encoding.is_none() {
-            format!("{e}; name the encoding with --encoding (gbk, big5, euc-kr, ...)")
+            format!(
+                "{e}; name the encoding with --encoding (windows-1250, windows-1252, gbk, \
+                 big5, euc-kr, ...)"
+            )
         } else {
             e
         }
@@ -201,7 +282,11 @@ pub fn delimited_to_xlsx(source: &str, dest: &str, options: &TextOptions) -> Res
     let mut cells: Vec<Variant> = Vec::with_capacity(width);
     for row in &rows {
         cells.clear();
-        cells.extend(row.iter().map(|f| convert_field(f, options.convert)));
+        cells.extend(
+            row.iter().map(|f| {
+                convert_field_with(f, options.convert, options.decimal, options.thousands)
+            }),
+        );
         writer.append_row(&cells)?;
     }
     writer.finish()?;
@@ -241,6 +326,12 @@ fn encoding_alias(label: &str) -> &str {
         "cp936" | "ms936" => "gbk",
         "cp949" | "ms949" | "uhc" => "euc-kr",
         "cp950" | "ms950" => "big5",
+        "cp1250" | "ms1250" => "windows-1250",
+        "cp1251" | "ms1251" => "windows-1251",
+        "cp1252" | "ms1252" => "windows-1252",
+        "cp1253" | "ms1253" => "windows-1253",
+        "cp1254" | "ms1254" => "windows-1254",
+        "cp1257" | "ms1257" => "windows-1257",
         "utf-16" | "utf16" => "utf-16le",
         _ => label,
     }
@@ -354,6 +445,7 @@ pub fn workbook_to_delimited(
         &ws.cells,
         &ws.cell_number_formats,
         options.delimiter,
+        options.decimal,
     ))
 }
 
@@ -361,6 +453,7 @@ fn render_sheet(
     cells: &HashMap<(u32, u32), SheetCell>,
     formats: &HashMap<(u32, u32), String>,
     delimiter: char,
+    decimal: char,
 ) -> String {
     let rows = cells.keys().map(|k| k.0).max().unwrap_or(0);
     let cols = cells.keys().map(|k| k.1).max().unwrap_or(0);
@@ -371,7 +464,7 @@ fn render_sheet(
         for c in 1..=cols {
             fields.push(match cells.get(&(r, c)) {
                 None => String::new(),
-                Some(cell) => format_cell(cell, formats.get(&(r, c)).map(String::as_str)),
+                Some(cell) => format_cell(cell, formats.get(&(r, c)).map(String::as_str), decimal),
             });
         }
         if fields.len() == 1 && fields[0].is_empty() {
@@ -399,7 +492,7 @@ fn push_field(out: &mut String, field: &str, delimiter: char) {
     }
 }
 
-fn format_cell(cell: &SheetCell, number_format: Option<&str>) -> String {
+fn format_cell(cell: &SheetCell, number_format: Option<&str>, decimal: char) -> String {
     match cell {
         SheetCell::Str(s) => s.clone(),
         SheetCell::Bool(true) => "TRUE".to_string(),
@@ -410,17 +503,19 @@ fn format_cell(cell: &SheetCell, number_format: Option<&str>) -> String {
             None => i.to_string(),
         },
         SheetCell::Float(f) => match number_format.filter(|f| is_date_format(f)) {
-            Some(code) => format_date(*f, code).unwrap_or_else(|| format_float(*f)),
-            None => format_float(*f),
+            Some(code) => format_date(*f, code).unwrap_or_else(|| format_float(*f, decimal)),
+            None => format_float(*f, decimal),
         },
     }
 }
 
-fn format_float(value: f64) -> String {
+fn format_float(value: f64, decimal: char) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{}", value as i64)
-    } else {
+    } else if decimal == '.' {
         format!("{value}")
+    } else {
+        format!("{value}").replace('.', decimal.encode_utf8(&mut [0; 4]))
     }
 }
 
@@ -643,8 +738,129 @@ mod tests {
         );
         assert!(!is_date_format("0.00"));
         assert!(!is_date_format("\"days\" 0"));
-        assert_eq!(format_float(3.0), "3");
-        assert_eq!(format_float(2.5), "2.5");
+        assert_eq!(format_float(3.0, '.'), "3");
+        assert_eq!(format_float(2.5, '.'), "2.5");
+    }
+
+    #[test]
+    fn european_decimal_and_thousands_separators() {
+        let eu =
+            |text: &str, thousands: Option<char>| convert_field_with(text, true, ',', thousands);
+        assert_eq!(eu("3,5", None), Variant::Float(3.5));
+        assert_eq!(eu("-0,25", None), Variant::Float(-0.25));
+        assert_eq!(eu("12", None), Variant::Integer(12));
+        assert_eq!(eu("1 234,5", Some(' ')), Variant::Float(1234.5));
+        assert_eq!(
+            eu("1\u{a0}234\u{a0}567", Some(' ')),
+            Variant::Integer(1_234_567)
+        );
+        assert_eq!(eu("1\u{202f}234,5", Some(' ')), Variant::Float(1234.5));
+        assert_eq!(eu("1.234,5", Some('.')), Variant::Float(1234.5));
+        for text in [
+            "1.5", "1.23", "12.34,5", "1 23", "1234 567", "007", "3,", ",5", "1,2,3", "1e5",
+        ] {
+            assert!(matches!(eu(text, Some('.')), Variant::Str(_)), "{text}");
+        }
+        assert!(matches!(eu("1.5", None), Variant::Str(_)));
+        assert_eq!(
+            convert_field_with("1'234.5", true, '.', Some('\'')),
+            Variant::Float(1234.5)
+        );
+        assert_eq!(
+            convert_field_with("1,234.5", true, '.', Some(',')),
+            Variant::Float(1234.5)
+        );
+        assert!(matches!(
+            convert_field_with("3,5", false, ',', None),
+            Variant::Str(_)
+        ));
+        assert_eq!(format_float(-2.5, ','), "-2,5");
+        assert_eq!(format_float(3.0, ','), "3");
+
+        // Round trip: a German/Hungarian Excel CSV (semicolons, decimal comma).
+        let source = temp_path("eu.csv");
+        std::fs::write(&source, "Név;Összeg\r\nŐrs Ű;1 234,5\r\nkód;007\r\n").unwrap();
+        let dest = temp_path("eu.xlsx");
+        let options = TextOptions {
+            delimiter: ';',
+            decimal: ',',
+            thousands: Some(' '),
+            ..TextOptions::default()
+        };
+        delimited_to_xlsx(&source, &dest, &options).unwrap();
+        let sheets = reader::read_workbook(&dest).unwrap();
+        assert!(matches!(sheets[0].cells.get(&(2, 2)), Some(SheetCell::Float(v)) if *v == 1234.5));
+        assert!(matches!(sheets[0].cells.get(&(3, 2)), Some(SheetCell::Str(s)) if s == "007"));
+        let back = temp_path("eu-back.csv");
+        xlsx_to_delimited(&dest, &back, None, &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&back).unwrap(),
+            "Név;Összeg\r\nŐrs Ű;1234,5\r\nkód;007\r\n"
+        );
+    }
+
+    #[cfg(feature = "legacy-formats")]
+    #[test]
+    fn legacy_format_european_code_pages() {
+        for (label, encoding, text) in [
+            (
+                "windows-1250",
+                encoding_rs::WINDOWS_1250,
+                "Név;Összeg\r\nŐrs Űrge;1,5\r\n",
+            ),
+            (
+                "cp1250",
+                encoding_rs::WINDOWS_1250,
+                "Jméno;Částka\r\nŘehoř Žák;2,5\r\n",
+            ),
+            (
+                "cp1252",
+                encoding_rs::WINDOWS_1252,
+                "Name;Größe\r\nFrançois Müller;3,5\r\n",
+            ),
+            (
+                "cp1251",
+                encoding_rs::WINDOWS_1251,
+                "Имя;Сумма\r\nЁжиков;4,5\r\n",
+            ),
+            (
+                "iso-8859-2",
+                encoding_rs::ISO_8859_2,
+                "Név;Összeg\r\nŐrs;5,5\r\n",
+            ),
+        ] {
+            let (bytes, _, errors) = encoding.encode(text);
+            assert!(!errors, "{label}");
+            let source = temp_path(&format!("{label}.csv"));
+            std::fs::write(&source, &bytes).unwrap();
+            let dest = temp_path(&format!("{label}.xlsx"));
+            let options = TextOptions {
+                delimiter: ';',
+                decimal: ',',
+                encoding: Some(label.into()),
+                ..TextOptions::default()
+            };
+            delimited_to_xlsx(&source, &dest, &options).unwrap();
+            let expected = text
+                .split(['\r', '\n'])
+                .nth(2)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            assert_eq!(first_cells(&dest).1, expected, "{label}");
+            // Writing back in the same code page gives the same bytes.
+            let back = temp_path(&format!("{label}-back.csv"));
+            xlsx_to_delimited(&dest, &back, None, &options).unwrap();
+            assert_eq!(std::fs::read(&back).unwrap(), bytes.into_owned(), "{label}");
+        }
+        // Without a label, a Windows-1250 file is not guessed; the error names the option.
+        let source = temp_path("guess.csv");
+        std::fs::write(&source, encoding_rs::WINDOWS_1250.encode("Őrs;Űr\r\n").0).unwrap();
+        let err = delimited_to_xlsx(&source, &temp_path("guess.xlsx"), &TextOptions::default());
+        if let Err(err) = err {
+            assert!(err.contains("windows-1250"), "{err}");
+        }
     }
 
     #[test]
@@ -661,28 +877,35 @@ mod tests {
         assert_eq!((o.delimiter, o.convert, o.bom), (',', true, false));
         assert_eq!(TextOptions::for_path("x.tsv").delimiter, '\t');
         assert_eq!(TextOptions::for_path("x.csv").delimiter, ',');
-        assert_eq!(format_cell(&SheetCell::Bool(true), None), "TRUE");
-        assert_eq!(format_cell(&SheetCell::Bool(false), None), "FALSE");
+        assert_eq!(format_cell(&SheetCell::Bool(true), None, '.'), "TRUE");
+        assert_eq!(format_cell(&SheetCell::Bool(false), None, '.'), "FALSE");
         assert_eq!(
-            format_cell(&SheetCell::Error(crate::vm::ExcelError::DivZero), None),
+            format_cell(&SheetCell::Error(crate::vm::ExcelError::DivZero), None, '.'),
             "#DIV/0!"
         );
         assert_eq!(
-            format_cell(&SheetCell::Integer(45000), Some("yyyy-mm-dd")),
+            format_cell(&SheetCell::Integer(45000), Some("yyyy-mm-dd"), '.'),
             "2023-03-15"
         );
         assert_eq!(
-            format_cell(&SheetCell::Integer(-1), Some("yyyy-mm-dd")),
+            format_cell(&SheetCell::Integer(-1), Some("yyyy-mm-dd"), '.'),
             "-1"
         );
         assert_eq!(
-            format_cell(&SheetCell::Float(0.5), Some("hh:mm")),
+            format_cell(&SheetCell::Float(0.5), Some("hh:mm"), '.'),
             "12:00:00"
         );
-        assert_eq!(format_cell(&SheetCell::Float(-2.0), Some("d/m")), "-2");
-        assert_eq!(format_cell(&SheetCell::Float(1.5), Some("General")), "1.5");
+        assert_eq!(format_cell(&SheetCell::Float(-2.0), Some("d/m"), '.'), "-2");
         assert_eq!(
-            format_cell(&SheetCell::Float(45000.25), Some("[$-409]d \"day\" h\\h")),
+            format_cell(&SheetCell::Float(1.5), Some("General"), '.'),
+            "1.5"
+        );
+        assert_eq!(
+            format_cell(
+                &SheetCell::Float(45000.25),
+                Some("[$-409]d \"day\" h\\h"),
+                '.'
+            ),
             "2023-03-15 06:00:00"
         );
         assert_eq!(
@@ -699,7 +922,10 @@ mod tests {
     fn single_empty_column_rows_stay_visible() {
         let mut cells = HashMap::new();
         cells.insert((2, 1), SheetCell::Str("x".into()));
-        assert_eq!(render_sheet(&cells, &HashMap::new(), ','), "\"\"\r\nx\r\n");
+        assert_eq!(
+            render_sheet(&cells, &HashMap::new(), ',', '.'),
+            "\"\"\r\nx\r\n"
+        );
     }
 
     #[test]

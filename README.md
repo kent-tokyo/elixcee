@@ -161,6 +161,17 @@ Workbooks in Japanese, Chinese and Korean work end to end:
 
 Details and known gaps: [docs/cjk.md](docs/cjk.md).
 
+## European languages
+
+- `[$-40E]`/`[$-hu-HU]`, `[$-407]`, `[$-40C]` and 20 more European locale
+  tags give Excel's month, weekday and AM/PM names (március, Mittwoch, du.),
+  checked against Excel for every name.
+- CSV/TSV with `;`, a decimal comma and Windows code pages:
+  `elixcee convert in.csv out.xlsx --encoding windows-1250 --decimal , --thousands space`,
+  or `read_csv(..., encoding="cp1250", decimal=",")` in Python.
+
+Details and known gaps: [docs/european.md](docs/european.md).
+
 ## Development
 
 See the [roadmap](ROADMAP.md) for current priorities and release gates.

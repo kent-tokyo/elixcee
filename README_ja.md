@@ -104,6 +104,13 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 
 詳細と未対応の項目は [docs/cjk.md](docs/cjk.md) にあります。
 
+## 欧州の言語
+
+- `[$-40E]`（`[$-hu-HU]`）、`[$-407]`、`[$-40C]` など欧州23言語のロケール指定で、月名・曜日名・午前午後が Excel と同じ表記になります（március、Mittwoch、du.）。すべての表記を Excel の実測と照合しています。
+- 区切りが `;`、小数点がカンマ、文字コードが Windows-1250 などの CSV／TSV を読み書きできます：`elixcee convert in.csv out.xlsx --encoding windows-1250 --decimal , --thousands space`、Python では `read_csv(..., encoding="cp1250", decimal=",")`。
+
+詳細と未対応の項目は [docs/european.md](docs/european.md) にあります。
+
 ## 開発
 
 現在の優先事項とリリース条件は[ロードマップ](ROADMAP.md)を参照してください。
