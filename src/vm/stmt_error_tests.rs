@@ -700,3 +700,138 @@ MsgBox WorksheetFunction.CountIf(Range(\"A1:A5\"), \"=3\") & \" \" & _
         &["1 3 5 3"],
     );
 }
+
+#[test]
+fn workbook_qualified_reads_need_the_loaded_workbook() {
+    let dir = std::env::temp_dir().join(format!("elixcee-wbq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx");
+    let path = path.to_str().unwrap();
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
+    vm.set_cell_value(2, 2, Variant::Integer(7)).unwrap();
+    crate::save_workbook(&vm, path).unwrap();
+
+    let source = "Sub T()
+MsgBox Workbooks(1).Worksheets(\"Sheet1\").Range(\"A1\").Value
+MsgBox Workbooks(\"book.xlsx\").Sheets(1).Cells(2, 2).Value
+MsgBox Workbooks(1).Name
+x = Workbooks(1).Worksheets(\"Sheet1\").Range(\"A1\").Value + 1
+MsgBox x
+On Error Resume Next
+y = Workbooks(\"Other.xlsx\").Worksheets(1).Range(\"A1\").Value
+MsgBox \"E \" & Err.Description: Err.Clear
+y = Workbooks(2).Name
+MsgBox \"E \" & Err.Description
+End Sub
+";
+    let program = parser::parse(source).unwrap();
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    vm.load_workbook_file(path).unwrap();
+    vm.run_sub(&program, "T").unwrap();
+    assert_eq!(
+        vm.take_messages(),
+        [
+            "5",
+            "7",
+            "Book.xlsx",
+            "6",
+            "E Workbook 'Other.xlsx' not found",
+            "E Workbook '2' not found"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn class_methods_bind_optional_and_param_array_arguments() {
+    let class = "Public Function Total(ParamArray xs()) As Double
+    Dim v
+    For Each v In xs
+        Total = Total + v
+    Next
+End Function
+
+Public Function Describe(Optional a As Long = 4, Optional b, Optional ByRef c As Long) As String
+    c = c + 1
+    Describe = a & \"/\" & IsMissing(b) & \"/\" & c
+End Function
+
+Public Sub Bump(ParamArray xs())
+    Dim v
+    For Each v In xs
+        Range(\"A1\").Value = Range(\"A1\").Value + v
+    Next
+End Sub
+
+Public Sub Need(x As Long)
+End Sub
+";
+    let body = "Dim t As New Thing
+Dim n As Long
+MsgBox t.Total(1, 2, 3.5) & \" \" & t.Total()
+MsgBox t.Describe() & \" \" & t.Describe(, 9) & \" \" & t.Describe(b:=1, a:=2)
+n = 5
+MsgBox t.Describe(1, 2, n) & \" \" & n
+t.Bump 1, 2, 3
+MsgBox Range(\"A1\").Value
+On Error Resume Next
+x = t.Describe(1, 2, 3, 4)
+MsgBox \"E1 \" & Err.Description: Err.Clear
+t.Need
+MsgBox \"E2 \" & Err.Description: Err.Clear
+x = t.Describe(zz:=1)
+MsgBox \"E3 \" & Err.Description";
+    let mut vm = run(body, class).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        vm.take_messages(),
+        [
+            "6.5 0",
+            "4/True/1 4/False/1 2/False/1",
+            "1/False/6 6",
+            "6",
+            "E1 'describe' expects at least 0 argument(s), got 4",
+            "E2 'need' expects 1 argument(s), got 0",
+            "E3 Function 'describe': unknown named argument 'zz'",
+        ]
+    );
+}
+
+#[test]
+fn optional_may_precede_byval_and_byref() {
+    let program =
+        "Function D(Optional ByVal a As Long = 4, Optional b, Optional ByRef c As Long) As String
+    c = c + 1
+    D = a & \"/\" & IsMissing(b) & \"/\" & c
+End Function
+
+Function Total(ParamArray xs()) As Double
+    Dim v
+    For Each v In xs
+        Total = Total + v
+    Next
+End Function
+
+Function Unset() As Long
+End Function
+
+Sub Greet(Optional ByVal who As String = \"you\")
+    MsgBox \"hi \" & who
+End Sub
+
+Sub T()
+    Dim n As Long
+    n = 5
+    MsgBox D() & \" \" & D(1, 2, n) & \" \" & n
+    MsgBox Total(1, 2.5) & \" \" & Total() & \" \" & Unset()
+    Greet
+    Greet who:=\"Ann\"
+End Sub
+";
+    let mut vm = run(program, "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        vm.take_messages(),
+        ["4/True/1 1/False/6 6", "3.5 0 0", "hi you", "hi Ann"]
+    );
+}

@@ -7577,6 +7577,20 @@ impl Vm {
         if !interface_dispatch && !matches!(method, "class_initialize" | "class_terminate") {
             self.enforce_access(id, method, sub.access)?;
         }
+        // Optional, ParamArray and named arguments go through the module
+        // binder, which knows those rules, with this instance as Me.
+        let flexible = sub.param_modes.iter().any(|mode| {
+            matches!(
+                mode,
+                ParamMode::OptionalByRef(_) | ParamMode::OptionalByVal(_) | ParamMode::ParamArray
+            )
+        }) || args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. }));
+        if flexible {
+            self.current_class_instances.push(id);
+            let result = self.call_sub_def_exprs(&sub, args);
+            self.current_class_instances.pop();
+            return result;
+        }
         if args.len() != sub.params.len() {
             return Err(format!(
                 "'{}' expects {} argument(s), got {}",
@@ -7840,6 +7854,10 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
+        self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(function.return_type.as_deref()),
+        );
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -8189,7 +8207,10 @@ impl Vm {
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
-        let old = self.variables.remove(&return_name);
+        let old = self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(property.return_type.as_deref()),
+        );
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -16109,6 +16130,12 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
+        // the return value starts as its type's default, so the body can
+        // read it before assigning (`F = F + x`) and an unassigned Long is 0
+        self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(func.return_type.as_deref()),
+        );
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = func.module_name.clone();
@@ -16212,6 +16239,10 @@ impl Vm {
             self.variables.insert(p.clone(), v.clone());
         }
         let ret_name = func.name.clone();
+        self.variables.insert(
+            ret_name.clone(),
+            Self::default_module_variable(func.return_type.as_deref()),
+        );
         self.call_stack.push(CallFrame {
             procedure_name: func.name.clone(),
             error_mode: ErrorMode::Disabled,

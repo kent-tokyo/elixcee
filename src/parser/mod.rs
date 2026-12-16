@@ -979,6 +979,13 @@ impl Parser {
         let mut param_types = vec![];
         let mut param_modes = vec![];
         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
+            // VBA writes `Optional ByVal x`; `ByVal Optional x` is accepted too
+            let optional_first = if self.is_ident("optional") {
+                self.advance();
+                true
+            } else {
+                false
+            };
             let mode = if self.is_ident("byval") {
                 self.advance();
                 ParamMode::ByVal
@@ -993,7 +1000,7 @@ impl Parser {
                 self.advance();
                 true
             } else {
-                false
+                optional_first
             };
             let param_array = if self.is_ident("paramarray") {
                 self.advance();

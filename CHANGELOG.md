@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Optional ByVal x` / `Optional ByRef x` (the order VBA uses) now
+  parse; they were a parse error. A Function's return value starts as its
+  type's default, so `Total = Total + x` works and an unassigned `As Long`
+  Function returns 0 (it raised "Undefined variable" / returned Empty).
+  Class Subs accept Optional, ParamArray and named arguments.
 - Formulas: COUNTIF/SUMIF/COUNTIFS/AVERAGEIF-style criteria accept a leading
   `=` (`"=3"`, `"=apple"`, `"="` for blanks) and compare text with `>`/`<`
   (`">b"`); these matched nothing before. Database functions (DSUM, DCOUNT,
