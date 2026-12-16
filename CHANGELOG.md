@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Formulas: `TEXT` with a date/time format and a value outside Excel's
+  date range (below 0 or after 31-Dec-9999) returns `#VALUE!` instead of
+  hanging or panicking on huge serials; `Range.Text` shows `########`.
+- Saving refuses a queued drawing-shape geometry edit whose drawing part
+  the source workbook lacks, like every other drawing edit, instead of
+  silently dropping it.
 - Formulas: `DURATION`, `MDURATION` and the `COUP*` functions no longer hang
   when the coupon schedule would start before 1900; they return `#NUM!`.
 - Formulas: `INDIRECT` with text that isn't an address (for example `<a>1`)

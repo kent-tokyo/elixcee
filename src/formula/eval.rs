@@ -2300,23 +2300,25 @@ fn func_text(
         Variant::Error(error) => return Ok(Variant::Error(error)),
         other => to_str(&other),
     };
+    // A date/time format applied to a serial outside Excel's date range.
+    let number = |n: f64| super::numfmt::format_number_checked(n, &fmt);
     let text = match value {
         Variant::Error(error) => return Ok(Variant::Error(error)),
-        Variant::Integer(n) => super::numfmt::format_number(n as f64, &fmt),
-        Variant::Float(f) => super::numfmt::format_number(f, &fmt),
-        Variant::Date(d) => super::numfmt::format_number(d as f64, &fmt),
-        Variant::Empty | Variant::Null => super::numfmt::format_number(0.0, &fmt),
-        Variant::Boolean(b) => if b { "TRUE" } else { "FALSE" }.to_string(),
+        Variant::Integer(n) => number(n as f64),
+        Variant::Float(f) => number(f),
+        Variant::Date(d) => number(d as f64),
+        Variant::Empty | Variant::Null => number(0.0),
+        Variant::Boolean(b) => Some(if b { "TRUE" } else { "FALSE" }.to_string()),
         // Numeric text is formatted as the number it spells, like Excel.
         Variant::Str(s) => match s.trim().parse::<f64>() {
-            Ok(n) => super::numfmt::format_number(n, &fmt),
-            Err(_) => super::numfmt::format_text(&s, &fmt),
+            Ok(n) => number(n),
+            Err(_) => Some(super::numfmt::format_text(&s, &fmt)),
         },
         Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
             return Ok(Variant::Error(ExcelError::Value));
         }
     };
-    Ok(Variant::Str(text))
+    Ok(text.map_or(Variant::Error(ExcelError::Value), Variant::Str))
 }
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
