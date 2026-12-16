@@ -40,7 +40,7 @@ anything is executed.
 
 | Area | Examples |
 |---|---|
-| Language | `Sub`/`Function`, `Dim`/`Const`/`Static`, `Type`, `Enum`, `Optional`/`ParamArray`/`ByRef`, `If`/`Select Case`/`For`/`For Each`/`Do`/`While`/`GoTo`, `On Error`, `ReDim Preserve`, class modules |
+| Language | `Sub`/`Function`, `Dim`/`Const`/`Static`, `Type`, `Enum`, `Optional`/`ParamArray`/`ByVal`/`ByRef` (in either order with `Optional`), `a Is b` / `Is Nothing`, `If`/`Select Case`/`For`/`For Each`/`Do`/`While`/`GoTo`, `On Error`, `ReDim Preserve`, class modules |
 | Data structures | Arrays (including 2-D arrays to and from ranges), `Collection`, `New Scripting.Dictionary` with `For Each k In d.Keys`, `v = d.Items` / `v = d.Keys` then `v(0)` |
 | Built-ins | `Split`, `Join`, `Format`, `IIf`, `Choose`, `Switch`, `Left`/`Mid`/`Trim`/`Replace`/`InStr`/`StrReverse`, `CLng`/`CDbl`/`Val`, `Round`/`Int`/`Fix`, `Date`/`Now`/`Timer`/`DateAdd`/`DateDiff`, `UBound`/`LBound`, `IsNumeric`/`IsEmpty`/`IsError` |
 | Cell values | `Range("A1").Value`, `Cells(r, c).Value`, `Range("A1:B2").Value = arr`, `v = Range("A1:A9").Value`, `.Value2`, `.Formula`, `.FormulaR1C1` |

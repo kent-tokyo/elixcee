@@ -459,7 +459,10 @@ fn col_letters_to_num_vm(s: &str) -> u32 {
 pub fn parse_cell_addr(addr: &str) -> Option<(u32, u32)> {
     let addr = addr.trim().to_uppercase();
     let alpha_end = addr.find(|c: char| c.is_ascii_digit())?;
-    if alpha_end == 0 {
+    // Column letters only (at most XFD's three); anything else, such as
+    // `<A>` from an arbitrary INDIRECT string, is not an address.
+    if alpha_end == 0 || alpha_end > 3 || !addr[..alpha_end].bytes().all(|b| b.is_ascii_uppercase())
+    {
         return None;
     }
     let col = col_letters_to_num_vm(&addr[..alpha_end]);
@@ -775,6 +778,14 @@ mod tests {
         assert_eq!(parse_cell_addr("1A"), None);
         assert_eq!(parse_cell_addr(""), None);
         assert_eq!(parse_cell_addr("A"), None);
+    }
+
+    #[test]
+    fn parse_cell_addr_rejects_non_letter_columns_instead_of_panicking() {
+        assert_eq!(parse_cell_addr("<A><B>1"), None);
+        assert_eq!(parse_cell_addr("$A$1"), None);
+        assert_eq!(parse_cell_addr("ABCD1"), None);
+        assert_eq!(parse_cell_addr("xfd1"), Some((1, 16_384)));
     }
 
     #[test]

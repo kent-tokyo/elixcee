@@ -15,7 +15,17 @@ use crate::parser::{self, EntrypointResolution};
 mod formatting;
 mod host_io;
 pub(crate) use formatting::FORMAT_PROPERTIES;
+#[cfg(test)]
+mod builtin_sweep_tests;
+#[cfg(test)]
+mod edit_queue_tests;
 mod object_chain;
+#[cfg(test)]
+mod sheet_state_tests;
+#[cfg(test)]
+mod spill_shape_tests;
+#[cfg(test)]
+mod stmt_error_tests;
 mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
@@ -7195,6 +7205,15 @@ impl Vm {
                 Expr::FuncCall { name, args } if self.object_arrays.contains_key(name) => {
                     self.object_array_item(name, args)?
                 }
+                Expr::FuncCall { name, args }
+                    if self
+                        .user_funcs
+                        .get(name)
+                        .is_some_and(|f| self.is_object_type_name(f.return_type.as_deref())) =>
+                {
+                    let function = self.user_funcs[name].clone();
+                    self.call_func_object_expr(&function, args)?
+                }
                 _ => {
                     return Err(
                         "Object parameter requires an object variable or object item".to_string(),
@@ -7597,6 +7616,20 @@ impl Vm {
         if !interface_dispatch && !matches!(method, "class_initialize" | "class_terminate") {
             self.enforce_access(id, method, sub.access)?;
         }
+        // Optional, ParamArray and named arguments go through the module
+        // binder, which knows those rules, with this instance as Me.
+        let flexible = sub.param_modes.iter().any(|mode| {
+            matches!(
+                mode,
+                ParamMode::OptionalByRef(_) | ParamMode::OptionalByVal(_) | ParamMode::ParamArray
+            )
+        }) || args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. }));
+        if flexible {
+            self.current_class_instances.push(id);
+            let result = self.call_sub_def_exprs(&sub, args);
+            self.current_class_instances.pop();
+            return result;
+        }
         if args.len() != sub.params.len() {
             return Err(format!(
                 "'{}' expects {} argument(s), got {}",
@@ -7860,6 +7893,10 @@ impl Vm {
             }
         }
         let return_name = function.name.clone();
+        self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(function.return_type.as_deref()),
+        );
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -8209,7 +8246,10 @@ impl Vm {
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
-        let old = self.variables.remove(&return_name);
+        let old = self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(property.return_type.as_deref()),
+        );
         self.current_class_instances.push(id);
         self.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
@@ -9714,6 +9754,26 @@ impl Vm {
     /// deleted sheet's entry would make both checks blind to the deletion.
     fn remove_sheet(&mut self, key: &str, display: &str) -> Result<(), String> {
         self.check_sheet_not_protected(key, display)?;
+        if key == self.active_sheet && self.sheets.contains_key(key) {
+            // Excel deletes the active sheet too and activates its right
+            // neighbour (the left one for the last tab); a workbook must
+            // keep at least one sheet.
+            let position = self.sheet_order.iter().position(|name| name == key);
+            let neighbour = position.and_then(|index| {
+                self.sheet_order
+                    .get(index + 1)
+                    .or_else(|| {
+                        index
+                            .checked_sub(1)
+                            .and_then(|left| self.sheet_order.get(left))
+                    })
+                    .cloned()
+            });
+            let Some(neighbour) = neighbour else {
+                return Err("Method 'Delete' of object '_Worksheet' failed: a workbook must contain at least one sheet".to_string());
+            };
+            self.active_sheet = neighbour;
+        }
         if key != self.active_sheet {
             self.ooxml_structural_edit_dirty = true;
             self.sheet_rename_only = false;
@@ -16157,6 +16217,12 @@ impl Vm {
             }
         }
         let return_name = func.name.clone();
+        // the return value starts as its type's default, so the body can
+        // read it before assigning (`F = F + x`) and an unassigned Long is 0
+        self.variables.insert(
+            return_name.clone(),
+            Self::default_module_variable(func.return_type.as_deref()),
+        );
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = func.module_name.clone();
@@ -16260,6 +16326,10 @@ impl Vm {
             self.variables.insert(p.clone(), v.clone());
         }
         let ret_name = func.name.clone();
+        self.variables.insert(
+            ret_name.clone(),
+            Self::default_module_variable(func.return_type.as_deref()),
+        );
         self.call_stack.push(CallFrame {
             procedure_name: func.name.clone(),
             error_mode: ErrorMode::Disabled,
@@ -18617,6 +18687,52 @@ impl Vm {
                     "xlunderlinestylesingle" => Variant::Integer(2),
                     "xlunderlinestyledouble" => Variant::Integer(-4119),
                     "xlunderlinestylenone" => Variant::Integer(-4142),
+                    // Sort, filter and paste arguments
+                    "xlascending" | "xltoptobottom" | "xlyes" | "xland" => Variant::Integer(1),
+                    "xldescending" | "xllefttoright" | "xlno" | "xlor" => Variant::Integer(2),
+                    "xlguess" | "xlsortonvalues" => Variant::Integer(0),
+                    "xltop10items" => Variant::Integer(3),
+                    "xlfiltervalues" => Variant::Integer(7),
+                    "xlpasteall" => Variant::Integer(-4104),
+                    "xlpastevalues" => Variant::Integer(-4163),
+                    "xlpasteformulas" => Variant::Integer(-4123),
+                    "xlpasteformats" => Variant::Integer(-4122),
+                    "xlpastecolumnwidths" => Variant::Integer(8),
+                    "xlpastevaluesandnumberformats" => Variant::Integer(12),
+                    // Borders
+                    "xledgeleft" => Variant::Integer(7),
+                    "xledgetop" => Variant::Integer(8),
+                    "xledgebottom" => Variant::Integer(9),
+                    "xledgeright" => Variant::Integer(10),
+                    "xlinsidevertical" => Variant::Integer(11),
+                    "xlinsidehorizontal" => Variant::Integer(12),
+                    "xlhairline" => Variant::Integer(1),
+                    "xlthin" => Variant::Integer(2),
+                    "xlmedium" => Variant::Integer(-4138),
+                    "xlthick" => Variant::Integer(4),
+                    "xlcontinuous" => Variant::Integer(1),
+                    "xldash" => Variant::Integer(-4115),
+                    "xldot" => Variant::Integer(-4118),
+                    "xldouble" => Variant::Integer(-4119),
+                    "xllinestylenone" => Variant::Integer(-4142),
+                    // Format conditions
+                    "xlcellvalue" => Variant::Integer(1),
+                    "xlexpression" => Variant::Integer(2),
+                    "xlbetween" => Variant::Integer(1),
+                    "xlnotbetween" => Variant::Integer(2),
+                    "xlequal" => Variant::Integer(3),
+                    "xlnotequal" => Variant::Integer(4),
+                    "xlgreater" => Variant::Integer(5),
+                    "xlless" => Variant::Integer(6),
+                    "xlgreaterequal" => Variant::Integer(7),
+                    "xllessequal" => Variant::Integer(8),
+                    // Reference style, file formats, page orientation
+                    "xla1" | "xlportrait" => Variant::Integer(1),
+                    "xlr1c1" => Variant::Integer(-4150),
+                    "xlcsv" => Variant::Integer(6),
+                    "xlopenxmlworkbook" => Variant::Integer(51),
+                    "xlopenxmlworkbookmacroenabled" => Variant::Integer(52),
+                    "xllandscape" => Variant::Integer(2),
                     // Color constants (BGR, as in VBA)
                     "vbblack" => Variant::Integer(0),
                     "vbred" => Variant::Integer(255),
@@ -18754,6 +18870,14 @@ impl Vm {
                         self.expr_to_object(object)?,
                         ObjectRef::Nothing
                     )));
+                }
+                if name == "__is_same" {
+                    let [lhs, rhs] = args.as_slice() else {
+                        return Err("Is needs two objects".to_string());
+                    };
+                    let lhs = self.expr_to_object(lhs)?;
+                    let rhs = self.expr_to_object(rhs)?;
+                    return Ok(Variant::Boolean(lhs == rhs));
                 }
                 if name == "__application_run" {
                     return self.application_run(args);
@@ -20214,14 +20338,14 @@ impl Vm {
                 }))
             }
             "space" => {
-                let n = vba_length_arg(vals.first().ok_or("Space requires 1 argument")?)?;
+                let n = vba_repeat_count(vals.first().ok_or("Space requires 1 argument")?)?;
                 Ok(Variant::Str(" ".repeat(n)))
             }
             "string" => {
                 if vals.len() < 2 {
                     return Err("String requires 2 arguments".into());
                 }
-                let n = vba_length_arg(&vals[0])?;
+                let n = vba_repeat_count(&vals[0])?;
                 let c = match &vals[1] {
                     Variant::Str(s) => s
                         .chars()
@@ -22347,8 +22471,25 @@ fn formula_spill_shape(
         let shape = ArrayShape::new(rows, cols);
         return (shape.cell_count() == value_len(value)).then_some(shape);
     }
-    let FormulaExpr::FuncCall { name, args } = expr else {
-        return Some(fallback);
+    // The shape of an array operand, when it holds the same number of cells
+    // as the result (element-wise operators, MAP, SCAN, IF).
+    let operand_shape = |operand: Option<&FormulaExpr>| -> Option<ArrayShape> {
+        let operand = operand?;
+        let operand_value = spill_source_value(operand, cells)?;
+        if value_len(&operand_value) != value_len(value) {
+            return None;
+        }
+        formula_spill_shape(operand, cells, &operand_value).or_else(|| operand_value.array_shape())
+    };
+    let (name, args) = match expr {
+        FormulaExpr::FuncCall { name, args } => (name, args),
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            return operand_shape(Some(lhs))
+                .or_else(|| operand_shape(Some(rhs)))
+                .or(Some(fallback));
+        }
+        FormulaExpr::UnaryMinus(inner) => return operand_shape(Some(inner)).or(Some(fallback)),
+        _ => return Some(fallback),
     };
     let name = name.to_ascii_uppercase();
     let dimension = |arg: Option<&FormulaExpr>, default: usize| -> Option<usize> {
@@ -22411,7 +22552,11 @@ fn formula_spill_shape(
             exact(rows, width).or(Some(fallback))
         }
         "TREND" | "GROWTH" => {
-            let known_x_cols = match args.get(1) {
+            let given = |index: usize| {
+                args.get(index)
+                    .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
+            };
+            let known_x_cols = match given(1) {
                 Some(FormulaExpr::Range { c1, c2, .. }) => (c2.max(c1) - c2.min(c1) + 1) as usize,
                 _ => 1,
             };
@@ -22421,8 +22566,13 @@ fn formula_spill_shape(
                     let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
                     return exact(rows, 1).or(Some(fallback));
                 }
+                return Some(fallback);
             }
-            Some(fallback)
+            // One x variable: the result has the shape of new_x, which
+            // defaults to known_x, which defaults to known_y.
+            let shape_source = given(2).or(given(1)).or(args.first())?;
+            let (rows, cols) = formula::array_shape_for_expr(shape_source, cells, value_len(value));
+            exact(rows, cols).or(Some(fallback))
         }
         "TRANSPOSE" => match args.first()? {
             FormulaExpr::Range { c1, r1, c2, r2, .. } => exact(
@@ -22507,14 +22657,24 @@ fn formula_spill_shape(
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
             let count = |arg: Option<&formula::FormulaExpr>, size: usize| -> Option<usize> {
-                let value = match formula::evaluate(arg?, cells).ok()? {
+                let arg = arg.filter(|arg| !matches!(arg, FormulaExpr::Omitted))?;
+                let value = match formula::evaluate(arg, cells).ok()? {
                     Variant::Integer(value) => value,
                     Variant::Float(value) if value.is_finite() => value as i64,
                     _ => return None,
                 };
                 (value != 0).then_some((value.unsigned_abs() as usize).min(size))
             };
-            let rows = count(args.get(1), source_shape.rows)?;
+            let rows = match args.get(1) {
+                Some(FormulaExpr::Omitted) => {
+                    if name == "TAKE" {
+                        source_shape.rows
+                    } else {
+                        0
+                    }
+                }
+                arg => count(arg, source_shape.rows)?,
+            };
             let cols = args
                 .get(2)
                 .and_then(|arg| count(Some(arg), source_shape.cols));
@@ -22535,13 +22695,6 @@ fn formula_spill_shape(
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if name == "SORTBY" {
-                return if source_shape.rows > 1 && source_shape.cols > 1 {
-                    exact(source_shape.rows, source_shape.cols).or(Some(fallback))
-                } else {
-                    Some(fallback)
-                };
-            }
             if source_shape.rows <= 1 || source_shape.cols <= 1 {
                 return if source_shape.cols == 1 {
                     exact(value_len(value), 1).or(Some(fallback))
@@ -22740,6 +22893,7 @@ fn formula_spill_shape(
             };
             let field_headers = match args
                 .get(4)
+                .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
                 .and_then(|arg| formula::evaluate(arg, cells).ok())
             {
                 None => 3,
@@ -22752,7 +22906,9 @@ fn formula_spill_shape(
             if !(0..=3).contains(&field_headers) {
                 return Some(fallback);
             }
-            let explicit_field_headers = args.get(4).is_some();
+            let explicit_field_headers = args
+                .get(4)
+                .is_some_and(|arg| !matches!(arg, FormulaExpr::Omitted));
             let automatic_input_headers = !explicit_field_headers
                 && data_width_for_headers > 0
                 && matches!(
@@ -22801,16 +22957,18 @@ fn formula_spill_shape(
             } else {
                 true
             };
+            // an omitted total depth means grand totals, as in Excel
             let number = |index: usize| -> Option<i64> {
                 match args
                     .get(index)
+                    .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
                     .and_then(|arg| formula::evaluate(arg, cells).ok())
                 {
                     Some(Variant::Integer(value)) => Some(value),
                     Some(Variant::Float(value)) if value.is_finite() && value.fract() == 0.0 => {
                         Some(value as i64)
                     }
-                    None => Some(0),
+                    None => Some(1),
                     _ => None,
                 }
             };
@@ -22967,6 +23125,13 @@ fn formula_spill_shape(
             };
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
+        "MAP" | "IF" => operand_shape(args.first()).or(Some(fallback)),
+        "LET" => formula::let_reference_body(args)
+            .and_then(|body| operand_shape(Some(&body)))
+            .or(Some(fallback)),
+        "SCAN" => operand_shape(args.get(1)).or(Some(fallback)),
+        "BYROW" => Some(ArrayShape::new(value_len(value), 1)),
+        "BYCOL" => Some(ArrayShape::new(1, value_len(value))),
         _ => Some(fallback),
     }
 }
@@ -23471,37 +23636,9 @@ pub fn builtin_call_error(name: &str) -> Option<String> {
 }
 
 fn wsf_criteria_match(v: &Variant, criteria: &Variant) -> bool {
-    match criteria {
-        Variant::Str(s) => {
-            let s = s.trim();
-            // Comparison criteria like ">5", "<>0", ">=10"
-            if let Some(rest) = s.strip_prefix(">=") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f >= n);
-                }
-            } else if let Some(rest) = s.strip_prefix("<=") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f <= n);
-                }
-            } else if let Some(rest) = s.strip_prefix("<>") {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f != n);
-                }
-                return vba_to_str(v).to_lowercase() != rest.to_lowercase();
-            } else if let Some(rest) = s.strip_prefix('>') {
-                if let Ok(n) = rest.parse::<f64>() {
-                    return to_f64(v).is_ok_and(|f| f > n);
-                }
-            } else if let Some(rest) = s.strip_prefix('<')
-                && let Ok(n) = rest.parse::<f64>()
-            {
-                return to_f64(v).is_ok_and(|f| f < n);
-            }
-            // Exact match
-            vba_to_str(v).to_lowercase() == s.to_lowercase()
-        }
-        _ => vba_eq(v, criteria),
-    }
+    // the same rules as the COUNTIF/SUMIF formulas: operators, "=x",
+    // text comparisons and wildcards
+    formula::criteria_matches(v, criteria)
 }
 
 /// VBA's `n`/`nn` (minutes) as Excel's `m`/`mm`, outside quoted text.
@@ -23776,6 +23913,18 @@ fn vba_length_arg(v: &Variant) -> Result<usize, String> {
     Ok(f as usize)
 }
 
+/// The count for `Space`/`String`: a Long, and small enough to allocate.
+fn vba_repeat_count(v: &Variant) -> Result<usize, String> {
+    let n = vba_length_arg(v)?;
+    if n > i32::MAX as usize {
+        return Err("Overflow".into());
+    }
+    if n > 1 << 28 {
+        return Err("Out of memory".into());
+    }
+    Ok(n)
+}
+
 /// A 1-based start position (`Mid`, `InStr`, `Replace`): below 1 is error 5.
 fn vba_start_arg(v: &Variant) -> Result<usize, String> {
     let f = to_f64(v)?.round_ties_even();
@@ -23901,14 +24050,19 @@ fn vba_date_variant(serial: f64) -> Result<Variant, String> {
 /// The date serial a date function reads from its argument: a number is used
 /// as is, a string must parse as a date or time.
 fn vba_date_value(v: &Variant) -> Result<f64, String> {
-    match v {
+    let serial = match v {
         Variant::Str(s) => match s.trim().parse::<f64>() {
-            Ok(f) => Ok(f),
-            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string()),
+            Ok(f) => f,
+            Err(_) => parse_vba_date_string(s).ok_or_else(|| "Type mismatch".to_string())?,
         },
-        Variant::Null => Err("Invalid use of Null".into()),
-        other => to_f64(other),
+        Variant::Null => return Err("Invalid use of Null".into()),
+        other => to_f64(other)?,
+    };
+    // VBA dates run from 100-01-01 to 9999-12-31; anything else overflows
+    if !(-657434.0..2958466.0).contains(&serial) {
+        return Err("Overflow".into());
     }
+    Ok(serial)
 }
 
 /// Parses the date and time strings that `CDate`/`IsDate` accept, in
@@ -28172,17 +28326,32 @@ mod tests {
     }
 
     #[test]
-    fn delete_sheet_of_the_active_sheet_no_ops_and_touches_no_map() {
+    fn deleting_the_only_sheet_fails_and_touches_no_map() {
         let mut vm = Vm::new(); // "sheet1" is active by default
         vm.merged_ranges
             .insert("sheet1".to_string(), vec![((1, 2), (1, 4))]);
 
-        // Deleting the active sheet is a documented silent no-op (see remove_sheet) --
-        // must not clear any map either.
-        vm.remove_sheet("sheet1", "Sheet1").unwrap();
+        // Excel refuses to delete a workbook's last sheet.
+        let err = vm.remove_sheet("sheet1", "Sheet1").unwrap_err();
+        assert!(err.contains("at least one sheet"), "{err}");
 
         assert!(vm.sheets.contains_key("sheet1"));
         assert!(vm.merged_ranges.contains_key("sheet1"));
+    }
+
+    #[test]
+    fn deleting_the_active_sheet_activates_its_neighbour() {
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Sheet2");
+        vm.ensure_sheet("Sheet3");
+        vm.active_sheet = "sheet2".to_string();
+        vm.remove_sheet("sheet2", "Sheet2").unwrap();
+        assert!(!vm.sheets.contains_key("sheet2"));
+        assert_eq!(vm.active_sheet, "sheet3");
+        // The last tab hands over to its left neighbour.
+        vm.remove_sheet("sheet3", "Sheet3").unwrap();
+        assert_eq!(vm.active_sheet, "sheet1");
+        assert_eq!(vm.sheet_order, ["sheet1"]);
     }
 
     #[test]
@@ -31113,7 +31282,7 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=GROUPBY(A1:B3,C1:C3,\"SUM\")")
+        vm.set_cell_formula(1, 5, "=GROUPBY(A1:B3,C1:C3,\"SUM\",,0)")
             .unwrap();
         vm.recalculate_all().unwrap();
         vm.recalculate_all_with_spills().unwrap();
@@ -31138,7 +31307,7 @@ mod tests {
             vm.set_cell_value(row, 1, Variant::Str(key.into())).unwrap();
             vm.set_cell_value(row, 2, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 4, "=GROUPBY(A1:A3,B1:B3,HSTACK(SUM,AVERAGE))")
+        vm.set_cell_formula(1, 4, "=GROUPBY(A1:A3,B1:B3,HSTACK(SUM,AVERAGE),,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 4), Variant::Str("a".into()));
@@ -31172,7 +31341,7 @@ mod tests {
             vm.set_cell_value(row, 3, Variant::Integer(first)).unwrap();
             vm.set_cell_value(row, 4, Variant::Integer(second)).unwrap();
         }
-        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\")")
+        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\",,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 6), Variant::Empty);
@@ -31207,8 +31376,12 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE))")
-            .unwrap();
+        vm.set_cell_formula(
+            1,
+            5,
+            "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE),,0,,0)",
+        )
+        .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Empty);
         assert_eq!(vm.get_cell(1, 6), Variant::Str("x".into()));
@@ -31239,8 +31412,12 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 3, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE))")
-            .unwrap();
+        vm.set_cell_formula(
+            1,
+            5,
+            "=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE),,0,,0)",
+        )
+        .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Empty);
         assert_eq!(vm.get_cell(1, 6), Variant::Str("x".into()));
@@ -31281,7 +31458,7 @@ mod tests {
             )
             .unwrap();
         }
-        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1)")
+        vm.set_cell_formula(1, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 5), Variant::Str("a".into()));
@@ -31293,7 +31470,7 @@ mod tests {
             .copied()
             .unwrap();
         assert_eq!(rect.shape, ArrayShape::new(2, 3));
-        vm.set_cell_formula(10, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM)")
+        vm.set_cell_formula(10, 5, "=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(10, 5), Variant::Str("a".into()));
@@ -31323,7 +31500,7 @@ mod tests {
                 .unwrap();
             vm.set_cell_value(row, 4, Variant::Integer(value)).unwrap();
         }
-        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\")")
+        vm.set_cell_formula(1, 6, "=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",,0,,0)")
             .unwrap();
         vm.recalculate_all_with_spills().unwrap();
         assert_eq!(vm.get_cell(1, 6), Variant::Empty);
@@ -32045,7 +32222,7 @@ mod tests {
             "    MsgBox i\n",
             "End Sub\n",
         ));
-        assert_eq!(messages, vec!["sheet1", "sheet2", "zeta", "2", "last", "7"]);
+        assert_eq!(messages, vec!["sheet1", "Sheet2", "zeta", "2", "last", "7"]);
     }
 
     #[test]

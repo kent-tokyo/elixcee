@@ -8653,6 +8653,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 ));
             }
         }
+        for drawing_part in vm.drawing_shape_geometry_edits.keys() {
+            if !raw_entries.contains_key(drawing_part) {
+                return Err(format!(
+                    "drawing shape geometry edit rejected: source workbook has no {drawing_part}"
+                ));
+            }
+        }
         if let Some(source_archive) = source_archive_for_save.as_mut()
             && let Ok(mut entry) = source_archive.by_name("xl/sharedStrings.xml")
         {
@@ -13655,11 +13662,13 @@ fn build_ods_content(vm: &Vm) -> String {
         "\n",
     ));
 
-    for sheet_name in vm.sheet_names() {
-        let escaped = xml_escape(&sheet_name);
+    // Tabs in workbook order, under their display names (not the
+    // lowercase keys in alphabetical order).
+    for sheet_name in &vm.sheet_order {
+        let escaped = xml_escape(&vm.sheet_display_name(sheet_name));
         out.push_str(&format!("<table:table table:name=\"{}\">\n", escaped));
 
-        if let Some(cells) = vm.get_sheet_cells(&sheet_name)
+        if let Some(cells) = vm.get_sheet_cells(sheet_name)
             && !cells.is_empty()
         {
             let max_row = cells.keys().map(|(r, _)| *r).max().unwrap_or(0);
@@ -17338,6 +17347,8 @@ mod tests {
 }
 
 // ── Differential read tests: calamine (oracle) vs hand-written reader ─────────
+#[cfg(test)]
+mod save_edit_tests;
 #[cfg(test)]
 mod diff_reader_tests {
     use super::*;

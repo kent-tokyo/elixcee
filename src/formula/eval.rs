@@ -711,6 +711,12 @@ fn variant_eq(a: &Variant, b: &Variant) -> bool {
     }
 }
 
+/// Ordering for approximate lookups (VLOOKUP/HLOOKUP/MATCH/LOOKUP): Excel's
+/// operator order, so text keys and mixed columns work.
+fn lookup_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {
+    Ok(operator_cmp(a, b))
+}
+
 fn variant_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {
     let af = to_float(a)?;
     let bf = to_float(b)?;
@@ -2307,23 +2313,25 @@ fn func_text(
         Variant::Error(error) => return Ok(Variant::Error(error)),
         other => to_str(&other),
     };
+    // A date/time format applied to a serial outside Excel's date range.
+    let number = |n: f64| super::numfmt::format_number_checked(n, &fmt);
     let text = match value {
         Variant::Error(error) => return Ok(Variant::Error(error)),
-        Variant::Integer(n) => super::numfmt::format_number(n as f64, &fmt),
-        Variant::Float(f) => super::numfmt::format_number(f, &fmt),
-        Variant::Date(d) => super::numfmt::format_number(d as f64, &fmt),
-        Variant::Empty | Variant::Null => super::numfmt::format_number(0.0, &fmt),
-        Variant::Boolean(b) => if b { "TRUE" } else { "FALSE" }.to_string(),
+        Variant::Integer(n) => number(n as f64),
+        Variant::Float(f) => number(f),
+        Variant::Date(d) => number(d as f64),
+        Variant::Empty | Variant::Null => number(0.0),
+        Variant::Boolean(b) => Some(if b { "TRUE" } else { "FALSE" }.to_string()),
         // Numeric text is formatted as the number it spells, like Excel.
         Variant::Str(s) => match s.trim().parse::<f64>() {
-            Ok(n) => super::numfmt::format_number(n, &fmt),
-            Err(_) => super::numfmt::format_text(&s, &fmt),
+            Ok(n) => number(n),
+            Err(_) => Some(super::numfmt::format_text(&s, &fmt)),
         },
         Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
             return Ok(Variant::Error(ExcelError::Value));
         }
     };
-    Ok(Variant::Str(text))
+    Ok(text.map_or(Variant::Error(ExcelError::Value), Variant::Str))
 }
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
@@ -2457,7 +2465,7 @@ fn func_vlookup(
         for row in r1..r2 {
             let left = cell_val(cells, row, c1);
             let right = cell_val(cells, row + 1, c1);
-            let order = match variant_cmp(&left, &right) {
+            let order = match lookup_cmp(&left, &right) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2474,7 +2482,7 @@ fn func_vlookup(
         let mut best: Option<u32> = None;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            match variant_cmp(&cell_val(cells, mid as u32, c1), &key) {
+            match lookup_cmp(&cell_val(cells, mid as u32, c1), &key) {
                 Ok(Ordering::Less) | Ok(Ordering::Equal) => {
                     best = Some(mid as u32);
                     lo = mid + 1;
@@ -2532,7 +2540,7 @@ fn func_hlookup(
         for col in c1..c2 {
             let left = cell_val(cells, r1, col);
             let right = cell_val(cells, r1, col + 1);
-            let order = match variant_cmp(&left, &right) {
+            let order = match lookup_cmp(&left, &right) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2549,7 +2557,7 @@ fn func_hlookup(
         let mut best: Option<u32> = None;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
-            match variant_cmp(&cell_val(cells, r1, mid as u32), &key) {
+            match lookup_cmp(&cell_val(cells, r1, mid as u32), &key) {
                 Ok(Ordering::Less) | Ok(Ordering::Equal) => {
                     best = Some(mid as u32);
                     lo = mid + 1;
@@ -2712,7 +2720,7 @@ fn func_match_fn(
         let ascending = mtype == 1;
         let mut sorted = true;
         for pair in vals.windows(2) {
-            let order = match variant_cmp(&pair[0], &pair[1]) {
+            let order = match lookup_cmp(&pair[0], &pair[1]) {
                 Ok(order) => order,
                 Err(_) => return Ok(Variant::Error(ExcelError::Value)),
             };
@@ -2744,7 +2752,7 @@ fn func_match_fn(
             let mut best = None;
             for (i, v) in vals.iter().enumerate() {
                 if matches!(
-                    variant_cmp(v, &key),
+                    lookup_cmp(v, &key),
                     Ok(Ordering::Less) | Ok(Ordering::Equal)
                 ) {
                     best = Some(i);
@@ -2758,7 +2766,7 @@ fn func_match_fn(
             let mut best = None;
             for (i, v) in vals.iter().enumerate() {
                 if matches!(
-                    variant_cmp(v, &key),
+                    lookup_cmp(v, &key),
                     Ok(Ordering::Greater) | Ok(Ordering::Equal)
                 ) {
                     best = Some(i);
@@ -2923,55 +2931,26 @@ fn func_getpivotdata(
 
 // ── Criteria matching (for COUNTIF / SUMIF / COUNTIFS / SUMIFS) ──────────────
 
+/// COUNTIF-style criteria matching, for hosts outside the formula engine.
+pub(crate) fn criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_parsed(val, &parse_criteria(criteria))
+}
+
 fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {
-    let crit_str = match criteria {
-        Variant::Str(s) => s.clone(),
-        other => return variant_eq(val, other),
-    };
-    // Comparison operator prefix
-    let (op, rest) = if let Some(r) = crit_str.strip_prefix(">=") {
-        (">=", r)
-    } else if let Some(r) = crit_str.strip_prefix("<=") {
-        ("<=", r)
-    } else if let Some(r) = crit_str.strip_prefix("<>") {
-        ("<>", r)
-    } else if let Some(r) = crit_str.strip_prefix('>') {
-        (">", r)
-    } else if let Some(r) = crit_str.strip_prefix('<') {
-        ("<", r)
-    } else {
-        ("=", crit_str.as_str())
-    };
+    matches_parsed(val, &parse_db_criteria(criteria))
+}
 
-    if op == "=" {
-        // Wildcard pattern match (case-insensitive)
-        if rest.contains('*') || rest.contains('?') {
-            return wildcard_match(&to_str(val).to_uppercase(), &rest.to_uppercase());
-        }
-        // Numeric or string equality
-        if let Ok(n) = rest.parse::<f64>() {
-            return variant_eq(val, &as_integer_if_whole(n));
-        }
-        return to_str(val).to_uppercase() == rest.to_uppercase();
+/// A database criteria cell: plain text means "begins with" ("a" matches
+/// "apple"); anything else follows the COUNTIF rules.
+fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
+    if let Variant::Str(text) = criteria
+        && !text.is_empty()
+        && !text.starts_with(['=', '<', '>'])
+        && text.parse::<f64>().is_err()
+    {
+        return parse_criteria(&Variant::Str(format!("{text}*")));
     }
-
-    // Comparison: both sides must be numeric
-    let val_f = match to_float(val) {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-    let crit_f = match rest.parse::<f64>() {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
-    match op {
-        ">" => val_f > crit_f,
-        ">=" => val_f >= crit_f,
-        "<" => val_f < crit_f,
-        "<=" => val_f <= crit_f,
-        "<>" => (val_f - crit_f).abs() > f64::EPSILON,
-        _ => false,
-    }
+    parse_criteria(criteria)
 }
 
 pub(crate) fn wildcard_match(text: &str, pattern: &str) -> bool {
@@ -3126,12 +3105,13 @@ enum CompOp {
 }
 
 enum ParsedCriteria {
-    Direct(Variant),      // non-string Variant: exact match
-    EqNum(Variant),       // "5" or "5.0": numeric equality
-    EqStr(String),        // "abc": case-insensitive string equality
-    NeStr(String),        // "<>abc": case-insensitive string inequality
-    Wildcard(String),     // "a*b": wildcard (pre-uppercased)
-    CompNum(CompOp, f64), // ">5", ">=3": numeric comparison
+    Direct(Variant),         // non-string Variant: exact match
+    EqNum(Variant),          // "5" or "5.0": numeric equality
+    EqStr(String),           // "abc": case-insensitive string equality
+    NeStr(String),           // "<>abc": case-insensitive string inequality
+    Wildcard(String),        // "a*b": wildcard (pre-uppercased)
+    CompNum(CompOp, f64),    // ">5", ">=3": numeric comparison
+    CompStr(CompOp, String), // ">b": case-insensitive text comparison
 }
 
 fn parse_criteria(crit: &Variant) -> ParsedCriteria {
@@ -3149,6 +3129,9 @@ fn parse_criteria(crit: &Variant) -> ParsedCriteria {
         (Some(CompOp::Gt), r)
     } else if let Some(r) = s.strip_prefix('<') {
         (Some(CompOp::Lt), r)
+    } else if let Some(r) = s.strip_prefix('=') {
+        // "=5", "=abc", "=a*"; a bare "=" matches blank cells
+        (None, r)
     } else {
         (None, s.as_str())
     };
@@ -3161,10 +3144,11 @@ fn parse_criteria(crit: &Variant) -> ParsedCriteria {
                 ParsedCriteria::NeStr(rest.to_string())
             }
         }
-        Some(op) => {
-            // Numeric comparisons only (">abc" → always false via NaN)
-            ParsedCriteria::CompNum(op, rest.parse::<f64>().unwrap_or(f64::NAN))
-        }
+        Some(op) => match rest.parse::<f64>() {
+            Ok(n) => ParsedCriteria::CompNum(op, n),
+            // ">b" compares text cells with the text, as Excel does
+            Err(_) => ParsedCriteria::CompStr(op, rest.to_uppercase()),
+        },
         None => {
             if rest.contains('*') || rest.contains('?') {
                 ParsedCriteria::Wildcard(rest.to_uppercase())
@@ -3201,6 +3185,19 @@ fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
                 CompOp::Ne => (v - n).abs() > f64::EPSILON,
             },
             Err(_) => false,
+        },
+        ParsedCriteria::CompStr(op, text) => match val {
+            Variant::Str(value) => {
+                let value = value.to_uppercase();
+                match op {
+                    CompOp::Gt => value > *text,
+                    CompOp::Ge => value >= *text,
+                    CompOp::Lt => value < *text,
+                    CompOp::Le => value <= *text,
+                    CompOp::Ne => value != *text,
+                }
+            }
+            _ => false,
         },
     }
 }
@@ -4539,12 +4536,29 @@ fn func_percentrank(
     if nums.is_empty() {
         return Err("PERCENTRANK: no values".into());
     }
-    let below = nums.iter().filter(|&&v| v < x).count();
-    let equal = nums.iter().filter(|&&v| v == x).count();
-    if equal == 0 {
-        return Err("PERCENTRANK: value not in array".into());
+    if sig < 1 {
+        return Err("PERCENTRANK: significance must be at least 1".into());
     }
-    let rank = below as f64 / (nums.len() - 1) as f64;
+    let mut nums = nums;
+    nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    if !x.is_finite() || x < nums[0] || x > nums[nums.len() - 1] {
+        return Err("PERCENTRANK: value is outside the array".into());
+    }
+    let rank = if nums.len() == 1 {
+        1.0
+    } else {
+        let below = nums.partition_point(|v| *v < x);
+        let position = if nums[below] == x {
+            below as f64
+        } else {
+            // Between two values: interpolate from the last one below x,
+            // as Excel does.
+            let lo = nums[below - 1];
+            let hi = nums[below];
+            (below - 1) as f64 + (x - lo) / (hi - lo)
+        };
+        position / (nums.len() - 1) as f64
+    };
     let mult = 10_f64.powi(sig as i32);
     Ok(Variant::Float((rank * mult).floor() / mult))
 }
@@ -5735,11 +5749,16 @@ fn func_replace(
         return Err("REPLACE requires 4 arguments".into());
     }
     let text = to_str(&evaluate(&args[0], cells)?);
-    let start = (to_float(&evaluate(&args[1], cells)?)? as usize).saturating_sub(1);
-    let len = to_float(&evaluate(&args[2], cells)?)? as usize;
+    let start = to_float(&evaluate(&args[1], cells)?)?;
+    let len = to_float(&evaluate(&args[2], cells)?)?;
+    if start.is_nan() || start < 1.0 || len.is_nan() || len < 0.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     let new = to_str(&evaluate(&args[3], cells)?);
     let chars: Vec<char> = text.chars().collect();
-    let end = (start + len).min(chars.len());
+    // A start past the end appends, as in Excel.
+    let start = ((start as usize) - 1).min(chars.len());
+    let end = start.saturating_add(len as usize).min(chars.len());
     let result: String = chars[..start]
         .iter()
         .chain(new.chars().collect::<Vec<_>>().iter())
@@ -6387,11 +6406,21 @@ fn func_datedif(
         "MD" => {
             let d2i = d2 as i32;
             let d1i = d1 as i32;
-            (if d2i >= d1i {
-                d2i - d1i
+            if d2i >= d1i {
+                (d2i - d1i) as i64
             } else {
-                days_in_month(y2, m2) as i32 - d1i + d2i
-            }) as i64
+                // Excel counts from DATE(end year, end month - 1, start day),
+                // letting a day past that month's end roll forward (so
+                // 31-Jan to 1-Mar gives -2, as in Excel).
+                let (py, pm) = if m2 == 1 { (y2 - 1, 12) } else { (y2, m2 - 1) };
+                let dim = days_in_month(py, pm);
+                let base = if d1 <= dim {
+                    date_to_serial(py, pm, d1)
+                } else {
+                    date_to_serial(y2, m2, d1 - dim)
+                };
+                s2 - base
+            }
         }
         "YM" => {
             let mut m = m2 as i32 - m1 as i32;
@@ -7013,7 +7042,7 @@ fn func_lookup(
 
     let mut sorted = true;
     for pair in lookup.windows(2) {
-        let order = match variant_cmp(&pair[0], &pair[1]) {
+        let order = match lookup_cmp(&pair[0], &pair[1]) {
             Ok(order) => order,
             Err(_) => return Ok(Variant::Error(ExcelError::Value)),
         };
@@ -7028,7 +7057,7 @@ fn func_lookup(
 
     let mut best: Option<usize> = None;
     for (i, v) in lookup.iter().enumerate() {
-        match variant_cmp(v, &key) {
+        match lookup_cmp(v, &key) {
             Ok(std::cmp::Ordering::Less) | Ok(std::cmp::Ordering::Equal) => best = Some(i),
             _ => break,
         }
@@ -8209,21 +8238,36 @@ fn regression_inputs(
     cells: &HashMap<(u32, u32), CellContent>,
     name: &str,
 ) -> Result<RegressionInputs, String> {
-    if !(2..=4).contains(&args.len()) {
-        return Err(format!("{name} requires 2 to 4 arguments"));
+    if !(1..=4).contains(&args.len()) {
+        return Err(format!("{name} requires 1 to 4 arguments"));
     }
     let known_y = collect_values(&args[0], cells)?
-        .into_iter()
-        .filter_map(|v| as_f64(&v))
-        .collect::<Vec<_>>();
-    let known_x = collect_values(&args[1], cells)?
         .into_iter()
         .filter_map(|v| as_f64(&v))
         .collect::<Vec<_>>();
     if known_y.is_empty() {
         return Err(format!("{name}: known_y must have non-zero length"));
     }
-    let (mut known_x_rows, mut known_x_cols) = array_shape_for_expr(&args[1], cells, known_x.len());
+    // An omitted known_x is {1, 2, 3, ...}, one per known_y.
+    let given = |index: usize| {
+        args.get(index)
+            .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
+    };
+    let (known_x, mut known_x_rows, mut known_x_cols) = match given(1) {
+        Some(arg) => {
+            let known_x = collect_values(arg, cells)?
+                .into_iter()
+                .filter_map(|v| as_f64(&v))
+                .collect::<Vec<_>>();
+            let (rows, cols) = array_shape_for_expr(arg, cells, known_x.len());
+            (known_x, rows, cols)
+        }
+        None => (
+            (1..=known_y.len()).map(|x| x as f64).collect(),
+            known_y.len(),
+            1,
+        ),
+    };
     if known_x_rows == 1 && known_x_cols == known_y.len() && known_y.len() > 1 {
         known_x_rows = known_y.len();
         known_x_cols = 1;
@@ -8236,8 +8280,8 @@ fn regression_inputs(
             "{name}: known arrays must have compatible dimensions"
         ));
     }
-    let new_x = if args.len() >= 3 {
-        collect_values(&args[2], cells)?
+    let new_x = if let Some(arg) = given(2) {
+        collect_values(arg, cells)?
             .into_iter()
             .filter_map(|v| as_f64(&v))
             .collect::<Vec<_>>()
@@ -8247,8 +8291,8 @@ fn regression_inputs(
     if new_x.is_empty() {
         return Err(format!("{name}: new_x must not be empty"));
     }
-    let (mut new_x_rows, new_x_cols) = if args.len() >= 3 {
-        array_shape_for_expr(&args[2], cells, new_x.len())
+    let (mut new_x_rows, new_x_cols) = if let Some(arg) = given(2) {
+        array_shape_for_expr(arg, cells, new_x.len())
     } else {
         (known_x_rows, known_x_cols)
     };
@@ -8263,10 +8307,9 @@ fn regression_inputs(
             "{name}: new_x must have the same column count as known_x"
         ));
     }
-    let constant = if args.len() == 4 {
-        is_truthy(&evaluate(&args[3], cells)?)
-    } else {
-        true
+    let constant = match given(3) {
+        Some(arg) => is_truthy(&evaluate(arg, cells)?),
+        None => true,
     };
     Ok(RegressionInputs {
         known_y,
@@ -8336,11 +8379,9 @@ fn func_growth(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let inputs = regression_inputs(args, cells, "GROWTH")?;
-    if inputs.known_y.iter().any(|value| *value <= 0.0)
-        || inputs.known_x.iter().any(|value| *value <= 0.0)
-        || inputs.new_x.iter().any(|value| *value <= 0.0)
-    {
-        return Err("GROWTH: values must be positive".into());
+    // Only known_y is logged; x values may be zero or negative.
+    if inputs.known_y.iter().any(|value| *value <= 0.0) {
+        return Err("GROWTH: known_y values must be positive".into());
     }
     if inputs.known_x_cols > 1 {
         let coefficients = regression_coefficients(
@@ -9438,8 +9479,10 @@ fn func_poisson_dist(
         return Ok(Variant::Error(ExcelError::Num));
     }
     let x = x as i64;
-    let probability =
-        |k: i64| (-mean).exp() * mean.powi(k as i32) / (1..=k).fold(1.0, |v, i| v * i as f64);
+    // In log space: mean^k and k! overflow long before k reaches the
+    // thousands, which made large inputs NaN (and the old running product
+    // made the cumulative sum quadratic).
+    let probability = |k: i64| (k as f64 * mean.ln() - mean - lgamma(k as f64 + 1.0)).exp();
     let result = if cumulative {
         (0..=x).map(probability).sum()
     } else {
@@ -12564,6 +12607,7 @@ fn func_let(
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("LET requires an odd number of arguments: LET(name, val, ..., result)".into());
     }
+    let mut args = args.to_vec();
     let mut frame: HashMap<String, BindingValue> = HashMap::new();
     let mut i = 0;
     while i < args.len() - 1 {
@@ -12571,14 +12615,96 @@ fn func_let(
             FormulaExpr::FuncCall { name, args } if args.is_empty() => name.clone(),
             _ => return Err("LET: name arguments must be identifiers".into()),
         };
-        let val = evaluate(&args[i + 1], cells)?; // evaluated with current scope
-        frame.insert(name, BindingValue::Value(val));
+        if is_reference_expr(&args[i + 1]) {
+            // A name bound to a reference stands for the reference itself, so
+            // SUM(x), ROWS(x) and x*2 see the range and its shape.
+            let reference = args[i + 1].clone();
+            for later in &mut args[i + 2..] {
+                *later = substitute_name(later, &name, &reference);
+            }
+            frame.insert(name, BindingValue::Omitted);
+        } else {
+            push_bindings(frame.clone());
+            let val = evaluate(&args[i + 1], cells); // evaluated with current scope
+            pop_bindings();
+            frame.insert(name, BindingValue::Value(val?));
+        }
         i += 2;
     }
     push_bindings(frame);
     let result = evaluate(&args[args.len() - 1], cells);
     pop_bindings();
     result
+}
+
+/// The LET body with every bound name replaced by its expression, for
+/// working out the shape the LET spills into.
+pub(crate) fn let_reference_body(args: &[FormulaExpr]) -> Option<FormulaExpr> {
+    let (body, bindings) = args.split_last()?;
+    let mut body = body.clone();
+    for pair in bindings.chunks(2).rev() {
+        let [FormulaExpr::FuncCall { name, args }, value] = pair else {
+            return None;
+        };
+        if !args.is_empty() {
+            return None;
+        }
+        body = substitute_name(&body, name, value);
+    }
+    Some(body)
+}
+
+fn is_reference_expr(expr: &FormulaExpr) -> bool {
+    matches!(
+        expr,
+        FormulaExpr::Range { .. } | FormulaExpr::CellRef { .. }
+    )
+}
+
+/// `expr` with every free use of the identifier `name` replaced by
+/// `with`. An inner LET or LAMBDA that rebinds `name` is left alone.
+fn substitute_name(expr: &FormulaExpr, name: &str, with: &FormulaExpr) -> FormulaExpr {
+    match expr {
+        FormulaExpr::FuncCall { name: callee, args }
+            if args.is_empty() && callee.eq_ignore_ascii_case(name) =>
+        {
+            with.clone()
+        }
+        FormulaExpr::FuncCall { name: callee, args } => {
+            let binds_name = (callee.eq_ignore_ascii_case("LET")
+                || callee.eq_ignore_ascii_case("LAMBDA"))
+                && args.iter().any(|arg| {
+                    matches!(arg, FormulaExpr::FuncCall { name: bound, args }
+                        if args.is_empty() && bound.eq_ignore_ascii_case(name))
+                });
+            if binds_name {
+                return expr.clone();
+            }
+            FormulaExpr::FuncCall {
+                name: callee.clone(),
+                args: args
+                    .iter()
+                    .map(|a| substitute_name(a, name, with))
+                    .collect(),
+            }
+        }
+        FormulaExpr::BinOp { op, lhs, rhs } => FormulaExpr::BinOp {
+            op: op.clone(),
+            lhs: Box::new(substitute_name(lhs, name, with)),
+            rhs: Box::new(substitute_name(rhs, name, with)),
+        },
+        FormulaExpr::UnaryMinus(inner) => {
+            FormulaExpr::UnaryMinus(Box::new(substitute_name(inner, name, with)))
+        }
+        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
+            callee: Box::new(substitute_name(callee, name, with)),
+            args: args
+                .iter()
+                .map(|a| substitute_name(a, name, with))
+                .collect(),
+        },
+        other => other.clone(),
+    }
 }
 
 // ── LAMBDA (structural — arg is inspected as AST, not evaluated to a value) ──
@@ -12625,6 +12751,47 @@ fn call_lambda(
 }
 
 fn evaluate_lambda_call(
+    lambda_expr: &FormulaExpr,
+    args: &[FormulaExpr],
+    cells: &HashMap<(u32, u32), CellContent>,
+) -> Result<Variant, String> {
+    if args.iter().any(is_reference_expr) {
+        // reference arguments stand for the reference itself, as in LET
+        let (params, body) = extract_lambda(lambda_expr)?;
+        let mut body = body.clone();
+        for (param, arg) in params.iter().zip(args) {
+            if is_reference_expr(arg) {
+                body = substitute_name(&body, param, arg);
+            }
+        }
+        let mut lambda_args: Vec<FormulaExpr> = params
+            .iter()
+            .map(|param| FormulaExpr::FuncCall {
+                name: param.clone(),
+                args: vec![],
+            })
+            .collect();
+        lambda_args.push(body);
+        let substituted = FormulaExpr::FuncCall {
+            name: "LAMBDA".into(),
+            args: lambda_args,
+        };
+        let remaining = args
+            .iter()
+            .map(|arg| {
+                if is_reference_expr(arg) {
+                    FormulaExpr::Bool(false)
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        return evaluate_lambda_call_values(&substituted, &remaining, cells);
+    }
+    evaluate_lambda_call_values(lambda_expr, args, cells)
+}
+
+fn evaluate_lambda_call_values(
     lambda_expr: &FormulaExpr,
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
@@ -12998,18 +13165,10 @@ fn compare_element(op: &BinOpKind, l: &Variant, r: &Variant) -> bool {
     match op {
         BinOpKind::Eq => variant_eq(l, r),
         BinOpKind::Ne => !variant_eq(l, r),
-        BinOpKind::Lt => variant_cmp(l, r)
-            .map(|o| o == Ordering::Less)
-            .unwrap_or(false),
-        BinOpKind::Le => variant_cmp(l, r)
-            .map(|o| o != Ordering::Greater)
-            .unwrap_or(false),
-        BinOpKind::Gt => variant_cmp(l, r)
-            .map(|o| o == Ordering::Greater)
-            .unwrap_or(false),
-        BinOpKind::Ge => variant_cmp(l, r)
-            .map(|o| o != Ordering::Less)
-            .unwrap_or(false),
+        BinOpKind::Lt => operator_cmp(l, r) == Ordering::Less,
+        BinOpKind::Le => operator_cmp(l, r) != Ordering::Greater,
+        BinOpKind::Gt => operator_cmp(l, r) == Ordering::Greater,
+        BinOpKind::Ge => operator_cmp(l, r) != Ordering::Less,
         _ => is_truthy(l),
     }
 }
@@ -13363,7 +13522,10 @@ fn func_groupby(
         data_cols.saturating_mul(reducer_count)
     };
     let integer_option = |index: usize, default: i64| -> Result<i64, String> {
-        let Some(expr) = args.get(index) else {
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
             return Ok(default);
         };
         match evaluate(expr, cells)? {
@@ -13376,7 +13538,8 @@ fn func_groupby(
     if !(0..=3).contains(&field_headers) {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let total_depth = integer_option(4, 0)?;
+    // Excel shows a grand total row unless total_depth says otherwise
+    let total_depth = integer_option(4, 1)?;
     if !(-2..=2).contains(&total_depth) {
         return Ok(Variant::Error(ExcelError::Value));
     }
@@ -13624,8 +13787,12 @@ fn func_pivotby(
     {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let explicit_field_headers = args.get(4).is_some();
-    let field_headers = match args.get(4).map(|expr| evaluate(expr, cells)).transpose()? {
+    let field_headers_arg = args.get(4).filter(|e| !matches!(e, FormulaExpr::Omitted));
+    let explicit_field_headers = field_headers_arg.is_some();
+    let field_headers = match field_headers_arg
+        .map(|expr| evaluate(expr, cells))
+        .transpose()?
+    {
         None => 3,
         Some(Variant::Integer(value)) => value,
         Some(Variant::Float(value)) if value.is_finite() && value.fract() == 0.0 => value as i64,
@@ -13730,9 +13897,13 @@ fn func_pivotby(
     } else {
         data_cols.saturating_mul(reducer_count)
     };
+    // Excel shows grand totals unless row/col_total_depth says otherwise
     let total_depth = |index: usize| -> Result<i64, String> {
-        let Some(expr) = args.get(index) else {
-            return Ok(0);
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
+            return Ok(1);
         };
         match evaluate(expr, cells)? {
             Variant::Integer(value) => Ok(value),
@@ -13782,7 +13953,10 @@ fn func_pivotby(
         }
     }
     let sort_order = |index: usize| -> Result<Option<Vec<i64>>, String> {
-        let Some(expr) = args.get(index) else {
+        let Some(expr) = args
+            .get(index)
+            .filter(|e| !matches!(e, FormulaExpr::Omitted))
+        else {
             return Ok(None);
         };
         let parse = |value: Variant| -> i64 {
@@ -14643,7 +14817,11 @@ fn func_sequence(
     if args.is_empty() {
         return Err("SEQUENCE requires at least 1 argument".into());
     }
+    // an omitted dimension is 1, as in Excel
     let dimension = |arg: &FormulaExpr| -> Result<usize, String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok(1);
+        }
         match evaluate(arg, cells)? {
             Variant::Integer(value) if value > 0 => {
                 usize::try_from(value).map_err(|_| "SEQUENCE dimension is too large".to_string())
@@ -14664,19 +14842,20 @@ fn func_sequence(
     } else {
         1usize
     };
-    let start = if args.len() >= 3 {
-        to_float(&evaluate(&args[2], cells)?)?
-    } else {
-        1.0
+    let start = match args.get(2) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
-    let step = if args.len() >= 4 {
-        to_float(&evaluate(&args[3], cells)?)?
-    } else {
-        1.0
+    let step = match args.get(3) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
     let count = rows
         .checked_mul(cols)
         .ok_or_else(|| "SEQUENCE dimensions are too large".to_string())?;
+    if count > MAX_ARRAY_ELEMENTS {
+        return Err("SEQUENCE dimensions exceed the element limit".into());
+    }
     let result: Vec<Variant> = (0..count)
         .map(|i| as_integer_if_whole(start + i as f64 * step))
         .collect();
@@ -14927,6 +15106,9 @@ fn func_randarray(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let dimension = |arg: &FormulaExpr| -> Result<usize, String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok(1);
+        }
         match evaluate(arg, cells)? {
             Variant::Integer(value) if value > 0 => {
                 usize::try_from(value).map_err(|_| "RANDARRAY dimension is too large".to_string())
@@ -14956,10 +15138,9 @@ fn func_randarray(
     } else {
         0.0
     };
-    let max = if args.len() >= 4 {
-        to_float(&evaluate(&args[3], cells)?)?
-    } else {
-        1.0
+    let max = match args.get(3) {
+        Some(arg) if !matches!(arg, FormulaExpr::Omitted) => to_float(&evaluate(arg, cells)?)?,
+        _ => 1.0,
     };
     let whole = if args.len() >= 5 {
         is_truthy(&evaluate(&args[4], cells)?)
@@ -14972,6 +15153,9 @@ fn func_randarray(
     let n = rows
         .checked_mul(cols)
         .ok_or_else(|| "RANDARRAY dimensions are too large".to_string())?;
+    if n > MAX_ARRAY_ELEMENTS {
+        return Err("RANDARRAY dimensions exceed the element limit".into());
+    }
     let result: Vec<Variant> = (0..n)
         .map(|_| {
             let v = min + next_rand_f64() * (max - min);
@@ -15609,17 +15793,22 @@ fn coupon_arguments(
     ))
 }
 
-fn coupon_boundaries(settlement: i64, maturity: i64, frequency: i32) -> (i64, i64) {
+/// The coupon dates around `settlement`, or `None` when the schedule would
+/// have to start before 1900-01-01 (the serial calendar's first day).
+fn coupon_boundaries(settlement: i64, maturity: i64, frequency: i32) -> Option<(i64, i64)> {
     let months = 12 / frequency;
     let mut next = maturity;
     while next > settlement {
         let previous = coupon_month_shift(next, -months);
+        if previous >= next {
+            return None;
+        }
         if previous <= settlement {
-            return (previous, next);
+            return Some((previous, next));
         }
         next = previous;
     }
-    (next, coupon_month_shift(next, months))
+    Some((next, coupon_month_shift(next, months)))
 }
 
 fn coupon_day_count(start: i64, end: i64, basis: i32) -> f64 {
@@ -15733,7 +15922,9 @@ fn func_coupdaybs(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYBS")?;
-    let (previous, _) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(
         previous, settlement, basis,
     )))
@@ -15744,7 +15935,9 @@ fn func_coupdays(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYS")?;
-    let (previous, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(previous, next, basis)))
 }
 
@@ -15753,7 +15946,9 @@ fn func_coupdaysnc(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYSNC")?;
-    let (_, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Float(coupon_day_count(settlement, next, basis)))
 }
 
@@ -15762,7 +15957,9 @@ fn func_coupncd(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNCD")?;
-    let (_, next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Date(next))
 }
 
@@ -15772,7 +15969,9 @@ fn func_coupnum(
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNUM")?;
     let months = 12 / frequency;
-    let (_, mut next) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((_, mut next)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     let mut count = 0_i64;
     while next <= maturity {
         count += 1;
@@ -15789,7 +15988,9 @@ fn func_couppcd(
     cells: &HashMap<(u32, u32), CellContent>,
 ) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPPCD")?;
-    let (previous, _) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     Ok(Variant::Date(previous))
 }
 
@@ -15961,7 +16162,11 @@ fn func_duration(
     let frequency = frequency as i32;
     let basis = basis as i32;
     let maturity_serial = maturity as i64;
-    let (previous, next_coupon) = coupon_boundaries(settlement as i64, maturity_serial, frequency);
+    let Some((previous, next_coupon)) =
+        coupon_boundaries(settlement as i64, maturity_serial, frequency)
+    else {
+        return Ok(Variant::Error(ExcelError::Num));
+    };
     let period_days = coupon_day_count(previous, next_coupon, basis);
     let first_days = coupon_day_count(settlement as i64, next_coupon, basis);
     if period_days <= 0.0 || first_days <= 0.0 {
@@ -16020,7 +16225,9 @@ fn bond_price_for_yield(
     {
         return Err(Variant::Error(ExcelError::Num));
     }
-    let (previous, next_coupon) = coupon_boundaries(settlement, maturity, frequency);
+    let Some((previous, next_coupon)) = coupon_boundaries(settlement, maturity, frequency) else {
+        return Err(Variant::Error(ExcelError::Num));
+    };
     let period_days = coupon_day_count(previous, next_coupon, basis);
     let first_days = coupon_day_count(settlement, next_coupon, basis);
     if period_days <= 0.0 || first_days <= 0.0 {
@@ -17726,7 +17933,11 @@ fn slice_array(
     cells: &HashMap<(u32, u32), CellContent>,
     take: bool,
 ) -> Result<Variant, String> {
+    // an omitted count keeps the whole dimension
     let count = |arg: &FormulaExpr, size: usize| -> Result<(usize, usize), String> {
+        if matches!(arg, FormulaExpr::Omitted) {
+            return Ok((0, size));
+        }
         let n = match evaluate(arg, cells)? {
             Variant::Integer(value) => value,
             Variant::Float(value)
@@ -17809,7 +18020,7 @@ fn func_vstack(
 /// Returns the worksheet shape for the array forms whose legacy value is a
 /// flat row-major vector. Unknown expressions intentionally fall back to one
 /// row, preserving the historical evaluator contract.
-fn array_shape_for_expr(
+pub(crate) fn array_shape_for_expr(
     expr: &FormulaExpr,
     cells: &HashMap<(u32, u32), CellContent>,
     value_len: usize,
@@ -18704,7 +18915,7 @@ fn db_resolve_args(
                         continue;
                     }
                     match header_map.get(&header_name) {
-                        Some(&db_col) => branch.push((db_col, parse_criteria(&crit_val))),
+                        Some(&db_col) => branch.push((db_col, parse_db_criteria(&crit_val))),
                         None => {
                             valid = false;
                             break;
@@ -19076,6 +19287,13 @@ fn func_wraprows(
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
+mod value_tests;
 
 #[cfg(test)]
 mod tests {
@@ -20029,9 +20247,10 @@ mod tests {
             ((1, 1), Variant::Integer(10)),
             ((2, 1), Variant::Error(ExcelError::DivZero)),
         ]);
+        // an error in the lookup column is skipped, as in Excel
         assert_eq!(
             calc("=MATCH(20,A1:A2,1)", &incomparable),
-            Variant::Error(ExcelError::Value)
+            Variant::Integer(1)
         );
 
         let matrix = cells_from(&[
@@ -21224,10 +21443,7 @@ mod tests {
             ((1, 1), Variant::Integer(1)),
             ((2, 1), Variant::Error(ExcelError::DivZero)),
         ]);
-        assert_eq!(
-            calc("=LOOKUP(2,A1:A2)", &errored),
-            Variant::Error(ExcelError::Value)
-        );
+        assert_eq!(calc("=LOOKUP(2,A1:A2)", &errored), Variant::Integer(1));
 
         let matrix = cells_from(&[
             ((1, 1), Variant::Integer(1)),
@@ -22581,7 +22797,7 @@ mod tests {
             ((4, 2), Variant::Integer(4)),
         ]);
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,\"SUM\")", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,\"SUM\",,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22590,7 +22806,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,\"COUNT\")", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,\"COUNT\",,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(2),
@@ -22599,7 +22815,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,LAMBDA(values,SUM(values)))", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,LAMBDA(values,SUM(values)),,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22609,7 +22825,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=GROUPBY(A1:A4,B1:B4,HSTACK(LAMBDA(values,SUM(values)),LAMBDA(values,MAX(values))))",
+                "=GROUPBY(A1:A4,B1:B4,HSTACK(LAMBDA(values,SUM(values)),LAMBDA(values,MAX(values))),,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -22623,7 +22839,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=GROUPBY(A1:A4,B1:B4,LAMBDA(values,total,SUM(values)/SUM(total)))",
+                "=GROUPBY(A1:A4,B1:B4,LAMBDA(values,total,SUM(values)/SUM(total)),,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -22634,7 +22850,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:A4,B1:B4,HSTACK(SUM,AVERAGE))", &c),
+            calc("=GROUPBY(A1:A4,B1:B4,HSTACK(SUM,AVERAGE),,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(4),
@@ -22668,7 +22884,7 @@ mod tests {
             );
         }
         assert_eq!(
-            calc("=GROUPBY(A1:B4,C1:C4,\"SUM\")", &c_multi),
+            calc("=GROUPBY(A1:B4,C1:C4,\"SUM\",,0)", &c_multi),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
@@ -22685,7 +22901,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=GROUPBY(A1:B4,C1:D4,\"SUM\")", &c_multi),
+            calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",,0)", &c_multi),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
@@ -22893,7 +23109,7 @@ mod tests {
             ((4, 5), Variant::Boolean(false)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\")", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -22924,7 +23140,7 @@ mod tests {
             ((5, 3), Variant::Integer(4)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -22935,7 +23151,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -22946,7 +23162,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,3)", &c_with_headers),
+            calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,3,0,,0)", &c_with_headers),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -22960,7 +23176,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\")", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\",,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23030,7 +23246,7 @@ mod tests {
             ((4, 4), Variant::Integer(40)),
         ]);
         assert_eq!(
-            calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\")", &composite),
+            calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",,0,,0)", &composite),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Empty,
@@ -23055,7 +23271,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",0)", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",0,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Str("a".into()),
                 Variant::Integer(1),
@@ -23215,7 +23431,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE))", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE),,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
@@ -23236,7 +23452,7 @@ mod tests {
         );
         assert_eq!(
             calc(
-                "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(LAMBDA(x,SUM(x)),LAMBDA(x,MAX(x))))",
+                "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(LAMBDA(x,SUM(x)),LAMBDA(x,MAX(x))),,0,,0)",
                 &c
             ),
             Variant::Array(vec![
@@ -23274,7 +23490,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE))", &c),
+            calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE),,0,,0)", &c),
             Variant::Array(vec![
                 Variant::Empty,
                 Variant::Str("x".into()),
