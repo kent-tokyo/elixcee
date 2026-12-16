@@ -645,7 +645,12 @@ impl Vm {
         let existing: Vec<String> = self
             .tables
             .values()
-            .flat_map(|tables| tables.iter().map(|t| t.display_name.to_lowercase()))
+            .flat_map(|tables| {
+                // A renamed table keeps its original `name`, so avoid both.
+                tables
+                    .iter()
+                    .flat_map(|t| [t.display_name.to_lowercase(), t.name.to_lowercase()])
+            })
             .collect();
         let name = (1..)
             .map(|n| format!("Table{}", n))
@@ -829,5 +834,157 @@ mod tests {
         let mut vm = Vm::new();
         let err = run(&mut vm, &format!("{SETUP}    lo.Name = \"has space\"")).unwrap_err();
         assert!(err.contains("Invalid table name"), "{err}");
+    }
+
+    #[test]
+    fn table_members_methods_and_their_errors() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        let r = run(
+            &mut vm,
+            &format!(
+                "{SETUP}    On Error Resume Next
+    MsgBox \"1 \" & ws.ListObjects.Item(1).Name & ws.ListObjects.Item(\"stock\").Name & \" \" & Err.Description: Err.Clear
+    x = ws.ListObjects.Item(1, 2).Name
+    MsgBox \"2 \" & Err.Description: Err.Clear
+    x = ws.ListObjects(1, 2).Name
+    MsgBox \"3 \" & Err.Description: Err.Clear
+    MsgBox \"4 \" & (lo.TotalsRowRange Is Nothing) & \" \" & lo.ShowTotals & \" \" & lo.ShowHeaders & \" \" & Err.Description: Err.Clear
+    x = lo.ListRows(9).Range.Address
+    MsgBox \"5 \" & Err.Description: Err.Clear
+    x = lo.ListRows(1, 2).Range.Address
+    MsgBox \"6 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(\"Nope\").Index
+    MsgBox \"7 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(1, 2).Index
+    MsgBox \"8 \" & Err.Description: Err.Clear
+    x = lo.Frob
+    MsgBox \"9 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(1).Frob
+    MsgBox \"10 \" & Err.Description: Err.Clear
+    lo.Comment = \"c\"
+    MsgBox \"11 \" & Err.Description: Err.Clear
+    ws.Range(\"A9\").Value = \"H\"
+    ws.ListObjects.Add(1, ws.Range(\"A9:A10\"), , 1).Name = \"Other\"
+    ws.ListObjects(\"Other\").Name = \"STOCK\"
+    MsgBox \"12 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B5\")
+    MsgBox \"13 \" & lo.Range.Address & \" \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A2:B5\")
+    MsgBox \"14 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:C5\")
+    MsgBox \"15 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B2,D4\")
+    MsgBox \"16 \" & Err.Description: Err.Clear
+    lo.Resize 5
+    MsgBox \"17 \" & Err.Description: Err.Clear
+    lo.Resize
+    MsgBox \"18 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B12\")
+    MsgBox \"19 \" & Err.Description: Err.Clear
+    lo.Unlist
+    MsgBox \"20 \" & Err.Description: Err.Clear
+    lo.ListRows.Add Position:=1
+    MsgBox \"21 \" & Err.Description: Err.Clear
+    lo.ListRows.Add 6
+    MsgBox \"22 \" & lo.ListRows.Count & \" \" & Err.Description: Err.Clear
+    ws.Range(\"A6\").Value = \"blocker\"
+    lo.ListRows.Add
+    MsgBox \"23 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 2, ws.Range(\"F1:F3\")
+    MsgBox \"24 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"F1:F3\"), , 2
+    MsgBox \"25 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1
+    MsgBox \"26 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"F1:F3,H1:H2\")
+    MsgBox \"27 \" & Err.Description: Err.Clear
+    Worksheets.Add.Name = \"S2\"
+    Worksheets(\"Sheet1\").ListObjects.Add 1, Worksheets(\"S2\").Range(\"A1:A3\")
+    MsgBox \"28 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add SourceType:=1, Source:=ws.Range(\"J1:K4\"), XlListObjectHasHeaders:=1
+    MsgBox \"29 \" & ws.ListObjects.Count & \" \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"A2:B2\")
+    MsgBox \"30 \" & Err.Description: Err.Clear
+    Dim t
+    For Each t In ws.ListObjects
+        MsgBox \"31 \" & t.Name
+    Next
+    lo.ListRows(1).Delete
+    lo.ListRows(1).Delete
+    MsgBox \"32 \" & lo.ListRows.Count & \" \" & (lo.DataBodyRange Is Nothing) & \" \" & Err.Description: Err.Clear
+    Set c = lo.ListColumns(2)
+    lo.Resize ws.Range(\"A1:B1\")
+    MsgBox \"33 \" & Err.Description: Err.Clear"
+            ),
+        );
+        r.unwrap();
+        let expected = [
+            "1 StockStock ",
+            "2 ListObjects.Item takes one name or index",
+            "3 ListObjects takes one name or index",
+            "4 True False True ",
+            "5 Subscript out of range",
+            "6 ListRows takes one index",
+            "7 Subscript out of range",
+            "8 ListColumns takes one name or index",
+            "9 ListObject property 'frob' is not implemented",
+            "10 ListColumn property 'frob' is not implemented",
+            "11 ListObject property 'comment' can't be set",
+            "12 A table named 'STOCK' already exists",
+            "13 $A$1:$B$5 ",
+            "14 ListObject.Resize must keep the table's top-left cell",
+            "15 ListObject.Resize can only change the number of rows",
+            "16 ListObject.Resize needs one area",
+            "17 expected a Range",
+            "18 ListObject.Resize takes one Range",
+            "19 the table would overlap another table",
+            "20 ",
+            "21 ListRows.Add with a Position inside the table is not supported; add at the end",
+            "22 4 ListRows.Add with a Position inside the table is not supported; add at the end",
+            "23 ListRows.Add: the row below the table is not empty (cells are not shifted)",
+            "24 ListObjects.Add supports only SourceType xlSrcRange",
+            "25 ListObjects.Add with xlNo (no header row) is not supported",
+            "26 ListObjects.Add needs a Source range",
+            "27 ListObjects.Add needs a one-area range",
+            "28 ListObjects.Add: the Source is on another sheet",
+            "29 2 table header row must have no blank cells",
+            "30 table range overlaps an existing table on this sheet",
+            "31 Stock",
+            "31 Other",
+            "32 2 False ",
+            "33 a table needs at least its header row",
+        ];
+        assert_eq!(vm.take_messages(), expected);
+    }
+
+    #[test]
+    fn renamed_tables_keep_their_names_and_chains_read_through() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        run(
+            &mut vm,
+            &format!(
+                "{SETUP}    ws.Range(\"A9\").Value = \"H\"
+    Dim other As ListObject
+    Set other = ws.ListObjects.Add(xlSrcRange, ws.Range(\"A9:A10\"), , xlYes)
+    MsgBox other.Name & \" \" & other.Range.Address & \" \" & ws.ListObjects(2).Name
+    MsgBox lo.Parent.Name & \" \" & lo.DataBodyRange.Rows.Count & \" \" & lo.HeaderRowRange.Cells.Count
+    Dim t
+    For Each t In ws.ListObjects
+        MsgBox t.Name & \" \" & t.Range.Address
+    Next"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            vm.take_messages(),
+            [
+                "Table2 $A$9:$A$10 Table2",
+                "sheet1 2 2",
+                "Stock $A$1:$B$3",
+                "Table2 $A$9:$A$10"
+            ]
+        );
     }
 }

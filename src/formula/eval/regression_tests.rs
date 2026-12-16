@@ -387,3 +387,98 @@ fn approximate_lookups_order_text_like_excel() {
         assert_eq!(calc(formula), Ok(expected), "{formula}");
     }
 }
+
+fn sales() -> HashMap<(u32, u32), CellContent> {
+    let mut cells = HashMap::new();
+    let rows = [
+        ("N", "x", 2023, 10),
+        ("N", "y", 2023, 20),
+        ("N", "x", 2024, 30),
+        ("S", "y", 2023, 40),
+        ("S", "x", 2024, 50),
+        ("S", "y", 2024, 60),
+        ("N", "y", 2024, 70),
+        ("S", "x", 2023, 80),
+    ];
+    for (i, (region, product, year, amount)) in rows.iter().enumerate() {
+        let r = i as u32 + 1;
+        for (c, value) in [
+            (1, Variant::Str(region.to_string())),
+            (2, Variant::Str(product.to_string())),
+            (3, Variant::Integer(*year)),
+            (4, Variant::Integer(*amount)),
+        ] {
+            cells.insert(
+                (r, c),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
+    }
+    cells
+}
+
+fn render(value: &Variant) -> String {
+    match value {
+        Variant::Array(items) => items.iter().map(render).collect::<Vec<_>>().join(","),
+        Variant::Str(s) => s.clone(),
+        Variant::Empty => String::new(),
+        Variant::Error(e) => e.to_string(),
+        other => vba_to_str_for_tests(other),
+    }
+}
+
+fn vba_to_str_for_tests(value: &Variant) -> String {
+    match value {
+        Variant::Integer(n) => n.to_string(),
+        Variant::Float(f) => format!("{f}"),
+        Variant::Boolean(b) => b.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn pivotby_and_groupby_layouts() {
+    let formulas = [
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM)",
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM,0,2)",
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM,0,-2)",
+        "=PIVOTBY(A1:A8,B1:C8,D1:D8,SUM,0,1,,2)",
+        "=PIVOTBY(A1:A8,B1:C8,D1:D8,SUM,0,1,,-2)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,HSTACK(SUM,COUNT))",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,VSTACK(SUM,MAX))",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,HSTACK(SUM,COUNT),0,0,,0)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,VSTACK(SUM,MAX),0,1,,1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,3)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,-1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,1,1,-1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,PERCENTOF)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,,1,,A1:A8=\"N\")",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,,1,,,2)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,3)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1.5)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,\"x\")",
+        "=PIVOTBY(A1:A8,C1:C7,D1:D8,SUM)",
+        "=GROUPBY(A1:B8,D1:D8,SUM,0,2)",
+        "=GROUPBY(A1:B8,D1:D8,SUM,0,-2)",
+        "=GROUPBY(A1:A8,D1:D8,HSTACK(SUM,AVERAGE))",
+        "=GROUPBY(A1:A8,D1:D8,VSTACK(SUM,MIN))",
+        "=GROUPBY(A1:A8,C1:D8,SUM,0,1,-1)",
+        "=GROUPBY(A1:A8,D1:D8,SUM,0,1,,A1:A8=\"S\")",
+        "=GROUPBY(A1:A8,D1:D8,SUM,0,1,,,1)",
+        "=GROUPBY(A1:A8,D1:D8,COUNTA)",
+        "=GROUPBY(A1:A8,D1:D8,LAMBDA(x,MAX(x)-MIN(x)))",
+    ];
+    let lines: Vec<String> = formulas
+        .iter()
+        .map(|formula| {
+            let value = evaluate(&fparse(formula).unwrap(), &sales())
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+            format!("{formula} => {}", render(&value))
+        })
+        .collect();
+    let expected: Vec<&str> = include_str!("pivot_layouts_expected.txt").lines().collect();
+    assert_eq!(lines, expected);
+}

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
+  `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
+  an empty array for an empty string; bare `Rnd`, `MonthName`,
+  `WeekdayName` and `DatePart` run.
+- VBA: a table added after another table was renamed got a duplicate default
+  name; `lo.Parent.Name` on a ListObject returned "".
+- Formulas: `GROUPBY`/`PIVOTBY` sort groups ascending by default and accept
+  an omitted sort or filter argument (it gave #VALUE!). `IFERROR`, `IFNA`,
+  `MINVERSE`, `MMULT` and `EXPAND` spill with the right shape.
+
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

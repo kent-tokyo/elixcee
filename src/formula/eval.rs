@@ -13612,7 +13612,11 @@ fn func_groupby(
         data_values.drain(..data_cols);
         group_rows -= 1;
     }
-    let filter = if let Some(filter_expr) = args.get(6) {
+    let present = |index: usize| {
+        args.get(index)
+            .filter(|expr| !matches!(expr, FormulaExpr::Omitted))
+    };
+    let filter = if let Some(filter_expr) = present(6) {
         let flags = eval_as_bool_array(filter_expr, cells)?;
         if flags.len() != group_rows {
             return Ok(Variant::Error(ExcelError::Value));
@@ -13644,7 +13648,7 @@ fn func_groupby(
             groups.push((key, vec![row_values]));
         }
     }
-    let sort_orders = if let Some(sort_expr) = args.get(5) {
+    let sort_orders = if let Some(sort_expr) = present(5) {
         let value = evaluate(sort_expr, cells)?;
         let scalar_order = |value: &Variant| match value {
             Variant::Integer(value) if *value == 1 || *value == -1 => Some(*value),
@@ -13672,7 +13676,8 @@ fn func_groupby(
     } else {
         vec![1; group_cols]
     };
-    if args.get(5).is_some() {
+    // Excel sorts the groups ascending unless told otherwise.
+    {
         groups.sort_by(|left, right| {
             left.0
                 .iter()
@@ -14012,6 +14017,9 @@ fn func_pivotby(
     {
         return Ok(Variant::Error(ExcelError::Value));
     }
+    // Excel sorts row and column fields ascending unless told otherwise.
+    let row_sort_order = row_sort_order.or_else(|| Some((1..=row_cols as i64).collect()));
+    let col_sort_order = col_sort_order.or_else(|| Some((1..=col_cols as i64).collect()));
     let sort_aggregate =
         |row_key: Option<&[Variant]>, col_key: Option<&[Variant]>, data_col: usize| {
             let group = row_values
@@ -15094,6 +15102,11 @@ fn func_minverse(
 use std::cell::Cell;
 thread_local! {
     static RAND_STATE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A uniform number in [0, 1), for VBA's `Rnd`.
+pub(crate) fn random_unit() -> f64 {
+    next_rand_f64()
 }
 
 fn next_rand_f64() -> f64 {
@@ -23050,15 +23063,15 @@ mod tests {
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
                 Variant::Integer(1),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(2),
                 Variant::Str("a".into()),
                 Variant::Str("y".into()),
                 Variant::Integer(3),
                 Variant::Str("a".into()),
                 Variant::Str("Subtotal".into()),
                 Variant::Integer(4),
+                Variant::Str("b".into()),
+                Variant::Str("x".into()),
+                Variant::Integer(2),
                 Variant::Str("b".into()),
                 Variant::Str("y".into()),
                 Variant::Integer(4),
