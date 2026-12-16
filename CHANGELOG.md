@@ -15,7 +15,14 @@ All notable changes to this project are documented in this file, following the [
 - Formulas: moving, inserting, copying or deleting a sheet recalculates 3D
   references in the VM (`move_sheet` left `SUM(Jan:Mar!A1)` at its old value).
   Python's dependency graph and cycle check also follow the tab order.
-
+- Reader: `.xlsb` workbooks are read by elixcee's own binary-record reader
+  instead of calamine, so they open in every build without the
+  `legacy-formats` feature. Values and formulas (shared formulas included)
+  match what calamine read; in addition, each cell keeps its real number
+  format (calamine reduced dates to a generic code), merged ranges and the
+  1904 date system are imported, an array formula stays on its top-left cell
+  only (as in an `.xlsx`), and a formula with a token the decoder does not
+  know keeps its cached value instead of getting wrong text.
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.
