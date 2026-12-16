@@ -404,11 +404,15 @@ pub const NAV_MEMBERS: &[&str] = &[
     "databodyrange",
     "headerrowrange",
     "totalsrowrange",
+    "validation",
+    "formatconditions",
 ];
 
-/// The table members of [`NAV_MEMBERS`]: an object variable followed by one
-/// of these always starts a navigation chain (`lo.ListRows.Add`).
+/// Members of [`NAV_MEMBERS`] that always start a navigation chain after an
+/// object variable (`lo.ListRows.Add`, `r.Validation.Add ...`).
 pub const TABLE_NAV_MEMBERS: &[&str] = &[
+    "validation",
+    "formatconditions",
     "listobjects",
     "listrows",
     "listcolumns",

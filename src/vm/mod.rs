@@ -26,8 +26,10 @@ mod sheet_state_tests;
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+mod range_rules;
 mod tables;
 mod workbooks;
+pub use range_rules::RuleRef;
 pub use tables::TableRef;
 mod worksheet_function;
 use crate::reader::{
@@ -104,6 +106,22 @@ fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String>
         _ => return Err("Range.Value: only 1-D and 2-D arrays fit a range".to_string()),
     }
     Ok(out)
+}
+
+/// A scalar value as a literal expression, for setters that take an `Expr`.
+fn variant_literal_expr(value: &Variant) -> Result<Expr, String> {
+    Ok(match value {
+        Variant::Integer(value) => Expr::Integer(*value),
+        Variant::Float(value) => Expr::Float(*value),
+        Variant::Str(value) => Expr::Str(value.clone()),
+        Variant::Boolean(value) => Expr::Bool(*value),
+        other => {
+            return Err(format!(
+                "expected a scalar value, got {}",
+                vba_to_str(other)
+            ));
+        }
+    })
 }
 
 /// Every cell of `range` as a one-cell Range, rows first, for `For Each`.
@@ -1041,6 +1059,9 @@ pub enum ObjectRef {
     /// `ListObjects`, a `ListObject`, its `ListRows`/`ListColumns` or one
     /// of them (see `vm/tables.rs`).
     Table(TableRef),
+    /// `r.Validation`, `r.FormatConditions` or one condition (see
+    /// `vm/range_rules.rs`).
+    Rule(RuleRef),
     /// The null object reference: an object variable that exists but holds
     /// no live object. Two ways in — `Dim r As Range` (declared, never
     /// `Set`) and an explicit `Set r = Nothing` — and real VBA can't tell
@@ -1498,6 +1519,10 @@ enum WithValue {
     Sheet(String),
     /// `With Range(...).Font` / `.Interior`: the range and the group name.
     Format(RangeRef, String),
+    /// A table or rule object (`With lo`, `With r.Validation`,
+    /// `With r.FormatConditions.Add(...)`): `.member = v` and `.Method`
+    /// go through the object-chain setters and methods.
+    Object(ObjectRef),
     /// `With p` where `p` is a UDT record — `.field` resolves against
     /// `Vm::variables`, not `object_variables`.
     Record(String),
@@ -1541,6 +1566,11 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
             "{}: expected a Range object, got a {} reference",
             context,
             tables::table_type_name(&table)
+        )),
+        ObjectRef::Rule(rule) => Err(format!(
+            "{}: expected a Range object, got a {} reference",
+            context,
+            range_rules::rule_type_name(&rule)
         )),
         ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
     }
@@ -6508,10 +6538,12 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                ObjectRef::Workbook
-                | ObjectRef::HostWorkbook(_)
-                | ObjectRef::Table(_)
-                | ObjectRef::Nothing => WithValue::Unmodeled,
+                reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_)) => {
+                    WithValue::Object(reference)
+                }
+                ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
+                    WithValue::Unmodeled
+                }
             },
             WithTarget::Cells(row, col) => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
@@ -6540,9 +6572,10 @@ impl Vm {
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
-                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Table(_)) => {
-                    WithValue::Unmodeled
+                Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) => {
+                    WithValue::Object(reference)
                 }
+                Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
             },
@@ -6620,6 +6653,7 @@ impl Vm {
             | WithValue::Dictionary(_)
             | WithValue::Class(_, _)
             | WithValue::Record(_)
+            | WithValue::Object(_)
             | WithValue::Unmodeled => self.active_sheet.clone(),
         };
         Ok(match member {
@@ -6749,6 +6783,17 @@ impl Vm {
                 }
                 self.range_format_write(&r, &path, &v)?;
             }
+            WithValue::Object(reference) => {
+                let path = fields.join(".");
+                match reference {
+                    ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v)?,
+                    ObjectRef::Table(table) => {
+                        let value = variant_literal_expr(&v)?;
+                        self.table_property_set(table, &path, &value)?;
+                    }
+                    _ => unreachable!("only tables and rules are With objects"),
+                }
+            }
             WithValue::Collection(_) | WithValue::Dictionary(_) | WithValue::Unmodeled => {}
             WithValue::Record(var) => {
                 // `.a = 1` / `.a.b = 1` on a UDT target — the same
@@ -6814,6 +6859,7 @@ impl Vm {
                 WithValue::Dictionary(id) => Some(ObjectRef::Dictionary(id)),
                 WithValue::Class(id, _) => Some(ObjectRef::Class(id)),
                 WithValue::Sheet(value) => Some(ObjectRef::Worksheet(value)),
+                WithValue::Object(reference) => Some(reference),
                 WithValue::Record(_) | WithValue::Format(..) | WithValue::Unmodeled => None,
             }),
         }
@@ -6964,6 +7010,9 @@ impl Vm {
             | ("listobject", ObjectRef::Table(TableRef::ListObject { .. }))
             | ("listrow", ObjectRef::Table(TableRef::ListRow { .. }))
             | ("listcolumn", ObjectRef::Table(TableRef::ListColumn { .. }))
+            | ("validation", ObjectRef::Rule(RuleRef::Validation(_)))
+            | ("formatconditions", ObjectRef::Rule(RuleRef::FormatConditions(_)))
+            | ("formatcondition", ObjectRef::Rule(RuleRef::FormatCondition { .. }))
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
@@ -7496,6 +7545,7 @@ impl Vm {
             ObjectRef::Worksheet(_) => "Worksheet".to_string(),
             ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
             ObjectRef::Table(table) => tables::table_type_name(&table).to_string(),
+            ObjectRef::Rule(rule) => range_rules::rule_type_name(&rule).to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -9325,6 +9375,7 @@ impl Vm {
                 | ObjectRef::Workbook
                 | ObjectRef::HostWorkbook(_)
                 | ObjectRef::Table(_)
+                | ObjectRef::Rule(_)
                 | ObjectRef::Nothing => {}
             }
         }
@@ -9499,6 +9550,11 @@ impl Vm {
                     "'{}' is a {} object, not a Worksheet",
                     name,
                     tables::table_type_name(&table)
+                )),
+                Some(ObjectRef::Rule(rule)) => Err(format!(
+                    "'{}' is a {} object, not a Worksheet",
+                    name,
+                    range_rules::rule_type_name(&rule)
                 )),
                 Some(ObjectRef::Collection(_)) => Err(format!(
                     "'{}' is a Collection object, not a Worksheet",
@@ -17486,15 +17542,25 @@ impl Vm {
                     } else {
                         return Err(format!("Dictionary method '{}' is not implemented", method));
                     }
+                } else if let Some(ObjectRef::Rule(rule)) = reference {
+                    return self.rule_method(rule, method, args);
+                } else if let Some(ObjectRef::Table(table)) = reference {
+                    return self.table_method(table, method, args);
                 } else if let Some(ObjectRef::Range(range)) = reference {
-                    if !args.is_empty() {
-                        return Err(format!("Range.{} expects no arguments", method));
-                    }
                     if matches!(method.as_str(), "clear" | "clearcontents") {
+                        if !args.is_empty() {
+                            return Err(format!("Range.{} expects no arguments", method));
+                        }
                         let area = *range.single_rect().ok_or_else(|| {
                             format!("Range.{}: multi-area range cannot be cleared", method)
                         })?;
                         self.clear_range_on_sheet(&range.sheet, area, method == "clearcontents")?;
+                    } else if matches!(target, ObjectTarget::CurrentWith) && args.is_empty() {
+                        // `.Select`, `.AutoFit`, ... inside `With r`.
+                        return self.skip_unsupported(&format!(
+                            "Range method '{}' is not implemented",
+                            method
+                        ));
                     } else {
                         return Err(format!("Range method '{}' is not implemented", method));
                     }
@@ -18596,6 +18662,10 @@ impl Vm {
             Stmt::RecordSetNested { var, fields, value } => {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
+                // `fc.Font.Bold = True` on a FormatCondition variable.
+                if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
+                    return self.rule_property_set(rule, &fields.join("."), &v);
+                }
                 // `r.Font.Bold = True` on a Range variable.
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
                     let path = fields.join(".");
@@ -18722,6 +18792,10 @@ impl Vm {
                 }
                 if let Some(ObjectRef::Table(table)) = self.object_variable_ref(var) {
                     return self.table_property_set(table, field, value);
+                }
+                if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
+                    let value = self.eval_expr(value)?;
+                    return self.rule_property_set(rule, field, &value);
                 }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
@@ -18866,6 +18940,41 @@ impl Vm {
                     "xlshiftdown" => Variant::Integer(-4121),
                     "xlshifttoleft" => Variant::Integer(-4159),
                     "xlshifttoright" => Variant::Integer(-4161),
+                    // Validation.Add
+                    "xlvalidateinputonly" => Variant::Integer(0),
+                    "xlvalidatewholenumber" => Variant::Integer(1),
+                    "xlvalidatedecimal" => Variant::Integer(2),
+                    "xlvalidatelist" => Variant::Integer(3),
+                    "xlvalidatedate" => Variant::Integer(4),
+                    "xlvalidatetime" => Variant::Integer(5),
+                    "xlvalidatetextlength" => Variant::Integer(6),
+                    "xlvalidatecustom" => Variant::Integer(7),
+                    "xlvalidalertstop" => Variant::Integer(1),
+                    "xlvalidalertwarning" => Variant::Integer(2),
+                    "xlvalidalertinformation" => Variant::Integer(3),
+                    // Comparison operators (Validation, FormatConditions)
+                    "xlbetween" => Variant::Integer(1),
+                    "xlnotbetween" => Variant::Integer(2),
+                    "xlequal" => Variant::Integer(3),
+                    "xlnotequal" => Variant::Integer(4),
+                    "xlgreater" => Variant::Integer(5),
+                    "xlless" => Variant::Integer(6),
+                    "xlgreaterequal" => Variant::Integer(7),
+                    "xllessequal" => Variant::Integer(8),
+                    // FormatConditions
+                    "xlcellvalue" => Variant::Integer(1),
+                    "xlexpression" => Variant::Integer(2),
+                    "xltextstring" => Variant::Integer(9),
+                    "xlcontains" => Variant::Integer(0),
+                    "xldoesnotcontain" => Variant::Integer(1),
+                    "xlbeginswith" => Variant::Integer(2),
+                    "xlendswith" => Variant::Integer(3),
+                    "xlduplicate" => Variant::Integer(1),
+                    "xlunique" => Variant::Integer(2),
+                    "xltop10top" => Variant::Integer(1),
+                    "xltop10bottom" => Variant::Integer(0),
+                    "xlaboveaverage" => Variant::Integer(0),
+                    "xlbelowaverage" => Variant::Integer(1),
                     // ListObjects.Add source type and header flag
                     "xlsrcrange" => Variant::Integer(1),
                     "xlsrcexternal" => Variant::Integer(0),
@@ -19424,6 +19533,9 @@ impl Vm {
             // `.Value = .Value + 1`. Resolved against the innermost active
             // With target, at whatever depth in the AST it appears.
             Expr::WithDot(fields) => match self.current_with()? {
+                WithValue::Object(reference) => {
+                    self.object_member_value(reference, &fields.join("."), &[])
+                }
                 WithValue::Range(r) => {
                     let path = fields.join(".");
                     if fields.first().map(String::as_str) == Some("value") {
@@ -19701,8 +19813,10 @@ impl Vm {
                         other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
                 }
-                if let Some(ObjectRef::Table(table)) = self.object_variable_ref(var) {
-                    return self.object_member_value(ObjectRef::Table(table), field, &[]);
+                if let Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) =
+                    self.object_variable_ref(var)
+                {
+                    return self.object_member_value(reference, field, &[]);
                 }
                 if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(var) {
                     return if field == "count" {

@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Range.Validation` and `Range.FormatConditions` run instead of being
+  skipped: `Validation.Add` / `.Delete` / `.Modify` and its message and
+  alert properties, `FormatConditions.Add` (cell value, expression, text),
+  `AddUniqueValues`, `AddTop10`, `AddAboveAverage`, `AddDatabar`,
+  `AddColorScale`, `.Interior.Color` / `.Font.*` / `.StopIfTrue` on the new
+  condition, `.Count`, `(i)` and `.Delete`. The rules are saved with the
+  workbook. `With r.Validation` / `With r.FormatConditions.Add(...)` blocks
+  work, and `.Delete` / `.ClearContents` inside any `With` block now run.
 - VBA: Excel tables (`ListObject`) can be created and edited from a macro:
   `ws.ListObjects.Add(xlSrcRange, ...).Name = "Sales"`,
   `ws.ListObjects("Sales")` / `(1)`, `lo.Name`, `lo.Range`,

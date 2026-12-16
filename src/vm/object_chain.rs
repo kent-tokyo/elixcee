@@ -67,6 +67,7 @@ impl Vm {
                 self.workbook_sheet(&object, &args[0])
             }
             ObjectRef::Table(table) => self.table_nav(table, member, args),
+            ObjectRef::Rule(rule) => self.rule_nav(rule, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
                 "Object member '{}' requires a Range or Worksheet",
@@ -85,6 +86,9 @@ impl Vm {
             .areas
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
+        if matches!(member, "validation" | "formatconditions") {
+            return self.range_rule_nav(range, member, args);
+        }
         let sheet = range.sheet.clone();
         let single = |rect: Rect| Ok(ObjectRef::Range(RangeRef::single(sheet.clone(), rect)));
         match member {
@@ -581,6 +585,19 @@ impl Vm {
                     member
                 )),
             },
+            ObjectRef::Rule(rule) => {
+                if member.starts_with("add") || member == "item" {
+                    let next = self.rule_nav(rule, member, args)?;
+                    return self.object_member_value(next, "", &[]);
+                }
+                if member.is_empty() {
+                    return Err(format!(
+                        "{} has no default value",
+                        range_rules::rule_type_name(&rule)
+                    ));
+                }
+                self.rule_member_value(rule, member)
+            }
             ObjectRef::Table(table) => {
                 if NAV_MEMBERS.contains(&member) || matches!(member, "add" | "item") {
                     let next = self.table_nav(table, member, args)?;
@@ -841,6 +858,10 @@ impl Vm {
                 other => Err(format!("Range property '{}' can't be set here", other)),
             },
             ObjectRef::Table(table) => self.table_property_set(table, property, value),
+            ObjectRef::Rule(rule) => {
+                let value = self.eval_expr(value)?;
+                self.rule_property_set(rule, property, &value)
+            }
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
                 self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
@@ -871,6 +892,7 @@ impl Vm {
                 };
             }
             ObjectRef::Table(table) => return self.table_method(table, method, args),
+            ObjectRef::Rule(rule) => return self.rule_method(rule, method, args),
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err(format!("Object method '{}' is not implemented", method)),
         };

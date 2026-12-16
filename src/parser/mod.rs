@@ -1922,8 +1922,25 @@ impl Parser {
         };
 
         if head == "add" || head == "remove" {
+            let start = self.pos;
             self.advance(); // method name
-            return self.parse_collection_method_stmt(CollectionTarget::CurrentWith, &head);
+            let slots = self.range_addr_slots.len();
+            match self.parse_collection_method_stmt(CollectionTarget::CurrentWith, &head) {
+                Ok(stmt) => return Ok(stmt),
+                // `.Add Type:=xlValidateList, Formula1:="a,b"` inside `With
+                // r.Validation`: not Collection.Add's arguments.
+                Err(_) if head == "add" => {
+                    self.pos = start + 1;
+                    self.range_addr_slots.truncate(slots);
+                    let args = self.parse_method_call_args()?;
+                    return Ok(Stmt::ObjectMethodCall {
+                        target: ObjectTarget::CurrentWith,
+                        method: head,
+                        args,
+                    });
+                }
+                Err(err) => return Err(err),
+            }
         }
 
         // `.Cells(r, c)...` / `.Range("addr")...` — a qualified member of the
@@ -1980,6 +1997,18 @@ impl Parser {
         while *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
             self.advance(); // '.'
             fields.push(self.consume_ident()?.to_lowercase());
+        }
+        // `.Delete`, `.ClearContents`: a method of the With target. Other
+        // bare members stay reported as unsupported.
+        if fields.len() == 1
+            && self.is_stmt_end()
+            && matches!(fields[0].as_str(), "delete" | "clear" | "clearcontents")
+        {
+            return Ok(Stmt::ObjectMethodCall {
+                target: ObjectTarget::CurrentWith,
+                method: fields.pop().expect("one field"),
+                args: Vec::new(),
+            });
         }
         let described = fields.join(".");
         self.finish_with_dot(WithMember::Fields(fields), &described)
@@ -2754,8 +2783,22 @@ impl Parser {
             // used as an object: followed by `(`, `.` or the end of the
             // statement (a bare-argument `.Add a, b` stays a method call).
             if let ObjectExpr::Nav { member: list, .. } = &cur
-                && matches!(list.as_str(), "listrows" | "listobjects" | "listcolumns")
-                && (self.is_ident_at(1, "add") || self.is_ident_at(1, "item"))
+                && matches!(
+                    list.as_str(),
+                    "listrows" | "listobjects" | "listcolumns" | "formatconditions"
+                )
+                && (self.is_ident_at(1, "add")
+                    || self.is_ident_at(1, "item")
+                    || (list == "formatconditions"
+                        && [
+                            "adduniquevalues",
+                            "addtop10",
+                            "addaboveaverage",
+                            "adddatabar",
+                            "addcolorscale",
+                        ]
+                        .iter()
+                        .any(|m| self.is_ident_at(1, m))))
                 && matches!(
                     self.peek_at(2),
                     Tok::LParen | Tok::Dot | Tok::Newline | Tok::Eof | Tok::Colon
@@ -4495,7 +4538,7 @@ impl Parser {
         if *self.peek() != Tok::Dot {
             // `lo.ListRows.Add` / `ws.ListObjects.Add(...)` as a statement.
             if let ObjectExpr::Nav { base, member, args } = &object
-                && member == "add"
+                && member.starts_with("add")
                 && self.is_stmt_end()
             {
                 return Ok(Some(Stmt::ObjectMethod {
@@ -5237,6 +5280,24 @@ const WHOLE_SHEET_ADDR: &str = "A1:XFD1048576";
 /// Properties a chained Range/Worksheet statement can set
 /// (`Stmt::ObjectPropertySet`); anything else stays `Unsupported`.
 const CHAIN_PROPERTIES: &[&str] = &[
+    // Validation
+    "ignoreblank",
+    "incelldropdown",
+    "inputtitle",
+    "inputmessage",
+    "errortitle",
+    "errormessage",
+    "showinput",
+    "showerror",
+    "alertstyle",
+    // FormatCondition
+    "stopiftrue",
+    "dupeunique",
+    "topbottom",
+    "rank",
+    "percent",
+    "abovebelow",
+    "barcolor.color",
     "value",
     "value2",
     "formula",
@@ -5250,6 +5311,12 @@ const CHAIN_PROPERTIES: &[&str] = &[
 /// (`Stmt::ObjectMethod`); anything else stays `Unsupported`.
 const CHAIN_METHODS: &[&str] = &[
     "add",
+    "modify",
+    "adduniquevalues",
+    "addtop10",
+    "addaboveaverage",
+    "adddatabar",
+    "addcolorscale",
     "resize",
     "clearcontents",
     "clear",
