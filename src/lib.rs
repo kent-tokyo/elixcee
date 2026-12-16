@@ -1,4 +1,6 @@
 pub mod check;
+#[cfg(not(target_family = "wasm"))]
+pub mod delimited;
 pub mod diagnose;
 pub mod diagnoseworkbook;
 pub mod diagnostics;

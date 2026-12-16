@@ -1,0 +1,58 @@
+//! `elixcee convert`: CSV/TSV to .xlsx and back.
+
+use std::process::Command;
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_elixcee"))
+        .arg("convert")
+        .args(args)
+        .output()
+        .expect("run elixcee")
+}
+
+#[test]
+fn tsv_round_trips_through_xlsx() {
+    let directory =
+        std::env::temp_dir().join(format!("elixcee-cli-convert-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    let tsv = "code\tname\tqty\r\n007\tpear, green\t3\r\n\t\"a\tb\"\t=1+1\r\n";
+    std::fs::write(path("in.tsv"), format!("\u{feff}{tsv}")).unwrap();
+
+    let out = run(&[&path("in.tsv"), &path("out.xlsx")]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The workbook holds numbers as numbers, codes and "=" cells as text.
+    let sheets = elixcee::reader::read_workbook(&path("out.xlsx")).unwrap();
+    use elixcee::reader::SheetCell;
+    let cells = &sheets[0].cells;
+    assert!(matches!(cells.get(&(2, 1)), Some(SheetCell::Str(s)) if s == "007"));
+    assert!(matches!(
+        cells.get(&(2, 3)),
+        Some(SheetCell::Integer(3)) | Some(SheetCell::Float(3.0))
+    ));
+    assert!(matches!(cells.get(&(3, 3)), Some(SheetCell::Str(s)) if s == "=1+1"));
+
+    let out = run(&[&path("out.xlsx"), &path("back.tsv")]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(path("back.tsv")).unwrap(), tsv);
+
+    let out = run(&[&path("out.xlsx"), &path("back.csv")]);
+    assert!(out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(path("back.csv")).unwrap(),
+        "code,name,qty\r\n007,\"pear, green\",3\r\n,a\tb,=1+1\r\n"
+    );
+
+    let out = run(&[&path("out.xlsx"), &path("x.csv"), "--sheet", "Missing"]);
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&directory);
+}
