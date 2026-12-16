@@ -126,7 +126,7 @@ the host instead (`elixcee.load_workbook`/`save_workbook`, or the CLI's
 | Like operator | `s Like "a[!0-9]*"` — `?`, `*`, `#`, `[...]`, `[!...]` | Done |
 | Date literals | `#2020-01-02#`, `#3/15/2021 10:30#` (US month/day order) | Done |
 | Date built-ins | `DateSerial`, `TimeSerial`, `DateAdd`, `DateDiff`, `Year`/`Month`/`Day`, `Hour`/`Minute`/`Second`, `Weekday`, `CDate`, `IsDate` | Done |
-| String built-ins | `InStrRev`, `StrComp`, `StrConv` (1/2/3), `Space`, `String`, `Replace` with start/count/compare, `InStr` with compare | Done |
+| String built-ins | `InStrRev`, `StrComp`, `StrConv` (case, `vbWide`, `vbNarrow`, `vbKatakana`, `vbHiragana`), `LenB`, `Space`, `String`, `Replace` with start/count/compare, `InStr` with compare | Done |
 | Number built-ins | `Hex`, `Oct`, `Exp`, `Log`, `CVErr` | Done |
 
 ### Collection Object
@@ -557,7 +557,7 @@ Per-function mode coverage and independent oracle tests are tracked in
 |---|---|---|
 | `LEFT` / `RIGHT` / `MID` | Extract characters | Classic |
 | `LEFTB` / `RIGHTB` / `MIDB` | Extract by DBCS bytes | Classic |
-| `LEN` / `LENB` | Character / byte count | Classic |
+| `LEN` / `LENB` | UTF-16 code-unit count (`LEN("𠮷")` is 2) / DBCS byte count (half-width katakana is 1 byte) | Classic |
 | `UPPER` / `LOWER` / `PROPER` | Case conversion | Classic |
 | `PHONETIC` | Deterministic source-text fallback when OOXML phonetic runs are unavailable | Classic |
 | `TRIM` | Remove extra spaces | Classic |
@@ -569,13 +569,13 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `REPLACE` | Replace by position | Classic |
 | `REPLACEB` | Replace by DBCS byte position and length | Classic |
 | `CONCATENATE` | Concatenate strings (legacy) | Classic |
-| `TEXT` | Format a value with an Excel number-format code: sections (`pos;neg;zero;text`) and `[>n]` conditions, `0 # ?`, thousands separator and `,` scaling, `%`, `E+00`, fractions, literals, `[$€-407]`, dates, times, `AM/PM`, elapsed `[h]:mm`, fractional seconds (en-US names), Japanese eras (`g`/`gg`/`ggg`, `e`/`ee`, `[$-ja-JP-x-gannen]` 元年) and `[DBNum1]` kanji numerals in dates | Classic |
-| `VALUE` | Parse string to number | Classic |
+| `TEXT` | Format a value with an Excel number-format code: sections (`pos;neg;zero;text`) and `[>n]` conditions, `0 # ?`, thousands separator and `,` scaling, `%`, `E+00`, fractions, literals, `[$€-407]`, dates, times, `AM/PM`, elapsed `[h]:mm`, fractional seconds (en-US names), Japanese eras (`g`/`gg`/`ggg`, `e`/`ee`, `[$-ja-JP-x-gannen]` 元年), `aaa`/`aaaa` Japanese weekdays, `G/標準` (General), `[DBNum1]`–`[DBNum3]` kanji and full-width numerals, `上午/下午` and `오전/오후`, and `[$-411]`/`[$-804]`/`[$-404]`/`[$-412]` month and weekday names ([CJK](docs/cjk.md)) | Classic |
+| `VALUE` | Parse string to number; full-width digits (`１２３`) count | Classic |
 | `EXACT` | Case-sensitive equality | Classic |
-| `CHAR` | Character from code point | Classic |
+| `CHAR` | Character from code point; 128–159 follow Windows-1252 (`CHAR(128)` is `€`) | Classic |
 | `CODE` | Code point of first character | Classic |
-| `ASC` | Full-width → half-width (DBCS) | Classic |
-| `JIS` / `DBCS` | Half-width → full-width (DBCS) | Classic / 2013 |
+| `ASC` | Full-width → half-width (DBCS), including voiced and small kana and Japanese punctuation | Classic |
+| `JIS` / `DBCS` | Half-width → full-width (DBCS); `ｶﾞ` joins into `ガ` | Classic / 2013 |
 | `UNICHAR` | Character from a valid Unicode scalar code point; surrogate and non-integral values return `#VALUE!` | 2013 |
 | `UNICODE` | Unicode scalar code point of the first character; an empty string returns `#VALUE!` | 2013 |
 | `CONCAT` | Concatenate strings / ranges | 2019 |

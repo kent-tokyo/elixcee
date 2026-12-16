@@ -445,6 +445,12 @@ impl FormulaParser {
             }
             Some('.') => self.parse_number(),
             Some('_') => self.parse_ident_or_ref(),
+            // Defined names, LET/LAMBDA parameters and table names may be
+            // written in any script: `=SUM(売上合計)`, `=LET(税率, 0.1, ...)`.
+            Some(c) if is_unicode_name_char(c) => {
+                let start = self.pos;
+                self.parse_unicode_name(start)
+            }
             Some(c) => Err(format!("Unexpected character: '{}'", c)),
             None => Err("Unexpected end of formula".into()),
         }
@@ -849,6 +855,10 @@ impl FormulaParser {
         while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
             name.push(self.advance().unwrap().to_ascii_uppercase());
         }
+        // `Tax税率`: a name that starts in ASCII and continues in another script.
+        if !abs_col && matches!(self.peek(), Some(c) if is_unicode_name_char(c)) {
+            return self.parse_unicode_name(tok_start);
+        }
         if abs_col && name.is_empty() {
             return Err("Expected column letters after '$'".into());
         }
@@ -973,6 +983,33 @@ impl FormulaParser {
         Ok(FormulaExpr::FuncCall { name, args: vec![] })
     }
 
+    /// A name that contains non-ASCII letters (Japanese, Chinese, Korean,
+    /// accented Latin, ...). It can't be a cell reference or a built-in
+    /// function, so it is a defined name, a LET/LAMBDA parameter, or a call
+    /// of a LAMBDA bound to such a name.
+    fn parse_unicode_name(&mut self, start: usize) -> Result<FormulaExpr, String> {
+        self.pos = start;
+        let mut name = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | '\\' | '?')
+                || is_unicode_name_char(c)
+            {
+                name.push(c.to_ascii_uppercase());
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.skip_ws();
+        if self.peek() == Some('(') {
+            self.advance();
+            let args = self.parse_argument_list()?;
+            return Ok(FormulaExpr::FuncCall { name, args });
+        }
+        Ok(FormulaExpr::FuncCall { name, args: vec![] })
+    }
+
     fn parse_argument_list(&mut self) -> Result<Vec<FormulaExpr>, String> {
         let mut args = vec![];
         let mut needs_argument = false;
@@ -1018,6 +1055,11 @@ pub(crate) const ARRAY_ROW_FN: &str = "{ROW}";
 pub(crate) const ERROR_LITERALS: [&str; 7] = [
     "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#N/A",
 ];
+
+/// A letter outside ASCII, which Excel allows anywhere in a defined name.
+fn is_unicode_name_char(c: char) -> bool {
+    !c.is_ascii() && c.is_alphanumeric()
+}
 
 fn col_letters_to_num(s: &str) -> u32 {
     s.chars().fold(0u32, |acc, c| {

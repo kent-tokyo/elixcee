@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- CJK: defined names, LET/LAMBDA parameters and table names written in
+  Japanese, Chinese or Korean (`=SUM(金額)`) are parsed; they used to fail
+  with `Unexpected character`.
+- CJK: furigana (`<rPh>`) in the source shared-string table is kept when a
+  save rebuilds the table.
+- CJK: `ASC` converts voiced and small kana and Japanese punctuation
+  (`ガッコウ` → `ｶﾞｯｺｳ`), `JIS`/`DBCS` converts half-width katakana and joins
+  `ﾞ`/`ﾟ`; `LENB` and the other `…B` functions count half-width katakana as
+  one byte; `LEN` and VBA `Len` count UTF-16 code units (`𠮷` is 2).
+- CJK: `VALUE`, `NUMBERVALUE` and arithmetic accept full-width digits.
+- `CHAR(128)`–`CHAR(159)` return Windows-1252 characters; `CHAR(130)` used
+  to produce a control character that made the save fail.
+- Number formats: `aaa`/`aaaa` Japanese weekdays, `G/標準`, `G/通用格式`,
+  `G/표준`, `[DBNum1]`–`[DBNum3]` for plain numbers (千二百三十四,
+  壱阡弐百参拾四, １２３４), `上午/下午`, `오전/오후`, and month, weekday and
+  AM/PM names for `[$-411]`, `[$-804]`, `[$-404]` and `[$-412]` (and their
+  `ja-JP`, `zh-CN`, `zh-TW`, `ko-KR` forms).
+- VBA: `StrConv` supports `vbWide`, `vbNarrow`, `vbKatakana` and
+  `vbHiragana`; `LenB` is available; `Format` handles date and time codes
+  (`yyyy/mm/dd hh:nn`, `ggge年m月d日(aaa)`), `[DBNum]` codes and the named
+  date formats (`Short Date`, `Long Date`, ...).
+- Docs: [docs/cjk.md](docs/cjk.md) lists the Japanese, Chinese and Korean
+  support and its gaps.
 - Reader: the text of a shared string's phonetic (furigana) runs
   (`<rPh>`) is no longer appended to the value: `得意先` instead of
   `得意先トクイサキ` (#107). Inline strings concatenate all their rich-text

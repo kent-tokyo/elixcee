@@ -1,4 +1,5 @@
 pub mod ast;
+pub(crate) mod cjk;
 pub mod eval;
 mod numfmt;
 pub mod parser;
