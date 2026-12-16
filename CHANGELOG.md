@@ -13,6 +13,11 @@ All notable changes to this project are documented in this file, following the [
   are written instead of in a separate pass over every cell. The ZIP
   container is written by elixcee itself (`src/zip_out.rs`), without ZIP64:
   each part already had to stay under 4 GiB, and now the whole file does too.
+- Faster loading (same workbook): `load_workbook` takes about 23% less
+  time and load + one-cell edit + save about 17% less (including the
+  writing gains above). Loading now scans a large worksheet on several
+  threads, as `read_values` already did, also collecting formulas, styles
+  and row heights/hidden rows from each piece.
 - Reader: a small workbook whose cells all point at one huge shared string
   (Apache POI's `poc-shared-strings.xlsx`: 110 KB, one 1 MB string, 12,000
   cells) used up all memory while every cell got its own copy and the
