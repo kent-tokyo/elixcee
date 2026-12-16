@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
+  load + one-cell edit + save takes about 40% less time and 40% less peak
+  memory, `read_values` about a third less time, `load_workbook` about 18%
+  less. An undoable cell edit now records only the cells it can change, not
+  a copy of the whole workbook (it copied every cell on each edit and kept up
+  to 128 such copies); undo history beyond 128 steps forgets the oldest step
+  (it dropped the newest). Saving no longer re-reads the cells of the source
+  worksheet XML, builds the shared-string table without sorting every string
+  cell, and writes cells in row order without revisiting the cell map.
+  `read_values` scans large worksheets on several threads.
+- **Breaking (Rust API, `elixcee-types`):** `Variant::VbaArray` and
+  `Variant::Record` now hold a `Box` (`VbaArray(Box<VbaArray>)`,
+  `Record(Box<HashMap<String, Variant>>)`), which shrinks `Variant` from 56
+  to 32 bytes and every stored cell from 80 to 56 bytes: about 50 MiB less
+  memory per million loaded cells. Code that builds these two variants
+  wraps the value in `Box::new`; matching on them is unchanged. Python, the
+  CLI and `@elixcee/xlsx` are not affected.
 - VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
   `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
   an empty array for an empty string; bare `Rnd`, `MonthName`,

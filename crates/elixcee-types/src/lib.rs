@@ -103,8 +103,11 @@ pub enum Variant {
     /// wholesale replacement — `Array`'s other three callers (Range-value
     /// reads, formula-engine array results, record arrays) aren't VBA
     /// `Dim`-declared arrays and have no per-dimension bounds to track.
-    VbaArray(VbaArray),
-    Record(std::collections::HashMap<String, Variant>), // UDT instance (p.x, p.y, …)
+    ///
+    /// Boxed (as is `Record`) so that `Variant`, and every worksheet cell
+    /// holding one, stays 32 bytes.
+    VbaArray(Box<VbaArray>),
+    Record(Box<std::collections::HashMap<String, Variant>>), // UDT instance (p.x, p.y, …)
 }
 
 /// The worksheet footprint of a formula array result.
@@ -602,7 +605,16 @@ mod tests {
     fn non_formula_values_and_vba_arrays_do_not_claim_a_spill_shape() {
         assert_eq!(Variant::Integer(1).array_shape(), None);
         let vba = VbaArray::from_vec(vec![Variant::Integer(1)]);
-        assert_eq!(Variant::VbaArray(vba).array_shape(), None);
+        assert_eq!(Variant::VbaArray(Box::new(vba)).array_shape(), None);
+    }
+
+    /// Every worksheet cell holds a `Variant`: a larger one costs memory per
+    /// cell on every loaded sheet.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn variant_and_cell_stay_small() {
+        assert_eq!(std::mem::size_of::<Variant>(), 32);
+        assert_eq!(std::mem::size_of::<CellContent>(), 56);
     }
 
     #[test]
@@ -610,7 +622,7 @@ mod tests {
         let mut m = std::collections::HashMap::new();
         m.insert("b".to_string(), Variant::Integer(2));
         m.insert("a".to_string(), Variant::Integer(1));
-        assert_eq!(Variant::Record(m).to_string(), "{a: 1, b: 2}");
+        assert_eq!(Variant::Record(Box::new(m)).to_string(), "{a: 1, b: 2}");
     }
 
     // ── VbaArray ─────────────────────────────────────────────────────────

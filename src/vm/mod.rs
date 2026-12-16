@@ -18,6 +18,8 @@ pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
 #[cfg(test)]
+mod edit_history_tests;
+#[cfg(test)]
 mod edit_queue_tests;
 mod object_chain;
 mod range_rules;
@@ -758,48 +760,61 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
-/// The order in which to insert a loaded sheet's cell list (unique keys)
-/// into a freshly sized map: grouped by each key's home bucket, via a
-/// two-pass counting sort on the bucket's high bits. Inserting a million
-/// cells in document order writes the table at random and is dominated by
-/// cache misses; in bucket order the writes walk the table almost
-/// sequentially. Only the insertion order changes, never the contents.
-fn bucket_order<V>(
-    list: &[((u32, u32), V)],
+/// Reorders a loaded sheet's cell list (unique keys), in place, so that
+/// inserting it front to back into a freshly sized map walks the table
+/// almost sequentially: cells are grouped by the high bits of their home
+/// bucket (an American flag sort, one pass of swaps, no second list).
+/// Inserting a million cells in document order writes the table at random,
+/// and reading the list in bucket order reads it at random; both are
+/// dominated by cache misses. Only the insertion order changes, never the
+/// contents.
+fn group_by_home_bucket<V>(
+    list: &mut [((u32, u32), V)],
     hasher: &std::collections::hash_map::RandomState,
-) -> Vec<u32> {
+) {
     use std::hash::BuildHasher;
     let len = list.len();
     if len < 4096 {
-        return (0..len as u32).collect();
+        return;
     }
     // hashbrown sizes the table to the next power of two above 8/7 of the
     // capacity and takes the home bucket from the hash's low bits. (Only
-    // speed depends on this matching.)
+    // speed depends on this matching.) 256 groups keep both the swap
+    // targets and each group's slice of the table cache friendly.
     let buckets = (len * 8 / 7).next_power_of_two() as u64;
-    const GROUP_BITS: u32 = 12;
+    const GROUP_BITS: u32 = 8;
     let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
-    let groups: Vec<u16> = list
+    let mut groups: Vec<u8> = list
         .iter()
-        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u16)
+        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8)
         .collect();
-    let mut starts = vec![0u32; 1 << GROUP_BITS];
+    let mut next = [0usize; 1 << GROUP_BITS];
     for &group in &groups {
-        starts[group as usize] += 1;
+        next[group as usize] += 1;
     }
-    let mut total = 0u32;
-    for start in starts.iter_mut() {
-        let count = *start;
-        *start = total;
+    let mut total = 0;
+    for slot in next.iter_mut() {
+        let count = *slot;
+        *slot = total;
         total += count;
     }
-    let mut order = vec![0u32; len];
-    for (index, &group) in groups.iter().enumerate() {
-        let slot = &mut starts[group as usize];
-        order[*slot as usize] = index as u32;
-        *slot += 1;
+    let mut ends = [0usize; 1 << GROUP_BITS];
+    ends[..(1 << GROUP_BITS) - 1].copy_from_slice(&next[1..]);
+    ends[(1 << GROUP_BITS) - 1] = len;
+    for group in 0..1usize << GROUP_BITS {
+        while next[group] < ends[group] {
+            let index = next[group];
+            let home = groups[index] as usize;
+            if home == group {
+                next[group] += 1;
+            } else {
+                let target = next[home];
+                list.swap(index, target);
+                groups.swap(index, target);
+                next[home] += 1;
+            }
+        }
     }
-    order
 }
 
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
@@ -1305,7 +1320,8 @@ pub const OBJECT_NOT_SET: &str = "Object variable or With block variable not set
 const COLLECTION_INVALID_INDEX: &str = "Invalid procedure call or argument";
 const COLLECTION_DUPLICATE_KEY: &str =
     "This key is already associated with an element of this collection";
-type FormulaAstCache = HashMap<String, HashMap<(u32, u32), (String, Option<formula::FormulaExpr>)>>;
+type CachedFormulaAst = (String, Option<formula::FormulaExpr>);
+type FormulaAstCache = HashMap<String, HashMap<(u32, u32), CachedFormulaAst>>;
 
 /// A bounded, explicit edit to one existing chart series. Formulas use the
 /// chart XML spelling (for example `Sheet1!$A$1:$A$3`, without a leading `=`).
@@ -1680,6 +1696,29 @@ struct EditHistoryState {
     workbook_formula_structure_dirty: bool,
     ooxml_structural_edit_dirty: bool,
     spill_rects: HashMap<String, HashMap<(u32, u32), SpillRect>>,
+}
+
+/// One undo/redo step. A plain cell edit records only the cells it can touch
+/// (`Cells`), so undo history no longer copies the whole workbook on every
+/// edit; anything else keeps a full snapshot (`Full`).
+#[derive(Clone)]
+enum EditHistoryEntry {
+    Full(Box<EditHistoryState>),
+    Cells(Box<CellEditDelta>),
+}
+
+/// The pre-edit contents of the cells one edit may change on one sheet: the
+/// edited rectangle plus every spill range on that sheet (an edit can clear a
+/// spill). Undoing swaps them back and returns the inverse delta for redo.
+#[derive(Clone)]
+struct CellEditDelta {
+    sheet: String,
+    cells: Vec<((u32, u32), Option<CellContent>)>,
+    asts: Vec<((u32, u32), Option<CachedFormulaAst>)>,
+    spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
+    active_sheet: String,
+    next_append_rows: HashMap<String, u32>,
+    ooxml_structural_edit_dirty: bool,
 }
 
 #[derive(Clone)]
@@ -2129,8 +2168,8 @@ pub struct Vm {
     /// Bounded snapshots for explicit cell/formula edits. Other VM state is
     /// deliberately not included: these commands only mutate worksheet data
     /// and formula caches, while VBA execution state is never rewound.
-    edit_undo: Vec<EditHistoryState>,
-    edit_redo: Vec<EditHistoryState>,
+    edit_undo: Vec<EditHistoryEntry>,
+    edit_redo: Vec<EditHistoryEntry>,
     edit_transaction: Option<EditTransaction>,
     /// Set to true by `move_sheet` only; once true, `save_xlsx_impl` drops any
     /// `<definedNames>` passthrough even if no sheet was deleted. A
@@ -5335,7 +5374,20 @@ impl Vm {
     pub fn write_rect(&mut self, key: &str, top_left: (u32, u32), values: &[Vec<Variant>]) {
         let (r1, c1) = top_left;
         let sheet_key = key.to_lowercase();
-        self.record_edit_history();
+        let width = values.iter().map(Vec::len).max().unwrap_or(0) as u32;
+        if values.is_empty() || width == 0 {
+            self.record_edit_history();
+        } else {
+            self.record_cell_edit_history(
+                &sheet_key,
+                Rect {
+                    start_row: r1,
+                    start_col: c1,
+                    end_row: r1.saturating_add(values.len() as u32 - 1),
+                    end_col: c1.saturating_add(width - 1),
+                },
+            );
+        }
         let mut changed = values
             .iter()
             .enumerate()
@@ -6821,7 +6873,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var)
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
         }
@@ -7251,10 +7303,10 @@ impl Vm {
                     Self::default_module_variable(variable.type_name.as_deref())
                 }
             } else if variable.array_dims.is_empty() {
-                Variant::VbaArray(VbaArray {
+                Variant::VbaArray(Box::new(VbaArray {
                     bounds: vec![],
                     elements: vec![],
-                })
+                }))
             } else {
                 let bounds = self.eval_array_bounds(&variable.array_dims)?;
                 let mut array = VbaArray::new_zeroed(bounds)?;
@@ -7270,7 +7322,7 @@ impl Vm {
                     );
                     array.elements.fill(default);
                 }
-                Variant::VbaArray(array)
+                Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
             self.module_variables.insert(key, value);
@@ -13720,9 +13772,10 @@ impl Vm {
                 target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
             }
             let formulas_present = !formulas.is_empty();
-            let list_order = cell_list
-                .as_ref()
-                .map(|list| bucket_order(list, target_cells.hasher()));
+            let mut cell_list = cell_list;
+            if let Some(list) = cell_list.as_mut() {
+                group_by_home_bucket(list, target_cells.hasher());
+            }
             let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
@@ -13748,10 +13801,9 @@ impl Vm {
                 );
             };
             match cell_list {
-                Some(mut list) => {
-                    for index in list_order.unwrap_or_default() {
-                        let (position, cell) = &mut list[index as usize];
-                        insert_cell(*position, std::mem::replace(cell, SheetCell::Bool(false)));
+                Some(list) => {
+                    for (position, cell) in list {
+                        insert_cell(position, cell);
                     }
                 }
                 None => {
@@ -18384,15 +18436,15 @@ impl Vm {
                     // "Subscript out of range", same as real VBA.
                     self.variables.insert(
                         name.clone(),
-                        Variant::VbaArray(VbaArray {
+                        Variant::VbaArray(Box::new(VbaArray {
                             bounds: vec![],
                             elements: vec![],
-                        }),
+                        })),
                     );
                 } else {
                     let bounds = self.eval_array_bounds(sizes)?;
                     let arr = VbaArray::new_zeroed(bounds)?;
-                    let value = Variant::VbaArray(arr);
+                    let value = Variant::VbaArray(Box::new(arr));
                     self.check_variant_budget(&value)?;
                     self.variables.insert(name.clone(), value);
                 }
@@ -18452,7 +18504,7 @@ impl Vm {
                     } else {
                         VbaArray::new_zeroed(bounds)?
                     };
-                    let value = Variant::VbaArray(new_arr);
+                    let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
                     self.module_variables.insert(key, value);
                     return Ok(());
@@ -18467,7 +18519,7 @@ impl Vm {
                 } else {
                     VbaArray::new_zeroed(bounds)?
                 };
-                let value = Variant::VbaArray(new_arr);
+                let value = Variant::VbaArray(Box::new(new_arr));
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
             }
@@ -18718,7 +18770,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var.clone())
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
             Stmt::ArrayRecordSet {
@@ -18750,7 +18802,7 @@ impl Vm {
                     } else {
                         let mut fields = HashMap::new();
                         fields.insert(field.clone(), v);
-                        *record = Variant::Record(fields);
+                        *record = Variant::Record(Box::new(fields));
                     }
                     return Ok(());
                 }
@@ -18776,7 +18828,7 @@ impl Vm {
                         slot => {
                             let mut m = HashMap::new();
                             m.insert(field.clone(), v);
-                            *slot = Variant::Record(m);
+                            *slot = Variant::Record(Box::new(m));
                         }
                     }
                 }
@@ -18894,7 +18946,7 @@ impl Vm {
                 let entry = self
                     .variables
                     .entry(var.clone())
-                    .or_insert(Variant::Record(std::collections::HashMap::new()));
+                    .or_insert(Variant::Record(Box::default()));
                 if let Variant::Record(m) = entry {
                     m.insert(field.clone(), v);
                 } else {
@@ -18903,7 +18955,7 @@ impl Vm {
                         Variant::Record({
                             let mut m = std::collections::HashMap::new();
                             m.insert(field.clone(), v);
-                            m
+                            Box::new(m)
                         }),
                     );
                 }
@@ -21039,7 +21091,9 @@ impl Vm {
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
             // arguments. `Array()` with no arguments is a legal empty array.
-            "array" => Ok(Variant::VbaArray(VbaArray::from_vec(vals.to_vec()))),
+            "array" => Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(
+                vals.to_vec(),
+            )))),
             "split" => {
                 if vals.is_empty() {
                     return Err("Split requires at least 1 argument".into());
@@ -21069,7 +21123,7 @@ impl Vm {
                         .map(|p| Variant::Str(p.to_string()))
                         .collect()
                 };
-                Ok(Variant::VbaArray(VbaArray::from_vec(parts)))
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
             }
             "join" => {
                 if vals.is_empty() {
@@ -21168,7 +21222,15 @@ impl Vm {
         } else {
             value
         };
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
@@ -21262,7 +21324,7 @@ impl Vm {
                 sheet, area.start_row, area.start_col, area.end_row, area.end_col
             ),
         );
-        self.record_edit_history();
+        self.record_cell_edit_history(sheet, area);
         let mut spill_changed = Vec::new();
         for row in area.start_row..=area.end_row {
             for col in area.start_col..=area.end_col {
@@ -21346,7 +21408,15 @@ impl Vm {
         });
         let cell_rows = row_lo..=row_hi;
         let cell_cols = col_lo..=col_hi;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row_lo,
+                start_col: col_lo,
+                end_row: row_hi,
+                end_col: col_hi,
+            },
+        );
         let mut spill_changed = Vec::new();
         for row in cell_rows.clone() {
             for col in cell_cols.clone() {
@@ -21449,7 +21519,15 @@ impl Vm {
             })?
         };
         self.check_variant_budget(&value)?;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
         self.formula_plan.remove(&active);
@@ -21519,8 +21597,8 @@ impl Vm {
         let Some(previous) = self.edit_undo.pop() else {
             return false;
         };
-        self.edit_redo.push(self.capture_edit_history());
-        self.restore_edit_history(previous);
+        let inverse = self.apply_edit_history_entry(previous);
+        self.edit_redo.push(inverse);
         true
     }
 
@@ -21530,8 +21608,8 @@ impl Vm {
         let Some(next) = self.edit_redo.pop() else {
             return false;
         };
-        self.edit_undo.push(self.capture_edit_history());
-        self.restore_edit_history(next);
+        let inverse = self.apply_edit_history_entry(next);
+        self.edit_undo.push(inverse);
         true
     }
 
@@ -21560,9 +21638,7 @@ impl Vm {
         let Some(transaction) = self.edit_transaction.take() else {
             return false;
         };
-        self.edit_undo.push(transaction.state);
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
-        self.edit_redo.clear();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(transaction.state)));
         true
     }
 
@@ -21600,9 +21676,197 @@ impl Vm {
         if self.edit_transaction.is_some() {
             return;
         }
-        self.edit_undo.push(self.capture_edit_history());
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
+        let state = self.capture_edit_history();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(state)));
+    }
+
+    /// `record_edit_history` for an edit that changes cells of `area` on
+    /// `sheet` only (and may clear spill ranges there): records just those
+    /// cells instead of a copy of the workbook. A `Worksheet_Change` handler
+    /// can change anything, so with one active the full snapshot is kept.
+    fn record_cell_edit_history(&mut self, sheet: &str, area: Rect) {
+        if self.edit_transaction.is_some() {
+            return;
+        }
+        let has_change_handler = self.enable_events
+            && self.auto_event_program.as_ref().is_some_and(|program| {
+                program
+                    .subs
+                    .iter()
+                    .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
+            });
+        if has_change_handler || !self.sheets.contains_key(sheet) {
+            self.record_edit_history();
+            return;
+        }
+        let delta = self.capture_cell_edit_delta(sheet, area);
+        self.push_edit_undo(EditHistoryEntry::Cells(Box::new(delta)));
+    }
+
+    /// History for writing spill `rect` on the active sheet.
+    fn record_spill_edit_history(&mut self, rect: SpillRect) {
+        let rows = rect.shape.rows.max(1) as u32;
+        let cols = rect.shape.cols.max(1) as u32;
+        let active = self.active_sheet.clone();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: rect.origin_row,
+                start_col: rect.origin_col,
+                end_row: rect.origin_row.saturating_add(rows - 1),
+                end_col: rect.origin_col.saturating_add(cols - 1),
+            },
+        );
+    }
+
+    fn push_edit_undo(&mut self, entry: EditHistoryEntry) {
+        self.edit_undo.push(entry);
+        // Bounded history forgets the oldest step, never the newest.
+        if self.edit_undo.len() > MAX_EDIT_HISTORY {
+            let excess = self.edit_undo.len() - MAX_EDIT_HISTORY;
+            self.edit_undo.drain(..excess);
+        }
         self.edit_redo.clear();
+    }
+
+    fn capture_cell_edit_delta(&self, sheet: &str, area: Rect) -> CellEditDelta {
+        let empty = HashMap::new();
+        let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let mut positions: Vec<(u32, u32)> = Vec::new();
+        let span =
+            |start: u32, end: u32| u64::from(end.saturating_sub(start)) + u64::from(end >= start);
+        let area_cells = span(area.start_row, area.end_row) * span(area.start_col, area.end_col);
+        if area_cells <= cells.len() as u64 {
+            for row in area.start_row..=area.end_row {
+                for col in area.start_col..=area.end_col {
+                    positions.push((row, col));
+                }
+            }
+        } else {
+            // A large area (`Cells.ClearContents`): only occupied cells matter.
+            positions.extend(
+                cells
+                    .keys()
+                    .copied()
+                    .filter(|&(row, col)| rect_has_cell(area, row, col)),
+            );
+        }
+        let spill_rects = self.spill_rects.get(sheet).cloned();
+        if let Some(rects) = &spill_rects {
+            for rect in rects.values() {
+                for row_offset in 0..rect.shape.rows {
+                    for col_offset in 0..rect.shape.cols {
+                        if let Some(position) = rect.cell_at(row_offset, col_offset) {
+                            positions.push(position);
+                        }
+                    }
+                }
+            }
+            positions.sort_unstable();
+            positions.dedup();
+        }
+        let asts = self.formula_ast_cache.get(sheet);
+        CellEditDelta {
+            sheet: sheet.to_string(),
+            asts: positions
+                .iter()
+                .map(|position| (*position, asts.and_then(|map| map.get(position)).cloned()))
+                .collect(),
+            cells: positions
+                .into_iter()
+                .map(|position| (position, cells.get(&position).cloned()))
+                .collect(),
+            spill_rects,
+            active_sheet: self.active_sheet.clone(),
+            next_append_rows: self.next_append_rows.clone(),
+            ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
+        }
+    }
+
+    /// Restores `entry` and returns the entry that restores the state it replaced.
+    fn apply_edit_history_entry(&mut self, entry: EditHistoryEntry) -> EditHistoryEntry {
+        match entry {
+            EditHistoryEntry::Full(state) => {
+                let current = self.capture_edit_history();
+                self.restore_edit_history(*state);
+                EditHistoryEntry::Full(Box::new(current))
+            }
+            EditHistoryEntry::Cells(delta) => {
+                EditHistoryEntry::Cells(Box::new(self.swap_cell_edit_delta(*delta)))
+            }
+        }
+    }
+
+    fn swap_cell_edit_delta(&mut self, delta: CellEditDelta) -> CellEditDelta {
+        let CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        } = delta;
+        let mut changed = Vec::with_capacity(cells.len());
+        let cells = match self.sheets.get_mut(&sheet) {
+            Some(map) => cells
+                .into_iter()
+                .map(|(position, old)| {
+                    changed.push(position);
+                    let current = match old {
+                        Some(content) => map.insert(position, content),
+                        None => map.remove(&position),
+                    };
+                    (position, current)
+                })
+                .collect(),
+            // The sheet is gone (deleted since): nothing to put back.
+            None => Vec::new(),
+        };
+        let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
+        let asts = asts
+            .into_iter()
+            .map(|(position, old)| {
+                let current = match old {
+                    Some(ast) => ast_map.insert(position, ast),
+                    None => ast_map.remove(&position),
+                };
+                (position, current)
+            })
+            .collect();
+        let spill_rects = match spill_rects {
+            Some(rects) => self.spill_rects.insert(sheet.clone(), rects),
+            None => self.spill_rects.remove(&sheet),
+        };
+        let active_sheet = std::mem::replace(&mut self.active_sheet, active_sheet);
+        let next_append_rows = std::mem::replace(&mut self.next_append_rows, next_append_rows);
+        let ooxml_structural_edit_dirty = std::mem::replace(
+            &mut self.ooxml_structural_edit_dirty,
+            ooxml_structural_edit_dirty,
+        );
+        // The restored cells are edits like any other: their formulas need
+        // re-planning and their dependents recalculating.
+        self.formula_plan.remove(&sheet);
+        self.formula_dirty_cells.remove(&sheet);
+        self.workbook_formula_dirty
+            .entry(sheet.clone())
+            .or_default()
+            .extend(changed);
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
+        self.cell_tile_cache
+            .lock()
+            .expect("cell tile cache mutex poisoned")
+            .remove(&sheet);
+        CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        }
     }
 
     fn restore_edit_history(&mut self, state: EditHistoryState) {
@@ -22001,9 +22265,10 @@ impl Vm {
         origin_col: u32,
         value: &Variant,
     ) -> Result<SpillRect, String> {
-        self.plan_spill_for_value(origin_row, origin_col, value)?
+        let rect = self
+            .plan_spill_for_value(origin_row, origin_col, value)?
             .ok_or_else(|| "cannot apply a scalar value as a spill".to_string())?;
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_for_value_untracked(origin_row, origin_col, value)
     }
 
@@ -22121,7 +22386,7 @@ impl Vm {
             .iter()
             .flat_map(|row| row.iter().cloned())
             .collect::<Vec<_>>();
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_rect_values(rect, &values)
     }
 
@@ -22788,7 +23053,7 @@ fn make_record_default(
             (name.clone(), default)
         })
         .collect();
-    Variant::Record(map)
+    Variant::Record(Box::new(map))
 }
 
 /// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
@@ -22809,7 +23074,7 @@ fn nested_set(target: &mut Variant, fields: &[String], value: Variant) {
             nested_set(&mut inner, rest, value);
             let mut m = HashMap::new();
             m.insert(field.clone(), inner);
-            *target = Variant::Record(m);
+            *target = Variant::Record(Box::new(m));
         }
     }
 }
@@ -34576,10 +34841,10 @@ End Sub
         assert!(err.starts_with("BUDGET: VBA string size"), "{err:?}");
         assert_eq!(
             vm.variables["items"],
-            Variant::VbaArray(VbaArray {
+            Variant::VbaArray(Box::new(VbaArray {
                 bounds: vec![ArrayBound { lower: 0, upper: 0 }],
                 elements: vec![Variant::Empty],
-            })
+            }))
         );
     }
 
