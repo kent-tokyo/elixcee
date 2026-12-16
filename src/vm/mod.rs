@@ -18747,7 +18747,10 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices
+                    .first()
+                    .ok_or_else(|| format!("'{name}' is not an array"))?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let oob_len = match self.variables.get(name) {
                     Some(Variant::Array(arr)) if idx >= arr.len() => Some(arr.len()),
                     Some(Variant::Array(_)) => None,
@@ -19547,13 +19550,14 @@ impl Vm {
             } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let sheet = self.active_sheet.clone();
                 let result = match (dir, prop) {
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
-                    (XlDir::Down, XlEndProp::Row) => self.first_empty_row(c, r).saturating_sub(1),
+                    // Ctrl+Down/Right: the end of the filled block, or the
+                    // next filled cell, or the sheet edge
+                    (XlDir::Down, XlEndProp::Row) => self.range_end(&sheet, r, c, -4121)?.0,
                     (XlDir::Left, XlEndProp::Column) => self.last_nonempty_col(r, c),
-                    (XlDir::Right, XlEndProp::Column) => {
-                        self.first_empty_col(r, c).saturating_sub(1)
-                    }
+                    (XlDir::Right, XlEndProp::Column) => self.range_end(&sheet, r, c, -4161)?.1,
                     (XlDir::Up, XlEndProp::Column) | (XlDir::Down, XlEndProp::Column) => c,
                     (XlDir::Left, XlEndProp::Row) | (XlDir::Right, XlEndProp::Row) => r,
                 };
@@ -20015,7 +20019,12 @@ impl Vm {
                 indices,
                 field,
             } => {
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices.first().ok_or_else(|| {
+                    format!(
+                        "'{name}().{field}' is not supported: assign the result to a variable first"
+                    )
+                })?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let values = self.variables.get(name).or_else(|| {
                     self.module_variable_key(name)
                         .and_then(|key| self.module_variables.get(&key))
@@ -20196,6 +20205,25 @@ impl Vm {
                 }
                 let factor = 10f64.powi(digits);
                 Ok(as_int_if_whole((f * factor).round_ties_even() / factor))
+            }
+            "ccur" => {
+                // Currency keeps four decimal places, rounding half to even
+                let f = to_f64(vals.first().ok_or("CCur requires 1 argument")?)?;
+                Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
+            }
+            "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
+            "atn" | "sin" | "cos" | "tan" => {
+                let f = to_f64(vals.first().ok_or("Atn/Sin/Cos/Tan requires 1 argument")?)?;
+                Ok(Variant::Float(match name {
+                    "atn" => f.atan(),
+                    "sin" => f.sin(),
+                    "cos" => f.cos(),
+                    _ => f.tan(),
+                }))
+            }
+            "clnglng" => {
+                let v = vals.first().ok_or("CLngLng requires 1 argument")?;
+                Ok(Variant::Integer(to_i64_rounded(v)?))
             }
             "cdbl" | "csng" => {
                 let f = to_f64(vals.first().ok_or("CDbl requires 1 argument")?)?;
@@ -22111,25 +22139,6 @@ impl Vm {
             .unwrap_or(1)
     }
 
-    /// Find the first empty row in `col` at or below `start_row` (xlDown helper).
-    pub fn first_empty_row(&mut self, col: u32, start_row: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(rows) = self.col_rows.get(&col) {
-            let mut prev = start_row.saturating_sub(1);
-            for &r in rows.range(start_row..) {
-                if r != prev + 1 {
-                    return prev + 1;
-                } // gap found
-                prev = r;
-            }
-            prev + 1
-        } else {
-            start_row // column is entirely empty
-        }
-    }
-
     /// Find the last non-empty column in `row` at or left of `max_col` (xlToLeft).
     pub fn last_nonempty_col(&mut self, row: u32, max_col: u32) -> u32 {
         if self.cell_index_dirty {
@@ -22139,25 +22148,6 @@ impl Vm {
             .get(&row)
             .and_then(|cols| cols.range(..=max_col).next_back().copied())
             .unwrap_or(1)
-    }
-
-    /// Find the first empty column in `row` at or right of `start_col` (xlToRight helper).
-    pub fn first_empty_col(&mut self, row: u32, start_col: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(cols) = self.row_cols.get(&row) {
-            let mut prev = start_col.saturating_sub(1);
-            for &c in cols.range(start_col..) {
-                if c != prev + 1 {
-                    return prev + 1;
-                }
-                prev = c;
-            }
-            prev + 1
-        } else {
-            start_col
-        }
     }
 }
 
@@ -23174,15 +23164,16 @@ fn formula_spill_shape(
         },
         "FILTER" => {
             let source = args.first()?;
-            if let FormulaExpr::Range { c1, c2, .. } = source {
-                let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
-                return (cols > 0 && value_len(value).is_multiple_of(cols))
-                    .then_some(ArrayShape::new(value_len(value) / cols, cols))
-                    .or(Some(fallback));
-            }
-            let source_value = spill_source_value(source, cells)?;
-            let source_shape = formula_spill_shape(source, cells, &source_value)
-                .or_else(|| source_value.array_shape())?;
+            let source_shape = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                ArrayShape::new(
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)?;
+                formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())?
+            };
             let include = args
                 .get(1)
                 .and_then(|arg| formula::evaluate(arg, cells).ok());
@@ -23195,7 +23186,12 @@ fn formula_spill_shape(
                 } else {
                     (1, include_len)
                 };
-            let column_include = include_rows == 1 && include_cols == source_shape.cols;
+            // the same test as FILTER itself: a column as tall as the data
+            // picks rows, otherwise a row as wide as the data picks columns
+            let row_include = include_len == source_shape.rows
+                && ((include_rows == source_shape.rows && include_cols == 1)
+                    || source_shape.cols == 1);
+            let column_include = !row_include && include_len == source_shape.cols;
             let shape = if column_include {
                 let count = match include {
                     Some(Variant::Array(values)) => {
@@ -23213,8 +23209,21 @@ fn formula_spill_shape(
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
         "INDEX" => {
-            let FormulaExpr::Range { c1, r1, c2, r2, .. } = args.first()? else {
-                return Some(fallback);
+            let source = args.first()?;
+            let (rows, cols) = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                (
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)
+                    .or_else(|| formula::evaluate(source, cells).ok())?;
+                match formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())
+                {
+                    Some(shape) => (shape.rows, shape.cols),
+                    None => formula::array_shape_for_expr(source, cells, value_len(&source_value)),
+                }
             };
             let number = |arg: Option<&FormulaExpr>| -> Option<i64> {
                 match formula::evaluate(arg?, cells).ok()? {
@@ -23229,8 +23238,6 @@ fn formula_spill_shape(
             } else {
                 1
             };
-            let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
-            let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
             let shape = match (row, col) {
                 (0, 0) => ArrayShape::new(rows, cols),
                 (0, _) => ArrayShape::new(rows, 1),
@@ -23351,14 +23358,19 @@ fn formula_spill_shape(
                 exact(source_shape.rows, source_shape.cols).or(Some(fallback))
             }
         }
+        "MUNIT" => {
+            let n = match formula::evaluate(args.first()?, cells).ok()? {
+                Variant::Integer(value) if value > 0 => value as usize,
+                Variant::Float(value) if value.is_finite() && value >= 1.0 => value as usize,
+                _ => return Some(fallback),
+            };
+            exact(n, n).or(Some(fallback))
+        }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if source_shape.rows <= 1 || source_shape.cols <= 1 {
-                return Some(fallback);
-            }
             let mut count = 0usize;
             for arg in &args[1..] {
                 let n = match formula::evaluate(arg, cells).ok()? {

@@ -91,3 +91,109 @@
 90: OK 0
 91: ERR Invalid procedure call or argument []
 92: OK b | z
+93: OK  | 3q
+94: ERR Subscript out of range [4]
+95: ERR SECURITY: blocked external VBA effect: 'Set d = createobject ...' targets an unmodeled object expression and was skipped []
+96: ERR Cannot change CompareMode after items have been added [True]
+97: ERR Invalid CompareMode []
+98: ERR Key already exists []
+99: ERR Object member 'item' requires a class instance []
+100: ERR Object variable or With block variable not set []
+101: ERR Object variable or With block variable not set []
+102: ERR Invalid procedure call or argument []
+103: OK 0
+104: OK 94 | 
+105: OK 23[]
+106: ERR Subscript out of range []
+107: ERR 'x' is not an array []
+108: OK 1,9,3
+109: OK Sheet22 | 3
+110: OK sheet1 | 1
+111: OK |1 | 1
+112: OK 1 | 1
+113: OK 123
+114: OK f
+115: OK 55
+116: OK 6 | 7
+117: OK 5
+118: OK $A$1
+119: OK 
+120: OK 
+121: OK a
+122: OK 6True
+123: OK 
+124: OK 0.00
+125: ERR Object variable or With block variable not set []
+126: OK 224$B$2
+127: OK 8$A$1:$B$1
+128: OK Data | True
+129: ERR 'ts' is not an array []
+130: ERR Class member 'nope' not found [5]
+131: ERR Object variable or With block variable not set []
+132: ERR Object variable or With block variable not set []
+133: OK 9TrueThing
+134: PARSE expected newline, got LParen
+135: OK 52
+136: OK 3
+137: OK 11Division by zero | 0 | z
+138: OK 1000mecustom
+139: OK h
+140: ERR Invalid procedure call or argument []
+141: OK 
+142: OK 7deep
+143: OK 22 | 3
+144: OK 12True | 13False | 12False | 72True
+145: OK 03
+146: OK 5
+147: ERR 'h' is not an array []
+148: ERR 'h().address' is not supported: assign the result to a variable first []
+149: OK 1
+150: OK 22
+151: OK 3 1 -1 1024 6 -1
+152: OK False
+153: OK 1.524-22.25True70.51.2346
+154: OK 2020-03-04|3|5|-2-3-14
+155: OK TrueFalseTrueTrueTrue58
+156: OK FF1065BC68  zzz
+157: OK 55baABq
+158: OK 2020-02-29|60|2021-02-01|1.0416666666666667
+159: OK 20212313233
+160: OK 50%1,234,567x3-1
+161: OK 241.234100010
+162: PARSE expected newline, got LParen
+163: OK TrueTrues0
+164: OK a|bc|heloelllo
+165: ERR Cannot convert 'hello' to number []
+166: ERR Unknown VBA function: 'evaluate' []
+167: ERR Unable to get the vlookup property of the WorksheetFunction class (#N/A) []
+168: OK 3333 | 10485761638422
+169: OK w
+170: ERR ListObject property 'showtotals' can't be set []
+171: ERR ListObject property 'showautofilter' can't be set []
+172: ERR Range.End requires a direction [$A$2$B$1$A$2$A$2$A$2:$B$2$A$1:$A$2]
+173: OK 4
+174: ERR Worksheet method 'rows' does not return an object []
+175: ERR Worksheet.Range: invalid address 'nope!!' []
+176: ERR Worksheet method 'rows' does not return an object []
+177: ERR Range.End: unknown direction 7 [1048576 | 11 | 16384]
+178: OK $A$1:$B$2$F$9$A$1:$D$4$XFD$1
+179: OK $B$2:$B$3
+180: OK 
+181: OK True
+182: OK Sheet22 | Sheet3 | 4
+183: ERR expected a Range []
+184: ERR expected a Range []
+185: ERR Worksheets.Add: unknown argument 'frob' []
+186: OK 2500
+187: ERR Worksheet property 'frob' is not implemented [441]
+188: ERR Undefined variable: 'v' [1]
+189: ERR Undefined variable: 'lo' [$A$1:$B$33$A$1:$B$1]
+190: ERR Dictionary method 'items' is not implemented [101a]
+191: OK 
+192: ERR Range.Name read is not implemented [|False|True|=1+13 | $A$2:$A$3$A$1]
+193: ERR Range: invalid address 'PAIR' []
+194: OK 
+195: ERR Object variable or With block variable not set []
+196: ERR Object variable or With block variable not set []
+197: ERR Worksheet method 'frob' is not implemented [1]
+198: ERR Worksheet method 'calculate' is not implemented []

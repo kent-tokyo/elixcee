@@ -194,3 +194,51 @@ fn drawing_shape_rewrites_on_every_anchor_shape() {
         .collect();
     assert_eq!(lines, expected);
 }
+
+#[test]
+fn drawing_rewrites_never_panic_on_damaged_xml() {
+    use crate::chart_rewrite_sweep_tests::damaged;
+    let text = HashMap::from([(0usize, "x".to_string()), (1, "y".to_string())]);
+    // colors arrive normalized to ARGB from the VM
+    let colors = HashMap::from([
+        (0usize, "FF112233".to_string()),
+        (1, "FF445566".to_string()),
+    ]);
+    let runs = HashMap::from([
+        ((0usize, 0usize), "r".to_string()),
+        ((1, 0), "s".to_string()),
+    ]);
+    let (mut ok, mut refused) = (0, 0);
+    for (_, xml) in drawings().into_iter().take(3) {
+        for broken in damaged(&xml) {
+            let results = [
+                rewrite_drawing_shape_rotation(&broken, &HashMap::from([(0, 45), (1, 90)])),
+                rewrite_drawing_shape_flip(
+                    &broken,
+                    &HashMap::from([(0, (Some(true), Some(true))), (1, (Some(false), None))]),
+                ),
+                rewrite_drawing_shape_fill(&broken, &colors),
+                rewrite_drawing_shape_line_color(&broken, &colors),
+                rewrite_drawing_shape_line_width(&broken, &HashMap::from([(0, 1), (1, 2)])),
+                rewrite_drawing_shape_line_dash(
+                    &broken,
+                    &HashMap::from([(0usize, "dash".to_string())]),
+                ),
+                rewrite_drawing_shape_geometry(
+                    &broken,
+                    &HashMap::from([(1usize, "ellipse".to_string())]),
+                ),
+                rewrite_drawing_shape_attribute(&broken, &text, "descr"),
+                rewrite_drawing_shape_text(&broken, &text),
+                rewrite_drawing_shape_text_runs(&broken, &runs),
+            ];
+            for result in results {
+                match result {
+                    Ok(_) => ok += 1,
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(ok > 0 && refused > 0, "ok {ok}, refused {refused}");
+}

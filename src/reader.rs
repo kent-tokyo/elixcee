@@ -19,6 +19,8 @@ pub(crate) mod fast_values;
 mod foreign;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use foreign::decode_text;
+#[cfg(test)]
+mod damaged_xml_tests;
 #[cfg(not(target_family = "wasm"))]
 pub mod rows;
 pub use fast_values::{

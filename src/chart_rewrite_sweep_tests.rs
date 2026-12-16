@@ -162,3 +162,90 @@ impl ChartSeriesEditFull {
         }
     }
 }
+
+/// `xml` cut short at every character, and with each quote, `>` or `/`
+/// removed in turn: the damaged markup a rewrite must refuse (or pass
+/// through) without panicking.
+pub(crate) fn damaged(xml: &str) -> Vec<String> {
+    let mut out: Vec<String> = xml
+        .char_indices()
+        .map(|(i, _)| xml[..i].to_string())
+        .collect();
+    for (i, ch) in xml.char_indices() {
+        if matches!(ch, '"' | '>' | '/') {
+            out.push(format!("{}{}", &xml[..i], &xml[i + ch.len_utf8()..]));
+        }
+    }
+    out
+}
+
+#[test]
+fn chart_rewrites_never_panic_on_damaged_xml() {
+    let edit = ChartSeriesEditFull::all();
+    let edits = HashMap::from([(0usize, edit.clone()), (1usize, edit)]);
+    let colors = HashMap::from([(0usize, "123456".to_string()), (1, "654321".to_string())]);
+    let titles = HashMap::from([(0usize, "A".to_string()), (1, "B".to_string())]);
+    let renames = HashMap::from([("sheet1".to_string(), "Data".to_string())]);
+    let (mut ok, mut refused) = (0, 0);
+    for (_, xml) in charts().into_iter().take(2) {
+        for broken in damaged(&xml) {
+            let results = [
+                rewrite_chart_series_formulas(&broken, &edits),
+                rewrite_chart_series_line_colors(&broken, &colors),
+                rewrite_chart_series_fill_colors(&broken, &colors),
+                rewrite_chart_series_caches(&broken, &edits),
+                rewrite_chart_axis_titles(&broken, &titles),
+                rewrite_chart_title(&broken, "New"),
+                rewrite_chart_legend_position(&broken, "b"),
+                rewrite_chart_legend_overlay(&broken, true),
+                rewrite_chart_data_labels_show_value(&broken, true),
+                rewrite_chart_data_labels_position(&broken, "ctr"),
+                rewrite_chart_data_labels_number_format(&broken, "0.0"),
+                rewrite_chart_data_labels_separator(&broken, ";"),
+                rewrite_chart_style(&broken, 5),
+                rewrite_chart_sheet_refs(&broken, &renames),
+            ];
+            for result in results {
+                match result {
+                    Ok(_) => ok += 1,
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(ok > 0 && refused > 0, "ok {ok}, refused {refused}");
+}
+
+#[test]
+fn pivot_cache_rewrites_never_panic_on_damaged_xml() {
+    let xml = r#"<pivotCacheDefinition r:id="rId1" refreshOnLoad="0"><cacheSource type="worksheet"><worksheetSource ref="A1:B2" sheet="Sheet1"/></cacheSource><cacheFields count="2"><cacheField name="Region" numFmtId="0"/><cacheField name="Sales" numFmtId="0"><sharedItems/></cacheField></cacheFields><extLst><x:note sheet="Sheet1"/></extLst></pivotCacheDefinition>"#;
+    let edit = vm::PivotWorksheetSourceEdit {
+        sheet: Some("Data & 2026".to_string()),
+        reference: Some("A1:C3".to_string()),
+        refresh_on_load: Some(true),
+        field_captions: HashMap::new(),
+    };
+    let renames = HashMap::from([("sheet1".to_string(), "Data".to_string())]);
+    let captions = HashMap::from([(0usize, "Area".to_string()), (1, "Total".to_string())]);
+    let far = HashMap::from([(9usize, "X".to_string())]);
+    assert!(rewrite_pivot_worksheet_source(xml, &edit).is_ok());
+    assert!(rewrite_pivot_cache_field_captions(xml, &captions).is_ok());
+    assert!(rewrite_pivot_cache_field_captions(xml, &far).is_err());
+    let (mut ok, mut refused) = (0, 0);
+    for broken in damaged(xml) {
+        let results = [
+            rewrite_pivot_cache_sheet_refs(&broken, &renames),
+            rewrite_pivot_worksheet_source(&broken, &edit),
+            rewrite_pivot_cache_refresh_on_load(&broken, true),
+            rewrite_pivot_cache_refresh_on_load(&broken, false),
+            rewrite_pivot_cache_field_captions(&broken, &captions),
+        ];
+        for result in results {
+            match result {
+                Ok(_) => ok += 1,
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(ok > 0 && refused > 0, "ok {ok}, refused {refused}");
+}

@@ -1021,10 +1021,19 @@ impl Parser {
                 self.expect_tok(Tok::LParen)?;
                 self.expect_tok(Tok::RParen)?;
             }
+            // `arr() As Long`: an array parameter. The element type is not
+            // checked; the array is passed like any other variable.
+            let array_param =
+                !param_array && *self.peek() == Tok::LParen && *self.peek_at(1) == Tok::RParen;
+            if array_param {
+                self.advance();
+                self.advance();
+            }
             // optional: As <type>
             let type_name = if self.is_ident("as") {
                 self.advance();
-                Some(self.consume_qualified_type_name()?)
+                let declared = self.consume_qualified_type_name()?;
+                (!array_param).then_some(declared)
             } else {
                 None
             };

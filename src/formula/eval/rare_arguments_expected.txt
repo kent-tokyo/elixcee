@@ -1,0 +1,238 @@
+=DATEVALUE("5 Jan 2020") => Date(43835)
+=MONTH("Jan 5, 2020") => ERR Cannot convert 'Jan 5, 2020' to a number
+=DATEVALUE("5 February 2020") => Date(43866)
+=MONTH("February 5, 2020") => ERR Cannot convert 'February 5, 2020' to a number
+=DATEVALUE("5 mar 2020") => Date(43895)
+=MONTH("mar 5, 2020") => ERR Cannot convert 'mar 5, 2020' to a number
+=DATEVALUE("5 April 2020") => Date(43926)
+=MONTH("April 5, 2020") => ERR Cannot convert 'April 5, 2020' to a number
+=DATEVALUE("5 May 2020") => Date(43956)
+=MONTH("May 5, 2020") => ERR Cannot convert 'May 5, 2020' to a number
+=DATEVALUE("5 jun 2020") => Date(43987)
+=MONTH("jun 5, 2020") => ERR Cannot convert 'jun 5, 2020' to a number
+=DATEVALUE("5 July 2020") => Date(44017)
+=MONTH("July 5, 2020") => ERR Cannot convert 'July 5, 2020' to a number
+=DATEVALUE("5 Aug 2020") => Date(44048)
+=MONTH("Aug 5, 2020") => ERR Cannot convert 'Aug 5, 2020' to a number
+=DATEVALUE("5 Sept 2020") => Date(44079)
+=MONTH("Sept 5, 2020") => ERR Cannot convert 'Sept 5, 2020' to a number
+=DATEVALUE("5 October 2020") => Date(44109)
+=MONTH("October 5, 2020") => ERR Cannot convert 'October 5, 2020' to a number
+=DATEVALUE("5 nov 2020") => Date(44140)
+=MONTH("nov 5, 2020") => ERR Cannot convert 'nov 5, 2020' to a number
+=DATEVALUE("5 December 2020") => Date(44170)
+=MONTH("December 5, 2020") => ERR Cannot convert 'December 5, 2020' to a number
+=DATEVALUE("5 Foo 2020") => ERR DATEVALUE: cannot parse '5 Foo 2020'
+=MONTH("Foo 5, 2020") => ERR Cannot convert 'Foo 5, 2020' to a number
+=EUROCONVERT(100,"BEF","EUR") => 2.48
+=EUROCONVERT(100,"EUR","BEF",TRUE,3) => 4033.99
+=EUROCONVERT(100,"LUF","EUR") => 2.48
+=EUROCONVERT(100,"EUR","LUF",TRUE,3) => 4033.99
+=EUROCONVERT(100,"DEM","EUR") => 51.13
+=EUROCONVERT(100,"EUR","DEM",TRUE,3) => 195.583
+=EUROCONVERT(100,"ESP","EUR") => 0.6
+=EUROCONVERT(100,"EUR","ESP",TRUE,3) => 16638.6
+=EUROCONVERT(100,"FRF","EUR") => 15.24
+=EUROCONVERT(100,"EUR","FRF",TRUE,3) => 655.957
+=EUROCONVERT(100,"IEP","EUR") => 126.97
+=EUROCONVERT(100,"EUR","IEP",TRUE,3) => 78.7564
+=EUROCONVERT(100,"ITL","EUR") => 0.05
+=EUROCONVERT(100,"EUR","ITL",TRUE,3) => 193627
+=EUROCONVERT(100,"NLG","EUR") => 45.38
+=EUROCONVERT(100,"EUR","NLG",TRUE,3) => 220.371
+=EUROCONVERT(100,"ATS","EUR") => 7.27
+=EUROCONVERT(100,"EUR","ATS",TRUE,3) => 1376.0300000000002
+=EUROCONVERT(100,"PTE","EUR") => 0.5
+=EUROCONVERT(100,"EUR","PTE",TRUE,3) => 20048.2
+=EUROCONVERT(100,"FIM","EUR") => 16.82
+=EUROCONVERT(100,"EUR","FIM",TRUE,3) => 594.573
+=EUROCONVERT(100,"GRD","EUR") => 0.29
+=EUROCONVERT(100,"EUR","GRD",TRUE,3) => 34075
+=EUROCONVERT(100,"SIT","EUR") => 0.42
+=EUROCONVERT(100,"EUR","SIT",TRUE,3) => 23964
+=EUROCONVERT(100,"XXX","EUR") => #VALUE!
+=EUROCONVERT(100,"EUR","XXX",TRUE,3) => #VALUE!
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),1) => 23
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),2) => 22
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),3) => 21
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),4) => 21
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),5) => 22
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),6) => 23
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),7) => 23
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),11) => 27
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),12) => 26
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),13) => 26
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),14) => 26
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),15) => 27
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),16) => 27
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),17) => 27
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),0) => ERR NETWORKDAYS.INTL: invalid weekend 0
+=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),99) => ERR NETWORKDAYS.INTL: invalid weekend 99
+=WORKDAY.INTL(DATE(2024,1,1),10,"0000011") => Date(45306)
+=WORKDAY.INTL(DATE(2024,1,1),10,"1111111") => ERR NETWORKDAYS.INTL: the weekend mask leaves no working day
+=SINH(0) => 0
+=SINH(0.5) => 0.5210953054937474
+=SINH(2) => 3.626860407847019
+=SINH(-3) => -10.017874927409903
+=SINH("x") => ERR Cannot convert 'x' to a number
+=SINH(1E+308) => #NUM!
+=SINH(1,2) => ERR SINH requires 1 argument
+=COSH(0) => 1
+=COSH(0.5) => 1.1276259652063807
+=COSH(2) => 3.7621956910836314
+=COSH(-3) => 10.067661995777765
+=COSH("x") => ERR Cannot convert 'x' to a number
+=COSH(1E+308) => #NUM!
+=COSH(1,2) => ERR COSH requires 1 argument
+=TANH(0) => 0
+=TANH(0.5) => 0.46211715726000974
+=TANH(2) => 0.9640275800758169
+=TANH(-3) => -0.9950547536867305
+=TANH("x") => ERR Cannot convert 'x' to a number
+=TANH(1E+308) => 1
+=TANH(1,2) => ERR TANH requires 1 argument
+=ASINH(0) => 0
+=ASINH(0.5) => 0.48121182505960347
+=ASINH(2) => 1.4436354751788103
+=ASINH(-3) => -1.8184464592320668
+=ASINH("x") => ERR Cannot convert 'x' to a number
+=ASINH(1E+308) => 709.889355822726
+=ASINH(1,2) => ERR ASINH requires 1 argument
+=ACOSH(0) => #NUM!
+=ACOSH(0.5) => #NUM!
+=ACOSH(2) => 1.3169578969248166
+=ACOSH(-3) => #NUM!
+=ACOSH("x") => ERR Cannot convert 'x' to a number
+=ACOSH(1E+308) => 709.889355822726
+=ACOSH(1,2) => ERR ACOSH requires 1 argument
+=ATANH(0) => 0
+=ATANH(0.5) => 0.5493061443340548
+=ATANH(2) => #NUM!
+=ATANH(-3) => #NUM!
+=ATANH("x") => ERR Cannot convert 'x' to a number
+=ATANH(1E+308) => #NUM!
+=ATANH(1,2) => ERR ATANH requires 1 argument
+=SEC(0) => 1
+=SEC(0.5) => 1.139493927324549
+=SEC(2) => -2.402997961722381
+=SEC(-3) => -1.0101086659079939
+=SEC("x") => ERR Cannot convert 'x' to a number
+=SEC(1E+308) => -1.1219454419418504
+=SEC(1,2) => ERR SEC requires 1 argument
+=SECH(0) => 1
+=SECH(0.5) => 0.886818883970074
+=SECH(2) => 0.2658022288340797
+=SECH(-3) => 0.0993279274194332
+=SECH("x") => ERR Cannot convert 'x' to a number
+=SECH(1E+308) => 0
+=SECH(1,2) => ERR SECH requires 1 argument
+=CSC(0) => #DIV/0!
+=CSC(0.5) => 2.085829642933488
+=CSC(2) => 1.0997501702946164
+=CSC(-3) => -7.086167395737187
+=CSC("x") => ERR Cannot convert 'x' to a number
+=CSC(1E+308) => 2.2055750782137182
+=CSC(1,2) => ERR CSC requires 1 argument
+=CSCH(0) => #DIV/0!
+=CSCH(0.5) => 1.9190347513349437
+=CSCH(2) => 0.2757205647717832
+=CSCH(-3) => -0.09982156966882273
+=CSCH("x") => ERR Cannot convert 'x' to a number
+=CSCH(1E+308) => 0
+=CSCH(1,2) => ERR CSCH requires 1 argument
+=COT(0) => #DIV/0!
+=COT(0.5) => 1.830487721712452
+=COT(2) => -0.45765755436028577
+=COT(-3) => 7.015252551434534
+=COT("x") => ERR Cannot convert 'x' to a number
+=COT(1E+308) => -1.9658487799516644
+=COT(1,2) => ERR COT requires 1 argument
+=COTH(0) => #DIV/0!
+=COTH(0.5) => 2.163953413738653
+=COTH(2) => 1.0373147207275482
+=COTH(-3) => -1.0049698233136892
+=COTH("x") => ERR Cannot convert 'x' to a number
+=COTH(1E+308) => 1
+=COTH(1,2) => ERR COTH requires 1 argument
+=ACOT(0) => 1.5707963267948966
+=ACOT(0.5) => 1.1071487177940904
+=ACOT(2) => 0.46364760900080615
+=ACOT(-3) => 2.819842099193151
+=ACOT("x") => ERR Cannot convert 'x' to a number
+=ACOT(1E+308) => 0
+=ACOT(1,2) => ERR ACOT requires 1 argument
+=ACOTH(0) => #NUM!
+=ACOTH(0.5) => #NUM!
+=ACOTH(2) => 0.5493061443340549
+=ACOTH(-3) => -0.34657359027997264
+=ACOTH("x") => ERR Cannot convert 'x' to a number
+=ACOTH(1E+308) => 0
+=ACOTH(1,2) => ERR ACOTH requires 1 argument
+=IMABS("i") => 1
+=IMREAL("i")&"|"&IMAGINARY("i") => 0|1
+=IMABS("-i") => 1
+=IMREAL("-i")&"|"&IMAGINARY("-i") => 0|-1
+=IMABS("+i") => 1
+=IMREAL("+i")&"|"&IMAGINARY("+i") => 0|1
+=IMABS("3") => 3
+=IMREAL("3")&"|"&IMAGINARY("3") => 3|0
+=IMABS("-2.5") => 2.5
+=IMREAL("-2.5")&"|"&IMAGINARY("-2.5") => -2.5|0
+=IMABS("4j") => 4
+=IMREAL("4j")&"|"&IMAGINARY("4j") => 0|4
+=IMABS("1+i") => 1.4142135623730951
+=IMREAL("1+i")&"|"&IMAGINARY("1+i") => 1|1
+=IMABS("2-3i") => 3.605551275463989
+=IMREAL("2-3i")&"|"&IMAGINARY("2-3i") => 2|-3
+=IMABS("1.5e2+2i") => 150.0133327407934
+=IMREAL("1.5e2+2i")&"|"&IMAGINARY("1.5e2+2i") => 150|2
+=IMABS("x") => ERR IMABS: invalid complex real part
+=IMREAL("x")&"|"&IMAGINARY("x") => ERR IMREAL: invalid complex real part
+=IMABS("1+2k") => ERR IMABS: invalid complex real part
+=IMREAL("1+2k")&"|"&IMAGINARY("1+2k") => ERR IMREAL: invalid complex real part
+=IMABS("") => ERR IMABS: complex value is empty
+=IMREAL("")&"|"&IMAGINARY("") => ERR IMREAL: complex value is empty
+=IMABS("+") => ERR IMABS: invalid complex real part
+=IMREAL("+")&"|"&IMAGINARY("+") => ERR IMREAL: invalid complex real part
+=IMABS("-") => ERR IMABS: invalid complex real part
+=IMREAL("-")&"|"&IMAGINARY("-") => ERR IMREAL: invalid complex real part
+=FILTERXML("<a><b>1</b><b>2</b></a>","//b") => 1,2
+=FILTERXML("<a><b x=""7"">1</b></a>","//b/@x") => 7
+=FILTERXML("<?xml version=""1.0""?><!-- c --><a><b>1</b></a>","/a/b") => 1
+=FILTERXML("<a><b>1</c></a>","//b") => #VALUE!
+=FILTERXML("<a><b>1","//b") => #VALUE!
+=FILTERXML("<a><b>1</b></a>","//b/text()") => 1
+=FILTERXML("<a><b>1</b></a>","") => #VALUE!
+=FILTERXML("<a><b/></a>tail","//b") => 
+=FILTERXML("<a><b><c>q</c></b></a>","/a//c") => q
+=FILTERXML("<a><b>1</b>","//z") => #VALUE!
+=SUBTOTAL(1,A1:B8) => ERR SUBTOTAL: no values
+=SUBTOTAL(1,D1) => 10
+=SUBTOTAL(2,A1:B8) => 0
+=SUBTOTAL(2,D1) => 1
+=SUBTOTAL(3,A1:B8) => 16
+=SUBTOTAL(3,D1) => 1
+=SUBTOTAL(4,A1:B8) => ERR SUBTOTAL: no values
+=SUBTOTAL(4,D1) => 10
+=SUBTOTAL(5,A1:B8) => ERR SUBTOTAL: no values
+=SUBTOTAL(5,D1) => 10
+=SUBTOTAL(6,A1:B8) => 1
+=SUBTOTAL(6,D1) => 10
+=SUBTOTAL(7,A1:B8) => ERR SUBTOTAL: at least 2 numeric values required
+=SUBTOTAL(7,D1) => ERR SUBTOTAL: at least 2 numeric values required
+=SUBTOTAL(8,A1:B8) => ERR SUBTOTAL: at least 1 numeric value required
+=SUBTOTAL(8,D1) => 0
+=SUBTOTAL(9,A1:B8) => 0
+=SUBTOTAL(9,D1) => 10
+=SUBTOTAL(10,A1:B8) => ERR SUBTOTAL: at least 2 numeric values required
+=SUBTOTAL(10,D1) => ERR SUBTOTAL: at least 2 numeric values required
+=SUBTOTAL(11,A1:B8) => ERR SUBTOTAL: at least 1 numeric value required
+=SUBTOTAL(11,D1) => 0
+=CHOOSE({1,2},10,20) => 10,20
+=CHOOSE({1;3},A1:A2,B1:B2,C1:C2) => N,N,2023,2023
+=CHOOSE({1,9},1,2) => #VALUE!
+=CHOOSE(SEQUENCE(2),D1:D2,D3:D4) => 10,20,30,40
+=XLOOKUP(10,D1:D8,A1:B8) => #VALUE!
+=XLOOKUP(10,A1:B8,D1:D8) => #VALUE!
+=LOOKUP(25,D1:D8,A1:A8) => N
+=LOOKUP(25,D1:D8,A1:A2) => #VALUE!
