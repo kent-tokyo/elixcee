@@ -317,9 +317,11 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
+ "crc32fast",
  "elixcee-types",
+ "flate2",
  "libc",
  "memchr",
  "regex",
