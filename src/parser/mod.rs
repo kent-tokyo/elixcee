@@ -2019,6 +2019,18 @@ impl Parser {
                 args: Vec::new(),
             });
         }
+        // `.Merge`, `.Merge True`, `.Merge Across:=True`, `.UnMerge`.
+        if fields.len() == 1
+            && matches!(fields[0].as_str(), "merge" | "unmerge")
+            && *self.peek() != Tok::Eq
+        {
+            let args = self.parse_bare_call_args()?;
+            return Ok(Stmt::ObjectMethodCall {
+                target: ObjectTarget::CurrentWith,
+                method: fields.pop().expect("one field"),
+                args,
+            });
+        }
         let described = fields.join(".");
         self.finish_with_dot(WithMember::Fields(fields), &described)
     }
@@ -5314,6 +5326,7 @@ const CHAIN_PROPERTIES: &[&str] = &[
     "displayname",
     "visible",
     "numberformat",
+    "mergecells",
 ];
 
 /// Methods a chained Range/Worksheet statement can call
@@ -5338,6 +5351,8 @@ const CHAIN_METHODS: &[&str] = &[
     "pastespecial",
     "sort",
     "autofilter",
+    "merge",
+    "unmerge",
 ];
 
 /// `ActiveSheet` as an object expression.

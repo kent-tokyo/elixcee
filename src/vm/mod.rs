@@ -14,6 +14,7 @@ use crate::parser::{self, EntrypointResolution};
 
 mod formatting;
 mod host_io;
+mod merge;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
@@ -6794,6 +6795,8 @@ impl Vm {
                     self.write_range_ref_value(&r, f == "formula", &v)?;
                 } else if FORMAT_PROPERTIES.contains(&path.as_str()) {
                     self.range_format_write(&r, &path, &v)?;
+                } else if path == "mergecells" {
+                    self.range_merge_cells_write(&r, &v)?;
                 } else if path == "numberformat" {
                     let code = vba_to_str(&v);
                     for area in &r.areas {
@@ -17628,7 +17631,9 @@ impl Vm {
                 } else if let Some(ObjectRef::Table(table)) = reference {
                     return self.table_method(table, method, args);
                 } else if let Some(ObjectRef::Range(range)) = reference {
-                    if matches!(method.as_str(), "clear" | "clearcontents") {
+                    if matches!(method.as_str(), "merge" | "unmerge") {
+                        self.range_merge_method(&range, method, args)?;
+                    } else if matches!(method.as_str(), "clear" | "clearcontents") {
                         if !args.is_empty() {
                             return Err(format!("Range.{} expects no arguments", method));
                         }
@@ -18889,6 +18894,10 @@ impl Vm {
                         let v = self.eval_expr(value)?;
                         self.write_range_ref_value(&r, field == "formula", &v)?;
                         return Ok(());
+                    }
+                    if field == "mergecells" {
+                        let v = self.eval_expr(value)?;
+                        return self.range_merge_cells_write(&r, &v);
                     }
                     if field == "numberformat" || FORMAT_PROPERTIES.contains(&field.as_str()) {
                         let v = self.eval_expr(value)?;

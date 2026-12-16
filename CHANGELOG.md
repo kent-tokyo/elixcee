@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: merged cells. `Range.Merge` (also `Across:=True`), `Range.UnMerge`,
+  `Range.MergeCells` (read and write) and `Range.MergeArea` now run on any
+  Range, Range variable, `Selection` or `With` block, and the merges are saved
+  with the workbook. They used to be skipped (I1002). As in Excel, merging keeps
+  only the upper-left value and absorbs any merge the range touches.
 - VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
   (`lo.ListRows.Add` then failed with "the table would overlap another
   table"). Table objects now track the table's internal name, which a rename
