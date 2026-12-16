@@ -378,3 +378,66 @@ fn object_variables_for_workbooks_sheets_and_ranges() {
         Variant::Str("$A$1".into()),
     );
 }
+
+#[test]
+fn statements_with_computed_range_addresses() {
+    // Each address is built at run time, so the parser leaves a slot that
+    // the VM fills before running the statement.
+    let prelude = "c = \"A\"\nn = 1\nRange(c & n).Value = 1\nRange(c & n + 1).Value = 2\nRange(c & n + 2).Value = 3\n";
+    let run_with = |body: &str| run(&format!("{prelude}{body}"), "");
+    for body in [
+        "Range(c & n + 1).Delete Shift:=xlUp",
+        "Range(c & n + 1).Insert Shift:=xlDown",
+        "Range(c & n & \":\" & c & n + 2).Sort Key1:=Range(c & n), Order1:=xlDescending",
+        "Range(c & n & \":\" & c & n + 2).AutoFilter Field:=1, Criteria1:=\">1\"",
+        "Range(c & n & \":\" & c & n + 2).Name = \"Computed\"",
+        "Range(c & n & \":\" & c & n + 2).Copy Destination:=Range(\"B\" & n)",
+        "Range(c & n).Copy\nRange(\"C\" & n).PasteSpecial",
+        "Range(c & n).Offset(0, 3).Value = 9",
+        "Set u = Union(Range(c & n), Range(\"B\" & n))\nx = u.Areas.Count",
+        "Set i = Intersect(Range(c & n & \":B9\"), Range(\"A1:\" & c & n + 1))\ni.Value = 5",
+        "x = Range(c & n & \":\" & c & n + 2).SpecialCells(xlCellTypeConstants).Count",
+        "x = Union(Range(c & n), Range(\"C\" & n)).Areas(2).Address",
+        "With Range(c & n)\n.Value = 7\nEnd With",
+        "Set r = Range(c & n)\nr.Value = 8",
+        "x = Range(c & n).Offset(1, 0).Value",
+    ] {
+        let result = run_with(body);
+        assert!(result.is_ok(), "{body}: {:?}", result.err());
+    }
+    let vm =
+        run_with("Range(c & n & \":\" & c & n + 2).Copy Destination:=Range(\"B\" & n)").unwrap();
+    assert_eq!(vm.get_cell(3, 2), Variant::Integer(3));
+    let vm = run_with("Range(c & n + 1).Delete Shift:=xlUp").unwrap();
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(3));
+}
+
+#[test]
+fn excel_constants_in_statement_arguments_ignore_case() {
+    // `xlCalculationAutomatic`, `xlDescending` and `xlYes` are matched
+    // whatever their casing (they were once compared case-sensitively).
+    let vm = run("Application.Calculation = xlCalculationManual", "").unwrap();
+    assert_eq!(vm.calc_mode, CalculationMode::Manual);
+    let vm = run(
+        "Application.Calculation = xlCalculationManual\nApplication.Calculation = xlCalculationAutomatic",
+        "",
+    )
+    .unwrap();
+    assert_eq!(vm.calc_mode, CalculationMode::Automatic);
+    let vm = run(
+        "Range(\"A1\").Value = \"Head\"\nRange(\"A2\").Value = 1\nRange(\"A3\").Value = 3\nRange(\"A4\").Value = 2\n\
+         Range(\"A1:A4\").Sort Key1:=Range(\"A1\"), Order1:=xlDescending, Header:=xlYes",
+        "",
+    )
+    .unwrap();
+    let column: Vec<_> = (1..=4).map(|r| vm.get_cell(r, 1)).collect();
+    assert_eq!(
+        column,
+        [
+            Variant::Str("Head".into()),
+            Variant::Integer(3),
+            Variant::Integer(2),
+            Variant::Integer(1)
+        ]
+    );
+}

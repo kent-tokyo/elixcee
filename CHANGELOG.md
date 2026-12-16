@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `Application.Calculation = xlCalculationAutomatic` switched to
+  manual mode, and `Range.Sort Order1:=xlDescending, Header:=xlYes` sorted
+  ascending without a header, because the constants were matched
+  case-sensitively. Common Excel constants (`xlAscending`, `xlDescending`,
+  `xlYes`, `xlNo`, paste types, border edges and weights, format-condition
+  operators, `xlA1`/`xlR1C1`, file formats) are now also defined as values,
+  so they work in computed arguments.
 - Formulas: `TREND` and `GROWTH` accept an omitted `known_x` (defaulting
   to `{1;2;3;…}`), `GROWTH` accepts zero or negative x values (only
   `known_y` must be positive), and with one x variable both spill in the

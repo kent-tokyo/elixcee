@@ -266,3 +266,124 @@ fn saving_applies_every_queued_chart_edit_to_a_real_chart() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_conditional_format_kind_saves_as_a_valid_package() {
+    use vm::ConditionalFormatKind as K;
+    let dir = std::env::temp_dir().join(format!("elixcee-cf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("cf.xlsx");
+    let out = out.to_str().unwrap();
+    let mut vm = Vm::new();
+    for r in 1..=5 {
+        vm.set_cell_value(r, 1, Variant::Integer(r as i64)).unwrap();
+        vm.set_cell_value(r, 2, Variant::Str(format!("item {r}")))
+            .unwrap();
+    }
+    let style = Some(crate::reader::ConditionalFormatStyle {
+        bold: true,
+        italic: true,
+        underline: true,
+        font_color: Some("FF0000".into()),
+        fill_color: Some("FFFF00".into()),
+    });
+    let kinds = vec![
+        K::CellIs {
+            operator: "between".into(),
+            formula1: "1".into(),
+            formula2: Some("3".into()),
+        },
+        K::CellIs {
+            operator: "greaterThan".into(),
+            formula1: "\"a&b\"".into(),
+            formula2: None,
+        },
+        K::Expression {
+            formula: "=$A1>2".into(),
+        },
+        K::Text {
+            rule_type: "containsText".into(),
+            text: "it\"em".into(),
+        },
+        K::Text {
+            rule_type: "notContainsText".into(),
+            text: "x".into(),
+        },
+        K::Text {
+            rule_type: "beginsWith".into(),
+            text: "it".into(),
+        },
+        K::Text {
+            rule_type: "endsWith".into(),
+            text: "5".into(),
+        },
+        K::DuplicateValues,
+        K::UniqueValues,
+        K::Top10 {
+            rank: 2,
+            percent: true,
+            bottom: true,
+        },
+        K::Top10 {
+            rank: 3,
+            percent: false,
+            bottom: false,
+        },
+        K::AboveAverage {
+            above: false,
+            equal: true,
+        },
+        K::AboveAverage {
+            above: true,
+            equal: false,
+        },
+        K::ColorScale {
+            colors: vec!["FFF8696B".into(), "FF63BE7B".into()],
+        },
+        K::ColorScale {
+            colors: vec!["FFF8696B".into(), "FFFFEB84".into(), "FF63BE7B".into()],
+        },
+        K::DataBar {
+            color: "FF638EC6".into(),
+        },
+    ];
+    for (index, kind) in kinds.into_iter().enumerate() {
+        vm.add_conditional_format_on_sheet(
+            "sheet1",
+            vm::ConditionalFormatRule {
+                sqref: vec![((1, 1), (5, 2)), ((7, 1), (7, 1))],
+                kind,
+                style: if index % 2 == 0 { style.clone() } else { None },
+                stop_if_true: index % 3 == 0,
+            },
+        );
+    }
+    save_workbook(&vm, out).unwrap();
+    let errors: Vec<_> = crate::validate::validate_path(out)
+        .unwrap()
+        .into_iter()
+        .filter(|finding| matches!(finding.severity, crate::validate::Severity::Error))
+        .map(|finding| format!("{} {}: {}", finding.part, finding.code, finding.message))
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let sheet = read_part(out, "xl/worksheets/sheet1.xml");
+    for expected in [
+        "type=\"cellIs\"",
+        "type=\"expression\"",
+        "type=\"containsText\"",
+        "type=\"notContainsText\"",
+        "type=\"beginsWith\"",
+        "type=\"endsWith\"",
+        "type=\"duplicateValues\"",
+        "type=\"uniqueValues\"",
+        "percent=\"1\" bottom=\"1\" rank=\"2\"",
+        "aboveAverage=\"0\" equalAverage=\"1\"",
+        "<cfvo type=\"percentile\" val=\"50\"/>",
+        "<dataBar>",
+        "stopIfTrue=\"1\"",
+        "sqref=\"A1:B5 A7\"",
+    ] {
+        assert!(sheet.contains(expected), "{expected} missing from {sheet}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2980,7 +2980,7 @@ impl Parser {
                                     String::new()
                                 }
                             };
-                            descending = val.contains("descend");
+                            descending = val.to_ascii_lowercase().contains("descend");
                         }
                         "header" => {
                             let val = match self.peek().clone() {
@@ -2993,7 +2993,7 @@ impl Parser {
                                     String::new()
                                 }
                             };
-                            header = val.contains("yes");
+                            header = val.to_ascii_lowercase().contains("yes");
                         }
                         _ => {
                             self.parse_expr()?;
@@ -3254,7 +3254,7 @@ impl Parser {
             "calculation" => {
                 self.expect_tok(Tok::Eq)?;
                 let val = self.consume_ident()?;
-                let mode = if val.contains("automatic") {
+                let mode = if val.to_ascii_lowercase().contains("automatic") {
                     CalcModeValue::Automatic
                 } else {
                     CalcModeValue::Manual
