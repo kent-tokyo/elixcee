@@ -51,6 +51,11 @@ All notable changes to this project are documented in this file, following the [
   edge (they returned the row above). `F().Prop` on a function result is an
   error instead of a crash.
 
+## [1.0.21] - 2026-12-17
+
+- `elixcee-wasm` 0.1.8 tracks `elixcee` 1.0.21 (3D references follow tab
+  order). `elixcee-types` stays at 0.4.3. `@elixcee/xlsx` stays at 0.1.3.
+
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
