@@ -1585,7 +1585,12 @@ mod render_tests {
     use super::*;
 
     fn rect(r1: u32, c1: u32, r2: u32, c2: u32) -> Rect {
-        Rect { start_row: r1, start_col: c1, end_row: r2, end_col: c2 }
+        Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        }
     }
 
     fn evidence(suggested: Option<&str>) -> ResolutionEvidence {
@@ -1602,7 +1607,12 @@ mod render_tests {
         vec![
             K::WorksheetNotFound(evidence(Some("Sheet1"))),
             K::WorkbookNotFound(evidence(None)),
-            K::ArrayIndexOutOfBounds { name: "arr".into(), index: 7, lower: 0, upper: 3 },
+            K::ArrayIndexOutOfBounds {
+                name: "arr".into(),
+                index: 7,
+                lower: 0,
+                upper: 3,
+            },
             K::PasteShapeMismatch {
                 source_addr: "A1:B2".into(),
                 source_rows: 2,
@@ -1615,8 +1625,12 @@ mod render_tests {
                 transpose: true,
                 copy_span: None,
             },
-            K::PasteWithoutCopy { dest_addr: "C3".into() },
-            K::SheetProtected { sheet: "Locked".into() },
+            K::PasteWithoutCopy {
+                dest_addr: "C3".into(),
+            },
+            K::SheetProtected {
+                sheet: "Locked".into(),
+            },
             K::PasteIntoNonAnchorMergedCell {
                 dest_addr: "B2".into(),
                 dest_sheet: "Sheet1".into(),
@@ -1675,8 +1689,16 @@ mod render_tests {
 
     #[test]
     fn every_root_cause_renders_as_text_and_json() {
-        let at = SourceLocation { file: "m.bas".into(), line: 4, column: 2 };
-        let copied = SourceLocation { file: "m.bas".into(), line: 3, column: 5 };
+        let at = SourceLocation {
+            file: "m.bas".into(),
+            line: 4,
+            column: 2,
+        };
+        let copied = SourceLocation {
+            file: "m.bas".into(),
+            line: 3,
+            column: 5,
+        };
         for kind in kinds() {
             let diag = failed(kind);
             let code = diag.root_cause.as_ref().unwrap().code;

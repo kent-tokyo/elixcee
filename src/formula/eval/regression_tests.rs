@@ -113,10 +113,20 @@ fn text_with_a_date_format_outside_the_date_range_is_a_value_error() {
         "=TEXT(1E+21,\"yyyy\")",
         "=TEXT(-0.5,\"h:mm\")",
     ] {
-        assert_eq!(calc(formula), Ok(Variant::Error(ExcelError::Value)), "{formula}");
+        assert_eq!(
+            calc(formula),
+            Ok(Variant::Error(ExcelError::Value)),
+            "{formula}"
+        );
     }
-    assert_eq!(calc("=TEXT(2958465,\"yyyy-mm-dd\")"), Ok(Variant::Str("9999-12-31".into())));
+    assert_eq!(
+        calc("=TEXT(2958465,\"yyyy-mm-dd\")"),
+        Ok(Variant::Str("9999-12-31".into()))
+    );
     assert_eq!(calc("=TEXT(-1,\"0.0\")"), Ok(Variant::Str("-1.0".into())));
     // Range.Text-style display keeps a placeholder instead of an error.
-    assert_eq!(crate::formula::numfmt::format_number(-1.0, "yyyy"), "########");
+    assert_eq!(
+        crate::formula::numfmt::format_number(-1.0, "yyyy"),
+        "########"
+    );
 }

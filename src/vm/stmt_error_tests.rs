@@ -14,10 +14,16 @@ fn run(main: &str, class: &str) -> Result<Vm, String> {
     } else {
         format!("Attribute VB_Name = \"Main\"\nSub T()\n{main}\nEnd Sub\n")
     };
-    let mut modules = vec![("main".to_string(), parser::parse(&main_src).map_err(|e| e.to_string())?)];
+    let mut modules = vec![(
+        "main".to_string(),
+        parser::parse(&main_src).map_err(|e| e.to_string())?,
+    )];
     if !class.is_empty() {
         let class_src = format!("{CLASS_HEAD}{class}\n");
-        modules.push(("thing".to_string(), parser::parse(&class_src).map_err(|e| e.to_string())?));
+        modules.push((
+            "thing".to_string(),
+            parser::parse(&class_src).map_err(|e| e.to_string())?,
+        ));
     }
     let mut vm = Vm::new();
     vm.print_msgbox = false;
@@ -45,13 +51,29 @@ fn loop_and_lookup_errors() {
     fails("For i = 1 To 5 Step 0\nNext i", "", "step cannot be zero");
     fails("For Each x In Application\nNext x", "", "Nothing");
     fails("Call NoSuchThing", "", "'nosuchthing' not found");
-    fails("Dim c As New Collection\nc.Add 1, \"k\"\nc.Add 2, \"k\"", "", "already associated");
-    fails("Dim c As New Collection\nc.Remove 5", "", "Invalid procedure call");
+    fails(
+        "Dim c As New Collection\nc.Add 1, \"k\"\nc.Add 2, \"k\"",
+        "",
+        "already associated",
+    );
+    fails(
+        "Dim c As New Collection\nc.Remove 5",
+        "",
+        "Invalid procedure call",
+    );
     fails("Dim a(2)\na(5) = 1", "", "Subscript out of range");
     fails("Dim a(2)\nx = a(5)", "", "Subscript out of range");
     fails("x = 5\nx(1) = 2", "", "'x' is not an array");
-    fails("Set obj = Nothing\nobj.Foo = 1", "", "Object variable or With block variable not set");
-    fails("Set obj = Nothing\nSet obj.Foo = Nothing", "", "Object variable or With block variable not set");
+    fails(
+        "Set obj = Nothing\nobj.Foo = 1",
+        "",
+        "Object variable or With block variable not set",
+    );
+    fails(
+        "Set obj = Nothing\nSet obj.Foo = Nothing",
+        "",
+        "Object variable or With block variable not set",
+    );
 }
 
 #[test]
@@ -69,7 +91,12 @@ fn arrays_resize_and_erase() {
         Variant::Str("[]".into()),
         Variant::Empty,
     );
-    cells("Dim x\nReDim Preserve x(3)", "", Variant::Empty, Variant::Empty);
+    cells(
+        "Dim x\nReDim Preserve x(3)",
+        "",
+        Variant::Empty,
+        Variant::Empty,
+    );
 }
 
 #[test]
@@ -104,7 +131,12 @@ fn worksheet_edits_through_statements() {
         Variant::Integer(2),
         Variant::Integer(2),
     );
-    cells("Rows(2).Delete\nColumns(\"B\").Delete", "", Variant::Empty, Variant::Empty);
+    cells(
+        "Rows(2).Delete\nColumns(\"B\").Delete",
+        "",
+        Variant::Empty,
+        Variant::Empty,
+    );
     cells("ActiveSheet.Calculate", "", Variant::Empty, Variant::Empty);
 }
 
@@ -125,7 +157,11 @@ fn procedure_argument_errors() {
         "",
         "'f' expects 1 argument(s), got 3",
     );
-    fails("Sub S(ByRef o As Object)\nEnd Sub\nSub T()\nS 5\nEnd Sub", "", "must be an object variable");
+    fails(
+        "Sub S(ByRef o As Object)\nEnd Sub\nSub T()\nS 5\nEnd Sub",
+        "",
+        "must be an object variable",
+    );
     fails(
         "Function G(ByRef x As Collection)\nG = x.Count\nEnd Function\nSub T()\nx = G(3)\nEnd Sub",
         "",
@@ -148,7 +184,11 @@ fn explicit_byref_arguments() {
         "",
         "ByRef argument 1 of 'g'",
     );
-    fails("Sub Bump(ByRef v)\nEnd Sub\nSub T()\nx = 5\nBump x * 1\nEnd Sub", "", "ByRef argument 1 of 'bump'");
+    fails(
+        "Sub Bump(ByRef v)\nEnd Sub\nSub T()\nx = 5\nBump x * 1\nEnd Sub",
+        "",
+        "ByRef argument 1 of 'bump'",
+    );
     cells(
         "Sub Bump(ByRef v)\nv = v + 1\nEnd Sub\nSub T()\nDim a(3)\nBump a(1)\nBump a(1)\n\
          Range(\"A1\").Value = a(1)\nDim m(1, 1)\nBump m(1, 1)\nRange(\"B1\").Value = m(1, 1)\nEnd Sub",
@@ -168,11 +208,23 @@ fn explicit_byref_arguments() {
 #[test]
 fn class_member_errors() {
     let twice = "Public Function Twice(n)\nTwice = n * 2\nEnd Function";
-    fails("Dim t As New Thing\nx = t.Twice()", twice, "'twice' expects at least 1 argument(s), got 0");
+    fails(
+        "Dim t As New Thing\nx = t.Twice()",
+        twice,
+        "'twice' expects at least 1 argument(s), got 0",
+    );
     fails("Dim t As New Thing\nx = t.Twice(1, 2)", twice, "got 2");
     let present = "Public Sub Present()\nEnd Sub";
-    fails("Dim t As New Thing\nt.Missing 1", present, "'Get missing' not found");
-    fails("Dim t As New Thing\nx = t.Missing(1)", present, "'Get missing' not found");
+    fails(
+        "Dim t As New Thing\nt.Missing 1",
+        present,
+        "'Get missing' not found",
+    );
+    fails(
+        "Dim t As New Thing\nx = t.Missing(1)",
+        present,
+        "'Get missing' not found",
+    );
     fails(
         "Dim t As New Thing\nWith t\n.Field = 5\nRange(\"A1\").Value = .Field\n.Nope = 1\nEnd With",
         "Public Field As Long",
@@ -212,5 +264,117 @@ fn class_properties_get_let_and_set() {
          Public Property Set Child(v As Object)\nSet m = v\nEnd Property",
         Variant::Integer(1),
         Variant::Integer(5),
+    );
+}
+
+#[test]
+fn object_variables_for_workbooks_sheets_and_ranges() {
+    cells(
+        "Set wb = ThisWorkbook\nSet ws = wb.Worksheets(\"Sheet1\")\nws.Range(\"A1\").Value = 1\n\
+         Set w2 = wb.Sheets(1)\nRange(\"B1\").Value = w2.Index",
+        "",
+        Variant::Integer(1),
+        Variant::Integer(1),
+    );
+    fails(
+        "Set wb = ThisWorkbook\nSet ws = wb.Worksheets(\"Nope\")",
+        "",
+        "Sheet 'Nope' not found",
+    );
+    fails(
+        "Set ws = ActiveSheet\nx = ws.Bogus",
+        "",
+        "Worksheet property 'bogus' is not implemented",
+    );
+    fails(
+        "Set ws = ActiveSheet\nws.Bogus",
+        "",
+        "Worksheet method 'bogus' is not implemented",
+    );
+    fails(
+        "Set ws = ActiveSheet\nws.Bogus = 1",
+        "",
+        "Worksheet property 'bogus' is not writable",
+    );
+    fails(
+        "Set n = Nothing\nx = n.Value",
+        "",
+        "Object variable or With block variable not set",
+    );
+    fails(
+        "Set n = Nothing\nn.Value = 1",
+        "",
+        "Object variable or With block variable not set",
+    );
+    fails(
+        "Set n = Nothing\nn.Clear",
+        "",
+        "Object variable or With block variable not set",
+    );
+    cells(
+        "Set r = Range(\"A1:B2\")\nRange(\"A1\").Value = r.Address(False, False)\n\
+         Range(\"B1\").Value = r.Address(External:=True)",
+        "",
+        Variant::Str("A1:B2".into()),
+        Variant::Str("'sheet1'!$A$1:$B$2".into()),
+    );
+    cells(
+        "Set r = Range(\"A1\")\nr.Formula = \"=1+2\"\nRange(\"B1\").Value = r.HasFormula",
+        "",
+        Variant::Integer(3),
+        Variant::Boolean(true),
+    );
+    cells(
+        "Set r = Range(\"A1\")\nRange(\"A1\").Value = r.Offset(1, 1).Address\nRange(\"B1\").Value = r.Resize(2, 3).Address",
+        "",
+        Variant::Str("$B$2".into()),
+        Variant::Str("$A$1:$C$2".into()),
+    );
+    cells(
+        "Set r = Range(\"A1:A3\")\nSet x = Intersect(r, Range(\"A2:C2\"))\nRange(\"A1\").Value = x.Address\n\
+         Set u = Union(r, Range(\"C1\"))\nRange(\"B1\").Value = u.Areas.Count",
+        "",
+        Variant::Str("$A$2".into()),
+        Variant::Integer(2),
+    );
+    cells(
+        "Range(\"A1\").Value = 1\nRange(\"A5\").Value = 1\nSet r = Range(\"A1\")\n\
+         Range(\"A1\").Value = r.End(xlDown).Row\nRange(\"B1\").Value = Range(\"A5\").End(xlUp).Row",
+        "",
+        Variant::Integer(5),
+        Variant::Integer(1),
+    );
+    cells(
+        "Range(\"C1\").Value = 1\nRange(\"E1\").Value = 1\nRange(\"A1\").Value = Range(\"E1\").End(xlToLeft).Column\n\
+         Range(\"B1\").Value = Range(\"C1\").End(xlToRight).Column",
+        "",
+        Variant::Integer(3),
+        Variant::Integer(5),
+    );
+    cells(
+        "Set s = Worksheets.Add(Before:=Worksheets(1))\ns.Name = \"First\"\nRange(\"A1\").Value = Worksheets(1).Name",
+        "",
+        Variant::Str("First".into()),
+        Variant::Empty,
+    );
+    cells(
+        "Set t = Worksheets.Add(After:=Worksheets(1), Count:=1)\nRange(\"A1\").Value = Worksheets.Count",
+        "",
+        Variant::Integer(2),
+        Variant::Empty,
+    );
+    fails("Set s = Worksheets.Add(5)", "", "expected a Range");
+    cells(
+        "Set ws = Worksheets.Add\nws.Delete\nRange(\"A1\").Value = Worksheets.Count",
+        "",
+        Variant::Integer(1),
+        Variant::Empty,
+    );
+    cells(
+        "Set ws = ActiveSheet\nws.Activate\nws.Select\nws.Range(\"A1\").Value = 1\n\
+         Range(\"B1\").Value = ws.UsedRange.Address",
+        "",
+        Variant::Integer(1),
+        Variant::Str("$A$1".into()),
     );
 }

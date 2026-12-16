@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: `ws.Delete` on the active sheet (for example a sheet just made by
+  `Worksheets.Add`) now deletes it and activates the neighbouring tab, as
+  Excel does, instead of silently doing nothing; deleting the last sheet is
+  an error. `Worksheets.Add` names new tabs `Sheet2`, `Sheet3`, … instead of
+  `sheet2`.
 - Formulas: `TEXT` with a date/time format and a value outside Excel's
   date range (below 0 or after 31-Dec-9999) returns `#VALUE!` instead of
   hanging or panicking on huge serials; `Range.Text` shows `########`.

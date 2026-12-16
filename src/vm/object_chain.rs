@@ -504,7 +504,8 @@ impl Vm {
             n += 1;
             name = format!("sheet{n}");
         }
-        self.ensure_sheet_at(&name, before.or(after));
+        // Excel names the new tab `SheetN`; the key stays lowercase.
+        self.ensure_sheet_at(&format!("Sheet{n}"), before.or(after));
         self.assign_new_sheet_code_name(&name);
         self.active_sheet = name.clone();
         self.cell_index_dirty = true;

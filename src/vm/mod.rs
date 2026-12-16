@@ -19,9 +19,9 @@ pub(crate) use formatting::FORMAT_PROPERTIES;
 mod builtin_sweep_tests;
 #[cfg(test)]
 mod edit_queue_tests;
+mod object_chain;
 #[cfg(test)]
 mod stmt_error_tests;
-mod object_chain;
 mod worksheet_function;
 use crate::reader::{
     self, AutoFilterDef, DataValidationRule, DataValidationSpec, DateGroupItem,
@@ -9681,6 +9681,26 @@ impl Vm {
     /// deleted sheet's entry would make both checks blind to the deletion.
     fn remove_sheet(&mut self, key: &str, display: &str) -> Result<(), String> {
         self.check_sheet_not_protected(key, display)?;
+        if key == self.active_sheet && self.sheets.contains_key(key) {
+            // Excel deletes the active sheet too and activates its right
+            // neighbour (the left one for the last tab); a workbook must
+            // keep at least one sheet.
+            let position = self.sheet_order.iter().position(|name| name == key);
+            let neighbour = position.and_then(|index| {
+                self.sheet_order
+                    .get(index + 1)
+                    .or_else(|| {
+                        index
+                            .checked_sub(1)
+                            .and_then(|left| self.sheet_order.get(left))
+                    })
+                    .cloned()
+            });
+            let Some(neighbour) = neighbour else {
+                return Err("Method 'Delete' of object '_Worksheet' failed: a workbook must contain at least one sheet".to_string());
+            };
+            self.active_sheet = neighbour;
+        }
         if key != self.active_sheet {
             self.ooxml_structural_edit_dirty = true;
             self.sheet_rename_only = false;
@@ -27996,17 +28016,32 @@ mod tests {
     }
 
     #[test]
-    fn delete_sheet_of_the_active_sheet_no_ops_and_touches_no_map() {
+    fn deleting_the_only_sheet_fails_and_touches_no_map() {
         let mut vm = Vm::new(); // "sheet1" is active by default
         vm.merged_ranges
             .insert("sheet1".to_string(), vec![((1, 2), (1, 4))]);
 
-        // Deleting the active sheet is a documented silent no-op (see remove_sheet) --
-        // must not clear any map either.
-        vm.remove_sheet("sheet1", "Sheet1").unwrap();
+        // Excel refuses to delete a workbook's last sheet.
+        let err = vm.remove_sheet("sheet1", "Sheet1").unwrap_err();
+        assert!(err.contains("at least one sheet"), "{err}");
 
         assert!(vm.sheets.contains_key("sheet1"));
         assert!(vm.merged_ranges.contains_key("sheet1"));
+    }
+
+    #[test]
+    fn deleting_the_active_sheet_activates_its_neighbour() {
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Sheet2");
+        vm.ensure_sheet("Sheet3");
+        vm.active_sheet = "sheet2".to_string();
+        vm.remove_sheet("sheet2", "Sheet2").unwrap();
+        assert!(!vm.sheets.contains_key("sheet2"));
+        assert_eq!(vm.active_sheet, "sheet3");
+        // The last tab hands over to its left neighbour.
+        vm.remove_sheet("sheet3", "Sheet3").unwrap();
+        assert_eq!(vm.active_sheet, "sheet1");
+        assert_eq!(vm.sheet_order, ["sheet1"]);
     }
 
     #[test]
@@ -31869,7 +31904,7 @@ mod tests {
             "    MsgBox i\n",
             "End Sub\n",
         ));
-        assert_eq!(messages, vec!["sheet1", "sheet2", "zeta", "2", "last", "7"]);
+        assert_eq!(messages, vec!["sheet1", "Sheet2", "zeta", "2", "last", "7"]);
     }
 
     #[test]
