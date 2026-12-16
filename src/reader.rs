@@ -17,6 +17,7 @@ use zip::ZipArchive;
 
 pub(crate) mod fast_values;
 mod foreign;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use foreign::decode_text;
 #[cfg(not(target_family = "wasm"))]
 pub mod rows;
