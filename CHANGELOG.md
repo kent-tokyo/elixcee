@@ -10,6 +10,13 @@ All notable changes to this project are documented in this file, following the [
   `WorksheetFunction`, and the WASM bridge's read/calculate/diagnose/editor
   exports (a real workbook fixture built by
   `crates/elixcee-wasm/tests/fixtures/make_features.py`).
+- Python: `elixcee.csv` converts TSV as well as CSV. New `read_tsv`,
+  `write_tsv`, `tsv_to_xlsx` and `xlsx_to_tsv`, and the CSV functions use a
+  tab for `.tsv`/`.tab` paths when no `delimiter` is given.
+- CLI: `elixcee convert <input> <output>` converts CSV/TSV to `.xlsx` and a
+  workbook sheet (`.xlsx`/`.xlsm`/`.ods`) to CSV/TSV, with the same rules as
+  `elixcee.csv` (`--sheet`, `--delimiter`, `--no-convert`, `--bom`). Also
+  available to Rust callers as `elixcee::delimited`.
 
 ## [1.0.19] - 2026-12-11
 
