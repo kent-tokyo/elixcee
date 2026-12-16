@@ -8,7 +8,9 @@
 //! `*x` fill (ignored), colors (ignored), `[$€-407]` currency symbols, `@`,
 //! `General`, and dates/times including `AM/PM`, elapsed `[h]:mm`, and
 //! fractional seconds. Locale is en-US (`.` decimal, `,` grouping, English
-//! month and day names).
+//! month and day names), plus the Japanese calendar: era names `g`/`gg`/`ggg`
+//! and era years `e`/`ee` (`[$-ja-JP-x-gannen]` shows year one as 元), and
+//! `[DBNum1]` kanji numerals in dates and times.
 
 use crate::types::serial_to_ymd;
 
@@ -45,7 +47,9 @@ enum Tok {
     Point,
     Comma,
     Percent,
-    Exp { plus: bool },
+    Exp {
+        plus: bool,
+    },
     Slash,
     At,
     General,
@@ -57,13 +61,43 @@ enum Tok {
     Hour(usize),
     Second(usize),
     FracSecond(usize),
-    AmPm { long: bool, upper: bool },
+    AmPm {
+        long: bool,
+        upper: bool,
+    },
     Elapsed(char, usize),
+    /// Japanese era name: `g` (R), `gg` (令), `ggg` (令和).
+    Era(usize),
+    /// Year within the Japanese era: `e` (1), `ee` (01).
+    EraYear(usize),
 }
 
 struct Section {
     toks: Vec<Tok>,
     cond: Option<(String, f64)>,
+    /// `[DBNum1]`: date and time numbers in kanji (二〇一九, 十五).
+    kanji: bool,
+    /// `[$-ja-JP-x-gannen]`: the first year of an era is 元.
+    gannen: bool,
+}
+
+/// Japanese eras Excel knows, latest first: start serial (1900 system), and
+/// the `g`, `gg` and `ggg` names.
+const ERAS: [(i64, &str, &str, &str); 5] = [
+    (43_586, "R", "令", "令和"), // 2019-05-01
+    (32_516, "H", "平", "平成"), // 1989-01-08
+    (9_856, "S", "昭", "昭和"),  // 1926-12-25
+    (4_595, "T", "大", "大正"),  // 1912-07-30
+    (i64::MIN, "M", "明", "明治"),
+];
+const ERA_START_YEARS: [i32; 5] = [2019, 1989, 1926, 1912, 1868];
+
+/// Whether `code` formats numbers as dates or times (its first section has
+/// a date or time part), the way Excel decides a cell holds a date.
+pub(crate) fn is_date_format(code: &str) -> bool {
+    split_sections(code)
+        .first()
+        .is_some_and(|section| is_date_time(&parse_section(section).toks))
 }
 
 /// Format `n` with an Excel number-format code.
@@ -210,6 +244,8 @@ fn parse_section(src: &str) -> Section {
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
     let mut cond = None;
+    let mut kanji = false;
+    let mut gannen = false;
     let mut i = 0;
     let lower = |c: char| c.to_ascii_lowercase();
     while i < chars.len() {
@@ -253,10 +289,16 @@ fn parse_section(src: &str) -> Section {
                 let low = inner.to_ascii_lowercase();
                 if let Some(rest) = inner.strip_prefix('$') {
                     // [$€-407] currency/locale: emit the symbol part.
+                    // [$-411], [$-ja-JP-x-gannen], [$-1030411] are locale only.
                     let symbol = rest.split('-').next().unwrap_or("");
                     if !symbol.is_empty() {
                         toks.push(Tok::Lit(symbol.to_string()));
                     }
+                    if low.ends_with("-x-gannen") {
+                        gannen = true;
+                    }
+                } else if low == "dbnum1" {
+                    kanji = true;
                 } else if !low.is_empty() && low.chars().all(|c| c == 'h') {
                     toks.push(Tok::Elapsed('h', low.len()));
                 } else if !low.is_empty() && low.chars().all(|c| c == 'm') {
@@ -372,6 +414,17 @@ fn parse_section(src: &str) -> Section {
                 toks.push(Tok::Second(n.min(2)));
                 i += n;
             }
+            'g' | 'G' => {
+                let n = run('g');
+                toks.push(Tok::Era(n.min(3)));
+                i += n;
+            }
+            // `E+`/`E-` (scientific) was matched above.
+            'e' | 'E' => {
+                let n = run('e');
+                toks.push(Tok::EraYear(n.min(2)));
+                i += n;
+            }
             _ => {
                 match toks.last_mut() {
                     Some(Tok::Lit(s)) => s.push(c),
@@ -382,7 +435,12 @@ fn parse_section(src: &str) -> Section {
         }
     }
     resolve_minutes(&mut toks);
-    Section { toks, cond }
+    Section {
+        toks,
+        cond,
+        kanji,
+        gannen,
+    }
 }
 
 fn char_offset(s: &str, char_index: usize) -> usize {
@@ -399,6 +457,7 @@ fn resolve_minutes(toks: &mut [Tok]) {
             matches!(
                 t,
                 Tok::Year(_)
+                    | Tok::EraYear(_)
                     | Tok::Month(_)
                     | Tok::Day(_)
                     | Tok::Hour(_)
@@ -435,6 +494,8 @@ fn is_date_time(toks: &[Tok]) -> bool {
                 | Tok::Second(_)
                 | Tok::AmPm { .. }
                 | Tok::Elapsed(..)
+                | Tok::Era(_)
+                | Tok::EraYear(_)
         )
     })
 }
@@ -442,7 +503,7 @@ fn is_date_time(toks: &[Tok]) -> bool {
 fn render(section: &Section, value: f64, show_minus: bool) -> String {
     let toks = &section.toks;
     if is_date_time(toks) {
-        return render_date_time(toks, if show_minus { -value } else { value });
+        return render_date_time(section, if show_minus { -value } else { value });
     }
     if toks
         .iter()
@@ -808,7 +869,33 @@ fn best_fraction(x: f64, max_den: u64) -> (u64, u64) {
     best
 }
 
-fn render_date_time(toks: &[Tok], serial: f64) -> String {
+/// `n` in kanji numerals: digit by digit (`二〇一九`) or positional (`十五`).
+fn kanji_number(n: i64, digit_by_digit: bool) -> String {
+    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    let digits = n.unsigned_abs().to_string();
+    if digit_by_digit || n.unsigned_abs() >= 100 {
+        return digits
+            .bytes()
+            .map(|b| DIGITS[usize::from(b - b'0')])
+            .collect();
+    }
+    let n = n.unsigned_abs() as usize;
+    let (tens, ones) = (n / 10, n % 10);
+    let mut out = String::new();
+    if tens > 1 {
+        out.push(DIGITS[tens]);
+    }
+    if tens > 0 {
+        out.push('十');
+    }
+    if ones > 0 || tens == 0 {
+        out.push(DIGITS[ones]);
+    }
+    out
+}
+
+fn render_date_time(section: &Section, serial: f64) -> String {
+    let toks = &section.toks;
     let frac_places = toks
         .iter()
         .find_map(|t| match t {
@@ -829,18 +916,43 @@ fn render_date_time(toks: &[Tok], serial: f64) -> String {
     let second = secs_total % 60;
     let twelve = toks.iter().any(|t| matches!(t, Tok::AmPm { .. }));
     let weekday = (day as i64 - 1).rem_euclid(7) as usize;
+    let era = ERAS
+        .iter()
+        .position(|(start, ..)| day as i64 >= *start)
+        .unwrap_or(ERAS.len() - 1);
+    let era_year = y - ERA_START_YEARS[era] + 1;
+    // A number field: kanji under [DBNum1], else zero-padded to `width`.
+    let num = |n: i64, width: usize| -> String {
+        if section.kanji {
+            kanji_number(n, false)
+        } else {
+            format!("{:0width$}", n, width = width)
+        }
+    };
     let mut out = String::new();
     for t in toks {
         match t {
+            Tok::Year(2) if section.kanji => {
+                out.push_str(&kanji_number(i64::from(y.rem_euclid(100)), true))
+            }
+            Tok::Year(_) if section.kanji => out.push_str(&kanji_number(i64::from(y), true)),
             Tok::Year(2) => out.push_str(&format!("{:02}", y.rem_euclid(100))),
             Tok::Year(_) => out.push_str(&format!("{:04}", y)),
-            Tok::Month(1) => out.push_str(&m.to_string()),
-            Tok::Month(2) => out.push_str(&format!("{:02}", m)),
+            Tok::Era(n) => {
+                let (_, short, kanji, long) = ERAS[era];
+                out.push_str(match n {
+                    1 => short,
+                    2 => kanji,
+                    _ => long,
+                });
+            }
+            Tok::EraYear(_) if era_year == 1 && section.gannen => out.push('元'),
+            Tok::EraYear(n) => out.push_str(&num(i64::from(era_year), *n)),
+            Tok::Month(n @ (1 | 2)) => out.push_str(&num(i64::from(m), *n)),
             Tok::Month(3) => out.push_str(&MONTHS[(m as usize).saturating_sub(1) % 12][..3]),
             Tok::Month(5) => out.push_str(&MONTHS[(m as usize).saturating_sub(1) % 12][..1]),
             Tok::Month(_) => out.push_str(MONTHS[(m as usize).saturating_sub(1) % 12]),
-            Tok::Day(1) => out.push_str(&d.to_string()),
-            Tok::Day(2) => out.push_str(&format!("{:02}", d)),
+            Tok::Day(n @ (1 | 2)) => out.push_str(&num(i64::from(d), *n)),
             Tok::Day(3) => out.push_str(&DAYS[weekday][..3]),
             Tok::Day(_) => out.push_str(DAYS[weekday]),
             Tok::Hour(n) => {
@@ -850,10 +962,10 @@ fn render_date_time(toks: &[Tok], serial: f64) -> String {
                 } else {
                     hour
                 };
-                out.push_str(&format!("{:0width$}", h, width = *n));
+                out.push_str(&num(h, *n));
             }
-            Tok::Minute(n) => out.push_str(&format!("{:0width$}", minute, width = *n)),
-            Tok::Second(n) => out.push_str(&format!("{:0width$}", second, width = *n)),
+            Tok::Minute(n) => out.push_str(&num(minute, *n)),
+            Tok::Second(n) => out.push_str(&num(second, *n)),
             Tok::FracSecond(n) => {
                 out.push('.');
                 out.push_str(&format!("{:0width$}", sub, width = *n));
@@ -999,6 +1111,81 @@ mod tests {
         ];
         for (n, code, want) in cases {
             assert_eq!(format_number(*n, code), *want, "{n} with {code:?}");
+        }
+    }
+
+    #[test]
+    fn japanese_era_and_east_asian_dates() {
+        // 43586 = 2019-05-01, the first day of Reiwa; 43585 = 2019-04-30.
+        let cases: &[(f64, &str, &str)] = &[
+            (43586.0, "ggge\"年\"m\"月\"d\"日\"", "令和1年5月1日"),
+            (43586.0, "[$-411]ggge\"年\"m\"月\"d\"日\"", "令和1年5月1日"),
+            (
+                43586.0,
+                "[$-ja-JP-x-gannen]ggge\"年\"m\"月\"d\"日\";@",
+                "令和元年5月1日",
+            ),
+            (
+                43586.0,
+                "[$-1030411]ggge\"年\"m\"月\"d\"日\"",
+                "令和1年5月1日",
+            ),
+            (43585.0, "ggge\"年\"m\"月\"d\"日\"", "平成31年4月30日"),
+            (43585.0, "gge.mm.dd", "平31.04.30"),
+            (43585.0, "ge.m.d", "H31.4.30"),
+            (32515.0, "ggg ee", "昭和 64"),
+            (5000.0, "gggee", "大正02"),
+            (1.0, "ggge", "明治33"),
+            (
+                43586.0,
+                "[DBNum1][$-411]yyyy\"年\"m\"月\"d\"日\"",
+                "二〇一九年五月一日",
+            ),
+            (44190.0, "[DBNum1]m\"月\"d\"日\"", "十二月二十五日"),
+            (
+                43600.0,
+                "[DBNum1]ggge\"年\"m\"月\"d\"日\"",
+                "令和一年五月十五日",
+            ),
+            (43586.0, "yyyy\"년\" m\"월\" d\"일\"", "2019년 5월 1일"),
+            (43586.0, "yyyy\"年\"m\"月\"d\"日\"", "2019年5月1日"),
+        ];
+        for (n, code, want) in cases {
+            assert_eq!(format_number(*n, code), *want, "{n} with {code:?}");
+        }
+        assert_eq!(format_number(1234.5, "0.0E+00"), "1.2E+03");
+        assert_eq!(format_number(0.000123, "0.00e-00"), "1.23E-04");
+    }
+
+    #[test]
+    fn date_format_classification() {
+        for code in [
+            "m/d/yyyy",
+            "yyyy-mm-dd hh:mm",
+            "h:mm AM/PM",
+            "[h]:mm:ss",
+            "ggge\"年\"m\"月\"d\"日\"",
+            "[$-411]ggge\"年\"m\"月\"d\"日\"",
+            "[$-ja-JP-x-gannen]ggge\"年\"m\"月\"d\"日\";@",
+            "[DBNum1][$-411]yyyy\"年\"m\"月\"d\"日\"",
+            "[$-1030411]ggge\"年\"m\"月\"d\"日\"",
+            "yyyy\"년\" m\"월\" d\"일\"",
+            "[$-F800]dddd, mmmm dd, yyyy",
+        ] {
+            assert!(is_date_format(code), "{code} is a date format");
+        }
+        for code in [
+            "General",
+            "0.00",
+            "#,##0",
+            "0.00E+00",
+            "0.0e-0",
+            "@",
+            "\"yyyy\"0",
+            "[Red]0.00",
+            "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
+        ] {
+            assert!(!is_date_format(code), "{code} is not a date format");
         }
     }
 

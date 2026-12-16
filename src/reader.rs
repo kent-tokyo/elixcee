@@ -16,7 +16,13 @@ use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
 pub(crate) mod fast_values;
-pub use fast_values::{CellValueRef, SheetValues, read_sheet_values, read_values};
+mod foreign;
+#[cfg(not(target_family = "wasm"))]
+pub mod rows;
+pub use fast_values::{
+    CellValueRef, ExcelDateTime, SheetValues, TypedValueRef, read_sheet_typed_values,
+    read_sheet_values, read_typed_values, read_values,
+};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -48,6 +54,82 @@ pub struct ReadOptions {
     pub timeout_ms: Option<u64>,
     pub cancellation: Option<Arc<AtomicBool>>,
     pub external_links: ExternalLinksPolicy,
+    /// Size limits on the package and its XML (defaults keep a hostile file
+    /// from exhausting memory; raise them to read very large sheets).
+    pub limits: ReadLimits,
+}
+
+/// Size limits the reader enforces before and while it parses a workbook.
+///
+/// The defaults admit any workbook of ordinary size. A sheet of a million
+/// rows by eight columns needs larger ones, for example:
+///
+/// ```
+/// use elixcee::reader::{ReadLimits, ReadOptions};
+/// let options = ReadOptions {
+///     limits: ReadLimits {
+///         max_zip_entry_bytes: 1 << 30,
+///         max_xml_elements: 64_000_000,
+///         max_xml_attributes: 128_000_000,
+///         max_sheet_cells: 20_000_000,
+///         ..ReadLimits::default()
+///     },
+///     ..ReadOptions::default()
+/// };
+/// assert!(options.validate().is_ok());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// Largest uncompressed size of one ZIP entry (default 256 MiB).
+    pub max_zip_entry_bytes: u64,
+    /// Largest uncompressed size of all ZIP entries together (default 1 GiB).
+    pub max_zip_total_bytes: u64,
+    /// Most elements in one XML part (default 16 million).
+    pub max_xml_elements: usize,
+    /// Most attributes in one XML part (default 32 million).
+    pub max_xml_attributes: usize,
+    /// Most non-empty cells in one sheet (default 5 million).
+    pub max_sheet_cells: usize,
+    /// Most entries in the shared-strings table (default 1 million).
+    pub max_shared_strings: usize,
+    /// Largest total text of the shared-strings table (default 256 MiB).
+    pub max_shared_strings_bytes: usize,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_zip_entry_bytes: ZIP_ENTRY_MAX_BYTES,
+            max_zip_total_bytes: ZIP_MAX_TOTAL_BYTES,
+            max_xml_elements: XML_MAX_ELEMENTS,
+            max_xml_attributes: XML_MAX_ATTRIBUTES,
+            max_sheet_cells: SHEET_MAX_CELLS,
+            max_shared_strings: SHARED_STRINGS_MAX_COUNT,
+            max_shared_strings_bytes: SHARED_STRINGS_MAX_TOTAL_BYTES,
+        }
+    }
+}
+
+impl ReadLimits {
+    fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("max_zip_entry_bytes", self.max_zip_entry_bytes),
+            ("max_zip_total_bytes", self.max_zip_total_bytes),
+            ("max_xml_elements", self.max_xml_elements as u64),
+            ("max_xml_attributes", self.max_xml_attributes as u64),
+            ("max_sheet_cells", self.max_sheet_cells as u64),
+            ("max_shared_strings", self.max_shared_strings as u64),
+            (
+                "max_shared_strings_bytes",
+                self.max_shared_strings_bytes as u64,
+            ),
+        ] {
+            if value == 0 {
+                return Err(format!("{name} must be greater than zero"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn workbook_has_external_link_relationship(xml: &str) -> bool {
@@ -61,6 +143,7 @@ impl Default for ReadOptions {
             timeout_ms: None,
             cancellation: None,
             external_links: ExternalLinksPolicy::Preserve,
+            limits: ReadLimits::default(),
         }
     }
 }
@@ -73,7 +156,7 @@ impl ReadOptions {
         if self.timeout_ms == Some(0) {
             return Err("read timeout_ms must be greater than zero".to_string());
         }
-        Ok(())
+        self.limits.validate()
     }
 }
 
@@ -82,6 +165,7 @@ struct ReadBudget {
     deadline: Option<Instant>,
     cancellation: Option<Arc<AtomicBool>>,
     consumed: u64,
+    limits: ReadLimits,
 }
 
 impl ReadBudget {
@@ -94,6 +178,7 @@ impl ReadBudget {
                 .map(|ms| Instant::now() + Duration::from_millis(ms)),
             cancellation: options.cancellation.clone(),
             consumed: 0,
+            limits: options.limits,
         })
     }
 
@@ -1211,6 +1296,7 @@ pub(crate) fn render_table_xml(table: &TableDef, table_id: u32) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub enum SheetCell {
     Integer(i64),
     Float(f64),
@@ -1219,11 +1305,14 @@ pub enum SheetCell {
     Error(ExcelError),
 }
 
-/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods.
+/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods (and .xls/.xlsb
+/// with the `legacy-formats` feature).
 ///
-/// The extension is validated before opening the path. This keeps the path-based
-/// API's format boundary explicit and avoids treating an XLSX payload as an
-/// arbitrary input format. Extension matching is case-insensitive.
+/// The extension is validated before opening the path (matching is
+/// case-insensitive), then the content decides how the file is read: an
+/// `.xls` that is really an HTML table, XML Spreadsheet 2003 or CSV text (as
+/// many web systems export) is read as what it is, and a password-protected
+/// workbook or an Excel 2.x–4.0 worksheet gets an error that says so.
 pub fn read_workbook(path: &str) -> Result<Vec<WorkbookSheet>, String> {
     read_workbook_with_options(path, &ReadOptions::default())
 }
@@ -1237,16 +1326,33 @@ pub fn read_workbook_with_options(
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(|value| value.to_str());
-    if extension.is_some_and(|value| value.eq_ignore_ascii_case("ods")) {
-        read_ods(path, options)
-    } else if extension.is_some_and(|value| {
+    let ooxml = extension.is_some_and(|value| {
         value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
-    }) {
-        read_xlsx(path, options)
-    } else if extension.is_some_and(is_legacy_extension) {
-        read_legacy(path, options)
+    });
+    let ods = extension.is_some_and(|value| value.eq_ignore_ascii_case("ods"));
+    if !ooxml && !ods && !extension.is_some_and(is_legacy_extension) {
+        return Err(unsupported_input_extension());
+    }
+    // An .xlsx/.xlsm/.ods that is a ZIP file is read as named, without
+    // opening it twice; anything else is judged by its content.
+    let format = if (ooxml || ods) && foreign::starts_like_zip(path)? {
+        if ods {
+            foreign::SourceFormat::Ods
+        } else {
+            foreign::SourceFormat::Xlsx
+        }
     } else {
-        Err(unsupported_input_extension())
+        foreign::detect(path)?
+    };
+    match format {
+        foreign::SourceFormat::Xlsx => read_xlsx(path, options),
+        foreign::SourceFormat::Ods => read_ods(path, options),
+        foreign::SourceFormat::Xls | foreign::SourceFormat::Xlsb => {
+            read_legacy(path, options, format == foreign::SourceFormat::Xlsb)
+        }
+        foreign::SourceFormat::Html => foreign::read_html(path, options),
+        foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
+        foreign::SourceFormat::Text => foreign::read_text(path, options),
     }
 }
 
@@ -1272,7 +1378,11 @@ pub(crate) fn unsupported_input_extension() -> String {
 }
 
 #[cfg(not(feature = "legacy-formats"))]
-fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+fn read_legacy(
+    _path: &str,
+    _options: &ReadOptions,
+    _xlsb: bool,
+) -> Result<Vec<WorkbookSheet>, String> {
     Err("reading .xls/.xlsb needs elixcee built with the `legacy-formats` feature".to_string())
 }
 
@@ -1280,12 +1390,28 @@ fn read_legacy(_path: &str, _options: &ReadOptions) -> Result<Vec<WorkbookSheet>
 /// serials with a date number format), sheet visibility and `.xls` merges.
 /// Styles, comments, tables and other objects are not imported.
 #[cfg(feature = "legacy-formats")]
-fn read_legacy(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+fn read_legacy(
+    path: &str,
+    options: &ReadOptions,
+    xlsb: bool,
+) -> Result<Vec<WorkbookSheet>, String> {
     use calamine::{Data, Reader, SheetType, SheetVisible};
 
     let budget = ReadBudget::new(options)?;
     budget.check()?;
-    let mut workbook = calamine::open_workbook_auto(path).map_err(|e| e.to_string())?;
+    // Chosen by content, not extension: an .xls may hold an .xlsb package.
+    let mut workbook = if xlsb {
+        calamine::open_workbook::<calamine::Xlsb<_>, _>(path)
+            .map(calamine::Sheets::Xlsb)
+            .map_err(|e| e.to_string())
+    } else {
+        calamine::open_workbook::<calamine::Xls<_>, _>(path)
+            .map(calamine::Sheets::Xls)
+            .map_err(|e| match e {
+                calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
+                other => other.to_string(),
+            })
+    }?;
     let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
     let mut sheets = Vec::new();
     for meta in &metadata {
@@ -1871,12 +1997,17 @@ fn validate_workbook_model_count(sheet_count: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_shared_strings(strings: &[String]) -> Result<(), String> {
-    if strings.len() > SHARED_STRINGS_MAX_COUNT {
+    validate_shared_strings_within(strings, &ReadLimits::default())
+}
+
+fn validate_shared_strings_within(strings: &[String], limits: &ReadLimits) -> Result<(), String> {
+    if strings.len() > limits.max_shared_strings {
         return Err(format!(
             "shared strings table is too large ({}; maximum is {})",
             strings.len(),
-            SHARED_STRINGS_MAX_COUNT
+            limits.max_shared_strings
         ));
     }
     let total_bytes = strings
@@ -1885,16 +2016,16 @@ fn validate_shared_strings(strings: &[String]) -> Result<(), String> {
     let Some(total_bytes) = total_bytes else {
         return Err("shared strings size overflows usize".to_string());
     };
-    if total_bytes > SHARED_STRINGS_MAX_TOTAL_BYTES {
+    if total_bytes > limits.max_shared_strings_bytes {
         return Err(format!(
             "shared strings table is too large ({} bytes; maximum is {} bytes)",
-            total_bytes, SHARED_STRINGS_MAX_TOTAL_BYTES
+            total_bytes, limits.max_shared_strings_bytes
         ));
     }
     Ok(())
 }
 
-#[cfg(any(test, feature = "python"))]
+#[cfg(any(test, feature = "python", not(target_family = "wasm")))]
 fn validate_shared_string_refs(xml: &str, shared: &[String]) -> Result<(), String> {
     let mut iter = XmlIter::new(xml);
     let mut cell_type: Option<String> = None;
@@ -1949,15 +2080,30 @@ fn validate_shared_string_refs(xml: &str, shared: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_sheet_model(
     sheet_name: &str,
     cell_count: usize,
     merged_range_count: usize,
 ) -> Result<(), String> {
-    if cell_count > SHEET_MAX_CELLS {
+    validate_sheet_model_within(
+        sheet_name,
+        cell_count,
+        merged_range_count,
+        &ReadLimits::default(),
+    )
+}
+
+fn validate_sheet_model_within(
+    sheet_name: &str,
+    cell_count: usize,
+    merged_range_count: usize,
+    limits: &ReadLimits,
+) -> Result<(), String> {
+    if cell_count > limits.max_sheet_cells {
         return Err(format!(
             "sheet has too many cells: {sheet_name} ({}; maximum is {})",
-            cell_count, SHEET_MAX_CELLS
+            cell_count, limits.max_sheet_cells
         ));
     }
     if merged_range_count > SHEET_MAX_MERGES {
@@ -1969,11 +2115,28 @@ fn validate_sheet_model(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_zip_entry_metadata(
     name: &str,
     uncompressed: u64,
     compressed: u64,
     total_before: u64,
+) -> Result<u64, String> {
+    validate_zip_entry_metadata_within(
+        name,
+        uncompressed,
+        compressed,
+        total_before,
+        &ReadLimits::default(),
+    )
+}
+
+fn validate_zip_entry_metadata_within(
+    name: &str,
+    uncompressed: u64,
+    compressed: u64,
+    total_before: u64,
+    limits: &ReadLimits,
 ) -> Result<u64, String> {
     if name.starts_with('/')
         || name.starts_with('\\')
@@ -1982,19 +2145,20 @@ fn validate_zip_entry_metadata(
     {
         return Err(format!("ZIP entry has an unsafe path: {name}"));
     }
-    if uncompressed > ZIP_ENTRY_MAX_BYTES {
+    if uncompressed > limits.max_zip_entry_bytes {
         return Err(format!(
-            "ZIP entry is too large: {name} ({} bytes; maximum is {})",
-            uncompressed, ZIP_ENTRY_MAX_BYTES
+            "ZIP entry is too large: {name} ({} bytes; maximum is {}; \
+             raise ReadLimits::max_zip_entry_bytes to read it)",
+            uncompressed, limits.max_zip_entry_bytes
         ));
     }
     let total_uncompressed = total_before
         .checked_add(uncompressed)
         .ok_or_else(|| "ZIP archive uncompressed size overflows u64".to_string())?;
-    if total_uncompressed > ZIP_MAX_TOTAL_BYTES {
+    if total_uncompressed > limits.max_zip_total_bytes {
         return Err(format!(
             "ZIP archive expands beyond the maximum size ({} bytes; maximum is {})",
-            total_uncompressed, ZIP_MAX_TOTAL_BYTES
+            total_uncompressed, limits.max_zip_total_bytes
         ));
     }
     if compressed > 0 && uncompressed / compressed > ZIP_MAX_COMPRESSION_RATIO {
@@ -2030,11 +2194,12 @@ fn validate_zip_archive_with_budget<R: Read + Seek>(
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?;
         budget.charge(entry.size(), &name)?;
-        total_uncompressed = validate_zip_entry_metadata(
+        total_uncompressed = validate_zip_entry_metadata_within(
             &name,
             entry.size(),
             entry.compressed_size(),
             total_uncompressed,
+            &budget.limits,
         )?;
     }
     Ok(())
@@ -2044,6 +2209,8 @@ struct XmlBudgetValidator<'xml> {
     name: String,
     elements: usize,
     attributes: usize,
+    max_elements: usize,
+    max_attributes: usize,
     depth: usize,
     open_tags: Vec<&'xml str>,
     attribute_names: HashSet<&'xml str>,
@@ -2052,11 +2219,17 @@ struct XmlBudgetValidator<'xml> {
 
 impl<'xml> XmlBudgetValidator<'xml> {
     fn new(name: &str, xml: &str) -> Result<Self, String> {
+        Self::within(name, xml, &ReadLimits::default())
+    }
+
+    fn within(name: &str, xml: &str, limits: &ReadLimits) -> Result<Self, String> {
         validate_xml_preamble(name, xml)?;
         Ok(Self {
             name: name.to_string(),
             elements: 0,
             attributes: 0,
+            max_elements: limits.max_xml_elements,
+            max_attributes: limits.max_xml_attributes,
             depth: 0,
             open_tags: Vec::new(),
             attribute_names: HashSet::new(),
@@ -2123,10 +2296,10 @@ impl<'xml> XmlBudgetValidator<'xml> {
             .elements
             .checked_add(1)
             .ok_or_else(|| format!("XML document element count overflows: {}", self.name))?;
-        if self.elements > XML_MAX_ELEMENTS {
+        if self.elements > self.max_elements {
             return Err(format!(
                 "XML document has too many elements: {} (maximum is {})",
-                self.name, XML_MAX_ELEMENTS
+                self.name, self.max_elements
             ));
         }
         if opens {
@@ -2165,10 +2338,10 @@ impl<'xml> XmlBudgetValidator<'xml> {
                 .attributes
                 .checked_add(1)
                 .ok_or_else(|| format!("XML document attribute count overflows: {}", self.name))?;
-            if self.attributes > XML_MAX_ATTRIBUTES {
+            if self.attributes > self.max_attributes {
                 return Err(format!(
                     "XML document has too many attributes: {} (maximum is {})",
-                    self.name, XML_MAX_ATTRIBUTES
+                    self.name, self.max_attributes
                 ));
             }
             if attr.value.len() > XML_MAX_ATTRIBUTE_VALUE_BYTES {
@@ -2224,8 +2397,13 @@ fn validate_xml_preamble(name: &str, xml: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_xml_budget(name: &str, xml: &str) -> Result<(), String> {
-    let mut validator = XmlBudgetValidator::new(name, xml)?;
+    validate_xml_budget_within(name, xml, &ReadLimits::default())
+}
+
+fn validate_xml_budget_within(name: &str, xml: &str, limits: &ReadLimits) -> Result<(), String> {
+    let mut validator = XmlBudgetValidator::within(name, xml, limits)?;
     let mut iter = XmlIter::new(xml);
     while let Some(event) = iter.next_ev() {
         validator.observe(&event)?;
@@ -2233,22 +2411,30 @@ fn validate_xml_budget(name: &str, xml: &str) -> Result<(), String> {
     validator.finish(iter.malformed)
 }
 
-#[cfg(feature = "python")]
-fn zip_read_text<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
+/// The archive's own name for the part `name`. OPC part names are
+/// case-insensitive, and some Windows tools write `xl/worksheets/Sheet1.xml`
+/// while the relationship says `worksheets/sheet1.xml`: an exact match wins,
+/// otherwise the first entry equal to `name` ignoring ASCII case.
+pub(crate) fn zip_part_name<R: Read + Seek>(archive: &ZipArchive<R>, name: &str) -> Option<String> {
+    if archive.index_for_name(name).is_some() {
+        return Some(name.to_string());
+    }
+    archive
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|candidate| candidate.eq_ignore_ascii_case(name))
+        .map(|candidate| candidate.into_owned())
+}
+
+/// `archive.by_name(name)`, falling back to a case-insensitive match.
+fn zip_entry_by_part_name<'a, R: Read + Seek>(
+    archive: &'a mut ZipArchive<R>,
     name: &str,
-) -> Result<String, String> {
-    let mut entry = archive
-        .by_name(name)
-        .map_err(|e| format!("{}: {}", name, e))?;
-    let mut s = String::new();
-    entry
-        .by_ref()
-        .take(ZIP_ENTRY_MAX_BYTES)
-        .read_to_string(&mut s)
-        .map_err(|e| e.to_string())?;
-    validate_xml_budget(name, &s)?;
-    Ok(s)
+) -> Result<zip::read::ZipFile<'a, R>, String> {
+    let actual = zip_part_name(archive, name).unwrap_or_else(|| name.to_string());
+    archive
+        .by_name(&actual)
+        .map_err(|e| format!("{}: {}", name, e))
 }
 
 /// Read wrapper that makes a ZIP entry's decompression loop interruptible at
@@ -2275,7 +2461,7 @@ fn zip_read_text_with_budget<R: Read + Seek>(
     budget: &ReadBudget,
 ) -> Result<String, String> {
     let s = zip_read_text_unvalidated_with_budget(archive, name, budget)?;
-    validate_xml_budget(name, &s)?;
+    validate_xml_budget_within(name, &s, &budget.limits)?;
     Ok(s)
 }
 
@@ -2287,15 +2473,14 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     name: &str,
     budget: &ReadBudget,
 ) -> Result<String, String> {
-    let entry = archive
-        .by_name(name)
-        .map_err(|e| format!("{}: {}", name, e))?;
+    let entry = zip_entry_by_part_name(archive, name)?;
     // The declared size was already bounded by `validate_zip_archive*`
     // (per-entry cap and compression-ratio limit); reserving it up front
     // avoids repeatedly regrowing and copying a large worksheet buffer.
-    let mut s = String::with_capacity(entry.size().min(ZIP_ENTRY_MAX_BYTES) as usize);
+    let max_bytes = budget.limits.max_zip_entry_bytes;
+    let mut s = String::with_capacity(entry.size().min(max_bytes) as usize);
     BudgetedRead {
-        inner: entry.take(ZIP_ENTRY_MAX_BYTES),
+        inner: entry.take(max_bytes),
         budget,
     }
     .read_to_string(&mut s)
@@ -2303,56 +2488,8 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     Ok(s)
 }
 
-#[cfg(feature = "python")]
-pub(crate) fn validate_zip_archive_for_stream<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<(), String> {
-    validate_zip_archive(archive)
-}
-#[cfg(feature = "python")]
-pub(crate) fn zip_read_text_for_stream<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    name: &str,
-) -> Result<String, String> {
-    zip_read_text(archive, name)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_workbook_sheets_for_stream(
-    xml: &str,
-) -> Vec<(String, String, Option<String>, Option<String>)> {
-    xlsx_workbook_sheets(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_workbook_sheet_elements_for_stream(xml: &str) -> Result<(), String> {
-    validate_workbook_sheet_elements(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_workbook_sheets_for_stream(
-    sheets: &[(String, String, Option<String>, Option<String>)],
-) -> Result<(), String> {
-    validate_workbook_sheets(sheets)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_worksheet_rels_for_stream(xml: &str) -> Result<HashMap<String, String>, String> {
-    xlsx_worksheet_rels(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn xlsx_sheet_cells_for_stream(xml: &str, shared: &[String]) -> XlsxSheetData {
-    xlsx_sheet_cells(xml, shared, &[])
-}
 pub(crate) fn xlsx_shared_strings_for_stream(xml: &str) -> Vec<String> {
     xlsx_shared_strings(xml)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_shared_strings_for_stream(strings: &[String]) -> Result<(), String> {
-    validate_shared_strings(strings)
-}
-#[cfg(feature = "python")]
-pub(crate) fn validate_shared_string_refs_for_stream(
-    xml: &str,
-    shared: &[String],
-) -> Result<(), String> {
-    validate_shared_string_refs(xml, shared)
 }
 
 // ── Raw ZIP passthrough (Milestone: safe round-trip) ───────────────────────────
@@ -3821,8 +3958,10 @@ pub(crate) fn read_workbook_for_vm(
         .and_then(|value| value.to_str());
     if !extension.is_some_and(|value| {
         value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
-    }) {
-        // .ods, .xls/.xlsb, or an unsupported extension (same error).
+    }) || !foreign::starts_like_zip(path)?
+    {
+        // .ods, .xls/.xlsb, an unsupported extension (same error), or an
+        // .xlsx that is not a ZIP package (judged by its content).
         return Ok(VmWorkbook {
             sheets: read_workbook_with_options(path, options)?
                 .into_iter()
@@ -3877,17 +4016,17 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
 
-    let shared: Vec<String> = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
+    let shared: Vec<String> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
-        validate_shared_strings(&strings)?;
+        validate_shared_strings_within(&strings, &budget.limits)?;
         strings
     } else {
         vec![]
     };
 
-    let styles = if archive.index_for_name("xl/styles.xml").is_some() {
+    let styles = if zip_part_name(&archive, "xl/styles.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/styles.xml", &budget)?;
         budget.check()?;
         xlsx_styles(&xml)
@@ -3901,13 +4040,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             .get(&rid)
             .ok_or_else(|| format!("worksheet relationship is missing for {name} ({rid})"))?;
         let zip_path = resolve_xlsx_target(target)?;
-        let sheet_xml = if archive.index_for_name(&zip_path).is_some() {
-            let xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
-            budget.check()?;
-            xml
-        } else {
+        let Some(zip_path) = zip_part_name(&archive, &zip_path) else {
             return Err(format!("worksheet part is missing: {zip_path}"));
         };
+        let sheet_xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
+        budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
         // The scanner also hands back the worksheet without its
@@ -3935,10 +4072,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
                 None,
             ),
         };
-        validate_sheet_model(
+        validate_sheet_model_within(
             &name,
             list.as_ref().map_or(sheet_data.cells.len(), Vec::len),
             sheet_data.merged_ranges.len(),
+            &budget.limits,
         )?;
         // GitHub #4: resolved from the same style_ids BufferSheet::style_ids already
         // carries -- see WorkbookSheet::cell_number_formats' doc comment.
@@ -3955,7 +4093,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         // missing `.rels`/unresolvable target/unparseable table part -- each just
         // contributes nothing, matching this reader's convention elsewhere.
         let sheet_rels_name = crate::part_rels_name(&zip_path);
-        let has_sheet_rels = archive.index_for_name(&sheet_rels_name).is_some();
+        let has_sheet_rels = zip_part_name(&archive, &sheet_rels_name).is_some();
         let sheet_rels_xml = if has_sheet_rels {
             Some(zip_read_text_with_budget(
                 &mut archive,
@@ -4029,7 +4167,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         if let Some(sheet_rels_xml) = &sheet_rels_xml {
             for target in xlsx_rels(sheet_rels_xml, "/comments").into_values() {
                 let resolved = resolve_part_target(&sheet_rels_base, &target);
-                let exists = archive.index_for_name(&resolved).is_some();
+                let exists = zip_part_name(&archive, &resolved).is_some();
                 if exists {
                     let comments_xml = zip_read_text_with_budget(&mut archive, &resolved, &budget)?;
                     comment_cells.extend(xlsx_comment_cells(&comments_xml));
@@ -4633,6 +4771,9 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
     let mut strings = vec![];
     let mut in_si = false;
     let mut in_t = false;
+    // Phonetic (furigana) runs: `<rPh><t>トクイサキ</t></rPh>` is a reading
+    // hint Excel never shows in the cell, so its text is not part of the value.
+    let mut phonetic_depth = 0usize;
     let mut current = String::new();
 
     while let Some(ev) = iter.next_ev() {
@@ -4642,11 +4783,13 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                 match local {
                     "si" => {
                         in_si = true;
+                        phonetic_depth = 0;
                         current.clear();
                     }
                     "t" => {
                         in_t = true;
                     }
+                    "rPh" if matches!(ev, Ev::Open(..)) => phonetic_depth += 1,
                     _ => {}
                 }
             }
@@ -4660,11 +4803,12 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                     "t" => {
                         in_t = false;
                     }
+                    "rPh" => phonetic_depth = phonetic_depth.saturating_sub(1),
                     _ => {}
                 }
             }
             Ev::Text(text) => {
-                if in_si && in_t {
+                if in_si && in_t && phonetic_depth == 0 {
                     current.push_str(text);
                 }
             }
@@ -5594,7 +5738,7 @@ pub(crate) struct XlsxSheetData {
     raw_style_indices: HashMap<(u32, u32), u32>,
 }
 
-#[cfg(any(test, feature = "python"))]
+#[cfg(any(test, feature = "python", not(target_family = "wasm")))]
 fn xlsx_sheet_cells(xml: &str, shared: &[String], cell_xfs: &[Option<u32>]) -> XlsxSheetData {
     xlsx_sheet_cells_impl(xml, shared, cell_xfs, None, None)
         .expect("worksheet parsing without validation cannot fail")
@@ -5619,7 +5763,10 @@ fn xlsx_sheet_cells_impl(
 ) -> Result<XlsxSheetData, String> {
     let mut iter = XmlIter::new(xml);
     let mut validator = validation_name
-        .map(|name| XmlBudgetValidator::new(name, xml))
+        .map(|name| match validation_budget {
+            Some(budget) => XmlBudgetValidator::within(name, xml, &budget.limits),
+            None => XmlBudgetValidator::new(name, xml),
+        })
         .transpose()?;
     let validate_shared_refs = validation_name.is_some();
     let mut cells: HashMap<(u32, u32), SheetCell> = HashMap::new();
@@ -5653,6 +5800,8 @@ fn xlsx_sheet_cells_impl(
     let mut cur_formula = String::new();
     let mut in_is_t = false; // inside <is><t>
     let mut is_text = String::new();
+    // Inside an inline string's `<rPh>` (furigana reading, not part of the value).
+    let mut in_phonetic = false;
     let event_checks = validation_budget.is_some_and(ReadBudget::needs_event_checks);
 
     while let Some(ev) = iter.next_ev() {
@@ -5676,7 +5825,13 @@ fn xlsx_sheet_cells_impl(
                             if first_row.is_none() && cur_row != 0 {
                                 first_row = Some(cur_row);
                             }
+                        } else {
+                            // `r` is optional: a row without it is the one
+                            // after the previous row.
+                            cur_row = cur_row.saturating_add(1);
                         }
+                        // Cells without `r` count from column A of each row.
+                        cur_col = 0;
                         let hidden = attr_is_true(attrs, "hidden");
                         if hidden {
                             pending_hidden_row_run = Some(match pending_hidden_row_run {
@@ -5736,13 +5891,20 @@ fn xlsx_sheet_cells_impl(
                         cur_type.clear();
                         cur_type.push_str(attr_get(attrs, "t").unwrap_or(""));
                         in_v = false;
-                        if let Some(r) = attr_get(attrs, "r")
-                            && let Some((row, col)) = parse_cell_ref(r)
-                        {
-                            cur_row = row;
-                            cur_col = col;
+                        match attr_get(attrs, "r") {
+                            Some(r) => {
+                                if let Some((row, col)) = parse_cell_ref(r) {
+                                    cur_row = row;
+                                    cur_col = col;
+                                }
+                            }
+                            // `r` is optional: a cell without it is the one
+                            // after the previous cell of the row.
+                            None if cur_row > 0 => cur_col = cur_col.saturating_add(1),
+                            None => {}
                         }
                         is_text.clear();
+                        in_phonetic = false;
                         in_f = false;
                         cur_formula.clear();
                         // s="N" is a 0-based index into <cellXfs> (Milestone read-item 6)
@@ -5790,11 +5952,11 @@ fn xlsx_sheet_cells_impl(
                             cur_formula.clear();
                         }
                     }
-                    "t" => {
-                        // inside <is> for inline strings
+                    "t" if !in_phonetic && matches!(ev, Ev::Open(..)) => {
+                        // inside <is> for inline strings (rich runs append)
                         in_is_t = true;
-                        is_text.clear();
                     }
+                    "rPh" if matches!(ev, Ev::Open(..)) => in_phonetic = true,
                     "mergeCell" => {
                         if let Some(rect) = attr_get(attrs, "ref").and_then(parse_merge_ref) {
                             merged_ranges.push(rect);
@@ -5844,6 +6006,7 @@ fn xlsx_sheet_cells_impl(
                     "t" => {
                         in_is_t = false;
                     }
+                    "rPh" => in_phonetic = false,
                     "f" => {
                         if in_f && cur_row > 0 && cur_col > 0 && !cur_formula.is_empty() {
                             formulas.insert((cur_row, cur_col), cur_formula.clone());
@@ -6972,7 +7135,13 @@ fn ods_parse(xml: &str) -> Vec<WorkbookSheet> {
                             .filter(|n| *n >= 1)
                             .unwrap_or(1);
                         let cell_type = attr_get(attrs, "value-type").unwrap_or("").to_string();
-                        let val_attr = attr_get(attrs, "value").unwrap_or("").to_string();
+                        // Dates and times carry their value in their own attribute.
+                        let value_attr = match cell_type.as_str() {
+                            "date" => "date-value",
+                            "time" => "time-value",
+                            _ => "value",
+                        };
+                        let val_attr = attr_get(attrs, value_attr).unwrap_or("").to_string();
                         let bool_attr = attr_get(attrs, "boolean-value").unwrap_or("").to_string();
                         cell_text.clear();
                         in_text_p = false;
@@ -7066,6 +7235,11 @@ fn emit_ods_cell(sheets: &mut [WorkbookSheet], state: OdsCellState) {
     let cell = ods_make_cell(&state);
     if let Some(c) = cell {
         // Only write the first column for repeated cells (the rest are assumed identical/empty)
+        if let Some(code) = ods_date_number_format(&state.cell_type, &c) {
+            sheet
+                .cell_number_formats
+                .insert((state.row, state.col), code.to_string());
+        }
         sheet.cells.insert((state.row, state.col), c);
     }
     // Additional repeated columns: skip (usually trailing empties)
@@ -7085,8 +7259,118 @@ fn ods_make_cell(s: &OdsCellState) -> Option<SheetCell> {
             }
         }
         "boolean" => Some(SheetCell::Bool(s.bool_attr == "true")),
+        "date" => ods_date_serial(&s.val_attr).map(num_to_cell),
+        "time" => ods_duration_days(&s.val_attr).map(num_to_cell),
         _ => None, // empty / formula result not available / etc.
     }
+}
+
+/// The number format a date/time cell read from `.ods` gets, so the value is
+/// still shown (and typed) as a date, like the `.xls` reader does.
+fn ods_date_number_format(cell_type: &str, cell: &SheetCell) -> Option<&'static str> {
+    let serial = match cell {
+        SheetCell::Integer(n) => *n as f64,
+        SheetCell::Float(f) => *f,
+        _ => return None,
+    };
+    match cell_type {
+        "date" if serial.fract() == 0.0 => Some("yyyy-mm-dd"),
+        "date" => Some("yyyy-mm-dd hh:mm:ss"),
+        "time" if (0.0..1.0).contains(&serial) => Some("hh:mm:ss"),
+        "time" => Some("[h]:mm:ss"),
+        _ => None,
+    }
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// An `office:date-value` (`2026-11-01` or `2026-11-01T12:30:00.5`) as an
+/// Excel 1900-system serial. `None` for anything unparseable or before
+/// 1900-01-01 (Excel has no serial for it).
+fn ods_date_serial(value: &str) -> Option<f64> {
+    let (date, time) = match value.split_once('T') {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let mut parts = date.splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.get(..2)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > crate::types::days_in_month(year as i32, month)
+    {
+        return None;
+    }
+    // Serial 25569 is 1970-01-01; serials before 1900-03-01 are one lower
+    // because Excel counts the fictitious 1900-02-29.
+    let mut serial = days_from_civil(year, month, day) + 25_569;
+    if serial < 61 {
+        serial -= 1;
+    }
+    if serial < 1 {
+        return None;
+    }
+    let mut serial = serial as f64;
+    if let Some(time) = time {
+        let time = time.trim_end_matches('Z');
+        let mut fields = time.splitn(3, ':');
+        let hours: f64 = fields.next()?.parse().ok()?;
+        let minutes: f64 = fields.next().unwrap_or("0").parse().ok()?;
+        let seconds: f64 = fields.next().unwrap_or("0").parse().ok()?;
+        serial += (hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0;
+    }
+    Some(serial)
+}
+
+/// An `office:time-value` ISO 8601 duration (`PT12H30M00S`, `P1DT2H`,
+/// `-PT1H`) in days.
+fn ods_duration_days(value: &str) -> Option<f64> {
+    let (negative, rest) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let rest = rest.strip_prefix('P')?;
+    let mut seconds = 0.0f64;
+    let mut in_time = false;
+    let mut number = String::new();
+    let mut seen = false;
+    for c in rest.chars() {
+        match c {
+            'T' => in_time = true,
+            '0'..='9' | '.' | ',' => number.push(if c == ',' { '.' } else { c }),
+            unit => {
+                let n: f64 = number.parse().ok()?;
+                number.clear();
+                seen = true;
+                seconds += n * match (in_time, unit) {
+                    (false, 'Y') => 365.0 * 86_400.0,
+                    (false, 'M') => 30.0 * 86_400.0,
+                    (false, 'W') => 7.0 * 86_400.0,
+                    (false, 'D') => 86_400.0,
+                    (true, 'H') => 3600.0,
+                    (true, 'M') => 60.0,
+                    (true, 'S') => 1.0,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    if !number.is_empty() || !seen {
+        return None;
+    }
+    let days = seconds / 86_400.0;
+    Some(if negative { -days } else { days })
 }
 
 #[cfg(test)]
@@ -7532,6 +7816,99 @@ mod merge_tests {
         let data = xlsx_sheet_cells(xml, &[], &[]);
         assert_eq!(data.row_heights.get(&5), Some(&20.0));
         assert_eq!(data.hidden_rows, vec![(5, 5)]);
+    }
+
+    #[test]
+    fn ods_parse_reads_date_and_time_cells_as_serials() {
+        let xml = r#"<office:spreadsheet>
+<table:table table:name="Sheet1">
+<table:table-row>
+<table:table-cell office:value-type="date" office:date-value="2026-11-01" calcext:value-type="date"><text:p>2026/11/01</text:p></table:table-cell>
+<table:table-cell office:value-type="date" office:date-value="2026-11-01T18:00:00"><text:p>x</text:p></table:table-cell>
+<table:table-cell office:value-type="time" office:time-value="PT12H30M00S"><text:p>12:30</text:p></table:table-cell>
+<table:table-cell office:value-type="date" office:date-value="1900-01-01"/>
+<table:table-cell office:value-type="date" office:date-value="1900-03-01"/>
+<table:table-cell office:value-type="time" office:time-value="P1DT6H"/>
+</table:table-row>
+</table:table>
+</office:spreadsheet>"#;
+        let sheets = ods_parse(xml);
+        let cells = &sheets[0].cells;
+        assert_eq!(cells.get(&(1, 1)), Some(&SheetCell::Integer(46327)));
+        assert_eq!(cells.get(&(1, 2)), Some(&SheetCell::Float(46327.75)));
+        assert_eq!(cells.get(&(1, 3)), Some(&SheetCell::Float(12.5 / 24.0)));
+        assert_eq!(cells.get(&(1, 4)), Some(&SheetCell::Integer(1)));
+        assert_eq!(cells.get(&(1, 5)), Some(&SheetCell::Integer(61)));
+        assert_eq!(cells.get(&(1, 6)), Some(&SheetCell::Float(1.25)));
+        let formats = &sheets[0].cell_number_formats;
+        assert_eq!(formats.get(&(1, 1)).map(String::as_str), Some("yyyy-mm-dd"));
+        assert_eq!(
+            formats.get(&(1, 2)).map(String::as_str),
+            Some("yyyy-mm-dd hh:mm:ss")
+        );
+        assert_eq!(formats.get(&(1, 3)).map(String::as_str), Some("hh:mm:ss"));
+        assert_eq!(formats.get(&(1, 6)).map(String::as_str), Some("[h]:mm:ss"));
+    }
+
+    #[test]
+    fn shared_strings_leave_out_phonetic_readings() {
+        let xml = concat!(
+            r#"<sst><si><t xml:space="preserve">得意先</t><rPh sb="0" eb="3"><t>トクイサキ</t></rPh><phoneticPr fontId="1"/></si>"#,
+            r#"<si><r><t>豊田</t></r><r><t>車会社</t></r><rPh sb="0" eb="2"><t>トヨタ</t></rPh><rPh sb="2" eb="5"><t>クルマカイシャ</t></rPh></si>"#,
+            r#"<si><t>plain</t></si></sst>"#
+        );
+        assert_eq!(
+            xlsx_shared_strings(xml),
+            vec![
+                "得意先".to_string(),
+                "豊田車会社".to_string(),
+                "plain".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_strings_concatenate_runs_and_leave_out_phonetic_readings() {
+        let xml = concat!(
+            r#"<worksheet><sheetData><row r="1">"#,
+            r#"<c r="A1" t="inlineStr"><is><t>得意先</t><rPh sb="0" eb="3"><t>トクイサキ</t></rPh></is></c>"#,
+            r#"<c r="B1" t="inlineStr"><is><r><t>a</t></r><r><t>b</t></r></is></c>"#,
+            r#"</row></sheetData></worksheet>"#
+        );
+        let cells = xlsx_sheet_cells(xml, &[], &[]).cells;
+        assert_eq!(cells[&(1, 1)], SheetCell::Str("得意先".to_string()));
+        assert_eq!(cells[&(1, 2)], SheetCell::Str("ab".to_string()));
+    }
+
+    #[test]
+    fn cells_and_rows_without_references_are_placed_by_position() {
+        let shared = vec!["Name".to_string(), "Date".to_string()];
+        let xml = concat!(
+            r#"<worksheet><sheetData>"#,
+            r#"<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>"#,
+            r#"<row><c><v>46327</v></c><c t="str"><v>x</v></c></row>"#,
+            r#"<row r="5"><c><v>5</v></c><c r="D5"><v>7</v></c><c><v>8</v></c></row>"#,
+            r#"<row><c><v>6</v></c></row>"#,
+            r#"</sheetData></worksheet>"#
+        );
+        let mut cells: Vec<_> = xlsx_sheet_cells(xml, &shared, &[])
+            .cells
+            .into_iter()
+            .collect();
+        cells.sort_by_key(|(pos, _)| *pos);
+        assert_eq!(
+            cells,
+            vec![
+                ((1, 1), SheetCell::Str("Name".to_string())),
+                ((1, 2), SheetCell::Str("Date".to_string())),
+                ((2, 1), SheetCell::Integer(46327)),
+                ((2, 2), SheetCell::Str("x".to_string())),
+                ((5, 1), SheetCell::Integer(5)),
+                ((5, 4), SheetCell::Integer(7)),
+                ((5, 5), SheetCell::Integer(8)),
+                ((6, 1), SheetCell::Integer(6)),
+            ]
+        );
     }
 
     #[test]
@@ -8115,6 +8492,7 @@ mod from_bytes_tests {
             deadline: Some(Instant::now()),
             cancellation: None,
             consumed: 0,
+            limits: ReadLimits::default(),
         };
         let error = budget.check().unwrap_err();
         assert!(
@@ -8149,6 +8527,7 @@ mod from_bytes_tests {
             deadline: None,
             cancellation: Some(Arc::clone(&cancellation)),
             consumed: 0,
+            limits: ReadLimits::default(),
         };
         let mut reader = BudgetedRead {
             inner: CancelAfterOneRead {

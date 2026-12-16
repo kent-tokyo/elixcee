@@ -1,37 +1,31 @@
 //! Forward-only row streaming for large XLSX files (0.25.0).
 //!
 //! The normal `Vm` intentionally remains a random-access, fully mutable model. This
-//! module provides a separate pipeline API whose worker owns the ZIP entry and sends
-//! one decoded row at a time, so callers do not need to materialize a workbook.
+//! module wraps the Rust row reader (`reader::rows::RowReader`), whose worker owns
+//! the ZIP entry and sends one decoded row at a time, so callers do not need to
+//! materialize a workbook.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, RecvTimeoutError},
+    mpsc::RecvTimeoutError,
 };
 use std::time::Duration;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyList, PyString};
 
-use crate::reader::{self, SheetCell};
+use crate::reader::SheetCell;
+use crate::reader::rows::{RowEvent, RowReader, RowReaderOptions};
 use crate::{Variant, variant_to_py};
 
-const STREAM_BUFFER_BYTES: usize = 64 * 1024;
 /// Refuse an unterminated or hostile worksheet row before it can grow without bound.
 /// This keeps the forward-only API bounded even when given malformed XML.
-const MAX_STREAM_ROW_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+const MAX_STREAM_ROW_BYTES: usize = crate::reader::rows::DEFAULT_MAX_ROW_BYTES;
 /// Cumulative accepted-value budget for the append-only writer. Rows are written
 /// directly to ZIP; this is an admission limit, not a measurement of retained RSS.
 const MAX_STREAM_WRITER_BYTES: usize = 64 * 1024 * 1024;
-enum StreamMsg {
-    Row(u32, Vec<Variant>),
-    Error(String),
-    Internal(String),
-    Done,
-}
 
 fn estimated_variant_bytes(value: &Variant) -> usize {
     let payload: usize = match value {
@@ -52,214 +46,15 @@ fn estimated_variant_bytes(value: &Variant) -> usize {
     std::mem::size_of_val(value).saturating_add(payload)
 }
 
-fn append_row_token(
-    row_buf: &mut Vec<u8>,
-    token: &[u8],
-    max_row_bytes: usize,
-) -> Result<(), String> {
-    if row_buf.len().saturating_add(token.len()) > max_row_bytes {
-        return Err(format!(
-            "worksheet row exceeds the streaming limit of {max_row_bytes} bytes"
-        ));
-    }
-    row_buf.extend_from_slice(token);
-    Ok(())
-}
-
-fn sheet_target(path: &str, requested: Option<&str>) -> Result<(String, Vec<String>), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    reader::validate_zip_archive_for_stream(&mut archive)?;
-    let workbook = reader::zip_read_text_for_stream(&mut archive, "xl/workbook.xml")?;
-    reader::validate_workbook_sheet_elements_for_stream(&workbook)?;
-    let refs = reader::xlsx_workbook_sheets_for_stream(&workbook);
-    reader::validate_workbook_sheets_for_stream(&refs)?;
-    let rels_xml = reader::zip_read_text_for_stream(&mut archive, "xl/_rels/workbook.xml.rels")?;
-    let rels = reader::xlsx_worksheet_rels_for_stream(&rels_xml)?;
-    let names = refs.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
-    let chosen = requested
-        .map(|name| {
-            refs.iter()
-                .find(|r| r.0.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("unknown sheet: {name}"))
-        })
-        .unwrap_or_else(|| {
-            refs.first()
-                .ok_or_else(|| "Workbook has no sheets".to_string())
-        })?;
-    let target = rels
-        .get(&chosen.1)
-        .ok_or_else(|| format!("worksheet relationship is missing for {}", chosen.0))?;
-    let zip_path = reader::resolve_xlsx_target(target)?;
-    Ok((zip_path, names))
-}
-
-fn cell_variant(cell: &SheetCell) -> Variant {
+fn cell_variant(cell: Option<&SheetCell>) -> Variant {
     match cell {
-        SheetCell::Integer(v) => Variant::Integer(*v),
-        SheetCell::Float(v) => Variant::Float(*v),
-        SheetCell::Str(v) => Variant::Str(v.clone()),
-        SheetCell::Bool(v) => Variant::Boolean(*v),
-        SheetCell::Error(v) => Variant::Error(v.clone()),
+        None => Variant::Empty,
+        Some(SheetCell::Integer(v)) => Variant::Integer(*v),
+        Some(SheetCell::Float(v)) => Variant::Float(*v),
+        Some(SheetCell::Str(v)) => Variant::Str(v.clone()),
+        Some(SheetCell::Bool(v)) => Variant::Boolean(*v),
+        Some(SheetCell::Error(v)) => Variant::Error(v.clone()),
     }
-}
-
-fn row_from_xml_with_limit(
-    xml: &str,
-    shared: &[String],
-    max_columns: usize,
-) -> Result<Option<(u32, Vec<Variant>)>, String> {
-    let parsed = reader::xlsx_sheet_cells_for_stream(xml, shared);
-    let Some(row) = parsed.first_row else {
-        return Ok(None);
-    };
-    let max_col = parsed.cells.keys().map(|(_, col)| *col).max().unwrap_or(0);
-    if max_col as usize > max_columns {
-        return Err(format!(
-            "worksheet row exceeds the streaming limit of {max_columns} columns"
-        ));
-    }
-    let mut out = vec![Variant::Empty; max_col as usize];
-    for ((_, col), cell) in parsed.cells {
-        if col > 0 {
-            out[(col - 1) as usize] = cell_variant(&cell);
-        }
-    }
-    Ok(Some((row, out)))
-}
-
-#[cfg(test)]
-fn row_from_xml(xml: &str, shared: &[String]) -> Option<(u32, Vec<Variant>)> {
-    row_from_xml_with_limit(xml, shared, usize::MAX)
-        .ok()
-        .flatten()
-}
-
-fn is_row_close(token: &[u8]) -> bool {
-    let token = token.trim_ascii_start();
-    let Some(rest) = token.strip_prefix(b"</row") else {
-        return false;
-    };
-    rest.iter().all(|b| b.is_ascii_whitespace() || *b == b'>') && rest.contains(&b'>')
-}
-
-fn parse_stream_row(
-    row_buf: &[u8],
-    shared: &[String],
-    max_columns: usize,
-    wrap_in_sheet_data: bool,
-) -> Result<Option<(u32, Vec<Variant>)>, String> {
-    let xml =
-        std::str::from_utf8(row_buf).map_err(|_| "worksheet row is not valid UTF-8".to_string())?;
-    reader::validate_shared_string_refs_for_stream(xml, shared)?;
-    if wrap_in_sheet_data {
-        let wrapped = format!("<worksheet><sheetData>{xml}</sheetData></worksheet>");
-        row_from_xml_with_limit(&wrapped, shared, max_columns)
-    } else {
-        row_from_xml_with_limit(xml, shared, max_columns)
-    }
-}
-
-fn stream_rows(
-    path: String,
-    sheet: Option<String>,
-    max_row_bytes: usize,
-    max_columns: usize,
-    cancellation: Option<Arc<AtomicBool>>,
-) -> Result<Receiver<StreamMsg>, String> {
-    let (zip_path, _) = sheet_target(&path, sheet.as_deref())?;
-    let (tx, rx) = mpsc::sync_channel(2);
-    std::thread::spawn(move || {
-        let worker_tx = tx.clone();
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool, String> {
-                let tx = worker_tx;
-                if cancellation
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                {
-                    return Err("READER_CANCELED: workbook stream was canceled".to_string());
-                }
-                let file = File::open(&path).map_err(|e| e.to_string())?;
-                let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-                reader::validate_zip_archive_for_stream(&mut archive)?;
-                let shared_xml = if archive.index_for_name("xl/sharedStrings.xml").is_some() {
-                    reader::zip_read_text_for_stream(&mut archive, "xl/sharedStrings.xml")?
-                } else {
-                    String::new()
-                };
-                let shared = reader::xlsx_shared_strings_for_stream(&shared_xml);
-                reader::validate_shared_strings_for_stream(&shared)?;
-                let entry = archive.by_name(&zip_path).map_err(|e| e.to_string())?;
-                let mut input = BufReader::with_capacity(STREAM_BUFFER_BYTES, entry);
-                let mut row_buf = Vec::with_capacity(128 * 1024);
-                let mut token = Vec::with_capacity(1024);
-                let mut in_row = false;
-                loop {
-                    if cancellation
-                        .as_ref()
-                        .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                    {
-                        return Err("READER_CANCELED: workbook stream was canceled".to_string());
-                    }
-                    token.clear();
-                    if input
-                        .read_until(b'>', &mut token)
-                        .map_err(|e| e.to_string())?
-                        == 0
-                    {
-                        break;
-                    }
-                    if !in_row {
-                        let trimmed = token.trim_ascii_start();
-                        if trimmed.starts_with(b"<row")
-                            && trimmed
-                                .get(4)
-                                .is_some_and(|b| *b == b' ' || *b == b'>' || *b == b'/')
-                        {
-                            in_row = true;
-                            row_buf.clear();
-                            append_row_token(&mut row_buf, &token, max_row_bytes)?;
-                            if trimmed.ends_with(b"/>") {
-                                if let Some((row_number, row)) =
-                                    parse_stream_row(&row_buf, &shared, max_columns, false)?
-                                    && tx.send(StreamMsg::Row(row_number, row)).is_err()
-                                {
-                                    return Ok(false);
-                                }
-                                in_row = false;
-                            }
-                        }
-                    } else {
-                        append_row_token(&mut row_buf, &token, max_row_bytes)?;
-                        if is_row_close(&token) {
-                            if let Some((row_number, row)) =
-                                parse_stream_row(&row_buf, &shared, max_columns, true)?
-                                && tx.send(StreamMsg::Row(row_number, row)).is_err()
-                            {
-                                return Ok(false);
-                            }
-                            in_row = false;
-                        }
-                    }
-                }
-                if in_row {
-                    return Err("worksheet row is unterminated".to_string());
-                }
-                Ok(true)
-            }));
-        let message = match result {
-            Ok(Ok(true)) => StreamMsg::Done,
-            Ok(Ok(false)) => return,
-            Ok(Err(err)) => StreamMsg::Error(err),
-            Err(payload) => StreamMsg::Internal(format!(
-                "elixcee internal error while streaming worksheet rows: {}",
-                crate::panic_payload_message(payload.as_ref())
-            )),
-        };
-        let _ = tx.send(message);
-    });
-    Ok(rx)
 }
 
 fn validate_max_rows(max_rows: Option<usize>) -> Result<(), &'static str> {
@@ -315,16 +110,13 @@ fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<(), &'static str> {
 
 #[pyclass(name = "StreamReader")]
 pub struct PyStreamReader {
-    receiver: Option<RowReceiver>,
+    reader: Option<Mutex<RowReader>>,
     include_row_numbers: bool,
-    max_rows: Option<usize>,
     timeout_ms: Option<u64>,
     rows_read: usize,
     termination_reason: Option<String>,
     cancellation: Option<Arc<AtomicBool>>,
 }
-
-type RowReceiver = Mutex<Receiver<StreamMsg>>;
 
 #[allow(clippy::too_many_arguments)] // Mirrors the backward-compatible Python API options.
 pub(crate) fn stream_reader_from_path(
@@ -342,18 +134,19 @@ pub(crate) fn stream_reader_from_path(
         .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
     validate_max_columns(max_columns).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
     validate_timeout_ms(timeout_ms).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-    let receiver = stream_rows(
-        path.to_string(),
-        sheet.map(str::to_string),
-        max_row_bytes.unwrap_or(MAX_STREAM_ROW_BYTES),
-        max_columns.unwrap_or(16_384),
-        cancellation.clone(),
-    )
-    .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
-    Ok(PyStreamReader {
-        receiver: Some(Mutex::new(receiver)),
-        include_row_numbers,
+    let defaults = RowReaderOptions::default();
+    let options = RowReaderOptions {
         max_rows,
+        max_row_bytes: max_row_bytes.unwrap_or(defaults.max_row_bytes),
+        max_columns: max_columns.unwrap_or(defaults.max_columns),
+        cancellation: cancellation.clone(),
+        ..defaults
+    };
+    let reader = RowReader::open(path, sheet, options)
+        .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+    Ok(PyStreamReader {
+        reader: Some(Mutex::new(reader)),
+        include_row_numbers,
         timeout_ms,
         rows_read: 0,
         termination_reason: None,
@@ -362,19 +155,25 @@ pub(crate) fn stream_reader_from_path(
 }
 
 impl PyStreamReader {
-    fn receive_next(&self) -> Result<StreamMsg, RecvTimeoutError> {
-        let Some(receiver) = &self.receiver else {
-            return Err(RecvTimeoutError::Disconnected);
+    fn receive_next(&self) -> Result<Option<RowEvent>, RecvTimeoutError> {
+        let Some(reader) = &self.reader else {
+            return Ok(None);
         };
-        let receiver = receiver.lock().expect("stream reader mutex poisoned");
-        match self.timeout_ms {
-            Some(timeout_ms) => receiver.recv_timeout(Duration::from_millis(timeout_ms)),
-            None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        }
+        let mut reader = reader.lock().expect("stream reader mutex poisoned");
+        reader.next_event(self.timeout_ms.map(Duration::from_millis))
+    }
+
+    fn limit_was_reached(&self) -> bool {
+        self.reader.as_ref().is_some_and(|reader| {
+            reader
+                .lock()
+                .expect("stream reader mutex poisoned")
+                .limit_reached()
+        })
     }
 
     fn terminate(&mut self, reason: &str) {
-        self.receiver = None;
+        self.reader = None;
         self.termination_reason = Some(reason.to_string());
     }
 
@@ -435,14 +234,14 @@ impl PyStreamReader {
     }
     /// Stop reading and release the worker receiver.
     fn close(&mut self) {
-        if self.receiver.is_some() {
+        if self.reader.is_some() {
             self.terminate("closed");
         }
     }
     /// Whether this reader has been explicitly closed or exhausted.
     #[getter]
     fn closed(&self) -> bool {
-        self.receiver.is_none()
+        self.reader.is_none()
     }
     /// Terminal state after exhaustion, a limit, cancellation, timeout, error, or close.
     #[getter]
@@ -463,7 +262,7 @@ impl PyStreamReader {
         slf
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        if self.receiver.is_none() {
+        if self.reader.is_none() {
             return Ok(None);
         }
         if self.canceled() {
@@ -472,29 +271,35 @@ impl PyStreamReader {
                 "workbook stream was canceled",
             ));
         }
-        let checking_limit = self
-            .max_rows
-            .is_some_and(|max_rows| self.rows_read >= max_rows);
-        let next = self.receive_next();
-        match next {
-            Ok(StreamMsg::Row(_, _)) if checking_limit => {
-                self.terminate("max_rows");
+        match self.receive_next() {
+            Ok(None) => {
+                let reason = if self.limit_was_reached() {
+                    "max_rows"
+                } else {
+                    "eof"
+                };
+                self.terminate(reason);
                 Ok(None)
             }
-            Ok(StreamMsg::Row(row_number, row)) => {
-                let values = PyList::new(py, row.iter().map(|v| variant_to_py(py, v)))?
-                    .into_any()
-                    .unbind();
+            Ok(Some(RowEvent::Row(row))) => {
+                let values = PyList::new(
+                    py,
+                    row.cells
+                        .iter()
+                        .map(|cell| variant_to_py(py, &cell_variant(cell.as_ref()))),
+                )?
+                .into_any()
+                .unbind();
                 self.rows_read += 1;
                 if self.include_row_numbers {
                     Ok(Some(
-                        (row_number, values).into_pyobject(py)?.into_any().unbind(),
+                        (row.row, values).into_pyobject(py)?.into_any().unbind(),
                     ))
                 } else {
                     Ok(Some(values))
                 }
             }
-            Ok(StreamMsg::Error(err)) => {
+            Ok(Some(RowEvent::Error(err))) => {
                 let reason = Self::error_reason(&err);
                 self.terminate(reason);
                 if reason == "canceled" {
@@ -503,11 +308,11 @@ impl PyStreamReader {
                     Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(err))
                 }
             }
-            Ok(StreamMsg::Internal(err)) => {
+            Ok(Some(RowEvent::Internal(err))) => {
                 self.terminate("internal_error");
                 Err(crate::InternalError::new_err(err))
             }
-            Ok(StreamMsg::Done) => {
+            Ok(Some(RowEvent::Done)) => {
                 self.terminate("eof");
                 Ok(None)
             }
@@ -787,12 +592,34 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        MAX_STREAM_ROW_BYTES, MAX_STREAM_WRITER_BYTES, append_row_token, estimated_variant_bytes,
-        parse_stream_row, row_from_xml, row_from_xml_with_limit, stream_writer_from_path,
-        validate_max_columns, validate_max_row_bytes, validate_max_rows, validate_max_writer_rows,
-        validate_timeout_ms, validate_writer_row_columns,
+        MAX_STREAM_ROW_BYTES, MAX_STREAM_WRITER_BYTES, cell_variant, estimated_variant_bytes,
+        stream_writer_from_path, validate_max_columns, validate_max_row_bytes, validate_max_rows,
+        validate_max_writer_rows, validate_timeout_ms, validate_writer_row_columns,
     };
     use crate::Variant;
+    use crate::reader::rows::{append_row_token, parse_row};
+
+    /// The first `<row>` of `xml`, as the Python reader returns it.
+    fn row_from_xml(xml: &str, shared: &[String]) -> Option<(u32, Vec<Variant>)> {
+        row_from_xml_with_limit(xml, shared, usize::MAX).ok()
+    }
+
+    fn row_from_xml_with_limit(
+        xml: &str,
+        shared: &[String],
+        max_columns: usize,
+    ) -> Result<(u32, Vec<Variant>), String> {
+        let start = xml.find("<row").expect("a row");
+        let end = xml.find("</sheetData>").unwrap_or(xml.len());
+        let row = parse_row(&xml.as_bytes()[start..end], shared, max_columns, true, 0)?;
+        Ok((
+            row.row,
+            row.cells
+                .iter()
+                .map(|cell| cell_variant(cell.as_ref()))
+                .collect(),
+        ))
+    }
 
     #[test]
     fn row_parser_preserves_positions_and_shared_strings() {
@@ -988,7 +815,7 @@ mod tests {
 
     #[test]
     fn streaming_row_parser_rejects_invalid_utf8_instead_of_dropping_the_row() {
-        let error = parse_stream_row(b"<row r=\"1\">\xff</row>", &[], 4, true)
+        let error = parse_row(b"<row r=\"1\">\xff</row>", &[], 4, true, 0)
             .expect_err("invalid UTF-8 must be reported");
         assert_eq!(error, "worksheet row is not valid UTF-8");
     }

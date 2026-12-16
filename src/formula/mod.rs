@@ -14,7 +14,9 @@ pub(crate) use eval::evaluate_formula_lazy;
 pub(crate) use eval::let_reference_body;
 pub(crate) use eval::references_another_sheet;
 pub(crate) use eval::with_sheet_context;
-pub(crate) use numfmt::{format_number as numfmt_format_number, format_text as numfmt_format_text};
+pub(crate) use numfmt::{
+    format_number as numfmt_format_number, format_text as numfmt_format_text, is_date_format,
+};
 pub use parser::{RefOccurrence, parse, parse_with_refs};
 pub use rewrite::{
     MoveRect, MoveRewrite, RefAxis, StructuralEdit, rename_sheet_references, shift_references,
