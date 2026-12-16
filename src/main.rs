@@ -104,6 +104,9 @@ fn usage() -> ! {
            --input <text>   Answer the next InputBox (repeatable, used in order; unanswered\n\
          \x20                InputBox returns its Default, or \"\" / False)\n\
            --allow-dir <dir>  Let Dir() list files under <dir> only (off by default)\n\
+           --workbook <path>  Make another workbook available to Workbooks.Open /\n\
+         \x20                Workbooks(\"<file name>\") (repeatable; read into memory,\n\
+         \x20                never written back). Other files stay blocked\n\
            --fail-on-unsupported  Fail (E1013) on the first statement elixcee does not\n\
          \x20                model instead of skipping it; skipped statements are\n\
          \x20                otherwise reported (stderr, or \"skipped\" with --json)\n\
@@ -1325,6 +1328,7 @@ fn main() {
     let mut external_links = reader::ExternalLinksPolicy::Preserve;
     let mut inputs: Vec<String> = Vec::new();
     let mut fail_on_unsupported = false;
+    let mut host_workbooks: Vec<String> = Vec::new();
     let mut allow_dir: Option<String> = None;
 
     let mut i = 1;
@@ -1401,6 +1405,14 @@ fn main() {
             }
             "--fail-on-unsupported" => {
                 fail_on_unsupported = true;
+            }
+            "--workbook" => {
+                i += 1;
+                host_workbooks.push(
+                    args.get(i)
+                        .cloned()
+                        .unwrap_or_else(|| die("--workbook requires a path")),
+                );
             }
             "--help" | "-h" => usage(),
             arg if arg.starts_with('-') => die(&format!("unknown option: {}", arg)),
@@ -1491,6 +1503,15 @@ fn main() {
             fail_json(ElixceeError::sheet_setup_error(e), &[])
         } else {
             die(&e)
+        }
+    }
+    for path in &host_workbooks {
+        if let Err(e) = vm.add_host_workbook_file(path) {
+            if json {
+                fail_json(ElixceeError::io_error(e), &[])
+            } else {
+                die(&e)
+            }
         }
     }
     let start = std::time::Instant::now();

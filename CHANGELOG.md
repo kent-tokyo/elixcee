@@ -16,6 +16,53 @@ All notable changes to this project are documented in this file, following the [
   VBA (`Application.Min(Array(3, 9, 4))`, a 2-D `Dim a(1 To 2, 1 To 3)`);
   they raised "unsupported worksheet function argument".
 
+- Compatibility metrics: `scripts/compat-metrics.py` turns the compat result
+  files into four published rates (parse success, run completion, same
+  result as Excel, Excel reopens saved files), plus how many runs skipped an
+  unmodeled statement; CI prints them and `docs/compat-metrics.md` holds the
+  current numbers.
+
+- VBA: `Range.Validation` and `Range.FormatConditions` run instead of being
+  skipped: `Validation.Add` / `.Delete` / `.Modify` and its message and
+  alert properties, `FormatConditions.Add` (cell value, expression, text),
+  `AddUniqueValues`, `AddTop10`, `AddAboveAverage`, `AddDatabar`,
+  `AddColorScale`, `.Interior.Color` / `.Font.*` / `.StopIfTrue` on the new
+  condition, `.Count`, `(i)` and `.Delete`. The rules are saved with the
+  workbook. `With r.Validation` / `With r.FormatConditions.Add(...)` blocks
+  work, and `.Delete` / `.ClearContents` inside any `With` block now run.
+- VBA: `r.NumberFormat = ...` and formatting properties on a Range variable
+  are applied (they were dropped). Other property writes on a Range
+  variable or `With` range (`Borders.LineStyle`, `Locked`, ...) are now
+  listed in the run's `skipped` report instead of being dropped silently.
+- VBA: Excel tables (`ListObject`) can be created and edited from a macro:
+  `ws.ListObjects.Add(xlSrcRange, ...).Name = "Sales"`,
+  `ws.ListObjects("Sales")` / `(1)`, `lo.Name`, `lo.Range`,
+  `lo.DataBodyRange`, `lo.HeaderRowRange`, `lo.ListRows.Add` (append),
+  `lo.ListRows(i).Delete`, `lr.Range(1, 2).Value = ...`,
+  `For Each lr In lo.ListRows`, `lo.ListColumns("Qty").Index` / `.Name` /
+  `.DataBodyRange`, `lo.Resize`. Tables are saved with the workbook. Adding a
+  row inside the table and totals rows report an error instead of running.
+- VBA: `Range(...).Value = arr` with a `Dim`'d array or `Array(...)` now
+  writes the elements into the cells (2-D arrays laid over the range, a 1-D
+  array repeated on every row, `#N/A` past the array's edge). It used to
+  write a placeholder into every cell.
+
+- VBA: macros that work across workbooks run when the host passes the other
+  workbooks in (CLI `--workbook data.xlsx`, Python `Vm.add_workbook(path)`,
+  Rust `Vm::add_host_workbook_file`). `Workbooks.Open` finds a passed-in
+  workbook by file name and never reads the file system; any other file is
+  still blocked. Supported: `Set wb = Workbooks.Open(...)`, the statement form
+  with `Filename:=`, `Workbooks("name")` / `Workbooks(i)`, `wb.Worksheets(...)`,
+  `For Each ws In wb.Worksheets`, `With wb.Worksheets(...)`, `wb.Name`,
+  `wb.Activate`, `wb.Close [SaveChanges:=False]`, `Workbooks.Count`,
+  `ActiveWorkbook`, and `Copy` between workbooks. Opening a workbook activates
+  it as in Excel; ThisWorkbook is active again at the end of the run. Other
+  workbooks are never written back (`wb.Save`, `Close SaveChanges:=True`
+  raise a SECURITY error); Python reads their cells with `Vm.workbook_cells`.
+- VBA: `With ws.Range("A1:B2")`, `With wb.Worksheets("Data")` and other
+  `With <variable>.<object>` targets work instead of running the body with
+  no target.
+
 ## [1.0.20] - 2026-12-16
 
 - `elixcee-wasm` 0.1.7 tracks `elixcee` 1.0.20. `elixcee-types` 0.4.3 carries

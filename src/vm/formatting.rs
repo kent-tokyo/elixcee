@@ -474,7 +474,7 @@ fn rgb_to_vba(rgb: u32) -> i64 {
     (r | (g << 8) | (b << 16)) as i64
 }
 
-fn vba_to_argb(value: &Variant) -> Result<String, String> {
+pub(super) fn vba_to_argb(value: &Variant) -> Result<String, String> {
     let n = to_i64_rounded(value)?;
     if !(0..=0xFF_FFFF).contains(&n) {
         return Err(format!("Invalid color value {n}"));
@@ -482,6 +482,11 @@ fn vba_to_argb(value: &Variant) -> Result<String, String> {
     let n = n as u32;
     let (r, g, b) = (n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF);
     Ok(format!("FF{r:02X}{g:02X}{b:02X}"))
+}
+
+/// An `FFRRGGBB` color as a VBA color number (0 when it doesn't parse).
+pub(super) fn argb_to_vba(argb: &str) -> i64 {
+    argb_to_rgb(argb).map_or(0, rgb_to_vba)
 }
 
 fn argb_to_rgb(argb: &str) -> Option<u32> {

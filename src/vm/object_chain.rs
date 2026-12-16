@@ -11,7 +11,7 @@
 use super::*;
 
 /// Excel's last row and column.
-const MAX_ROW: u32 = 1_048_576;
+pub(super) const MAX_ROW: u32 = 1_048_576;
 const MAX_COL: u32 = 16_384;
 
 /// Name of the temporary local variables used to hand evaluated values to a
@@ -61,11 +61,13 @@ impl Vm {
         match object {
             ObjectRef::Range(range) => self.range_nav(range, member, args),
             ObjectRef::Worksheet(key) => self.worksheet_nav(key, member, args),
-            ObjectRef::Workbook if matches!(member, "worksheets" | "sheets") && args.len() == 1 => {
-                let (key, display) = self.resolve_sheet_expr(&args[0])?;
-                self.require_sheet_exists(&display, &key)?;
-                Ok(ObjectRef::Worksheet(key))
+            ObjectRef::Workbook | ObjectRef::HostWorkbook(_)
+                if matches!(member, "worksheets" | "sheets") && args.len() == 1 =>
+            {
+                self.workbook_sheet(&object, &args[0])
             }
+            ObjectRef::Table(table) => self.table_nav(table, member, args),
+            ObjectRef::Rule(rule) => self.rule_nav(rule, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
                 "Object member '{}' requires a Range or Worksheet",
@@ -84,6 +86,9 @@ impl Vm {
             .areas
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
+        if matches!(member, "validation" | "formatconditions") {
+            return self.range_rule_nav(range, member, args);
+        }
         let sheet = range.sheet.clone();
         let single = |rect: Rect| Ok(ObjectRef::Range(RangeRef::single(sheet.clone(), rect)));
         match member {
@@ -239,6 +244,7 @@ impl Vm {
                     .ok_or_else(|| format!("Worksheet.Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
             }
+            "listobjects" => self.worksheet_list_objects(key, args),
             "cells" if args.is_empty() => Ok(whole(key)),
             "cells" => match args {
                 [row, col] => {
@@ -454,6 +460,8 @@ impl Vm {
     /// given one (at the end when neither is given), which becomes the
     /// active sheet, as in Excel.
     pub(super) fn sheets_add(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
+        let active = self.active_sheet.clone();
+        self.reject_host_structure_edit(&active, "adding a sheet")?;
         let mut before = None;
         let mut after = None;
         let mut position = 0;
@@ -566,8 +574,7 @@ impl Vm {
             ObjectRef::Range(range) => self.range_property(range, member, args),
             ObjectRef::Worksheet(key) => match member {
                 "name" | "index" | "visible" | "codename" => {
-                    let display = self.sheet_display_name(&key);
-                    self.eval_worksheet_property(&Expr::Str(display), member)
+                    self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
@@ -578,6 +585,33 @@ impl Vm {
                     member
                 )),
             },
+            ObjectRef::Rule(rule) => {
+                if member.starts_with("add") || member == "item" {
+                    let next = self.rule_nav(rule, member, args)?;
+                    return self.object_member_value(next, "", &[]);
+                }
+                if member.is_empty() {
+                    return Err(format!(
+                        "{} has no default value",
+                        range_rules::rule_type_name(&rule)
+                    ));
+                }
+                self.rule_member_value(rule, member)
+            }
+            ObjectRef::Table(table) => {
+                if NAV_MEMBERS.contains(&member) || matches!(member, "add" | "item") {
+                    let next = self.table_nav(table, member, args)?;
+                    return self.object_member_value(next, "", &[]);
+                }
+                if member.is_empty() {
+                    // A table object's default value: its range's.
+                    return Err(format!(
+                        "{} has no default value; read .Range.Value",
+                        tables::table_type_name(&table)
+                    ));
+                }
+                self.table_member_value(table, member)
+            }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
             _ => Err(format!("Object property '{}' is not implemented", member)),
@@ -823,9 +857,13 @@ impl Vm {
                 }
                 other => Err(format!("Range property '{}' can't be set here", other)),
             },
+            ObjectRef::Table(table) => self.table_property_set(table, property, value),
+            ObjectRef::Rule(rule) => {
+                let value = self.eval_expr(value)?;
+                self.rule_property_set(rule, property, &value)
+            }
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
-                let display = self.sheet_display_name(&key);
-                self.set_worksheet_property(&Expr::Str(display), property, value)
+                self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!("Object property '{}' can't be set here", property)),
@@ -843,17 +881,18 @@ impl Vm {
         let range = match object {
             ObjectRef::Range(range) => range,
             ObjectRef::Worksheet(key) => {
-                let display = self.sheet_display_name(&key);
                 return match method {
                     "activate" | "select" => self.exec_stmt_inner(&Stmt::SheetActivate {
-                        sheet: Expr::Str(display),
+                        sheet: Vm::sheet_key_expr(&key),
                     }),
                     "delete" => self.exec_stmt_inner(&Stmt::SheetsDelete {
-                        sheet: Expr::Str(display),
+                        sheet: Vm::sheet_key_expr(&key),
                     }),
                     other => Err(format!("Worksheet method '{}' is not implemented", other)),
                 };
             }
+            ObjectRef::Table(table) => return self.table_method(table, method, args),
+            ObjectRef::Rule(rule) => return self.rule_method(rule, method, args),
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err(format!("Object method '{}' is not implemented", method)),
         };

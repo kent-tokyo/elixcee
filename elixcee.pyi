@@ -231,6 +231,18 @@ class Vm:
         """Disable ``Dir`` again (the default)."""
         ...
 
+    def add_workbook(self, path: str) -> str:
+        """Make another workbook available to ``Workbooks.Open`` / ``Workbooks("<file name>")``.
+
+        Only cell values are read; nothing is written back to ``path``. Any other
+        file stays blocked. Returns the workbook's name.
+        """
+        ...
+
+    def workbook_cells(self, workbook: str, sheet: str) -> dict[tuple[int, int], Any]:
+        """Cell values of a sheet in a workbook added with ``add_workbook``."""
+        ...
+
     @property
     def last_termination_class(self) -> str | None:
         """Stable category for the most recent execution, or ``None`` initially.

@@ -372,3 +372,40 @@ fn non_json_output_is_unchanged() {
     // same order as before the msgbox_log refactor.
     assert_eq!(stdout, "hello\nA1\t42\nA2\thi\n");
 }
+
+#[test]
+fn workbook_flag_lets_workbooks_open_read_a_host_file() {
+    let dir = std::env::temp_dir().join("elixcee_cli_host_workbook");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("data.xlsx");
+    let make = write_vba(
+        "Sub Make()\n    ActiveSheet.Name = \"Data\"\n    Range(\"A1\").Value = \"東京\"\nEnd Sub\n",
+        "host_workbook_make",
+    );
+    let status = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+        .arg(&make)
+        .arg("Make")
+        .arg("--output")
+        .arg(&data)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let vba = "Sub Main()\n    Set wb = Workbooks.Open(\"C:\\\\in\\\\data.xlsx\")\n    ThisWorkbook.Worksheets(1).Range(\"B1\").Value = wb.Worksheets(\"Data\").Range(\"A1\").Value\n    wb.Close False\nEnd Sub\n";
+    let (ok, v) = run_json(vba, "Main", "host_workbook_blocked");
+    assert!(!ok, "{v:?}");
+    assert_eq!(v["error"]["code"], "E1011");
+
+    let path = write_vba(vba, "host_workbook_ok");
+    let (ok, v) = run_json_with_args(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("Main"),
+        std::ffi::OsStr::new("--workbook"),
+        data.as_os_str(),
+    ]);
+    assert!(ok, "{v:?}");
+    assert_eq!(v["cells"][0]["address"], "B1");
+    assert_eq!(v["cells"][0]["value"], "東京");
+    let _ = fs::remove_dir_all(&dir);
+}

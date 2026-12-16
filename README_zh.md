@@ -84,7 +84,7 @@ Chart／Drawing／Pivot 和公式兼容性属于有限支持；未建模的 OOXM
 
 `Range("A" & n)`、`Cells(Rows.Count, "A").End(xlUp).Row`、`Offset`/`Resize`、`Range.Find`、`WorksheetFunction.VLookup`、工作表代码名、`Font`/`Interior` 格式以及 `Selection`/`ActiveCell` 等常用写法均可运行。
 
-移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、`Workbooks.Open`）。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
+移植宏之前，请先阅读 [VBA at a glance](FUNCTIONS.md#vba-at-a-glance)：其中列出了目前可运行的写法、尚不支持的写法及替代写法，以及出于安全考虑而禁止的操作（文件、`Shell`、`CreateObject`、未由宿主通过 `--workbook` 传入的文件的 `Workbooks.Open`）。`elixcee check Module1.bas` 可在运行前按行号报告不支持的代码。
 
 请先阅读 [v1支持契约](docs/v1-support-contract.md)、[函数列表](FUNCTIONS.md)和[限制](docs/limits.md)。
 

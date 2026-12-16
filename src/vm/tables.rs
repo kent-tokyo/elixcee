@@ -1,0 +1,833 @@
+//! VBA's table objects: `ws.ListObjects`, `ListObject`, `ListRows` /
+//! `ListRow` and `ListColumns` / `ListColumn`, over the tables the VM
+//! already models (`Vm::tables`, saved by the table writer).
+//!
+//! Every object names its table by sheet key and table name and is looked
+//! up again on each use, so a reference stays valid while rows are added or
+//! deleted, the way Excel's objects do.
+
+use super::object_chain::MAX_ROW;
+use super::*;
+
+/// A table object reached from a worksheet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableRef {
+    /// `ws.ListObjects`
+    ListObjects(String),
+    /// `ws.ListObjects("Sales")` / `ws.ListObjects(1)`
+    ListObject { sheet: String, name: String },
+    /// `lo.ListRows`
+    ListRows { sheet: String, name: String },
+    /// `lo.ListColumns`
+    ListColumns { sheet: String, name: String },
+    /// `lo.ListRows(i)`: 1-based data row.
+    ListRow {
+        sheet: String,
+        name: String,
+        index: u32,
+    },
+    /// `lo.ListColumns(i)` / `lo.ListColumns("Amount")`: 1-based column.
+    ListColumn {
+        sheet: String,
+        name: String,
+        index: u32,
+    },
+}
+
+/// Rows of a table, 1-based and inclusive.
+struct TableLayout {
+    top: u32,
+    left: u32,
+    bottom: u32,
+    right: u32,
+    header_rows: u32,
+    totals_rows: u32,
+}
+
+impl TableLayout {
+    fn first_data_row(&self) -> u32 {
+        self.top + self.header_rows
+    }
+
+    fn last_data_row(&self) -> u32 {
+        self.bottom - self.totals_rows
+    }
+
+    fn data_rows(&self) -> u32 {
+        (self.last_data_row() + 1).saturating_sub(self.first_data_row())
+    }
+
+    fn columns(&self) -> u32 {
+        self.right - self.left + 1
+    }
+}
+
+fn rect(sheet: &str, top: u32, left: u32, bottom: u32, right: u32) -> ObjectRef {
+    ObjectRef::Range(RangeRef::single(
+        sheet.to_string(),
+        Rect {
+            start_row: top,
+            start_col: left,
+            end_row: bottom,
+            end_col: right,
+        },
+    ))
+}
+
+impl Vm {
+    fn table_index(&self, sheet: &str, name: &str) -> Result<usize, String> {
+        self.tables
+            .get(sheet)
+            .and_then(|tables| {
+                tables.iter().position(|t| {
+                    t.display_name.eq_ignore_ascii_case(name) || t.name.eq_ignore_ascii_case(name)
+                })
+            })
+            .ok_or_else(|| format!("Table '{}' not found", name))
+    }
+
+    fn table_def(&self, sheet: &str, name: &str) -> Result<&TableDef, String> {
+        let index = self.table_index(sheet, name)?;
+        Ok(&self.tables[sheet][index])
+    }
+
+    fn table_layout(&self, sheet: &str, name: &str) -> Result<TableLayout, String> {
+        let table = self.table_def(sheet, name)?;
+        let ((top, left), (bottom, right)) = table.ref_range;
+        Ok(TableLayout {
+            top,
+            left,
+            bottom,
+            right,
+            header_rows: table.header_row_count,
+            totals_rows: table.totals_row_count,
+        })
+    }
+
+    /// `ws.ListObjects` / `ws.ListObjects(name or index)`.
+    pub(super) fn worksheet_list_objects(
+        &mut self,
+        sheet: String,
+        args: &[Expr],
+    ) -> Result<ObjectRef, String> {
+        match args {
+            [] => Ok(ObjectRef::Table(TableRef::ListObjects(sheet))),
+            [item] => {
+                let item = self.eval_expr(item)?;
+                self.list_object_item(sheet, &item)
+            }
+            _ => Err("ListObjects takes one name or index".to_string()),
+        }
+    }
+
+    fn list_object_item(&mut self, sheet: String, item: &Variant) -> Result<ObjectRef, String> {
+        let tables = self
+            .tables
+            .get(&sheet)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let found = match item {
+            Variant::Integer(_) | Variant::Float(_) => {
+                let n = to_f64(item)? as i64;
+                usize::try_from(n - 1).ok().and_then(|i| tables.get(i))
+            }
+            other => {
+                let name = vba_to_str(other);
+                tables.iter().find(|t| {
+                    t.display_name.eq_ignore_ascii_case(&name) || t.name.eq_ignore_ascii_case(&name)
+                })
+            }
+        };
+        let table = found.ok_or_else(|| "Subscript out of range".to_string())?;
+        Ok(ObjectRef::Table(TableRef::ListObject {
+            name: table.display_name.clone(),
+            sheet,
+        }))
+    }
+
+    /// One navigation step from a table object.
+    pub(super) fn table_nav(
+        &mut self,
+        table: TableRef,
+        member: &str,
+        args: &[Expr],
+    ) -> Result<ObjectRef, String> {
+        match (table, member) {
+            (TableRef::ListObjects(sheet), "item") => {
+                let [item] = args else {
+                    return Err("ListObjects.Item takes one name or index".to_string());
+                };
+                let item = self.eval_expr(item)?;
+                self.list_object_item(sheet, &item)
+            }
+            (TableRef::ListObjects(sheet), "add") => self.list_objects_add(&sheet, args),
+            (TableRef::ListObject { sheet, name }, member) => {
+                self.list_object_nav(sheet, name, member, args)
+            }
+            (TableRef::ListRows { sheet, name }, "add") => self.list_rows_add(&sheet, &name, args),
+            (TableRef::ListRows { sheet, name }, "item") => {
+                self.list_object_nav(sheet, name, "listrows", args)
+            }
+            (TableRef::ListColumns { sheet, name }, "item") => {
+                self.list_object_nav(sheet, name, "listcolumns", args)
+            }
+            (TableRef::ListRow { sheet, name, index }, "range") if args.is_empty() => {
+                let layout = self.table_layout(&sheet, &name)?;
+                let row = layout.first_data_row() + index - 1;
+                if index == 0 || row > layout.last_data_row() {
+                    return Err("ListRow no longer exists".to_string());
+                }
+                Ok(rect(&sheet, row, layout.left, row, layout.right))
+            }
+            (TableRef::ListColumn { sheet, name, index }, "range" | "databodyrange")
+                if args.is_empty() =>
+            {
+                let layout = self.table_layout(&sheet, &name)?;
+                let col = layout.left + index - 1;
+                if member == "range" {
+                    return Ok(rect(&sheet, layout.top, col, layout.bottom, col));
+                }
+                if layout.data_rows() == 0 {
+                    return Ok(ObjectRef::Nothing);
+                }
+                Ok(rect(
+                    &sheet,
+                    layout.first_data_row(),
+                    col,
+                    layout.last_data_row(),
+                    col,
+                ))
+            }
+            (table, member) => Err(format!(
+                "{} member '{}' is not implemented",
+                table_type_name(&table),
+                member
+            )),
+        }
+    }
+
+    /// The range a `ListObject`/`ListRow`/`ListColumn` variable stands for
+    /// when it is followed by `.Range(...)`/`.Cells(...)`: its own `.Range`,
+    /// so `lr.Range(1, 2)` is the second cell of the row.
+    pub(super) fn object_variable_range(&mut self, name: &str) -> Result<Option<RangeRef>, String> {
+        match self.object_variable_ref(name) {
+            Some(ObjectRef::Range(base)) => Ok(Some(base)),
+            Some(ObjectRef::Table(
+                table @ (TableRef::ListObject { .. }
+                | TableRef::ListRow { .. }
+                | TableRef::ListColumn { .. }),
+            )) => match self.table_nav(table, "range", &[])? {
+                ObjectRef::Range(base) => Ok(Some(base)),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// `var.Range(addr)` on a Range or table variable. A table object's
+    /// `.Range(r, c)` is its range's default `Item`, which the parser hands
+    /// over as the address `"r:c"`.
+    pub(super) fn object_variable_address(
+        &mut self,
+        name: &str,
+        addr: &str,
+    ) -> Result<Option<RangeRef>, String> {
+        let is_table = matches!(self.object_variable_ref(name), Some(ObjectRef::Table(_)));
+        let Some(base) = self.object_variable_range(name)? else {
+            return Ok(None);
+        };
+        if is_table
+            && let Some((row, col)) = addr.split_once(':')
+            && let (Ok(row), Ok(col)) = (row.trim().parse::<u32>(), col.trim().parse::<u32>())
+            && row > 0
+            && col > 0
+        {
+            let anchor = base
+                .areas
+                .first()
+                .ok_or_else(|| "Range has no areas".to_string())?;
+            let row = anchor.start_row.saturating_add(row - 1);
+            let col = anchor.start_col.saturating_add(col - 1);
+            return Ok(Some(RangeRef::single(
+                base.sheet.clone(),
+                Rect {
+                    start_row: row,
+                    start_col: col,
+                    end_row: row,
+                    end_col: col,
+                },
+            )));
+        }
+        self.relative_address_ref(&base, addr).map(Some)
+    }
+
+    fn list_object_nav(
+        &mut self,
+        sheet: String,
+        name: String,
+        member: &str,
+        args: &[Expr],
+    ) -> Result<ObjectRef, String> {
+        let layout = self.table_layout(&sheet, &name)?;
+        match member {
+            "range" if args.is_empty() => Ok(rect(
+                &sheet,
+                layout.top,
+                layout.left,
+                layout.bottom,
+                layout.right,
+            )),
+            "databodyrange" => {
+                if layout.data_rows() == 0 {
+                    return Ok(ObjectRef::Nothing);
+                }
+                Ok(rect(
+                    &sheet,
+                    layout.first_data_row(),
+                    layout.left,
+                    layout.last_data_row(),
+                    layout.right,
+                ))
+            }
+            "headerrowrange" => {
+                if layout.header_rows == 0 {
+                    return Ok(ObjectRef::Nothing);
+                }
+                Ok(rect(
+                    &sheet,
+                    layout.top,
+                    layout.left,
+                    layout.top,
+                    layout.right,
+                ))
+            }
+            "totalsrowrange" => {
+                if layout.totals_rows == 0 {
+                    return Ok(ObjectRef::Nothing);
+                }
+                Ok(rect(
+                    &sheet,
+                    layout.bottom,
+                    layout.left,
+                    layout.bottom,
+                    layout.right,
+                ))
+            }
+            "parent" => Ok(ObjectRef::Worksheet(sheet)),
+            "listrows" => match args {
+                [] => Ok(ObjectRef::Table(TableRef::ListRows { sheet, name })),
+                [item] => {
+                    let n = to_f64(&self.eval_expr(item)?)? as i64;
+                    if n < 1 || n > layout.data_rows() as i64 {
+                        return Err("Subscript out of range".to_string());
+                    }
+                    Ok(ObjectRef::Table(TableRef::ListRow {
+                        sheet,
+                        name,
+                        index: n as u32,
+                    }))
+                }
+                _ => Err("ListRows takes one index".to_string()),
+            },
+            "listcolumns" => match args {
+                [] => Ok(ObjectRef::Table(TableRef::ListColumns { sheet, name })),
+                [item] => {
+                    let item = self.eval_expr(item)?;
+                    let index = match item {
+                        Variant::Integer(_) | Variant::Float(_) => {
+                            let n = to_f64(&item)? as i64;
+                            (n >= 1 && n <= layout.columns() as i64).then_some(n as u32)
+                        }
+                        other => {
+                            let wanted = vba_to_str(&other);
+                            self.table_def(&sheet, &name)?
+                                .columns
+                                .iter()
+                                .position(|c| c.name.eq_ignore_ascii_case(&wanted))
+                                .map(|i| i as u32 + 1)
+                        }
+                    }
+                    .ok_or_else(|| "Subscript out of range".to_string())?;
+                    Ok(ObjectRef::Table(TableRef::ListColumn {
+                        sheet,
+                        name,
+                        index,
+                    }))
+                }
+                _ => Err("ListColumns takes one name or index".to_string()),
+            },
+            other => Err(format!("ListObject member '{}' is not implemented", other)),
+        }
+    }
+
+    /// A scalar property of a table object.
+    pub(super) fn table_member_value(
+        &mut self,
+        table: TableRef,
+        member: &str,
+    ) -> Result<Variant, String> {
+        let count = |n: usize| Ok(Variant::Integer(n as i64));
+        match (&table, member) {
+            (TableRef::ListObjects(sheet), "count") => {
+                count(self.tables.get(sheet).map_or(0, Vec::len))
+            }
+            (TableRef::ListRows { sheet, name }, "count") => {
+                count(self.table_layout(sheet, name)?.data_rows() as usize)
+            }
+            (TableRef::ListColumns { sheet, name }, "count") => {
+                count(self.table_layout(sheet, name)?.columns() as usize)
+            }
+            (TableRef::ListObject { sheet, name }, "name" | "displayname") => Ok(Variant::Str(
+                self.table_def(sheet, name)?.display_name.clone(),
+            )),
+            (TableRef::ListObject { sheet, name }, "showtotals") => Ok(Variant::Boolean(
+                self.table_layout(sheet, name)?.totals_rows > 0,
+            )),
+            (TableRef::ListObject { sheet, name }, "showheaders") => Ok(Variant::Boolean(
+                self.table_layout(sheet, name)?.header_rows > 0,
+            )),
+            (TableRef::ListColumn { sheet, name, index }, "name") => {
+                let table = self.table_def(sheet, name)?;
+                table
+                    .columns
+                    .get(*index as usize - 1)
+                    .map(|c| Variant::Str(c.name.clone()))
+                    .ok_or_else(|| "ListColumn no longer exists".to_string())
+            }
+            (TableRef::ListRow { index, .. } | TableRef::ListColumn { index, .. }, "index") => {
+                count(*index as usize)
+            }
+            _ => {
+                // Everything else reads the value of the object's range
+                // (`lr.Range.Value` written as `lr.Range`), or is unknown.
+                Err(format!(
+                    "{} property '{}' is not implemented",
+                    table_type_name(&table),
+                    member
+                ))
+            }
+        }
+    }
+
+    /// `lo.Name = "Sales"` (also `DisplayName`).
+    pub(super) fn table_property_set(
+        &mut self,
+        table: TableRef,
+        property: &str,
+        value: &Expr,
+    ) -> Result<(), String> {
+        match (table, property) {
+            (TableRef::ListObject { sheet, name }, "name" | "displayname") => {
+                let new_name = vba_to_str(&self.eval_expr(value)?);
+                if new_name.is_empty() || new_name.contains(char::is_whitespace) {
+                    return Err(format!("Invalid table name '{}'", new_name));
+                }
+                if self.tables.values().flatten().any(|t| {
+                    !t.display_name.eq_ignore_ascii_case(&name)
+                        && t.display_name.eq_ignore_ascii_case(&new_name)
+                }) {
+                    return Err(format!("A table named '{}' already exists", new_name));
+                }
+                self.edit_table_on_sheet(&sheet, &name, Some(&new_name), None, None, None, &[], &[])
+            }
+            (table, property) => Err(format!(
+                "{} property '{}' can't be set",
+                table_type_name(&table),
+                property
+            )),
+        }
+    }
+
+    /// A table method used as a statement.
+    pub(super) fn table_method(
+        &mut self,
+        table: TableRef,
+        method: &str,
+        args: &[Expr],
+    ) -> Result<(), String> {
+        match (table, method) {
+            (TableRef::ListRows { sheet, name }, "add") => {
+                self.list_rows_add(&sheet, &name, args).map(|_| ())
+            }
+            (TableRef::ListObjects(sheet), "add") => {
+                self.list_objects_add(&sheet, args).map(|_| ())
+            }
+            (TableRef::ListRow { sheet, name, index }, "delete") => {
+                self.list_row_delete(&sheet, &name, index)
+            }
+            (TableRef::ListObject { sheet, name }, "resize") => {
+                let [target] = args else {
+                    return Err("ListObject.Resize takes one Range".to_string());
+                };
+                let ObjectRef::Range(range) = self.expr_to_object(target)? else {
+                    return Err("ListObject.Resize needs a Range".to_string());
+                };
+                let area = *range
+                    .single_rect()
+                    .ok_or_else(|| "ListObject.Resize needs one area".to_string())?;
+                let layout = self.table_layout(&sheet, &name)?;
+                if range.sheet != sheet
+                    || area.start_row != layout.top
+                    || area.start_col != layout.left
+                {
+                    return Err("ListObject.Resize must keep the table's top-left cell".to_string());
+                }
+                if area.end_col != layout.right {
+                    return Err("ListObject.Resize can only change the number of rows".to_string());
+                }
+                self.set_table_bottom(&sheet, &name, area.end_row)
+            }
+            (table, method) => {
+                let reason = format!(
+                    "{} method '{}' is not modeled",
+                    table_type_name(&table),
+                    method
+                );
+                self.skip_unsupported(&reason)
+            }
+        }
+    }
+
+    fn set_table_bottom(&mut self, sheet: &str, name: &str, bottom: u32) -> Result<(), String> {
+        let layout = self.table_layout(sheet, name)?;
+        if bottom < layout.top + layout.header_rows + layout.totals_rows {
+            return Err("a table needs at least its header row".to_string());
+        }
+        let new_ref = ((layout.top, layout.left), (bottom, layout.right));
+        if let Some(tables) = self.tables.get(sheet)
+            && tables.iter().any(|t| {
+                !t.display_name.eq_ignore_ascii_case(name) && rects_overlap(t.ref_range, new_ref)
+            })
+        {
+            return Err("the table would overlap another table".to_string());
+        }
+        self.edit_table_on_sheet(sheet, name, None, Some(new_ref), None, None, &[], &[])?;
+        if let Some(index) = self.table_index(sheet, name).ok()
+            && let Some(table) = self.tables.get_mut(sheet).and_then(|t| t.get_mut(index))
+            && table.auto_filter_ref.is_some()
+        {
+            let filter_bottom = bottom - table.totals_row_count;
+            table.auto_filter_ref =
+                Some(((layout.top, layout.left), (filter_bottom, layout.right)));
+        }
+        Ok(())
+    }
+
+    /// `lo.ListRows.Add [Position]`: a new empty row at the end of the
+    /// data. Rows below the table must be empty (cells are not shifted).
+    fn list_rows_add(
+        &mut self,
+        sheet: &str,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<ObjectRef, String> {
+        let layout = self.table_layout(sheet, name)?;
+        let position = args
+            .iter()
+            .find_map(|arg| match arg {
+                Expr::NamedArg { name, value } if name.eq_ignore_ascii_case("position") => {
+                    Some(value.as_ref())
+                }
+                Expr::NamedArg { .. } | Expr::OmittedArg => None,
+                other => Some(other),
+            })
+            .map(|arg| self.eval_expr(arg))
+            .transpose()?;
+        let new_index = layout.data_rows() + 1;
+        if let Some(position) = position {
+            let position = to_f64(&position)? as i64;
+            if position != new_index as i64 {
+                return Err(
+                    "ListRows.Add with a Position inside the table is not supported; add at the end"
+                        .to_string(),
+                );
+            }
+        }
+        if layout.totals_rows > 0 {
+            return Err("ListRows.Add on a table with a totals row is not supported".to_string());
+        }
+        let row = layout.bottom + 1;
+        if row > MAX_ROW {
+            return Err("the table is at the last row of the sheet".to_string());
+        }
+        let below_used = self.sheets.get(sheet).is_some_and(|cells| {
+            (layout.left..=layout.right).any(|col| {
+                cells
+                    .get(&(row, col))
+                    .is_some_and(|c| !matches!(c.value, Variant::Empty) || c.formula.is_some())
+            })
+        });
+        if below_used {
+            return Err(
+                "ListRows.Add: the row below the table is not empty (cells are not shifted)"
+                    .to_string(),
+            );
+        }
+        self.set_table_bottom(sheet, name, row)?;
+        Ok(ObjectRef::Table(TableRef::ListRow {
+            sheet: sheet.to_string(),
+            name: name.to_string(),
+            index: new_index,
+        }))
+    }
+
+    /// `lo.ListRows(i).Delete`: the rows below inside the table move up.
+    fn list_row_delete(&mut self, sheet: &str, name: &str, index: u32) -> Result<(), String> {
+        let layout = self.table_layout(sheet, name)?;
+        if index == 0 || index > layout.data_rows() {
+            return Err("ListRow no longer exists".to_string());
+        }
+        self.check_sheet_not_protected(sheet, sheet)?;
+        let deleted = layout.first_data_row() + index - 1;
+        let cells = self
+            .sheets
+            .get_mut(sheet)
+            .ok_or_else(|| format!("Sheet '{}' not found", sheet))?;
+        for col in layout.left..=layout.right {
+            cells.remove(&(deleted, col));
+            for row in deleted + 1..=layout.bottom {
+                if let Some(content) = cells.remove(&(row, col)) {
+                    cells.insert((row - 1, col), content);
+                }
+            }
+        }
+        self.cell_index_dirty = true;
+        self.workbook_formula_structure_dirty = true;
+        self.set_table_bottom(sheet, name, layout.bottom - 1)
+    }
+
+    /// `ws.ListObjects.Add(SourceType, Source, LinkSource, XlListObjectHasHeaders)`:
+    /// a table over an existing range whose first row holds the headers.
+    fn list_objects_add(&mut self, sheet: &str, args: &[Expr]) -> Result<ObjectRef, String> {
+        let mut positional = Vec::new();
+        let mut named: HashMap<String, &Expr> = HashMap::new();
+        for arg in args {
+            match arg {
+                Expr::NamedArg { name, value } => {
+                    named.insert(name.to_lowercase(), value.as_ref());
+                }
+                other => positional.push(other),
+            }
+        }
+        let arg = |name: &str, position: usize| {
+            named.get(name).copied().or_else(|| {
+                positional
+                    .get(position)
+                    .copied()
+                    .filter(|e| !matches!(e, Expr::OmittedArg))
+            })
+        };
+        if let Some(source_type) = arg("sourcetype", 0) {
+            let source_type = to_f64(&self.eval_expr(source_type)?)?;
+            if source_type != 1.0 {
+                return Err("ListObjects.Add supports only SourceType xlSrcRange".to_string());
+            }
+        }
+        if let Some(headers) = arg("xllistobjecthasheaders", 3) {
+            let headers = to_f64(&self.eval_expr(headers)?)?;
+            if headers == 2.0 {
+                return Err(
+                    "ListObjects.Add with xlNo (no header row) is not supported".to_string()
+                );
+            }
+        }
+        let source =
+            arg("source", 1).ok_or_else(|| "ListObjects.Add needs a Source range".to_string())?;
+        let ObjectRef::Range(range) = self.expr_to_object(source)? else {
+            return Err("ListObjects.Add needs a Source range".to_string());
+        };
+        let area = *range
+            .single_rect()
+            .ok_or_else(|| "ListObjects.Add needs a one-area range".to_string())?;
+        if range.sheet != sheet {
+            return Err("ListObjects.Add: the Source is on another sheet".to_string());
+        }
+        let existing: Vec<String> = self
+            .tables
+            .values()
+            .flat_map(|tables| tables.iter().map(|t| t.display_name.to_lowercase()))
+            .collect();
+        let name = (1..)
+            .map(|n| format!("Table{}", n))
+            .find(|candidate| !existing.contains(&candidate.to_lowercase()))
+            .expect("an unused name exists");
+        self.create_table_on_sheet(
+            sheet,
+            (
+                (area.start_row, area.start_col),
+                (area.end_row, area.end_col),
+            ),
+            Some(&name),
+            Some(&name),
+            Some("TableStyleMedium2"),
+        )?;
+        Ok(ObjectRef::Table(TableRef::ListObject {
+            sheet: sheet.to_string(),
+            name,
+        }))
+    }
+
+    /// The items `For Each` visits in a table collection.
+    pub(super) fn table_for_each_items(
+        &mut self,
+        table: &TableRef,
+    ) -> Result<Vec<ObjectRef>, String> {
+        Ok(match table {
+            TableRef::ListObjects(sheet) => self
+                .tables
+                .get(sheet)
+                .map(|tables| {
+                    tables
+                        .iter()
+                        .map(|t| {
+                            ObjectRef::Table(TableRef::ListObject {
+                                sheet: sheet.clone(),
+                                name: t.display_name.clone(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            TableRef::ListRows { sheet, name } => (1..=self.table_layout(sheet, name)?.data_rows())
+                .map(|index| {
+                    ObjectRef::Table(TableRef::ListRow {
+                        sheet: sheet.clone(),
+                        name: name.clone(),
+                        index,
+                    })
+                })
+                .collect(),
+            TableRef::ListColumns { sheet, name } => {
+                (1..=self.table_layout(sheet, name)?.columns())
+                    .map(|index| {
+                        ObjectRef::Table(TableRef::ListColumn {
+                            sheet: sheet.clone(),
+                            name: name.clone(),
+                            index,
+                        })
+                    })
+                    .collect()
+            }
+            other => {
+                return Err(format!(
+                    "For Each over a {} is not supported",
+                    table_type_name(other)
+                ));
+            }
+        })
+    }
+}
+
+pub(super) fn table_type_name(table: &TableRef) -> &'static str {
+    match table {
+        TableRef::ListObjects(_) => "ListObjects",
+        TableRef::ListObject { .. } => "ListObject",
+        TableRef::ListRows { .. } => "ListRows",
+        TableRef::ListColumns { .. } => "ListColumns",
+        TableRef::ListRow { .. } => "ListRow",
+        TableRef::ListColumn { .. } => "ListColumn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser;
+
+    fn run(vm: &mut Vm, body: &str) -> Result<(), String> {
+        let src = format!("Sub Main()\n{body}\nEnd Sub\n");
+        let prog = parser::parse(&src).map_err(|e| e.to_string())?;
+        vm.run_sub(&prog, "Main")
+    }
+
+    const SETUP: &str = "    Dim ws As Worksheet
+    Set ws = ActiveSheet
+    ws.Range(\"A1\").Value = \"Item\": ws.Range(\"B1\").Value = \"Qty\"
+    ws.Range(\"A2\").Value = \"apple\": ws.Range(\"B2\").Value = 3
+    ws.Range(\"A3\").Value = \"pear\": ws.Range(\"B3\").Value = 5
+    ws.ListObjects.Add(xlSrcRange, ws.Range(\"A1:B3\"), , xlYes).Name = \"Stock\"
+    Dim lo As ListObject
+    Set lo = ws.ListObjects(\"Stock\")
+";
+
+    fn text(vm: &Vm, row: u32, col: u32) -> String {
+        vba_to_str(&vm.get_cell(row, col))
+    }
+
+    #[test]
+    fn list_objects_add_creates_a_named_table() {
+        let mut vm = Vm::new();
+        run(
+            &mut vm,
+            &format!(
+                "{SETUP}    Range(\"D1\").Value = lo.Name & \"|\" & lo.Range.Address & \"|\" & ws.ListObjects.Count
+    Range(\"D2\").Value = lo.HeaderRowRange.Address & \"|\" & lo.DataBodyRange.Address
+    Range(\"D3\").Value = TypeName(lo) & \"|\" & ws.ListObjects(1).Name"
+            ),
+        )
+        .unwrap();
+        assert_eq!(text(&vm, 1, 4), "Stock|$A$1:$B$3|1");
+        assert_eq!(text(&vm, 2, 4), "$A$1:$B$1|$A$2:$B$3");
+        assert_eq!(text(&vm, 3, 4), "ListObject|Stock");
+        let table = &vm.tables.values().next().unwrap()[0];
+        assert_eq!(table.display_name, "Stock");
+    }
+
+    #[test]
+    fn list_rows_add_delete_and_for_each() {
+        let mut vm = Vm::new();
+        run(
+            &mut vm,
+            &format!(
+                "{SETUP}    Dim lr As ListRow
+    Set lr = lo.ListRows.Add
+    lr.Range(1, 1).Value = \"plum\"
+    lr.Range(1, 2).Value = 7
+    lo.ListRows.Add
+    lo.ListRows(4).Range.Value = Array(\"fig\", 1)
+    lo.ListRows(2).Delete
+    total = 0
+    names = \"\"
+    For Each lr In lo.ListRows
+        total = total + lr.Range(1, 2).Value
+        names = names & lr.Index & lr.Range(1, 1).Value
+    Next
+    Range(\"D1\").Value = lo.ListRows.Count & \"|\" & total & \"|\" & names & \"|\" & lo.Range.Address"
+            ),
+        )
+        .unwrap();
+        assert_eq!(text(&vm, 1, 4), "3|11|1apple2plum3fig|$A$1:$B$4");
+        assert_eq!(text(&vm, 5, 1), "");
+    }
+
+    #[test]
+    fn list_columns_resolve_by_name_and_index() {
+        let mut vm = Vm::new();
+        run(
+            &mut vm,
+            &format!(
+                "{SETUP}    Range(\"D1\").Value = lo.ListColumns(\"Qty\").Index & lo.ListColumns(1).Name & lo.ListColumns.Count
+    Range(\"D2\").Value = Application.WorksheetFunction.Sum(lo.ListColumns(\"Qty\").DataBodyRange)
+    Range(\"D3\").Value = lo.ListColumns(2).Range.Address"
+            ),
+        )
+        .unwrap();
+        assert_eq!(text(&vm, 1, 4), "2Item2");
+        assert_eq!(text(&vm, 2, 4), "8");
+        assert_eq!(text(&vm, 3, 4), "$B$1:$B$3");
+    }
+
+    #[test]
+    fn missing_table_and_bad_names_are_errors() {
+        let mut vm = Vm::new();
+        let err = run(
+            &mut vm,
+            &format!("{SETUP}    Set lo = ws.ListObjects(\"Nope\")"),
+        )
+        .unwrap_err();
+        assert!(err.contains("Nope") || err.contains("Subscript"), "{err}");
+        let mut vm = Vm::new();
+        let err = run(&mut vm, &format!("{SETUP}    lo.Name = \"has space\"")).unwrap_err();
+        assert!(err.contains("Invalid table name"), "{err}");
+    }
+}

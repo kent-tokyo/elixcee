@@ -493,7 +493,7 @@ pub struct ConditionalFormatDef {
 }
 
 /// The small common subset of a differential format that the JS writer can emit.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct ConditionalFormatStyle {
     pub bold: bool,
     pub italic: bool,
