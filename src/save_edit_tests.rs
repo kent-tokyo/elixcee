@@ -538,3 +538,40 @@ fn saving_adds_pictures_to_new_and_existing_drawings() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn large_sheets_are_written_through_the_pipelined_writer() {
+    let dir = std::env::temp_dir().join(format!("elixcee-big-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("big.xlsx");
+    let out = out.to_str().unwrap();
+    let mut vm = Vm::new();
+    // written column by column so the cells need sorting into row order
+    for c in (1..=40u32).rev() {
+        for r in (1..=260u32).rev() {
+            let value = match (r + c) % 4 {
+                0 => Variant::Integer((r * c) as i64),
+                1 => Variant::Float(r as f64 / 8.0),
+                2 => Variant::Str(format!("r{r}c{c}")),
+                _ => Variant::Boolean(r % 2 == 0),
+            };
+            vm.set_cell_value(r, c, value).unwrap();
+        }
+    }
+    vm.set_cell_formula(261, 1, "=SUM(A1:A260)").unwrap();
+    save_workbook(&vm, out).unwrap();
+    let sheets = reader::read_workbook_with_options(out, &reader::ReadOptions::default()).unwrap();
+    let cells = &sheets[0].cells;
+    assert!(cells.len() >= 10_400, "{}", cells.len());
+    assert_eq!(
+        cells.get(&(260, 40)),
+        Some(&reader::SheetCell::Integer(10_400))
+    );
+    assert_eq!(cells.get(&(1, 2)), Some(&reader::SheetCell::Bool(false)));
+    assert_eq!(cells.get(&(2, 1)), Some(&reader::SheetCell::Bool(true)));
+    assert_eq!(
+        cells.get(&(1, 1)),
+        Some(&reader::SheetCell::Str("r1c1".into()))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
