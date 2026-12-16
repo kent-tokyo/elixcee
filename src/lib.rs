@@ -13570,8 +13570,10 @@ fn build_ods_content(vm: &Vm) -> String {
         "\n",
     ));
 
-    for sheet_name in vm.sheet_names() {
-        let escaped = xml_escape(&sheet_name);
+    // Tabs in workbook order, under their display names (not the
+    // lowercase keys in alphabetical order).
+    for sheet_name in &vm.sheet_order {
+        let escaped = xml_escape(&vm.sheet_display_name(sheet_name));
         out.push_str(&format!("<table:table table:name=\"{}\">\n", escaped));
 
         if let Some(cells) = vm.get_sheet_cells(&sheet_name)

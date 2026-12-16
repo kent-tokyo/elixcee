@@ -441,3 +441,68 @@ fn excel_constants_in_statement_arguments_ignore_case() {
         ]
     );
 }
+
+#[track_caller]
+fn says(main: &str, expected: &[&str]) {
+    let mut vm = run(main, "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.take_messages(), expected, "{main}");
+}
+
+#[test]
+fn range_formatting_reads_writes_and_limits() {
+    says(
+        "Columns(\"A:B\").Font.Bold = True\nMsgBox Range(\"A5\").Font.Bold\n\
+         Rows(2).Interior.Color = 255\nMsgBox Range(\"C2\").Interior.Color",
+        &["True", "255"],
+    );
+    says(
+        "Range(\"A1\").Font.Bold = True\nMsgBox IsNull(Range(\"A1:B1\").Font.Bold)\n\
+         Range(\"A1\").Font.Size = 14\nMsgBox IsNull(Range(\"A1:B1\").Font.Size)",
+        &["True", "True"],
+    );
+    says(
+        "Rows(\"1:2\").RowHeight = 30\nMsgBox Rows(1).RowHeight\nRange(\"A1\").RowHeight = 12\n\
+         MsgBox IsNull(Range(\"A1:A2\").RowHeight)\nColumns(1).ColumnWidth = 20\n\
+         MsgBox IsNull(Range(\"A1:B1\").ColumnWidth)",
+        &["30", "True", "True"],
+    );
+    says(
+        "Columns(\"B:C\").Hidden = True\nMsgBox Columns(2).Hidden\n\
+         MsgBox IsNull(Range(\"A1:B1\").EntireColumn.Hidden)\nRows(3).Hidden = True\n\
+         MsgBox Range(\"A3\").EntireRow.Hidden",
+        &["True", "True", "True"],
+    );
+    says(
+        "Range(\"A1\").VerticalAlignment = xlCenter\nMsgBox Range(\"A1\").VerticalAlignment\n\
+         Range(\"A1\").HorizontalAlignment = xlRight\nMsgBox Range(\"A1\").HorizontalAlignment",
+        &["-4108", "-4152"],
+    );
+    says(
+        "Range(\"A1\").Font.Strikethrough = True\nRange(\"A1\").Font.Name = \"Arial\"\n\
+         MsgBox Range(\"A1\").Font.Name & Range(\"A1\").Font.Strikethrough\n\
+         Range(\"A1\").Font.Italic = True\nMsgBox Range(\"A1\").Font.Italic\n\
+         Range(\"A1\").Font.Color = vbRed\nMsgBox Range(\"A1\").Font.Color\nMsgBox Range(\"A1\").WrapText",
+        &["ArialTrue", "True", "255", "False"],
+    );
+    fails("Rows(1).RowHeight = 500", "", "outside 0..409");
+    fails(
+        "Range(\"A1\").Font.Size = -3",
+        "",
+        "Unable to set the Size property",
+    );
+    fails(
+        "Range(\"A1\").Interior.Color = -5",
+        "",
+        "Invalid color value",
+    );
+    fails(
+        "Range(\"A1\").Interior.Color = 99999999",
+        "",
+        "Invalid color value",
+    );
+    fails(
+        "x = Range(\"A1\").Interior.ColorIndex",
+        "",
+        "is not implemented",
+    );
+}

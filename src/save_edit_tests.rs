@@ -387,3 +387,53 @@ fn every_conditional_format_kind_saves_as_a_valid_package() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn read_values_handles_ods_sheet_names_and_value_kinds() {
+    use crate::reader::{CellValueRef, read_values};
+    let dir = std::env::temp_dir().join(format!("elixcee-fast-values-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(42)).unwrap();
+    vm.set_cell_value(1, 2, Variant::Str("hello".into()))
+        .unwrap();
+    vm.set_cell_value(2, 1, Variant::Boolean(true)).unwrap();
+    vm.set_cell_value(2, 2, Variant::Float(1.5)).unwrap();
+    vm.set_cell_value(3, 3, Variant::Error(crate::vm::ExcelError::NA))
+        .unwrap();
+    vm.ensure_sheet("Second");
+    for ext in ["ods", "xlsx"] {
+        let path = dir.join(format!("values.{ext}"));
+        let path = path.to_str().unwrap();
+        save_workbook(&vm, path).unwrap();
+        let values = read_values(path, None).unwrap();
+        assert_eq!((values.rows(), values.cols()), (3, 3), "{ext}");
+        assert_eq!(values.len(), 5, "{ext}");
+        assert!(!values.is_empty());
+        let mut kinds = Vec::new();
+        for (_, _, value) in values.iter() {
+            kinds.push(match value {
+                CellValueRef::Int(_) => "int",
+                CellValueRef::Float(_) => "float",
+                CellValueRef::Str(_) => "str",
+                CellValueRef::Bool(_) => "bool",
+                CellValueRef::Error(_) => "error",
+            });
+        }
+        kinds.sort_unstable();
+        // The ODS writer stores an error value as its text.
+        let expected: &[&str] = if ext == "ods" {
+            &["bool", "float", "int", "str", "str"]
+        } else {
+            &["bool", "error", "float", "int", "str"]
+        };
+        assert_eq!(kinds, expected, "{ext}");
+        assert!(
+            read_values(path, Some("SECOND")).unwrap().is_empty(),
+            "{ext}"
+        );
+        assert!(read_values(path, Some("Missing")).is_err(), "{ext}");
+    }
+    assert!(read_values(dir.join("nope.csv").to_str().unwrap(), None).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

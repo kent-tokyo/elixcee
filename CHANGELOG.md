@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- ODS save wrote sheets in alphabetical order under their lowercased names
+  (`second` before `sheet1`); it now keeps tab order and display names.
 - VBA: `Application.Calculation = xlCalculationAutomatic` switched to
   manual mode, and `Range.Sort Order1:=xlDescending, Header:=xlYes` sorted
   ascending without a header, because the constants were matched
