@@ -15,7 +15,7 @@ pub(crate) use eval::evaluate_formula;
 pub(crate) use eval::evaluate_formula_lazy;
 pub(crate) use eval::let_reference_body;
 pub(crate) use eval::references_another_sheet;
-pub(crate) use eval::with_sheet_context;
+pub(crate) use eval::{with_caller_cell, with_sheet_context};
 pub(crate) use numfmt::{
     format_number as numfmt_format_number, format_text as numfmt_format_text, is_date_format,
 };

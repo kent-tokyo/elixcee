@@ -1670,4 +1670,28 @@ mod tests {
             DefinedNameRewrite::Rewritten("First!$A$1,Second!$B$2".to_string())
         );
     }
+
+    #[test]
+    fn quoted_names_in_reference_lists_are_rewritten() {
+        let both = renames(&[("sheet1", "Da ta"), ("it's", "Its")]);
+        // A comma list of areas does not parse as one formula, so the
+        // reference-list path rewrites each quoted qualifier.
+        assert_eq!(
+            rewrite_defined_name_for_renames("'Sheet1'!$A$1,'It''s'!$1:$3", &both),
+            DefinedNameRewrite::Rewritten("'Da ta'!$A$1,Its!$1:$3".into())
+        );
+        assert_eq!(
+            rewrite_defined_name_for_renames("'Other'!$A$1,'It''s x'!$1:$3", &both),
+            DefinedNameRewrite::Unchanged
+        );
+        // An unclosed quote or a quoted name without `!` is not a reference
+        // list; it mentions a renamed sheet, so the name is dropped.
+        for value in ["'Sheet1'!$A$1,'Sheet1", "'Sheet1'$A$1,B2"] {
+            assert_eq!(
+                rewrite_defined_name_for_renames(value, &both),
+                DefinedNameRewrite::Drop,
+                "{value}"
+            );
+        }
+    }
 }
