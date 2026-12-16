@@ -490,6 +490,8 @@ impl<W: Write + Send + 'static> ParallelEntry<W> {
 
     /// Hand over a whole chunk without copying it; `chunk` comes back as an
     /// empty buffer to fill next.
+    // Only the stream writer, which wasm builds leave out, hands over chunks.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn submit(&mut self, chunk: &mut Vec<u8>) -> io::Result<()> {
         if !self.buf.is_empty() {
             self.send(false)?;
