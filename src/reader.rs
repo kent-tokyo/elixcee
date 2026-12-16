@@ -103,6 +103,11 @@ pub struct ReadLimits {
     pub max_shared_strings: usize,
     /// Largest total text of the shared-strings table (default 256 MiB).
     pub max_shared_strings_bytes: usize,
+    /// Largest total text of one sheet's cells once each cell holds its own
+    /// copy of its shared string (default 1 GiB). A small file whose cells
+    /// all point at one huge shared string would otherwise expand to many
+    /// gigabytes.
+    pub max_sheet_text_bytes: usize,
 }
 
 impl Default for ReadLimits {
@@ -115,6 +120,7 @@ impl Default for ReadLimits {
             max_sheet_cells: SHEET_MAX_CELLS,
             max_shared_strings: SHARED_STRINGS_MAX_COUNT,
             max_shared_strings_bytes: SHARED_STRINGS_MAX_TOTAL_BYTES,
+            max_sheet_text_bytes: SHEET_MAX_TEXT_BYTES,
         }
     }
 }
@@ -132,6 +138,7 @@ impl ReadLimits {
                 "max_shared_strings_bytes",
                 self.max_shared_strings_bytes as u64,
             ),
+            ("max_sheet_text_bytes", self.max_sheet_text_bytes as u64),
         ] {
             if value == 0 {
                 return Err(format!("{name} must be greater than zero"));
@@ -1844,6 +1851,34 @@ const SHEET_MAX_CELLS: usize = 5_000_000;
 const SHEET_MAX_MERGES: usize = 1_000_000;
 const SHARED_STRINGS_MAX_COUNT: usize = 1_000_000;
 const SHARED_STRINGS_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const SHEET_MAX_TEXT_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Counts the shared-string text a sheet copies into its cells against
+/// `ReadLimits::max_sheet_text_bytes`.
+pub(crate) struct SheetTextBudget {
+    used: usize,
+    max: usize,
+}
+
+impl SheetTextBudget {
+    pub(crate) fn new(limits: &ReadLimits) -> Self {
+        Self {
+            used: 0,
+            max: limits.max_sheet_text_bytes,
+        }
+    }
+
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        self.used = self.used.saturating_add(bytes);
+        if self.used > self.max {
+            return Err(format!(
+                "sheet text is too large: its cells repeat shared strings to more than {} bytes (max_sheet_text_bytes)",
+                self.max
+            ));
+        }
+        Ok(())
+    }
+}
 const DEFINED_NAMES_MAX_COUNT: usize = 100_000;
 const DEFINED_NAME_MAX_TEXT_BYTES: usize = 1024 * 1024;
 
@@ -5754,6 +5789,9 @@ fn xlsx_sheet_cells_impl(
     validation_budget: Option<&ReadBudget>,
 ) -> Result<XlsxSheetData, String> {
     let mut iter = XmlIter::new(xml);
+    let default_limits = ReadLimits::default();
+    let mut text_budget =
+        SheetTextBudget::new(validation_budget.map_or(&default_limits, |budget| &budget.limits));
     let mut validator = validation_name
         .map(|name| match validation_budget {
             Some(budget) => XmlBudgetValidator::within(name, xml, &budget.limits),
@@ -5991,6 +6029,7 @@ fn xlsx_sheet_cells_impl(
                             && cur_col > 0
                             && let Some(c) = xlsx_parse_cell("", &cur_type, shared)
                         {
+                            charge_shared_text(&mut text_budget, &cur_type, &c)?;
                             cells.insert((cur_row, cur_col), c);
                         }
                         in_v = false;
@@ -6020,6 +6059,7 @@ fn xlsx_sheet_cells_impl(
                     };
                     let cell = xlsx_parse_cell(raw, &cur_type, shared);
                     if let Some(c) = cell {
+                        charge_shared_text(&mut text_budget, &cur_type, &c)?;
                         cells.insert((cur_row, cur_col), c);
                     }
                     in_v = false;
@@ -6065,6 +6105,18 @@ fn xlsx_sheet_cells_impl(
         style_ids,
         raw_style_indices,
     })
+}
+
+/// A shared-string cell's copied text counts against the sheet's text budget.
+fn charge_shared_text(
+    budget: &mut SheetTextBudget,
+    cell_type: &str,
+    cell: &SheetCell,
+) -> Result<(), String> {
+    match (cell_type, cell) {
+        ("s", SheetCell::Str(text)) => budget.charge(text.len()),
+        _ => Ok(()),
+    }
 }
 
 fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {

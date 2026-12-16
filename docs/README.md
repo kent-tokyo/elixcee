@@ -1,12 +1,16 @@
 # Documentation map
 
-Documentation version: **1.0.20**. API/coverage pages describe this version;
+Documentation version: **1.0.21**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.0.20
-contract ends at the `[1.0.20]` section of the changelog.
-1.0.20 strengthens Japanese, Chinese and Korean support (furigana handling,
+The current branch may contain unreleased changes; the published 1.0.21
+contract ends at the `[1.0.21]` section of the changelog.
+1.0.21 lets VBA work with other workbooks the host passes in (`Workbooks("Book.xlsx")`,
+cross-workbook copies), adds `ListObjects`/`ListRows`/`ListColumns`,
+`Range.Validation` and `Range.FormatConditions`, and makes 3D references
+follow sheet tab order in the Rust API and WASM.
+1.0.20 strengthened Japanese, Chinese and Korean support (furigana handling,
 Japanese era and `[DBNum]` number formats, Shift_JIS/GBK/Big5/EUC-KR text,
 `ASC`/`JIS`/`StrConv`; see [docs/cjk.md](cjk.md)), detects file formats from
 content, adds typed date reads, configurable read limits and a streaming
