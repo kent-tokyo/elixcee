@@ -719,7 +719,7 @@ fn contains_qualified_ref(expr: &FormulaExpr) -> bool {
     }
 }
 
-fn normalize_structured_refs(
+pub(crate) fn normalize_structured_refs(
     source: &str,
     structured_ranges: &HashMap<String, String>,
     host_sheet: &str,
