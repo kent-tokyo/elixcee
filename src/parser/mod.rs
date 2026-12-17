@@ -3260,36 +3260,15 @@ impl Parser {
                 Ok(Stmt::RangeSort { addr, args })
             }
             "autofilter" => {
-                // Optional kwargs: Field:=n, Criteria1:=v, plus real VBA's
-                // Operator:=/Criteria2:=/VisibleDropDown:= (evaluated and discarded,
-                // same convention as RangeSort's unmodeled kwargs above).
-                let mut field = None;
-                let mut criteria1 = None;
-                while *self.peek() != Tok::Newline && *self.peek() != Tok::Eof {
-                    if !matches!(self.peek(), Tok::Ident(_)) {
-                        self.advance();
-                        continue;
-                    }
-                    let kw_name = self.consume_ident()?;
-                    if *self.peek() != Tok::ColonEq {
-                        continue;
-                    }
-                    self.advance(); // :=
-                    match kw_name.as_str() {
-                        "field" => field = Some(self.parse_expr()?),
-                        "criteria1" => criteria1 = Some(self.parse_expr()?),
-                        _ => {
-                            self.parse_expr()?;
-                        }
-                    }
-                    if *self.peek() == Tok::Comma {
-                        self.advance();
-                    }
-                }
-                Ok(Stmt::RangeAutoFilter {
-                    addr,
-                    field,
-                    criteria1,
+                let args = self.parse_bare_call_args()?;
+                Ok(Stmt::RangeAutoFilter { addr, args })
+            }
+            "advancedfilter" => {
+                let args = self.parse_bare_call_args()?;
+                Ok(Stmt::ObjectMethod {
+                    object: ObjectExpr::RangeLit(addr),
+                    method: prop,
+                    args,
                 })
             }
             // A bare `Range(addr).Delete`/`.Insert` (no `EntireRow`/`EntireColumn`
@@ -4609,6 +4588,20 @@ impl Parser {
             return Ok(None);
         };
         if *self.peek() != Tok::Dot {
+            // `ws.Range("A1:C9").AutoFilter Field:=1, ...`: `AutoFilter` is a
+            // navigation member only when something follows it.
+            if let ObjectExpr::Nav { base, member, args } = &object
+                && member == "autofilter"
+                && args.is_empty()
+            {
+                let base = (**base).clone();
+                let args = self.parse_bare_call_args()?;
+                return Ok(Some(Stmt::ObjectMethod {
+                    object: base,
+                    method: "autofilter".to_string(),
+                    args,
+                }));
+            }
             // `lo.ListRows.Add` / `ws.ListObjects.Add(...)` as a statement.
             if let ObjectExpr::Nav { base, member, args } = &object
                 && member.starts_with("add")
@@ -5386,6 +5379,7 @@ const CHAIN_PROPERTIES: &[&str] = &[
     "displayname",
     "visible",
     "numberformat",
+    "autofiltermode",
     // Border
     "linestyle",
     "weight",
@@ -5419,6 +5413,9 @@ const CHAIN_METHODS: &[&str] = &[
     "pastespecial",
     "sort",
     "autofilter",
+    "advancedfilter",
+    "showalldata",
+    "applyfilter",
     "add2",
     "setrange",
     "apply",

@@ -39,6 +39,7 @@ impl Vm {
                 continue;
             }
             if let Some(range) = self.arg_range(arg)? {
+                self.settle_formulas_in_range(&range)?;
                 // A single cell on another sheet (a SUMIFS criterion read
                 // from a master sheet) is passed as its value.
                 if sheet
@@ -142,6 +143,7 @@ impl Vm {
             .map_or(1, |index| index + 1);
         let empty = HashMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let _hidden = self.hidden_rows_guard(sheet);
         formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
             formula::evaluate_formula(&expr, cells)
         })

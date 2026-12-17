@@ -64,6 +64,10 @@ impl Vm {
                 self.cell_index_dirty = true;
                 Ok(())
             }
+            "showalldata" => {
+                no_extra_args(args, method)?;
+                self.worksheet_show_all_data(key)
+            }
             "calculate" => {
                 no_extra_args(args, method)?;
                 self.recalculate_all()

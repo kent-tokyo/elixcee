@@ -68,6 +68,7 @@ impl Vm {
             }
             ObjectRef::Table(table) => self.table_nav(table, member, args),
             ObjectRef::Rule(rule) => self.rule_nav(rule, member, args),
+            ObjectRef::AutoFilter(filter) => self.autofilter_nav(filter, member, args),
             ObjectRef::Sort(sort) => self.sort_nav(sort, member, args),
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!(
@@ -247,6 +248,7 @@ impl Vm {
                 Ok(ObjectRef::Range(RangeRef { sheet: key, areas }))
             }
             "listobjects" => self.worksheet_list_objects(key, args),
+            "autofilter" if args.is_empty() => Ok(self.autofilter_object(&key, None)),
             "sort" => {
                 no_args(args, "Worksheet.Sort")?;
                 Ok(Vm::sort_object(key, None))
@@ -598,6 +600,8 @@ impl Vm {
                 "name" | "index" | "visible" | "codename" => {
                     self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
+                "autofiltermode" => Ok(Variant::Boolean(self.autofilters.contains_key(&key))),
+                "filtermode" => Ok(Variant::Boolean(self.worksheet_filter_mode(&key))),
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
                     self.object_member_value(next, "", &[])
@@ -607,6 +611,7 @@ impl Vm {
                     member
                 )),
             },
+            ObjectRef::AutoFilter(filter) => self.autofilter_member_value(filter, member),
             ObjectRef::Rule(rule) => {
                 if member.starts_with("add") || member == "item" {
                     let next = self.rule_nav(rule, member, args)?;
@@ -904,6 +909,10 @@ impl Vm {
             ObjectRef::Worksheet(key) if matches!(property, "name" | "visible") => {
                 self.set_worksheet_property(&Vm::sheet_key_expr(&key), property, value)
             }
+            ObjectRef::Worksheet(key) if property == "autofiltermode" => {
+                let value = self.eval_expr(value)?;
+                self.set_worksheet_autofilter_mode(&key, &value)
+            }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             _ => Err(format!("Object property '{}' can't be set here", property)),
         }
@@ -927,6 +936,7 @@ impl Vm {
                 }
                 return self.worksheet_method(&key, method, args);
             }
+            ObjectRef::AutoFilter(filter) => return self.autofilter_method(filter, method, args),
             ObjectRef::Table(table) => return self.table_method(table, method, args),
             ObjectRef::Rule(rule) => return self.rule_method(rule, method, args),
             ObjectRef::Sort(sort) => return self.sort_method(sort, method, args),
@@ -991,6 +1001,8 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            "autofilter" => self.range_autofilter(range, args),
+            "advancedfilter" => self.range_advanced_filter(range, args),
             "sort" => self.range_sort(range, args),
             "borderaround" => self.border_around(&range, args),
             "autofit" => {

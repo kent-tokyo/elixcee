@@ -13,6 +13,7 @@ use crate::parser::ast::{
 use crate::parser::{self, EntrypointResolution};
 
 mod borders;
+mod filters;
 mod formatting;
 mod host_io;
 pub(crate) mod page_setup;
@@ -655,6 +656,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The one-cell rectangle at `(row, col)`.
+    pub fn cell(row: u32, col: u32) -> Self {
+        Rect {
+            start_row: row,
+            start_col: col,
+            end_row: row,
+            end_col: col,
+        }
+    }
+
     pub fn rows(&self) -> u32 {
         self.end_row - self.start_row + 1
     }
@@ -1127,6 +1138,8 @@ pub enum ObjectRef {
     /// `r.Validation`, `r.FormatConditions` or one condition (see
     /// `vm/range_rules.rs`).
     Rule(RuleRef),
+    /// The `AutoFilter` of a worksheet or table (see `vm/filters.rs`).
+    AutoFilter(filters::AutoFilterRef),
     /// `ws.Sort`, `lo.Sort`, their `SortFields` or one field (see
     /// `vm/range_sort.rs`).
     Sort(SortRef),
@@ -1640,6 +1653,10 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
             "{}: expected a Range object, got a {} reference",
             context,
             range_rules::rule_type_name(&rule)
+        )),
+        ObjectRef::AutoFilter(_) => Err(format!(
+            "{}: expected a Range object, got an AutoFilter reference",
+            context
         )),
         ObjectRef::Sort(sort) => Err(format!(
             "{}: expected a Range object, got a {} reference",
@@ -2588,6 +2605,17 @@ pub struct Vm {
     /// its own) since load -- gates `build_xlsx_sheet`'s `<autoFilter>` emission exactly
     /// like `data_validations_touched` gates `<dataValidations>`. Never cleared once set.
     pub(crate) autofilters_touched: HashSet<String>,
+    /// Ranges filtered in place by `Range.AdvancedFilter`, per sheet (the
+    /// list including its header row), until `ShowAllData`.
+    pub(crate) advanced_filters: HashMap<String, MergeRect>,
+    /// Sheets edited since their formulas were last calculated. In automatic
+    /// calculation a macro's next cell read recalculates them first, so it
+    /// sees what Excel would (`refresh_formulas_for_read`).
+    recalc_pending: HashSet<String>,
+    /// Whether any cell may hold a formula: set when a run starts and when a
+    /// formula is written, so macros on formula-free workbooks never pay for
+    /// recalculation on reads.
+    formula_cells_present: bool,
     /// Per-sheet origin facts (0.10.0-A), keyed the same way as `merged_ranges`.
     /// Populated unconditionally by `populate_from_sheets` for every sheet that came from
     /// a real `WorkbookSheet` (unlike `merged_ranges`/`sheet_visibility`/
@@ -2894,6 +2922,9 @@ impl Vm {
             data_validations_touched: HashSet::new(),
             autofilters: HashMap::new(),
             autofilters_touched: HashSet::new(),
+            advanced_filters: HashMap::new(),
+            recalc_pending: HashSet::new(),
+            formula_cells_present: false,
             worksheet_origins: HashMap::new(),
             object_variables: HashMap::new(),
             object_variable_types: HashMap::new(),
@@ -3160,6 +3191,7 @@ impl Vm {
     pub fn cells_mut(&mut self) -> &mut HashMap<(u32, u32), CellContent> {
         self.cell_index_dirty = true;
         self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.insert(self.active_sheet.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -5517,6 +5549,7 @@ impl Vm {
         self.update_cached_tiles_for_rect(&sheet_key, (r1, c1), values);
         if formula_structure_changed {
             self.formula_plan.remove(&sheet_key);
+            self.recalc_pending.insert(sheet_key.to_string());
             self.formula_dirty_cells.remove(&sheet_key);
         } else {
             self.mark_formula_dependents(&sheet_key, &changed);
@@ -6275,6 +6308,14 @@ impl Vm {
         columns: &[FilterColumn],
     ) {
         let ((r1, c1), (r2, _)) = ref_range;
+        // The filtered sheet's own cells, not the active sheet's.
+        let cell = |vm: &Vm, row: u32, col: u32| {
+            vm.sheets
+                .get(key)
+                .and_then(|cells| cells.get(&(row, col)))
+                .map(|c| c.value.clone())
+                .unwrap_or(Variant::Empty)
+        };
         let thresholds: HashMap<u32, f64> = columns
             .iter()
             .filter_map(|col| {
@@ -6282,7 +6323,12 @@ impl Vm {
                     return None;
                 };
                 let mut values: Vec<f64> = ((r1 + 1)..=r2)
-                    .filter_map(|row| to_f64(&self.get_cell(row, c1 + col.col_offset)).ok())
+                    .filter_map(|row| match cell(self, row, c1 + col.col_offset) {
+                        value @ (Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)) => {
+                            to_f64(&value).ok()
+                        }
+                        _ => None,
+                    })
                     .collect();
                 if values.is_empty() {
                     return None;
@@ -6306,9 +6352,15 @@ impl Vm {
 
         for row in (r1 + 1)..=r2 {
             let passes = columns.iter().all(|col| {
-                let value = self.get_cell(row, c1 + col.col_offset);
+                let value = cell(self, row, c1 + col.col_offset);
                 if let FilterCriteria::Top10 { top, .. } = &col.criteria {
-                    return match (thresholds.get(&col.col_offset), to_f64(&value).ok()) {
+                    let number = match &value {
+                        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => {
+                            to_f64(&value).ok()
+                        }
+                        _ => None,
+                    };
+                    return match (thresholds.get(&col.col_offset), number) {
                         (Some(&thresh), Some(v)) => {
                             if *top {
                                 v >= thresh
@@ -6605,17 +6657,109 @@ impl Vm {
     /// matches `merge_cells`' own "validate/check before mutating the map"
     /// convention.
     pub fn set_row_hidden_on_sheet(&mut self, key: &str, row: u32, hidden: bool) {
+        let was_hidden = self
+            .sheet_visibility
+            .get(key)
+            .is_some_and(|vis| interval_list_contains(&vis.hidden_rows, row));
+        if was_hidden == hidden {
+            return;
+        }
         if hidden {
             let vis = self.sheet_visibility.entry(key.to_string()).or_default();
-            if !interval_list_contains(&vis.hidden_rows, row) {
-                vis.hidden_rows.push(Interval {
-                    start: row,
-                    end: row,
-                });
-            }
+            vis.hidden_rows.push(Interval {
+                start: row,
+                end: row,
+            });
         } else if let Some(vis) = self.sheet_visibility.get_mut(key) {
             vis.hidden_rows = remove_unit_from_intervals(&vis.hidden_rows, row);
         }
+        // SUBTOTAL and AGGREGATE read hidden rows, so every formula must be
+        // evaluated again on the next recalculation.
+        self.invalidate_formula_results();
+    }
+
+    /// Forgets every incremental-recalculation plan, so the next
+    /// recalculation evaluates every formula again.
+    pub(crate) fn invalidate_formula_results(&mut self) {
+        self.formula_plan.clear();
+        self.formula_dirty_cells.clear();
+        self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.extend(self.sheet_order.iter().cloned());
+    }
+
+    /// Before a macro reads a cell: in automatic calculation, recalculates
+    /// the sheets edited since the last calculation, as Excel would have
+    /// done after each edit. Only cancellation is reported; any other
+    /// recalculation failure leaves the cached values, as before.
+    fn refresh_formulas_for_read(&mut self) -> Result<(), String> {
+        if self.recalc_pending.is_empty() {
+            return Ok(());
+        }
+        if !self.formula_cells_present || self.calc_mode != CalculationMode::Automatic {
+            if !self.formula_cells_present {
+                self.recalc_pending.clear();
+            }
+            return Ok(());
+        }
+        let mut pending: Vec<String> = self.recalc_pending.drain().collect();
+        pending.sort();
+        for sheet in pending {
+            if !self.sheets.contains_key(&sheet) {
+                continue;
+            }
+            match self.with_active_sheet(&sheet, |vm| vm.recalculate_all()) {
+                Err(error) if error.starts_with("CANCELED") => return Err(error),
+                _ => {}
+            }
+        }
+        self.recalc_pending.clear();
+        Ok(())
+    }
+
+    /// The hidden rows of every sheet for SUBTOTAL/AGGREGATE, with `host` as
+    /// the sheet a single-sheet evaluation reads, kept until the guard drops.
+    pub(crate) fn hidden_rows_guard(&self, host: &str) -> formula::HiddenRowsGuard {
+        formula::HiddenRowsGuard::set(self.hidden_rows_context(host))
+    }
+
+    fn hidden_rows_context(&self, host: &str) -> Option<std::rc::Rc<formula::HiddenRows>> {
+        let mut sheets = HashMap::new();
+        for (key, vis) in &self.sheet_visibility {
+            if vis.hidden_rows.is_empty() {
+                continue;
+            }
+            let mut filter_spans = Vec::new();
+            if let Some(af) = self.autofilters.get(key)
+                && !af.columns.is_empty()
+            {
+                let ((r1, _), (r2, _)) = af.ref_range;
+                filter_spans.push((r1 + 1, r2));
+            }
+            if let Some(&((r1, _), (r2, _))) = self.advanced_filters.get(key) {
+                filter_spans.push((r1 + 1, r2));
+            }
+            for table in self.tables.get(key).into_iter().flatten() {
+                if let Some(((r1, _), (r2, _))) = table.auto_filter_ref
+                    && !table.autofilter_columns.is_empty()
+                {
+                    filter_spans.push((r1 + 1, r2));
+                }
+            }
+            sheets.insert(
+                key.to_ascii_lowercase(),
+                formula::SheetHiddenRows {
+                    hidden: vis.hidden_rows.iter().map(|i| (i.start, i.end)).collect(),
+                    filter_spans,
+                },
+            );
+        }
+        if sheets.is_empty() {
+            return None;
+        }
+        Some(std::rc::Rc::new(formula::HiddenRows {
+            host: host.to_ascii_lowercase(),
+            sheets,
+        }))
     }
 
     /// Column-axis mirror of `set_row_hidden_on_sheet`.
@@ -6667,9 +6811,10 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)) => {
-                    WithValue::Object(reference)
-                }
+                reference @ (ObjectRef::Table(_)
+                | ObjectRef::Rule(_)
+                | ObjectRef::AutoFilter(_)
+                | ObjectRef::Sort(_)) => WithValue::Object(reference),
                 ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
                     WithValue::Unmodeled
                 }
@@ -6702,7 +6847,10 @@ impl Vm {
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
                 Some(
-                    reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)),
+                    reference @ (ObjectRef::Table(_)
+                    | ObjectRef::Rule(_)
+                    | ObjectRef::AutoFilter(_)
+                    | ObjectRef::Sort(_)),
                 ) => WithValue::Object(reference),
                 Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
@@ -9609,6 +9757,7 @@ impl Vm {
                 | ObjectRef::HostWorkbook(_)
                 | ObjectRef::Table(_)
                 | ObjectRef::Rule(_)
+                | ObjectRef::AutoFilter(_)
                 | ObjectRef::Sort(_)
                 | ObjectRef::Nothing => {}
             }
@@ -9789,6 +9938,10 @@ impl Vm {
                     "'{}' is a {} object, not a Worksheet",
                     name,
                     range_rules::rule_type_name(&rule)
+                )),
+                Some(ObjectRef::AutoFilter(_)) => Err(format!(
+                    "'{}' is an AutoFilter object, not a Worksheet",
+                    name
                 )),
                 Some(ObjectRef::Sort(sort)) => Err(format!(
                     "'{}' is a {} object, not a Worksheet",
@@ -10010,6 +10163,10 @@ impl Vm {
                     self.sheet_states.insert(key, state);
                 }
                 Ok(())
+            }
+            "autofiltermode" => {
+                let value = self.eval_expr(value)?;
+                self.set_worksheet_autofilter_mode(&key, &value)
             }
             _ => Err(format!("Worksheet property '{}' is not writable", property)),
         }
@@ -13169,10 +13326,11 @@ impl Vm {
     /// time — see `eval_object_expr`) rather than `self.active_sheet`,
     /// which may have changed since. A multi-area range has no single
     /// `.Value` in real VBA either (`Areas(n)` first).
-    fn read_range_ref_value(&self, r: &RangeRef) -> Result<Variant, String> {
+    fn read_range_ref_value(&mut self, r: &RangeRef) -> Result<Variant, String> {
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — read through .Areas(n) instead".to_string()
         })?;
+        self.settle_formulas_in(&r.sheet, area)?;
         let sheet_cells = self.sheets.get(&r.sheet);
         let get = |row: u32, col: u32| {
             sheet_cells
@@ -13255,6 +13413,26 @@ impl Vm {
     /// `area_cells` is new — every area's cells, always populated, feeding
     /// item 5's multi-area Paste.
     fn copy_areas_to_clipboard(&mut self, sheet: String, areas: Vec<Rect>, source_addr: String) {
+        // Areas that share their columns and don't overlap (the visible rows
+        // of a filtered list, `SpecialCells(xlCellTypeVisible)`) copy as one
+        // block with the rows closed up, as in Excel.
+        let areas = if areas.len() > 1
+            && areas
+                .iter()
+                .all(|a| a.start_col == areas[0].start_col && a.end_col == areas[0].end_col)
+        {
+            let mut sorted = areas.clone();
+            sorted.sort_by_key(|a| a.start_row);
+            let disjoint = sorted
+                .windows(2)
+                .all(|pair| pair[0].end_row < pair[1].start_row);
+            if disjoint {
+                return self.copy_stacked_rows_to_clipboard(sheet, sorted, source_addr);
+            }
+            areas
+        } else {
+            areas
+        };
         let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
         let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
         let get = |row: u32, col: u32| -> Variant {
@@ -13292,6 +13470,50 @@ impl Vm {
             span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
             areas,
             area_cells,
+        });
+    }
+
+    /// `copy_areas_to_clipboard` for row bands sharing their columns: the
+    /// clipboard holds one rectangle of every band's rows, top to bottom.
+    fn copy_stacked_rows_to_clipboard(
+        &mut self,
+        sheet: String,
+        bands: Vec<Rect>,
+        source_addr: String,
+    ) {
+        let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
+        let first = bands[0];
+        let cells: Vec<Vec<Variant>> = bands
+            .iter()
+            .flat_map(|band| band.start_row..=band.end_row)
+            .map(|row| {
+                (first.start_col..=first.end_col)
+                    .map(|col| {
+                        sheet_cells
+                            .get(&(row, col))
+                            .map(|c| c.value.clone())
+                            .unwrap_or(Variant::Empty)
+                    })
+                    .collect()
+            })
+            .collect();
+        let rows = cells.len() as u32;
+        let block = Rect {
+            start_row: first.start_row,
+            start_col: first.start_col,
+            end_row: first.start_row + rows - 1,
+            end_col: first.end_col,
+        };
+        self.clipboard = Some(ClipboardState {
+            source_addr,
+            src_sheet: sheet,
+            rows,
+            cols: first.cols(),
+            cells: cells.clone(),
+            span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
+            areas: vec![block],
+            area_cells: vec![cells],
         });
     }
 
@@ -14140,6 +14362,7 @@ impl Vm {
     fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut HashMap<(u32, u32), CellContent>> {
         self.cell_index_dirty = true;
         let key = name.to_lowercase();
+        self.recalc_pending.insert(key.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -14705,6 +14928,13 @@ impl Vm {
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.formula_cells_present = self
+            .sheets
+            .values()
+            .any(|cells| cells.values().any(|cell| cell.formula.is_some()));
+        if self.formula_cells_present {
+            self.recalc_pending.extend(self.sheet_order.iter().cloned());
+        }
         self.dir_listing = None;
         // Best effort: a source file that vanished after load only loses
         // code-name lookups, not the run.
@@ -17821,11 +18051,17 @@ impl Vm {
                     return self.sort_method(sort, method, args);
                 } else if let Some(ObjectRef::Table(table)) = reference {
                     return self.table_method(table, method, args);
+                } else if let Some(ObjectRef::AutoFilter(filter)) = reference {
+                    return self.autofilter_method(filter, method, args);
                 } else if let Some(ObjectRef::Range(range)) = reference {
                     if method == "sort" {
                         return self.range_sort(range, args);
                     }
-                    if matches!(method.as_str(), "clear" | "clearcontents") {
+                    if method == "autofilter" {
+                        return self.range_autofilter(range, args);
+                    } else if method == "advancedfilter" {
+                        return self.range_advanced_filter(range, args);
+                    } else if matches!(method.as_str(), "clear" | "clearcontents") {
                         if !args.is_empty() {
                             return Err(format!("Range.{} expects no arguments", method));
                         }
@@ -18063,36 +18299,21 @@ impl Vm {
                 );
                 self.range_sort(range, args)?;
             }
-            Stmt::RangeAutoFilter {
-                addr,
-                field,
-                criteria1,
-            } => {
+            Stmt::RangeAutoFilter { addr, args } => {
                 let active = self.active_sheet.clone();
-                self.check_sheet_not_protected(&active, &active)?;
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeAutoFilter: invalid address '{}'", addr))?;
-                // A bare AutoFilter turns on the filter object without hiding rows.
-                // Keep an existing filter over the same range so successive VBA calls
-                // compose criteria across columns instead of discarding prior state.
-                let same_range = self
-                    .autofilters
-                    .get(&active)
-                    .is_some_and(|filter| filter.ref_range == ((r1, c1), (r2, c2)));
-                if !same_range {
-                    self.add_autofilter_on_sheet(&active, ((r1, c1), (r2, c2)));
-                }
-                if let (Some(field_expr), Some(criteria_expr)) = (field, criteria1) {
-                    // Field is 1-based, relative to addr's own left edge.
-                    let field_off = to_f64(&self.eval_expr(field_expr)?)? as u32;
-                    let criteria = vba_to_str(&self.eval_expr(criteria_expr)?);
-                    self.set_filter_column_on_sheet(
-                        &active,
-                        field_off.saturating_sub(1),
-                        FilterCriteria::Values(vec![criteria]),
-                    )?;
-                }
+                let range = RangeRef::single(
+                    active,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                );
+                return self.range_autofilter(range, args);
             }
             Stmt::RangeCopy { src, dst } => {
                 let areas = self
@@ -19385,7 +19606,18 @@ impl Vm {
                     }
                     "xlsortonicon" => Variant::Integer(3),
                     "xltop10items" => Variant::Integer(3),
+                    "xlbottom10items" => Variant::Integer(4),
+                    "xltop10percent" => Variant::Integer(5),
+                    "xlbottom10percent" => Variant::Integer(6),
                     "xlfiltervalues" => Variant::Integer(7),
+                    "xlfiltercellcolor" => Variant::Integer(8),
+                    "xlfilterfontcolor" => Variant::Integer(9),
+                    "xlfiltericon" => Variant::Integer(10),
+                    "xlfilterdynamic" => Variant::Integer(11),
+                    "xlfilterinplace" => Variant::Integer(1),
+                    "xlfiltercopy" => Variant::Integer(2),
+                    "xlfilteraboveaverage" => Variant::Integer(33),
+                    "xlfilterbelowaverage" => Variant::Integer(34),
                     "xlpasteall" => Variant::Integer(-4104),
                     "xlpastevalues" => Variant::Integer(-4163),
                     "xlpasteformulas" => Variant::Integer(-4123),
@@ -19516,6 +19748,8 @@ impl Vm {
             Expr::CellRead { row, col } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 Ok(self.get_cell(r, c))
             }
             Expr::ObjectRead {
@@ -19740,6 +19974,16 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeRead: invalid address '{}'", addr))?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(
+                    &active,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 if r1 == r2 && c1 == c2 {
                     Ok(self.get_cell(r1, c1))
                 } else {
@@ -19772,6 +20016,7 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                self.settle_formulas_in(&key, Rect::cell(r, c))?;
                 Ok(self
                     .sheets
                     .get(&key)
@@ -19789,6 +20034,15 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let ((r1, c1), (r2, c2)) = parse_range_addr(addr)
                     .ok_or_else(|| format!("SheetRangeRead: invalid address '{}'", addr))?;
+                self.settle_formulas_in(
+                    &key,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 let cells = self.sheets.get(&key);
                 let get = |r: u32, c: u32| {
                     cells
@@ -21516,6 +21770,7 @@ impl Vm {
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?
@@ -21614,6 +21869,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
@@ -21706,6 +21962,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         if self.sheet_cells_mut(sheet).is_none() {
             return Err(format!("sheet '{}' not found", sheet));
@@ -21791,6 +22048,7 @@ impl Vm {
         if formula::references_another_sheet(expr) {
             return Ok(Variant::Empty);
         }
+        let _hidden = self.hidden_rows_guard(&self.active_sheet);
         let sheet_number = self
             .sheet_order
             .iter()
@@ -21837,8 +22095,10 @@ impl Vm {
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
         self.formula_plan.remove(&active);
+        self.recalc_pending.insert(active.to_string());
         self.formula_dirty_cells.remove(&active);
         let source = formula.to_string();
+        self.formula_cells_present = true;
         self.cells_mut().insert(
             (row, col),
             CellContent {
@@ -22157,6 +22417,7 @@ impl Vm {
         // The restored cells are edits like any other: their formulas need
         // re-planning and their dependents recalculating.
         self.formula_plan.remove(&sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(&sheet);
         self.workbook_formula_dirty
             .entry(sheet.clone())
@@ -22196,6 +22457,47 @@ impl Vm {
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }
 
+    /// Under automatic calculation, brings formula results up to date before
+    /// a macro reads cells of `rect` on `sheet` that hold a formula, the way
+    /// Excel recalculates after every write. Reads of plain values never
+    /// trigger a recalculation.
+    pub(crate) fn settle_formulas_in(&mut self, sheet: &str, rect: Rect) -> Result<(), String> {
+        if self.recalc_pending.is_empty() || self.calc_mode != CalculationMode::Automatic {
+            return Ok(());
+        }
+        let Some(cells) = self.sheets.get(sheet) else {
+            return Ok(());
+        };
+        let area = rect.rows() as u64 * rect.cols() as u64;
+        let has_formula = if area <= cells.len() as u64 {
+            (rect.start_row..=rect.end_row).any(|row| {
+                (rect.start_col..=rect.end_col).any(|col| {
+                    cells
+                        .get(&(row, col))
+                        .is_some_and(|cell| cell.formula.is_some())
+                })
+            })
+        } else {
+            cells.iter().any(|(&(row, col), cell)| {
+                cell.formula.is_some()
+                    && (rect.start_row..=rect.end_row).contains(&row)
+                    && (rect.start_col..=rect.end_col).contains(&col)
+            })
+        };
+        if has_formula {
+            self.refresh_formulas_for_read()?;
+        }
+        Ok(())
+    }
+
+    /// `settle_formulas_in` for every area of `range`.
+    pub(crate) fn settle_formulas_in_range(&mut self, range: &RangeRef) -> Result<(), String> {
+        for area in range.areas.clone() {
+            self.settle_formulas_in(&range.sheet, area)?;
+        }
+        Ok(())
+    }
+
     pub fn recalculate_all(&mut self) -> Result<(), String> {
         if self
             .cancellation
@@ -22205,6 +22507,7 @@ impl Vm {
             return Err("CANCELED: workbook recalculation was canceled".to_string());
         }
         let active = self.active_sheet.clone();
+        let _hidden = self.hidden_rows_guard(&active);
         self.next_append_rows.remove(&active);
         let mut effective_named_ranges = self.loaded_named_ranges.clone();
         effective_named_ranges.extend(self.named_ranges.clone());
@@ -22227,6 +22530,7 @@ impl Vm {
             self.workbook_formula_tracking_valid = true;
             self.workbook_formula_structure_dirty = false;
             self.cell_index_dirty = true;
+            self.recalc_pending.clear();
             return Ok(());
         }
         // `cells_mut()` intentionally exposes the public cell map for
@@ -22260,6 +22564,7 @@ impl Vm {
             });
         if plan_stale {
             self.formula_plan.remove(&active);
+            self.recalc_pending.insert(active.to_string());
             self.formula_dirty_cells.remove(&active);
         }
         if let Some(plan) = self.formula_plan.get(&active).cloned() {
@@ -22942,9 +23247,10 @@ fn shift_table_rect(
 /// unreachable here, every other variant is evaluable from one cell alone.
 fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) -> bool {
     match criteria {
+        // Excel compares filter values without regard to case.
         FilterCriteria::Values(vals) => {
-            let text = vba_to_str(value);
-            vals.iter().any(|v| v == &text)
+            let text = vba_to_str(value).to_lowercase();
+            vals.iter().any(|v| v.to_lowercase() == text)
         }
         FilterCriteria::Blank => matches!(value, Variant::Empty) || vba_to_str(value).is_empty(),
         FilterCriteria::Custom {
@@ -22971,13 +23277,28 @@ fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) -> bool {
     }
 }
 
-/// Applies one `ST_FilterOperator` comparison. Tries numeric comparison first (the
-/// common case for `greaterThan`/`lessThan`/etc. against a real number column), falling
-/// back to text comparison when either side isn't a number -- matches real Excel's own
-/// behavior of comparing numeric filter criteria numerically and text criteria
-/// lexicographically.
+/// Applies one `ST_FilterOperator` comparison the way Excel does: numbers
+/// compare numerically, text compares without regard to case, `equal` and
+/// `notEqual` understand `*`/`?` wildcards, and a single-space value (what
+/// Excel writes for `"<>"`) means blank. A number criterion never matches a
+/// text or blank cell with `<`/`>`, and a blank cell only equals a blank.
 fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool {
-    if let (Ok(cell_n), Ok(val_n)) = (to_f64(cell), val.parse::<f64>()) {
+    let cell_blank = matches!(cell, Variant::Empty) || vba_to_str(cell).is_empty();
+    if val == " " || val.is_empty() {
+        let blank = cell_blank;
+        return match op {
+            "equal" => blank,
+            "notEqual" => !blank,
+            _ => false,
+        };
+    }
+    let cell_number = match cell {
+        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) | Variant::Boolean(_) => {
+            to_f64(cell).ok()
+        }
+        _ => None,
+    };
+    if let (Some(cell_n), Ok(val_n)) = (cell_number, val.trim().parse::<f64>()) {
         return match op {
             "equal" => cell_n == val_n,
             "notEqual" => cell_n != val_n,
@@ -22988,14 +23309,28 @@ fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool {
             _ => false,
         };
     }
-    let cell_s = vba_to_str(cell);
+    if cell_blank {
+        return op == "notEqual";
+    }
+    let cell_s = vba_to_str(cell).to_lowercase();
+    let val_s = val.to_lowercase();
+    if matches!(op, "equal" | "notEqual") {
+        let equal = if val_s.contains(['*', '?', '~']) {
+            formula::wildcard_match(&cell_s, &val_s)
+        } else {
+            cell_s == val_s
+        };
+        return equal == (op == "equal");
+    }
+    if val.trim().parse::<f64>().is_ok() {
+        // A text cell is never greater or less than a number criterion.
+        return false;
+    }
     match op {
-        "equal" => cell_s == val,
-        "notEqual" => cell_s != val,
-        "greaterThan" => cell_s.as_str() > val,
-        "greaterThanOrEqual" => cell_s.as_str() >= val,
-        "lessThan" => cell_s.as_str() < val,
-        "lessThanOrEqual" => cell_s.as_str() <= val,
+        "greaterThan" => cell_s > val_s,
+        "greaterThanOrEqual" => cell_s >= val_s,
+        "lessThan" => cell_s < val_s,
+        "lessThanOrEqual" => cell_s <= val_s,
         _ => false,
     }
 }
