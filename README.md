@@ -1,17 +1,17 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.20/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.20-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.20)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.21/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.21-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.21)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 
 Headless Excel workbook automation in Rust and Python. Edit `.xlsx`/`.xlsm`
 files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
 
-The current release is `1.0.20`. The browser playground demonstrates range
+The current release is `1.0.21`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
@@ -96,12 +96,16 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
 `validate` finds the structural problems that make Excel offer to repair a
-file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for automation. The stable output contract is documented in
+file, whichever library wrote it ([docs](docs/validate.md)). `repair` fixes
+them, and recovers files that do not open at all (a truncated download, a
+broken ZIP, malformed XML), into a new file with a list of every change
+([docs](docs/repair.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
 
 ## Supported scope
@@ -123,9 +127,11 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
-Legacy `.xls` and `.xlsb` files can be read (values, formulas, dates, merges,
-sheet visibility) and saved as `.xlsx`. The Python wheel includes this; Rust
-users enable the `legacy-formats` feature. CSV and TSV import and export is in
+Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
+formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust
+users reading Shift_JIS/GBK/Big5/EUC-KR text files or Excel 5.0/95 workbooks in
+those code pages enable the `legacy-formats` feature (the Python wheel and the
+CLI include it). CSV and TSV import and export is in
 `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`, and the
 tab-separated `read_tsv`, `write_tsv`, `tsv_to_xlsx`, `xlsx_to_tsv`; a `.tsv`
 path is tab-separated in the CSV functions too). From the command line,

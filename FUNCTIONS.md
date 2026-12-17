@@ -30,7 +30,7 @@ not a claim of Excel-equivalent results.
 
 This section answers "will my macro run?" before the detailed tables below.
 It was checked on 2026-12-11 by running one-line macros through the CLI built
-from `main` (1.0.20). "Runs" means the macro finished
+from `main` (1.0.21). "Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before
@@ -53,10 +53,12 @@ anything is executed.
 | `With` reads | `.Cells(.Rows.Count, 1).End(xlUp).Row`, `x = .Range("A1").Value`, `.Range("A1").Offset(1).Address` inside `With ws` / `With Range(...)` |
 | `InputBox` | `InputBox(prompt, [title], [default])` and `Application.InputBox(..., Type:=1/2/4/8)` never open a dialog. For `Type:=8` the answer is a reference (`B2:C5`, `Data!$A$1`), so `Set r = Application.InputBox("Pick", Type:=8)` gets a Range; Cancel raises "Object required" as in Excel. The host answers them in order (CLI `--input <text>`, repeatable; Rust `Vm::input_box_responses` or `Vm::input_box_handler`; Python `set_input_box_responses`). Unanswered, `InputBox` returns its Default or `""`, and `Application.InputBox` its Default or `False` (Cancel). `elixcee check` lists each call |
 | `Dir` | Off by default (a `SECURITY: blocked external VBA effect` error). With CLI `--allow-dir <dir>` (Rust `Vm::allow_dir`, Python `allow_dir`) `Dir("*.csv")`, `Dir("sub\*.xlsx")`, `Dir(path, vbDirectory)` and the `f = Dir` continuation list names inside that directory only; paths that leave it are refused. Not available in WebAssembly |
-| Formatting | Read and written on any Range, Range variable, `Selection`, `.Cells(...)` inside `With`, and saved with the workbook: `NumberFormat`, `Font.Bold`/`.Italic`/`.Underline`/`.Strikethrough`/`.Size`/`.Name`/`.Color`, `Interior.Color`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `ColumnWidth`, `RowHeight`, `EntireRow.Hidden`/`EntireColumn.Hidden`. `With Range("A1").Font` / `With r.Interior` blocks work. Reads include the loaded file's own styles; a mixed range reads `Null`. Colors use `RGB(...)` and `vbRed`-style constants; theme colors in a loaded file read as black (font) or white (fill) |
+| Formatting | Read and written on any Range, Range variable, `Selection`, `.Cells(...)` inside `With`, and saved with the workbook: `NumberFormat`, `Font.Bold`/`.Italic`/`.Underline`/`.Strikethrough`/`.Size`/`.Name`/`.Color`, `Interior.Color`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `ColumnWidth`, `RowHeight`, `EntireRow.Hidden`/`EntireColumn.Hidden`, `Interior.ColorIndex`/`Font.ColorIndex` (Excel's 56-colour palette; `xlNone` clears the fill), `IndentLevel`, `NumberFormatLocal` (same as `NumberFormat`). `With Range("A1").Font` / `With r.Interior` blocks work. Reads include the loaded file's own styles; a mixed range reads `Null`. Colors use `RGB(...)` and `vbRed`-style constants; theme colors in a loaded file read as black (font) or white (fill) |
+| Merged cells | `Range("A1:C1").Merge`, `.Merge Across:=True` (each row on its own), `.UnMerge`, `.MergeCells = True/False`, reading `.MergeCells` (`True`, `False`, or `Null` for a partly merged range) and `.MergeArea` (`Range("B1").MergeArea.Address`, `r.MergeArea.UnMerge`), on any Range, Range variable, `Selection` or inside `With`. As in Excel, merging keeps only the upper-left value, a merge the range touches is absorbed into the new one, a single cell is left alone, and `UnMerge` removes every merge the range touches. Saved with the workbook. Excel's "keep only the upper-left value" prompt is never shown |
 | `Selection` / `ActiveCell` | `Range("B2:C3").Select` then `Selection.Font.Bold = True`, `ActiveCell.Value = 1`, `ActiveCell.Offset(1, 0).Select`, `For Each c In Selection`. Each sheet keeps its own selection; it starts at A1 |
 | Scheduling | `Application.OnTime Now + TimeValue("00:00:05"), "Helper"` runs `Helper` after the macro finishes, earliest time first, without waiting; `Schedule:=False` cancels. A procedure that keeps rescheduling itself stops with an error after 100 runs |
-| Editing | `ClearContents`/`Clear`/`ClearFormats` (also `Cells.ClearContents`, `ws.Range(...).ClearContents`), `Delete`/`Insert` with or without `Shift:=` (shifts whole rows or columns, not a partial block), `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`, `Copy Destination:=...` or positional `Copy Range("C1")`, `PasteSpecial xlPasteValues`, `Sort`, `Replace`, `AutoFilter`, `RemoveDuplicates`, `SpecialCells`, `Union` |
+| Editing | `ClearContents`/`Clear`/`ClearFormats` (also `Cells.ClearContents`, `ws.Range(...).ClearContents`), `Delete`/`Insert` with or without `Shift:=` (shifts whole rows or columns, not a partial block), `Rows(2).Delete`, `Columns("B").Insert`, `EntireRow.Delete`, `Copy Destination:=...` or positional `Copy Range("C1")`, `PasteSpecial xlPasteValues`, `Sort` (`Key1`–`Key3`, `Order1`–`Order3`, `Header:=xlYes/xlNo/xlGuess`, `MatchCase`, `Orientation:=xlLeftToRight`, `DataOption`; also on Range variables and a single cell's current region), `ws.Sort` / `lo.Sort` with `.SortFields.Clear`, `.SortFields.Add`/`Add2` (`Order`, `CustomOrder`, `DataOption`), `.SetRange`, `.Header`, `.MatchCase`, `.Orientation`, `.Apply` (formulas move with their rows, relative references adjusted; cell formatting stays in place; sorting by color or icon is refused), `Replace`, `AutoFilter` (see Filtering), `RemoveDuplicates`, `SpecialCells`, `Union` |
+| Filtering | `Range("A1").AutoFilter Field:=2, Criteria1:=">=100"` on any Range, Range variable, `ws.Range(...)`, `.CurrentRegion` or inside `With` (one cell or a header row grows to the list under it). Criteria: values (`"East"`, case ignored), comparisons (`">5"`, `"<>x"`), wildcards (`"a*"`, `"=*an*"`), blanks (`"="`) and non-blanks (`"<>"`), two conditions with `Operator:=xlAnd`/`xlOr` and `Criteria2:=`, `Criteria1:=Array("East", "North"), Operator:=xlFilterValues`, dates with `Criteria2:=Array(1, "3/1/2024")` (0 year, 1 month, 2 day), `xlTop10Items`/`xlBottom10Items`/`xlTop10Percent`/`xlBottom10Percent`. Several fields combine; `Field:=n` alone clears one; a bare `.AutoFilter` turns the filter off. On a table, `lo.Range.AutoFilter ...` filters the table. `ws.ShowAllData` (Error 1004 when nothing is filtered, as in Excel), `ws.AutoFilterMode` (read; `= False` removes), `ws.FilterMode`, `ws.AutoFilter.Range`, `ws.AutoFilter.ShowAllData`, `lo.AutoFilter.ShowAllData`/`.FilterMode`. `r.AdvancedFilter xlFilterInPlace, Range("E1:F3")` and `Action:=xlFilterCopy, CopyToRange:=Range("H1"), Unique:=True` (criteria rows OR, columns AND, plain text means "begins with"; labels in the copy-to row pick the columns). `SpecialCells(xlCellTypeVisible).Copy` pastes the visible rows as one block. Criteria are saved as Excel's own `autoFilter`. Cell-color, icon and dynamic (`xlFilterDynamic`) filters and computed (formula) advanced criteria are skipped and reported |
 | Workbook objects | `Range(...).Name = ...`, `ActiveSheet.ListObjects.Count` / `ws.ListObjects.Count` (tables in the loaded file), `Workbooks.Count`, `ThisWorkbook.Name`/`.Path`/`.FullName` (the `--file` workbook; `Path` is `""` when no file was loaded), `Application.PathSeparator` |
 | Other workbooks | Only workbooks the host passes in (CLI `--workbook data.xlsx`, repeatable; Python `vm.add_workbook(path)`; Rust `Vm::add_host_workbook_file`). `Workbooks.Open("C:\in\data.xlsx")` / `Workbooks.Open Filename:=...` finds one by file name (the folder is ignored and never read) and activates it, so unqualified `Range`/`Worksheets(...)`/`ActiveSheet` then refer to it, as in Excel. `Set wb = Workbooks.Open(...)`, `Workbooks("data.xlsx")` / `Workbooks("data")` / `Workbooks(2)`, `wb.Worksheets(...)`, `For Each ws In wb.Worksheets`, `With wb.Worksheets("Data")`, `wb.Name`, `wb.Activate`, `ThisWorkbook.Activate`, `wb.Close [SaveChanges:=False]`, `Workbooks.Count`, and `Copy` between workbooks. Only cell values are read (formula cells give their cached value). Changes to another workbook stay in memory (Python `vm.workbook_cells(name, sheet)`); `wb.Save`, `Close SaveChanges:=True`, and adding, deleting or renaming its sheets are refused. The run ends with ThisWorkbook active |
 | Tables (`ListObject`) | `ws.ListObjects.Add(xlSrcRange, ws.Range("A1:C10"), , xlYes).Name = "Sales"` (headers required, style `TableStyleMedium2`), `Set lo = ws.ListObjects("Sales")` / `ws.ListObjects(1)`, `lo.Name` (read and rename), `lo.Range`, `lo.DataBodyRange`, `lo.HeaderRowRange`, `lo.ListRows.Count`, `Set lr = lo.ListRows.Add` (appends below the table; the row under it must be empty), `lr.Range(1, 2).Value = ...`, `lo.ListRows(i).Delete`, `lo.ListRows(i).Range.Value = Array(...)`, `For Each lr In lo.ListRows`, `lo.ListColumns("Qty").Index`, `lo.ListColumns(1).Name`, `lo.ListColumns("Qty").DataBodyRange`, `lo.Resize`, `TypeName(lo)`. Tables in a loaded file work the same way and are saved with the workbook. Inserting a row in the middle (`ListRows.Add(2)`), totals rows and table slicers are not modeled |
@@ -64,16 +66,22 @@ anything is executed.
 | Conditional formatting | `r.FormatConditions.Add(Type:=xlCellValue, Operator:=xlGreater, Formula1:="=100")`, `Type:=xlExpression, Formula1:="=$A1<0"`, `Type:=xlTextString, String:="x", TextOperator:=xlContains`, `AddUniqueValues` (`.DupeUnique`), `AddTop10` (`.TopBottom`, `.Rank`, `.Percent`), `AddAboveAverage` (`.AboveBelow`), `AddDatabar`, `AddColorScale ColorScaleType:=2/3`; then `.Interior.Color`, `.Font.Color`/`.Bold`/`.Italic`/`.Underline`, `.StopIfTrue` on the result, a `Set fc = ...` variable or `With ... End With`; `r.FormatConditions.Count`, `r.FormatConditions(i)`, `.Delete`, `Cells.FormatConditions.Delete`. Saved with the workbook. Rules from a loaded file can be counted and cleared for the whole sheet, not edited one by one |
 | `Range.Value = array` | `Range("A1:C3").Value = arr` lays a 2-D array over the range and repeats a 1-D array (`Array(...)`) on every row; cells past the array's edge get `#N/A`, as in Excel |
 | `TypeName` of objects | `TypeName(ws)` is `Worksheet`, `TypeName(r)` and `TypeName(r.Offset(1))` are `Range`, also `ActiveSheet`, `ThisWorkbook`, `Collection`, `Dictionary`, and a class instance's class name as written. `TypeName(Range("A1"))` still reports its value's type, the same as `TypeName(Range("A1").Value)` |
-| Sheets | `Worksheets.Add [Before:=/After:=...]` (activates the new sheet), `Worksheets.Add.Name = "X"`, `.Delete` (also `ws.Delete` on a sheet variable or code name), `.Copy`, `.Move`, `.Protect`, `.Name`, `.Visible`, `.Activate` |
+| Sheets | `Worksheets.Add [Before:=/After:=...]` (activates the new sheet), `Worksheets.Add.Name = "X"`, `.Delete` (also `ws.Delete` on a sheet variable or code name), `ws.Copy After:=Worksheets(Worksheets.Count)` (the copy is named `Name (2)` and becomes the active sheet), `ws.Move Before:=Worksheets(1)`, `ws.Tab.Color = RGB(...)` / `.Tab.ColorIndex` (`xlNone` clears it), `ws.Calculate`, `ws.Columns("A:E")` / `ws.Rows(1)` on a sheet variable, `.Protect`, `.Name`, `.Visible`, `.Activate` |
+| Borders | `Range("A1:F20").Borders.LineStyle = xlContinuous`, `.Borders(xlEdgeBottom).Weight = xlMedium` (also `xlEdgeLeft`/`Top`/`Right`, `xlInsideVertical`/`Horizontal`), `.LineStyle` (`xlContinuous`, `xlDash`, `xlDot`, `xlDouble`, `xlLineStyleNone`, ...), `.Weight`, `.Color`, `.ColorIndex`, `r.BorderAround xlContinuous, xlThick`; on Range variables and inside `With`. Saved with the workbook |
+| Page setup and printing | `With ws.PageSetup`: `.Orientation`, `.PaperSize` (`xlPaperA4`, `xlPaperA3`, `xlPaperB4`, `xlPaperLetter`, ...), `.Zoom` / `.Zoom = False` with `.FitToPagesWide` / `.FitToPagesTall`, `.LeftMargin`/`.RightMargin`/`.TopMargin`/`.BottomMargin`/`.HeaderMargin`/`.FooterMargin` (points; `Application.InchesToPoints` / `CentimetersToPoints`), `.CenterHorizontally`/`.CenterVertically`, `.PrintGridlines`, `.PrintHeadings`, `.BlackAndWhite`, `.Draft`, `.Order`, `.FirstPageNumber`, `.LeftHeader`/`.CenterHeader`/`.RightHeader` and the three footers (`&P`, `&N`, `&D` codes kept as written), `.PrintArea = "A1:F50"`, `.PrintTitleRows = "$1:$2"`, `.PrintTitleColumns`. Read back what the macro set (Excel's defaults otherwise), and saved: the sheet's page setup, margins, print options and headers merge over the loaded file's, and the print area and titles become `Print_Area` / `Print_Titles` names. A loaded file's headers, footers and page breaks are kept on save |
+| Names | `ThisWorkbook.Names.Add Name:="Sales", RefersTo:="=Data!$A$1:$A$9"` (also `ActiveWorkbook.Names.Add`, and `ws.Names.Add` for a sheet-level name) is saved with the workbook, and `Range("Sales")` resolves it in the macro |
+| Tidying a report | `Columns("A:G").AutoFit` (a column gets the width of its widest displayed text, East Asian characters counting double), `Rows("1:5").AutoFit` (drops fixed heights), `r.Replace What:=, Replacement:=, LookAt:=xlWhole/xlPart, MatchCase:=` (`*`/`?` wildcards; also inside formulas), `r.RemoveDuplicates Columns:=Array(1, 3), Header:=xlYes` (text compared case-insensitively; kept rows move up, values only), `r.AddComment "text"`, `r.ClearComments`, `ws.Hyperlinks.Add Anchor:=r, Address:="https://...", SubAddress:="'Sheet'!A1", TextToDisplay:="..."`, `SpecialCells(xlCellTypeBlanks).Value = 0` (a value written to every area) |
 | `WorksheetFunction` / `Application` | Every function in the formula engine (see the tables below), for example `WorksheetFunction.VLookup`, `SumIfs`, `CountIfs`, `Max`; `Application.Match`/`VLookup` return an error value instead of raising (`If IsError(v)`); `Application.Evaluate("1+2")`, `Application.Run "Helper"`, `Application.Wait` (no wait) |
-| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect |
+| UI statements | `MsgBox` (text is returned in the run's `messages`), `ScreenUpdating`, `DisplayAlerts`, `StatusBar`, `DoEvents` are accepted and have no UI effect. `MsgBox(...)` used as a function returns the dialog's default button (`vbOK`, or `vbYes` for `vbYesNo`; `vbDefaultButton2` picks the second) |
+| `Range.Value` as an array | `v = ws.Range("A1:G100").Value` (or `.CurrentRegion.Value`) is a 2-D array indexed `v(1 To rows, 1 To columns)`, even for one row or column, as in Excel |
+| Recalculation | `Application.Calculate` / `CalculateFull` recalculate the workbook |
 
 ### Common idioms that do not run yet
 
 | Idiom | Result today | Write instead |
 |---|---|---|
-| `Borders.LineStyle`, `Interior.ColorIndex`, `Font.ColorIndex`, `AutoFit`, `Merge`/`UnMerge` | Skipped (no effect), reported by `elixcee check` and in the run's `skipped` list | Set the formatting from the host, or use `Interior.Color` / `Font.Color` |
-| `AddComment`, `Hyperlinks.Add` | Skipped (no effect), reported by `elixcee check` and in the run's `skipped` list | Add them from the host (Python `set_comment`, `set_hyperlink`) |
+| `r.Comment.Text`, `ws.Hyperlinks.Delete`, `Names("X").Delete` | Skipped (no effect) or an error, reported | Use `AddComment` / `ClearComments`, `Hyperlinks.Add`, `Names.Add` |
+| `ws.Copy` / `ws.Move` without `Before:=`/`After:=` (a new workbook), `PrintOut`, `PrintPreview` | Skipped and reported: nothing is printed or opened when running headless | Save the workbook and print it elsewhere |
 | `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported (`elixcee check`, the run's `skipped` list) | Not modeled |
 
 A skipped statement is never silent: each run lists them (CLI `warning:`
@@ -85,8 +93,9 @@ on the first one instead (error E1013).
 
 The VM never touches files, processes, the network or COM. These stop the
 run with a `SECURITY: blocked external VBA effect` error instead of being
-emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`; use
-`New Scripting.Dictionary` for dictionaries), `Shell`, `Open ... For Output`,
+emulated: `CreateObject(...)` (including `Scripting.FileSystemObject`;
+`CreateObject("Scripting.Dictionary")` is the one exception and gives the
+in-memory dictionary), `Shell`, `Open ... For Output`,
 `Workbooks.Open` of a file the host did not pass in (see "Other workbooks"
 above), `ThisWorkbook.Save`/`SaveAs`, and `Dir` unless the host
 allows a directory (`--allow-dir`, read-only listing of names). Load and save workbooks from
@@ -169,18 +178,20 @@ Collection graphs are reclaimed by VM reachability.
 
 | Operation | Supported subset |
 |---|---|
-| `Dim d As New Scripting.Dictionary` / `Set d = New Scripting.Dictionary` | New VM-local dictionary |
+| `Dim d As New Scripting.Dictionary` / `Set d = New Scripting.Dictionary` / `Set d = CreateObject("Scripting.Dictionary")` | New VM-local dictionary |
 | `d.Add key, item` / `d.Exists(key)` | Insert unique keys / query membership |
-| `d.Item(key)` / `d(key)` | Read an existing item; object values require `Set` |
+| `d.Item(key)` / `d(key)` | Read an item; a missing key is added with an Empty value, as in VBA, so `d(k) = d(k) + x` totals work; object values require `Set` |
+| `d(key) = v` / `d.Item(key) = v` | Update or add |
 | `d.Remove key` / `d.RemoveAll` / `d.Count` | Delete / clear / size |
 | `d.CompareMode = 0` or `1` | Case-sensitive default or lowercase-normalized text comparison; cannot change mode while entries remain |
 | `For Each key In d.Keys` | Snapshot of normalized string keys in insertion order |
 
 Keys are coerced with VBA string conversion: numeric and string keys with the same
-text collide, empty keys are rejected, and text mode stores lowercased keys.
+text collide, `""` and `Empty` are ordinary keys (`Null` is rejected), and text mode
+stores lowercased keys.
 This is **not full Scripting.Dictionary key-type/locale compatibility**. Item assignment,
 full Keys/Items array semantics, and unlisted members are not promised.
-`CreateObject`, COM, filesystem, and network access remain blocked.
+Other `CreateObject` ProgIDs, COM, filesystem, and network access remain blocked.
 
 ### Class Modules
 
@@ -321,8 +332,8 @@ Per-function mode coverage and independent oracle tests are tracked in
 | `COMBIN` | Number of combinations C(n, k) | Classic |
 | `COUNTIF` / `SUMIF` / `AVERAGEIF` | Conditional count / sum / average | 2007 |
 | `COUNTIFS` / `SUMIFS` / `AVERAGEIFS` | Multi-criteria count / sum / average | 2007 |
-| `SUBTOTAL` | Aggregate with selectable function (1–11, 101–111; nested aggregates are ignored, hidden rows are not modeled) | Classic |
-| `AGGREGATE` | Extended subtotal (1–21; options 0–7 filter nested aggregates/errors; hidden rows are not modeled) | 2010 |
+| `SUBTOTAL` | Aggregate with selectable function (1–11 leave out rows a filter hides, 101–111 every hidden row; nested aggregates are ignored) | Classic |
+| `AGGREGATE` | Extended subtotal (1–21; options 0–7 filter nested aggregates, errors and, with 1/3/5/7, hidden rows) | 2010 |
 | `PERCENTILE` / `PERCENTILE.INC` | Percentile (inclusive) | Classic / 2010 |
 | `PERCENTILE.EXC` | Percentile (exclusive) | 2010 |
 | `PERCENTOF` | Percentage represented by a subset of a data set | 365 |

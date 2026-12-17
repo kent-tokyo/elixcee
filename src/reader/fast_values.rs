@@ -579,7 +579,7 @@ fn scan_sheet_data<'a>(
     let body_end = if self_close {
         scanner.pos
     } else {
-        match scanner.sheet_data()? {
+        match scanner.sheet_data_parallel()? {
             Some(end) => end,
             None => return Ok(None),
         }
@@ -666,6 +666,12 @@ struct Scanner<'a> {
 struct FullState<'a> {
     cell_xfs: &'a [Option<u32>],
     cur_row: u32,
+    /// Whether the first `<row>` seen was hidden (`None`: no row yet), for
+    /// joining hidden-row runs across parallel chunks.
+    first_row_hidden: Option<bool>,
+    /// A `<row>` without `r` came before any row number was known: its
+    /// number depends on the rows before this chunk.
+    unanchored_row: bool,
     first_row: Option<u32>,
     pending_hidden_row_run: Option<(u32, u32)>,
     hidden_rows: Vec<(u32, u32)>,
@@ -701,6 +707,16 @@ fn is_ws(b: u8) -> bool {
 
 impl<'a> Scanner<'a> {
     fn new(s: &'a str, pos: usize, shared_len: usize, budget: &'a ReadBudget) -> Self {
+        Self::with_capacity(s, pos, shared_len, budget, s.len() / 32)
+    }
+
+    fn with_capacity(
+        s: &'a str,
+        pos: usize,
+        shared_len: usize,
+        budget: &'a ReadBudget,
+        cells: usize,
+    ) -> Self {
         Scanner {
             s,
             b: s.as_bytes(),
@@ -708,7 +724,7 @@ impl<'a> Scanner<'a> {
             shared_len,
             budget,
             event_checks: budget.needs_event_checks(),
-            cells: Vec::with_capacity(s.len() / 32),
+            cells: Vec::with_capacity(cells),
             owned: Vec::new(),
             sorted: true,
             last: (0, 0),
@@ -884,13 +900,185 @@ impl<'a> Scanner<'a> {
         Some((start, start + len))
     }
 
+    /// [`Self::sheet_data`], split across threads for a large values-only
+    /// scan: the body is cut into chunks that each start at a `<row` tag,
+    /// every chunk is scanned on its own and the results are joined in
+    /// order. The chunks must tile the body exactly (each ends where the
+    /// next begins, outside any row); otherwise, as for anything else the
+    /// scanner does not handle, the result is `None`. A scan that succeeds
+    /// therefore sees the same tags in the same states as a single pass.
+    ///
+    /// Chunks are scanned a wave (one per thread) at a time and each wave
+    /// is joined before the next starts, so only one wave's cells exist
+    /// twice over: the extra memory stays a small fraction of the result.
+    fn sheet_data_parallel(&mut self) -> Result<Option<usize>, String> {
+        /// Below this much worksheet XML a second thread is not worth it.
+        const PARALLEL_MIN_BYTES: usize = 4 << 20;
+        /// Worksheet XML per chunk.
+        const CHUNK_BYTES: usize = 1 << 20;
+        let body_start = self.pos;
+        let (elements_before, attributes_before) = (self.elements, self.attributes);
+        let body_len = self.b.len() - body_start;
+        let threads = if cfg!(target_family = "wasm") || body_len < PARALLEL_MIN_BYTES {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+        };
+        if threads < 2 {
+            return self.sheet_data(None);
+        }
+        let mut starts = vec![body_start];
+        let mut from = body_start + CHUNK_BYTES;
+        while from < self.b.len() {
+            let Some(at) = memchr::memmem::find(&self.b[from..], b"<row").map(|at| from + at)
+            else {
+                break;
+            };
+            if self
+                .b
+                .get(at + 4)
+                .is_some_and(|&b| b == b'>' || b == b'/' || is_ws(b))
+            {
+                starts.push(at);
+                from = at + CHUNK_BYTES;
+            } else {
+                from = at + 4;
+            }
+        }
+        if starts.len() < 2 {
+            return self.sheet_data(None);
+        }
+        let (s, shared_len, budget, date_xfs) =
+            (self.s, self.shared_len, self.budget, self.date_xfs);
+        let cell_xfs = self.full.as_ref().map(|full| full.cell_xfs);
+        let starts = &starts;
+        let scan_chunk = move |index: usize| -> Result<Option<Scanner<'a>>, String> {
+            let start = starts[index];
+            let stop = starts.get(index + 1).copied();
+            // Chunk 0's list will hold every cell: reserve (untouched) room
+            // for them all up front rather than growing it while joining.
+            let len = match index {
+                0 => s.len() - start,
+                _ => stop.unwrap_or(s.len()) - start,
+            };
+            let mut chunk = Scanner::with_capacity(s, start, shared_len, budget, len / 32);
+            chunk.elements = 0;
+            chunk.date_xfs = date_xfs;
+            chunk.full = cell_xfs.map(FullState::new);
+            Ok(chunk.sheet_data(stop)?.map(|_| chunk))
+        };
+        // The chunks bring their own lists.
+        self.cells = Vec::new();
+        let mut joined_any = false;
+        let mut next = 0;
+        while next < starts.len() {
+            let wave = next..(next + threads).min(starts.len());
+            next = wave.end;
+            let results: Vec<Result<Option<Scanner<'a>>, String>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = wave
+                    .clone()
+                    .skip(1)
+                    .map(|index| {
+                        (
+                            index,
+                            std::thread::Builder::new()
+                                .name("elixcee-scan".into())
+                                .spawn_scoped(scope, move || scan_chunk(index)),
+                        )
+                    })
+                    .collect();
+                let mut results = vec![scan_chunk(wave.start)];
+                for (index, handle) in handles {
+                    results.push(match handle {
+                        Ok(handle) => handle
+                            .join()
+                            .unwrap_or_else(|_| Err("worksheet scan thread panicked".to_string())),
+                        // No thread: scan this chunk here.
+                        Err(_) => scan_chunk(index),
+                    });
+                }
+                results
+            });
+            for result in results {
+                let Some(mut chunk) = result? else {
+                    return Ok(None);
+                };
+                if !joined_any {
+                    // Chunk 0's list (and row state) becomes the result.
+                    joined_any = true;
+                    if chunk.full.is_some() {
+                        self.full = chunk.full.take();
+                    }
+                    self.cells = std::mem::take(&mut chunk.cells);
+                    self.owned = std::mem::take(&mut chunk.owned);
+                    self.sorted = chunk.sorted;
+                    self.last = chunk.last;
+                    self.elements += chunk.elements;
+                    self.attributes += chunk.attributes;
+                    self.pos = chunk.pos;
+                    continue;
+                }
+                if let Some(next) = chunk.full.take() {
+                    // A row numbered from the rows before the chunk would
+                    // get the wrong number here: scan again in one pass.
+                    if next.unanchored_row {
+                        let cell_xfs = cell_xfs.expect("chunks have row state");
+                        self.pos = body_start;
+                        self.cells = Vec::new();
+                        self.owned = Vec::new();
+                        self.sorted = true;
+                        self.last = (0, 0);
+                        self.elements = elements_before;
+                        self.attributes = attributes_before;
+                        self.full = Some(FullState::new(cell_xfs));
+                        return self.sheet_data(None);
+                    }
+                    if let Some(full) = self.full.as_mut() {
+                        full.append(next);
+                    }
+                }
+                if let Some(&(row, col, _)) = chunk.cells.first()
+                    && (row, col) <= self.last
+                {
+                    self.sorted = false;
+                }
+                self.sorted &= chunk.sorted;
+                if !chunk.cells.is_empty() {
+                    self.last = chunk.last;
+                }
+                self.elements += chunk.elements;
+                self.attributes += chunk.attributes;
+                self.pos = chunk.pos;
+                let offset = self.owned.len() as u32;
+                self.cells
+                    .extend(chunk.cells.into_iter().map(|(row, col, cell)| {
+                        let cell = match cell {
+                            FastCell::Owned(index) => FastCell::Owned(index + offset),
+                            other => other,
+                        };
+                        (row, col, cell)
+                    }));
+                self.owned.extend(chunk.owned);
+            }
+        }
+        Ok(Some(self.pos))
+    }
+
     /// Scan the body of `<sheetData>`. Returns the byte offset just past
-    /// `</sheetData>`, or `None` to fall back to the full reader.
-    fn sheet_data(&mut self) -> Result<Option<usize>, String> {
+    /// `</sheetData>`, or `None` to fall back to the full reader. With
+    /// `stop`, scan only up to that offset, which must be reached outside
+    /// any row (it then returns `stop`), and never reach `</sheetData>`.
+    fn sheet_data(&mut self, stop: Option<usize>) -> Result<Option<usize>, String> {
         let mut in_row = false;
         loop {
             if self.skip_to_tag().is_none() {
                 return Ok(None);
+            }
+            if let Some(stop) = stop
+                && !in_row
+                && self.pos >= stop
+            {
+                return Ok((self.pos == stop).then_some(stop));
             }
             self.pos += 1;
             match self.b.get(self.pos) {
@@ -928,7 +1116,7 @@ impl<'a> Scanner<'a> {
                         }
                         in_row = false;
                     } else {
-                        if self.close_tag(b"sheetData").is_none() {
+                        if stop.is_some() || self.close_tag(b"sheetData").is_none() {
                             return Ok(None);
                         }
                         return Ok(Some(self.pos));
@@ -1135,9 +1323,71 @@ impl<'a> Scanner<'a> {
     }
 }
 
-impl FullState<'_> {
+impl<'a> FullState<'a> {
     /// `<row>` attributes, as `xlsx_sheet_cells_impl` handles them.
+    fn new(cell_xfs: &'a [Option<u32>]) -> Self {
+        FullState {
+            cell_xfs,
+            cur_row: 0,
+            first_row_hidden: None,
+            unanchored_row: false,
+            first_row: None,
+            pending_hidden_row_run: None,
+            hidden_rows: Vec::new(),
+            row_heights: HashMap::new(),
+            row_styles: HashMap::new(),
+            formulas: HashMap::new(),
+            style_ids: HashMap::new(),
+            raw_style_indices: HashMap::new(),
+        }
+    }
+
+    /// Fold in the state of the chunk that follows this one, with the
+    /// result a single pass over both would have. The chunk must not hold
+    /// an unanchored row.
+    fn append(&mut self, next: FullState<'a>) {
+        let Some(next_first_hidden) = next.first_row_hidden else {
+            // No rows: the chunk's cells set nothing that carries over.
+            self.formulas.extend(next.formulas);
+            self.style_ids.extend(next.style_ids);
+            self.raw_style_indices.extend(next.raw_style_indices);
+            if next.cur_row != 0 {
+                self.cur_row = next.cur_row;
+            }
+            return;
+        };
+        if self.first_row_hidden.is_none() {
+            self.first_row_hidden = Some(next_first_hidden);
+        }
+        if self.first_row.is_none() {
+            self.first_row = next.first_row;
+        }
+        let mut runs = next.hidden_rows;
+        let mut pending = next.pending_hidden_row_run;
+        if let Some((start, end)) = self.pending_hidden_row_run.take() {
+            // The chunk's first row continues this run when it is hidden
+            // and next in number; any other first row ends the run.
+            let first_run = runs.first_mut().or(pending.as_mut());
+            match first_run {
+                Some(run) if next_first_hidden && end + 1 == run.0 => run.0 = start,
+                _ => self.hidden_rows.push((start, end)),
+            }
+        }
+        self.hidden_rows.append(&mut runs);
+        self.pending_hidden_row_run = pending.take();
+        self.row_heights.extend(next.row_heights);
+        self.row_styles.extend(next.row_styles);
+        self.formulas.extend(next.formulas);
+        self.style_ids.extend(next.style_ids);
+        self.raw_style_indices.extend(next.raw_style_indices);
+        self.cur_row = next.cur_row;
+    }
+
     fn row(&mut self, attrs: &CellAttrs<'_>) {
+        if self.first_row_hidden.is_none() {
+            self.first_row_hidden = Some(is_true(attrs.hidden));
+            self.unanchored_row = attrs.r.is_none() && self.cur_row == 0;
+        }
         if let Some(r) = attrs.r {
             self.cur_row = r.parse().unwrap_or(0);
             if self.first_row.is_none() && self.cur_row != 0 {
@@ -1186,18 +1436,7 @@ pub(super) fn sheet_cells_fast(
     budget: &ReadBudget,
     list_cells: bool,
 ) -> Result<Option<(XlsxSheetData, String, Option<CellList>)>, String> {
-    let full = FullState {
-        cell_xfs,
-        cur_row: 0,
-        first_row: None,
-        pending_hidden_row_run: None,
-        hidden_rows: Vec::new(),
-        row_heights: HashMap::new(),
-        row_styles: HashMap::new(),
-        formulas: HashMap::new(),
-        style_ids: HashMap::new(),
-        raw_style_indices: HashMap::new(),
-    };
+    let full = FullState::new(cell_xfs);
     let Some((scanner, outer)) = scan_sheet_data(name, xml, shared.len(), budget, Some(full), &[])?
     else {
         return Ok(None);
@@ -1226,6 +1465,13 @@ pub(super) fn sheet_cells_fast(
     let mut full = full.expect("full mode");
     if let Some(run) = full.pending_hidden_row_run.take() {
         full.hidden_rows.push(run);
+    }
+    // Each cell will hold its own copy of its shared string.
+    let mut text_budget = super::SheetTextBudget::new(&budget.limits);
+    for (_, _, cell) in &fast_cells {
+        if let FastCell::Shared(index) = cell {
+            text_budget.charge(shared[*index as usize].len())?;
+        }
     }
     let sorted = scanner_sorted;
     let mut fast_cells = fast_cells;
@@ -1363,6 +1609,62 @@ mod tests {
             "<row r=\"1\">\n  <c r=\"A1\" t=\"inlineStr\">\n    <is>\n      <t>x</t>\n    </is>\n  </c>\n</row >",
             &shared,
         );
+    }
+
+    /// A body over the parallel scan's size threshold.
+    fn large_body(rows: std::ops::RangeInclusive<u32>, rev: bool) -> String {
+        let mut rows: Vec<u32> = rows.collect();
+        if rev {
+            rows.reverse();
+        }
+        let mut body = String::new();
+        for r in rows {
+            body.push_str(&format!(
+                "<row r=\"{r}\"><c r=\"A{r}\"><v>{r}</v></c><c r=\"B{r}\" t=\"s\"><v>{}</v></c><c r=\"C{r}\" t=\"inlineStr\"><is><t>x &amp; {r}</t></is></c><c r=\"D{r}\" t=\"str\"><v>plain {r}</v></c><c r=\"E{r}\"><v>{r}.25</v></c></row>\n",
+                r % 2
+            ));
+        }
+        body
+    }
+
+    #[test]
+    fn a_large_sheet_scanned_in_chunks_matches_the_full_reader() {
+        let shared = vec!["zero".to_string(), "one".to_string()];
+        let body = large_body(1..=40_000, false);
+        assert!(body.len() > 4 << 20);
+        assert_same(&body, &shared);
+        let xml = wrap(&body);
+        let values = scan(&xml, &shared).unwrap();
+        assert_eq!(values.len(), 200_000);
+        assert_eq!((values.rows, values.cols), (40_000, 5));
+    }
+
+    #[test]
+    fn chunks_out_of_order_or_repeating_cells_keep_the_last_value() {
+        let shared = vec!["zero".to_string(), "one".to_string()];
+        assert_same(&large_body(1..=40_000, true), &shared);
+        let mut body = large_body(1..=40_000, false);
+        body.push_str(r#"<row r="1"><c r="A1"><v>-1</v></c></row>"#);
+        assert_same(&body, &shared);
+        let xml = wrap(&body);
+        assert_eq!(
+            scan(&xml, &shared).unwrap().cells[0],
+            (1, 1, FastCell::Int(-1))
+        );
+    }
+
+    #[test]
+    fn a_large_sheet_with_an_unusual_shape_still_falls_back() {
+        let mut body = large_body(1..=40_000, false);
+        let middle = body.len() / 2;
+        let at = middle + body[middle..].find("<row").unwrap();
+        body.insert_str(at, "<!-- note -->");
+        assert!(scan(&wrap(&body), &[]).is_none());
+        // A row left open where a chunk would end.
+        let mut body = large_body(1..=40_000, false);
+        let at = middle + body[middle..].find("</row>").unwrap();
+        body.replace_range(at..at + "</row>".len(), "");
+        assert!(scan(&wrap(&body), &[]).is_none());
     }
 
     #[test]
@@ -1523,6 +1825,112 @@ mod tests {
             "{outer_before}<sheetData/><extLst><c r=\"A1\"><v>1</v></c></extLst></worksheet>"
         );
         assert!(!compare_full(&xml, &shared, &cell_xfs));
+    }
+
+    /// A large body with row properties, formulas and styles: hidden rows
+    /// come in long runs, so chunk boundaries fall inside them.
+    fn large_full_body(rows: u32, row_numbers: bool, rev: bool) -> String {
+        let mut order: Vec<u32> = (1..=rows).collect();
+        if rev {
+            order.reverse();
+        }
+        let mut body = String::new();
+        for r in order {
+            let mut attrs = String::new();
+            if row_numbers || r % 1000 == 1 {
+                attrs.push_str(&format!(" r=\"{r}\""));
+            }
+            if r % 50 != 0 {
+                attrs.push_str(" hidden=\"1\"");
+            }
+            if r % 13 == 0 {
+                attrs.push_str(&format!(" customHeight=\"1\" ht=\"{}.5\"", r % 40));
+            }
+            if r % 17 == 0 {
+                attrs.push_str(" customFormat=\"1\" s=\"2\"");
+            }
+            body.push_str(&format!(
+                "<row{attrs}><c r=\"A{r}\" s=\"1\"><v>{r}</v></c><c r=\"B{r}\" t=\"s\"><v>{}</v></c><c r=\"C{r}\"><f>A{r}*2</f><v>{}</v></c><c r=\"D{r}\" s=\"3\" t=\"str\"><v>plain {r}</v></c></row>\n",
+                r % 2,
+                r * 2
+            ));
+        }
+        body
+    }
+
+    #[test]
+    fn a_large_sheet_with_row_properties_scanned_in_chunks_matches_the_full_reader() {
+        let shared = vec!["zero".to_string(), "one".to_string()];
+        let cell_xfs = vec![None, Some(14), Some(0), Some(49)];
+        for (row_numbers, rev) in [(true, false), (true, true), (false, false)] {
+            let body = large_full_body(50_000, row_numbers, rev);
+            assert!(body.len() > 4 << 20);
+            let xml = format!(
+                "<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>{body}</sheetData></worksheet>"
+            );
+            assert!(
+                compare_full(&xml, &shared, &cell_xfs),
+                "fell back: row numbers {row_numbers}, reversed {rev}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_state_joins_hidden_row_runs_like_one_pass() {
+        fn state(rows: &[(Option<u32>, bool)], start_row: u32) -> FullState<'static> {
+            let mut full = FullState::new(&[]);
+            full.cur_row = start_row;
+            for &(r, hidden) in rows {
+                let r = r.map(|r| r.to_string());
+                let attrs = CellAttrs {
+                    r: r.as_deref(),
+                    hidden: hidden.then_some("1"),
+                    ..CellAttrs::default()
+                };
+                full.row(&attrs);
+            }
+            full
+        }
+        let cases: &[&[(Option<u32>, bool)]] = &[
+            &[
+                (Some(1), true),
+                (Some(2), true),
+                (Some(3), true),
+                (Some(4), false),
+            ],
+            &[
+                (Some(5), true),
+                (Some(3), false),
+                (Some(6), true),
+                (Some(7), true),
+            ],
+            &[
+                (Some(1), true),
+                (Some(2), true),
+                (Some(4), true),
+                (Some(5), true),
+            ],
+            &[
+                (Some(1), false),
+                (Some(2), true),
+                (Some(3), false),
+                (Some(4), true),
+            ],
+        ];
+        for rows in cases {
+            for split in 0..=rows.len() {
+                let whole = state(rows, 0);
+                let mut joined = state(&rows[..split], 0);
+                joined.append(state(&rows[split..], 0));
+                let finish = |mut full: FullState<'_>| {
+                    if let Some(run) = full.pending_hidden_row_run.take() {
+                        full.hidden_rows.push(run);
+                    }
+                    (full.hidden_rows, full.first_row)
+                };
+                assert_eq!(finish(joined), finish(whole), "{rows:?} split at {split}");
+            }
+        }
     }
 
     #[test]

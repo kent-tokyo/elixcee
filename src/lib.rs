@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod formula;
 pub mod parser;
 pub mod reader;
+pub mod repair;
 pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
@@ -15,6 +16,7 @@ pub mod stream_writer;
 pub mod testworkbook;
 pub mod validate;
 pub mod vm;
+mod zip_out;
 
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
 /// math), physically defined in the `elixcee-types` crate — aliased here so
@@ -193,7 +195,7 @@ fn variant_to_py(py: Python<'_>, v: &Variant) -> Py<PyAny> {
         Variant::VbaArray(a) => vba_array_to_py(py, a, &mut Vec::new()),
         Variant::Record(m) => {
             let dict = pyo3::types::PyDict::new(py);
-            for (k, v) in m {
+            for (k, v) in m.iter() {
                 dict.set_item(k, variant_to_py(py, v)).unwrap();
             }
             dict.into_any().unbind()
@@ -4945,55 +4947,125 @@ impl PyVm {
             .collect()
     }
 
-    /// Python-native, single-key sort of a rectangular range, in place. Not
-    /// from openpyxl (which has no sort primitive of its own) — this exposes
-    /// the existing VBA ``Range(addr).Sort key:=, order:=, header:=``
-    /// statement's exact behavior to Python.
+    /// Sort a rectangular range in place, like Excel's Sort dialog. Not
+    /// from openpyxl (which has no sort primitive of its own).
     ///
-    /// ``header=True`` excludes *addr*'s first row from the sort; it stays
-    /// exactly where it is. Unlike the VBA statement (which silently clamps
-    /// an out-of-range ``key_col``), this raises ``ValueError`` if *key_col*
-    /// falls outside *addr*'s own column span.
+    /// One key: ``sort_range("A1:C10", 2, descending=True, header=True)``
+    /// (``key_col`` is the sheet's absolute column number). Several keys,
+    /// most significant first: ``keys=[2, (3, True)]`` — each an absolute
+    /// column number, or a ``(column, descending)`` pair. With
+    /// ``left_to_right=True`` the columns are reordered instead and each key
+    /// is an absolute *row* number; ``header=True`` then keeps the first
+    /// column in place. ``match_case=True`` sorts lower case before upper
+    /// case; otherwise text compares without case.
+    ///
+    /// Order follows Excel: numbers and dates, then text, then logicals,
+    /// then errors; blank cells always last; equal keys keep their order.
+    /// Formulas move with their rows, relative references adjusted as in
+    /// Excel; cell formatting stays in place.
     ///
     /// Does **not** check sheet protection — matches ``set_range``'s bulk
     /// cell-value-write precedent.
     ///
-    /// Raises ``ValueError`` on a bad address, an out-of-bounds *key_col*, or
-    /// an unknown *sheet* name.
-    #[pyo3(signature = (addr, key_col, descending = false, header = false, sheet = None))]
+    /// Raises ``ValueError`` on a bad address, a key outside *addr*, both or
+    /// neither of *key_col* and *keys*, or an unknown *sheet* name.
+    #[pyo3(signature = (
+        addr,
+        key_col = None,
+        descending = false,
+        header = false,
+        sheet = None,
+        *,
+        keys = None,
+        match_case = false,
+        left_to_right = false
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn sort_range(
         &mut self,
         addr: &str,
-        key_col: u32,
+        key_col: Option<u32>,
         descending: bool,
         header: bool,
         sheet: Option<&str>,
+        keys: Option<Vec<Bound<'_, PyAny>>>,
+        match_case: bool,
+        left_to_right: bool,
     ) -> PyResult<()> {
         const MAX_ROW: u32 = 1_048_576;
         const MAX_COL: u32 = 16_384;
-        let ((r1, c1), (r2, c2)) =
-            validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let ((r1, c1), (r2, c2)) = validate_range_addr(addr).map_err(value_error)?;
         // Same ceiling as insert_rows/delete_rows -- validate_range_addr only
         // rejects 0 and reversed spans, not an absurdly large upper bound.
         // Unlike get_range/iter_rows (a large-but-harmless allocation), an
         // unbounded address here feeds a real write into the saved file.
         if r2 > MAX_ROW || c2 > MAX_COL {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(value_error(format!(
                 "range exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL}), got row {r2}, col {c2}"
             )));
         }
-        if key_col < c1 || key_col > c2 {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "key_col {key_col} is outside the range's column span {c1}..={c2}"
-            )));
+        let mut sort_keys: Vec<vm::SortKey> = Vec::new();
+        match (key_col, keys) {
+            (Some(index), None) => sort_keys.push(vm::SortKey {
+                index,
+                descending,
+                ..vm::SortKey::default()
+            }),
+            (None, Some(keys)) if !keys.is_empty() => {
+                for key in keys {
+                    let (index, key_descending) = if let Ok(index) = key.extract::<u32>() {
+                        (index, descending)
+                    } else if let Ok(pair) = key.extract::<(u32, bool)>() {
+                        pair
+                    } else {
+                        return Err(value_error(
+                            "each key must be a column number or a (column, descending) pair"
+                                .to_string(),
+                        ));
+                    };
+                    sort_keys.push(vm::SortKey {
+                        index,
+                        descending: key_descending,
+                        ..vm::SortKey::default()
+                    });
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(value_error(
+                    "give either key_col or keys, not both".to_string(),
+                ));
+            }
+            (None, _) => return Err(value_error("key_col or keys is required".to_string())),
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner
-            .sort_range_on_sheet(&key, r1, c1, r2, c2, key_col, descending, header);
+        let (low, high, what) = if left_to_right {
+            (r1, r2, "row")
+        } else {
+            (c1, c2, "column")
+        };
+        for key in &sort_keys {
+            if key.index < low || key.index > high {
+                return Err(value_error(format!(
+                    "sort key {what} {} is outside the range's {what} span {low}..={high}",
+                    key.index
+                )));
+            }
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let rect = vm::Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        };
+        self.inner.sort_block_on_sheet(
+            &key,
+            rect,
+            &sort_keys,
+            Some(header),
+            left_to_right,
+            match_case,
+        );
         Ok(())
     }
 }
@@ -5380,6 +5452,78 @@ fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py
             Ok(d)
         })
         .collect()
+}
+
+/// Repairs a damaged ``.xlsx``/``.xlsm`` package and writes the result to
+/// ``output`` (default: ``<name>.repaired.<ext>`` next to the input). The
+/// input is never changed; an existing ``output`` is replaced only with
+/// ``overwrite=True``.
+///
+/// Returns a dict: ``output`` (the path written), ``ok`` (no ``validate``
+/// errors remain), ``errors_before`` (``None`` when the input was not even a
+/// readable ZIP), ``errors``, ``actions`` (dicts with ``part``, ``code`` and
+/// ``message`` for every change made) and ``remaining`` (``validate``
+/// findings on the result). Raises ``ValueError`` when nothing could be
+/// recovered or the output is the input, and ``OSError`` when a file cannot
+/// be read or written.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "repair", signature = (path, output = None, overwrite = false))]
+fn repair_workbook<'py>(
+    py: Python<'py>,
+    path: &str,
+    output: Option<&str>,
+    overwrite: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let output = output
+        .map(str::to_string)
+        .unwrap_or_else(|| repair::default_output_path(path));
+    let outcome = py
+        .detach(|| repair::repair_path(path, &output, overwrite))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    let finding = |f: &validate::Finding| -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("severity", f.severity.as_str())?;
+        d.set_item("part", &f.part)?;
+        d.set_item("code", f.code)?;
+        d.set_item("message", &f.message)?;
+        Ok(d)
+    };
+    let actions = outcome
+        .actions
+        .iter()
+        .map(|a| {
+            let d = PyDict::new(py);
+            d.set_item("part", &a.part)?;
+            d.set_item("code", a.code)?;
+            d.set_item("message", &a.message)?;
+            Ok(d)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let remaining = outcome
+        .remaining
+        .iter()
+        .map(finding)
+        .collect::<PyResult<Vec<_>>>()?;
+    let errors = outcome.remaining_errors();
+    let before = outcome.before.as_ref().map(|f| {
+        f.iter()
+            .filter(|f| f.severity == validate::Severity::Error)
+            .count()
+    });
+    let result = PyDict::new(py);
+    result.set_item("output", output)?;
+    result.set_item("ok", errors == 0)?;
+    result.set_item("errors_before", before)?;
+    result.set_item("errors", errors)?;
+    result.set_item("actions", actions)?;
+    result.set_item("remaining", remaining)?;
+    Ok(result)
 }
 
 #[cfg(feature = "python")]
@@ -8326,6 +8470,70 @@ fn relationship_owner_graph_is_connected(
 /// unchanged value is spliced back RAW (not round-tripped through unescape+escape), so a
 /// source file's own escaping style (e.g. `&#38;` vs `&amp;`, both valid XML for the same
 /// character) survives byte-for-byte when nothing about it needed to change.
+/// `<definedNames>` for names read from an `.xls` (no workbook.xml to copy).
+fn binary_source_defined_names_xml(names: &[reader::XlsxDefinedName]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let mut xml = String::from("<definedNames>");
+    for name in names {
+        xml.push_str("<definedName name=\"");
+        xml.push_str(&xml_escape(&name.name));
+        xml.push('"');
+        if let Some(sheet) = name.local_sheet_id {
+            xml.push_str(&format!(" localSheetId=\"{sheet}\""));
+        }
+        xml.push('>');
+        xml.push_str(&xml_escape(&name.raw_text));
+        xml.push_str("</definedName>");
+    }
+    xml.push_str("</definedNames>");
+    Some(xml)
+}
+
+/// `container_xml` (a `<definedNames>` blob, if any) with each `(name,
+/// localSheetId, text)` edit applied: a source name with the same name and
+/// scope is dropped, and `Some(text)` adds the new one.
+fn merge_defined_names(
+    container_xml: Option<&str>,
+    edits: &[(String, Option<usize>, Option<String>)],
+) -> Option<String> {
+    let same = |el: &str, name: &str, local: Option<usize>| {
+        let el_name = attr_values(el, "name").first().copied().unwrap_or("");
+        let el_local = attr_values(el, "localSheetId")
+            .first()
+            .and_then(|v| v.parse::<usize>().ok());
+        reader::xml_unescape(el_name).eq_ignore_ascii_case(name) && el_local == local
+    };
+    let mut out = String::new();
+    if let Some(xml) = container_xml {
+        for (el, _) in reader::extract_defined_name_elements(xml) {
+            if !edits.iter().any(|(n, l, _)| same(&el, n, *l)) {
+                out.push_str(&el);
+            }
+        }
+    }
+    let mut written: Vec<(String, Option<usize>)> = Vec::new();
+    for (name, local, text) in edits.iter().rev() {
+        let key = (name.to_lowercase(), *local);
+        if written.contains(&key) {
+            continue;
+        }
+        written.push(key);
+        let Some(text) = text else { continue };
+        out.push_str(&format!("<definedName name=\"{}\"", xml_escape(name)));
+        if let Some(i) = local {
+            out.push_str(&format!(" localSheetId=\"{i}\""));
+        }
+        out.push_str(&format!(">{}</definedName>", xml_escape(text)));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(format!("<definedNames>{out}</definedNames>"))
+    }
+}
+
 fn rewrite_defined_names_xml(
     container_xml: &str,
     renames: &std::collections::HashMap<String, String>,
@@ -8359,8 +8567,6 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     use std::collections::HashMap;
     use std::io::Read;
     use std::io::Write;
-    use zip::CompressionMethod;
-    use zip::write::ZipWriter;
 
     if vm.cancellation_requested() {
         return Err("CANCELED: workbook save was canceled".to_string());
@@ -8374,43 +8580,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // list; see its doc comment for how it's kept in sync with `sheets`.
     let sheet_names = vm.sheet_order.clone();
 
-    // Collect shared strings (insertion-ordered, deduplicated)
-    let mut str_index: HashMap<String, usize> = HashMap::new();
-    for sheet_name in &sheet_names {
-        if let Some(cells) = vm.get_sheet_cells(sheet_name) {
-            // Only strings need deterministic shared-string indices. Keep
-            // their coordinate order without sorting/hash-looking-up every
-            // numeric cell in the workbook.
-            let mut sorted: Vec<(u64, &String)> = cells
-                .iter()
-                .filter_map(|(&(row, col), cell)| match &cell.value {
-                    Variant::Str(value) => Some(((u64::from(row) << 32) | u64::from(col), value)),
-                    _ => None,
-                })
-                .collect();
-            sort_packed_cells(&mut sorted);
-            for (_, value) in sorted {
-                // Variant::Error is deliberately excluded: a real error cell is written as
-                // t="e" with its literal error text in <v> (see xlsx_cell_xml below), never
-                // shared-string indexed -- confirmed against real Excel-authored output,
-                // which never puts e.g. "#VALUE!" in xl/sharedStrings.xml either.
-                if !str_index.contains_key(value.as_str()) {
-                    // Keep the owning String only in the index. The previous implementation
-                    // retained a second String in `shared_strings` for the entire save, which
-                    // doubled the payload memory for high-cardinality text workbooks.
-                    let next_index = str_index.len();
-                    str_index.insert(value.clone(), next_index);
-                }
-            }
-        }
-    }
+    // Shared strings get their indices as the worksheets are written (sheet
+    // by sheet, row-major), so each string cell is looked up once. The
+    // index borrows the cells' own strings.
+    let mut str_index = StrIndex::default();
+    let mut source_shared_strings_xml: Option<String> = None;
 
-    // ── Unknown-part passthrough (Milestone: safe round-trip) ───────────────
-    // Only activates for an .xlsx/.xlsm source — never .ods, whose parts would
-    // be meaningless (and wrong) inside an OOXML package. Re-reads the source
-    // file fully into memory here, at save time, rather than caching it at
-    // load time, so read-only paths (`check`/`snapshot`/`diagnose`) never pay
-    // this cost. See `docs/xlsx-architecture.md`.
     let passthrough_source = vm.loaded_workbook_path.as_deref().filter(|p| {
         let l = p.to_lowercase();
         l.ends_with(".xlsx") || l.ends_with(".xlsm")
@@ -8707,14 +8882,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         if let Some(source_archive) = source_archive_for_save.as_mut()
             && let Ok(mut entry) = source_archive.by_name("xl/sharedStrings.xml")
         {
+            // Compared with the new index once the worksheets are written.
             let mut xml = String::new();
             entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
-            let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
-            defer_source_shared_strings =
-                shared_string_table_matches_index(&source_strings, &str_index);
-            if !defer_source_shared_strings {
-                source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
-            }
+            source_shared_strings_xml = Some(xml);
         }
         if vm.ooxml_structural_edit_dirty
             && has_unrewritable_structural_ooxml_refs(&raw_entries, allow_sheet_rename)
@@ -9777,13 +9948,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // independently of workbook size and flush it before syncing/publishing.
     // Data descriptors avoid seeking back to patch each local header, which
     // would otherwise flush BufWriter before the buffer is full.
-    let mut zip = ZipWriter::new_stream(std::io::BufWriter::with_capacity(64 * 1024, file));
+    let mut zip = zip_out::ZipOut::new(std::io::BufWriter::with_capacity(64 * 1024, file));
     // Level 2: with zlib-rs, level 1 (its "quick" strategy) costs nearly the
     // same CPU but writes about 50% more bytes. Large worksheets use level 3
-    // on a helper thread (below).
-    let deflated = zip::write::SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(2));
+    // on helper threads (below).
+    let deflated = zip_out::Method::Deflated(2);
 
     if !defer_source_static_parts {
         zip.start_file("[Content_Types].xml", deflated)
@@ -9817,7 +9986,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         });
     let workbook_pr = workbook_source_xml
         .as_deref()
-        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"));
+        .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"))
+        // A source with no workbook.xml (.xlsb, .xls) still keeps its date system.
+        .or_else(|| {
+            (workbook_source_xml.is_none() && vm.workbook_date1904())
+                .then(|| r#"<workbookPr date1904="1"/>"#.to_string())
+        });
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
@@ -9877,10 +10051,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .keys()
         .all(|original_key| vm.sheet_order.contains(original_key));
     let defined_names_raw = if no_sheet_was_deleted && !vm.defined_names_may_be_stale {
-        workbook_source_xml
-            .as_deref()
-            .and_then(|xml| reader::extract_raw_element(xml, "definedNames"))
-            .map(|xml| xml.to_owned())
+        match workbook_source_xml.as_deref() {
+            Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
+            // An .xls source: write the names it was loaded with.
+            None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
+        }
     } else {
         None
     };
@@ -9890,6 +10065,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         defined_names_raw
             .as_deref()
             .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
+    };
+    // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
+    // / `PrintTitleRows` replace a source name of the same name and scope.
+    let sheet_index = |key: &str| worksheet_plans.iter().position(|p| p.sheet_key == key);
+    let mut name_edits: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
+    for added in &vm.added_names {
+        let local = match &added.local_sheet {
+            Some(key) => match sheet_index(key) {
+                Some(i) => Some(i),
+                None => continue,
+            },
+            None => None,
+        };
+        name_edits.push((added.name.clone(), local, Some(added.refers_to.clone())));
+    }
+    for (key, name, text) in vm.print_defined_names() {
+        if let Some(i) = sheet_index(&key) {
+            name_edits.push((name, Some(i), text));
+        }
+    }
+    let defined_names = if name_edits.is_empty() {
+        defined_names
+    } else {
+        merge_defined_names(defined_names.as_deref(), &name_edits)
     };
     let workbook_fragments = OpaqueWorkbookFragments {
         root_attrs: workbook_root_attrs.as_deref(),
@@ -10094,6 +10293,37 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let page_setup = source_xml
             .and_then(|xml| reader::extract_raw_element(xml, "pageSetup"))
             .filter(|el| !reader::root_tag_has_rid(el));
+        let print_options =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
+        let header_footer =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
+        let row_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks"));
+        let col_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks"));
+        // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
+        let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
+            .page_setup_xml(
+                &plan.sheet_key,
+                page_margins.as_deref(),
+                page_setup.as_deref(),
+                print_options.as_deref(),
+                header_footer.as_deref(),
+            ) {
+            Some(edited) => (
+                edited.page_margins,
+                edited.page_setup,
+                edited.print_options,
+                edited.header_footer,
+                edited.fit_to_page,
+            ),
+            None => (page_margins, page_setup, print_options, header_footer, None),
+        };
+        let sheet_pr = vm::page_setup::sheet_pr_with(
+            sheet_pr.as_deref(),
+            fit_to_page,
+            vm.tab_colors
+                .get(&plan.sheet_key)
+                .map(|color| color.as_deref()),
+        );
         // A relationship-backed element may only be restored when this sheet's own
         // .rels genuinely survived into THIS output -- `is_existing` alone only means
         // the sheet HAD an origin, not that its `.rels` specifically made it into
@@ -10223,28 +10453,23 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             hyperlinks: &hyperlinks,
             page_margins: page_margins.as_deref(),
             page_setup: page_setup.as_deref(),
+            print_options: print_options.as_deref(),
+            header_footer: header_footer.as_deref(),
+            row_breaks: row_breaks.as_deref(),
+            col_breaks: col_breaks.as_deref(),
             table_parts: table_parts.as_deref(),
             drawing: drawing.as_deref(),
             legacy_drawing: legacy_drawing.as_deref(),
         };
 
-        // Large worksheets are compressed on a helper thread while their XML
-        // is generated (see `write_pipelined`), so they can afford a stronger
-        // level: level 3 roughly halves the output of level 1 and still keeps
-        // up with XML generation.
-        let large = vm
-            .get_sheet_cells(sheet_name)
-            .is_some_and(|cells| cells.len() >= PIPELINED_SHEET_MIN_CELLS);
-        let worksheet_options = if large {
-            zip::write::SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
-                .compression_level(Some(3))
-        } else {
-            deflated
-        };
-        zip.start_file(plan.output_part_name.as_str(), worksheet_options)
-            .map_err(|e| e.to_string())?;
-        let write_sheet = |sink: &mut dyn std::io::Write| -> std::io::Result<()> {
+        // Large worksheets are compressed on helper threads while their XML
+        // is generated (see `zip_out::ParallelEntry`), so they can afford a
+        // stronger level: level 3 roughly halves the output of level 1.
+        let large = !cfg!(target_family = "wasm")
+            && vm
+                .get_sheet_cells(sheet_name)
+                .is_some_and(|cells| cells.len() >= PIPELINED_SHEET_MIN_CELLS);
+        let mut write_sheet = |sink: &mut dyn std::io::Write| -> std::io::Result<()> {
             // Batch XML fragments before compression as well as compressed
             // bytes before filesystem writes. Memory remains bounded.
             let sheet_writer = CancellableWriter {
@@ -10255,7 +10480,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             write_xlsx_sheet(
                 vm,
                 sheet_name,
-                &str_index,
+                &mut str_index,
                 &fragments,
                 style_override,
                 row_style_override,
@@ -10272,12 +10497,31 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             Ok(())
         };
         if large {
-            write_pipelined(&mut zip, write_sheet).map_err(|e| e.to_string())?;
+            let mut entry = zip
+                .start_parallel(
+                    plan.output_part_name.as_str(),
+                    3,
+                    zip_out::deflate_threads(),
+                    zip_out::SHEET_CHUNK_BYTES,
+                )
+                .map_err(|e| e.to_string())?;
+            write_sheet(&mut entry).map_err(|e| e.to_string())?;
+            zip = entry.finish().map_err(|e| e.to_string())?;
         } else {
+            zip.start_file(plan.output_part_name.as_str(), deflated)
+                .map_err(|e| e.to_string())?;
             write_sheet(&mut zip).map_err(|e| e.to_string())?;
         }
     }
 
+    if let Some(xml) = source_shared_strings_xml.take() {
+        let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
+        defer_source_shared_strings =
+            shared_string_table_matches_index(&source_strings, &str_index);
+        if !defer_source_shared_strings {
+            source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
+        }
+    }
     if !defer_source_shared_strings {
         zip.start_file("xl/sharedStrings.xml", deflated)
             .map_err(|e| e.to_string())?;
@@ -10329,28 +10573,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     {
         if defer_source_static_parts {
             let source_entry = source_archive
-                .by_name("[Content_Types].xml")
+                .by_name_raw(b"[Content_Types].xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
             let source_entry = source_archive
-                .by_name("_rels/.rels")
+                .by_name_raw(b"_rels/.rels")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         if defer_source_shared_strings {
             let source_entry = source_archive
-                .by_name("xl/sharedStrings.xml")
+                .by_name_raw(b"xl/sharedStrings.xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         if defer_source_styles {
             let source_entry = source_archive
-                .by_name("xl/styles.xml")
+                .by_name_raw(b"xl/styles.xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         for name in &passthrough_source_names {
-            let source_entry = source_archive.by_name(name).map_err(|e| e.to_string())?;
+            let source_entry = source_archive
+                .by_name_raw(name.as_bytes())
+                .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
     }
@@ -10359,7 +10605,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // required for in-place saves on platforms that do not allow renaming over
     // an open source file (notably Windows).
     drop(source_archive_for_save);
-    let mut file = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    let mut file = zip.finish().map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
     if sync {
         file.get_ref().sync_all().map_err(|e| e.to_string())?;
@@ -11346,6 +11592,12 @@ struct OpaqueWorksheetFragments<'a> {
     /// `CT_PageSetup` genuinely can be relationship-backed, so the caller (`save_xlsx_impl`)
     /// filters those out via `reader::root_tag_has_rid` before this is ever populated.
     page_setup: Option<&'a str>,
+    /// `<printOptions>`, `<headerFooter>`, `<rowBreaks>`, `<colBreaks>`: no
+    /// relationship, restored verbatim (or as `PageSetup` edits rewrote them).
+    print_options: Option<&'a str>,
+    header_footer: Option<&'a str>,
+    row_breaks: Option<&'a str>,
+    col_breaks: Option<&'a str>,
     /// `<tableParts><tablePart r:id="..."/></tableParts>`, `<drawing r:id="..."/>`, and
     /// `<legacyDrawing r:id="..."/>` -- 0.10.0-D relationship-backed elements. Unlike every
     /// fragment above, the caller must only pass `Some` for these when the sheet's own
@@ -11466,10 +11718,10 @@ impl Drop for TemporaryOutputGuard {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_xlsx_sheet<W: XmlSink>(
-    vm: &Vm,
+fn write_xlsx_sheet<'a, W: XmlSink>(
+    vm: &'a Vm,
     sheet_name: &str,
-    str_index: &std::collections::HashMap<String, usize>,
+    str_index: &mut StrIndex<'a>,
     fragments: &OpaqueWorksheetFragments,
     style_override: Option<&std::collections::HashMap<(u32, u32), u32>>,
     row_style_override: Option<&std::collections::HashMap<u32, u32>>,
@@ -11579,10 +11831,16 @@ fn write_xlsx_sheet<W: XmlSink>(
         // representation has exactly that order while reducing the sort's
         // comparator work on large dense sheets (one integer comparison
         // instead of a tuple comparison with a possible second comparison).
-        let mut ordered_cells = Vec::with_capacity(cells.len());
+        // Plain values are copied out while the map is walked in its own
+        // memory order: after sorting, writing them needs no access to the
+        // randomly placed map entries (cache misses that dominated large saves).
+        let mut ordered_cells: Vec<(u64, SheetSlot<'_>)> = Vec::with_capacity(cells.len());
         for (&(r, c), v) in cells.iter() {
             if r > 0 && c > 0 {
-                ordered_cells.push((((r as u64) << 32) | c as u64, Some(v)));
+                ordered_cells.push((
+                    ((r as u64) << 32) | c as u64,
+                    PlainValue::of(v).map_or(SheetSlot::Cell(v), SheetSlot::Plain),
+                ));
             }
         }
         // A value-less, pre-formatted cell (e.g. a merged-cell anchor styled but never
@@ -11599,7 +11857,7 @@ fn write_xlsx_sheet<W: XmlSink>(
         if let Some(styles) = style_indices {
             for &(r, c) in styles.keys() {
                 if r > 0 && c > 0 && !cells.contains_key(&(r, c)) {
-                    ordered_cells.push((((r as u64) << 32) | c as u64, None));
+                    ordered_cells.push((((r as u64) << 32) | c as u64, SheetSlot::Empty));
                 }
             }
         }
@@ -11611,17 +11869,17 @@ fn write_xlsx_sheet<W: XmlSink>(
         // that's what a real <row>-element-per-row source already looks like.
         for iv in hidden_rows {
             for r in iv.start..=iv.end {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         if let Some(heights) = row_heights {
             for &r in heights.keys() {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         if let Some(styles) = row_styles {
             for &r in styles.keys() {
-                ordered_cells.push(((r as u64) << 32, None));
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
         sort_packed_cells(&mut ordered_cells);
@@ -11666,19 +11924,11 @@ fn write_xlsx_sheet<W: XmlSink>(
                 let cell_ref = xlsx_cell_ref(row, c, &mut cell_ref_buffer);
                 let style_idx = style_indices.and_then(|m| m.get(&(row, c)).copied());
                 match content {
-                    Some(content)
-                        if content.formula.is_none()
-                            && push_plain_cell_xml(
-                                out,
-                                cell_ref,
-                                &content.value,
-                                str_index,
-                                style_idx,
-                            ) =>
-                    {
+                    SheetSlot::Plain(value) => {
+                        push_plain_cell_xml(out, cell_ref, value, str_index, style_idx);
                         out.push('\n');
                     }
-                    Some(content) => {
+                    SheetSlot::Cell(content) => {
                         if xlsx_cell_xml(
                             out,
                             cell_ref,
@@ -11692,7 +11942,7 @@ fn write_xlsx_sheet<W: XmlSink>(
                     }
                     // Value-less, style-only cell — matches real Excel's own
                     // `<c r="A1" s="5"/>` shape for a formatted-but-empty cell.
-                    None => {
+                    SheetSlot::Empty => {
                         if let Some(idx) = style_idx {
                             out.xml_fmt(format_args!("<c r=\"{cell_ref}\" s=\"{idx}\"/>\n"))?;
                         }
@@ -11790,13 +12040,18 @@ fn write_xlsx_sheet<W: XmlSink>(
         out.xml_str("</hyperlinks>\n")?;
     }
 
-    if let Some(pm) = fragments.page_margins {
-        out.xml_str(pm)?;
-        out.xml_char('\n')?;
-    }
-
-    if let Some(ps) = fragments.page_setup {
-        out.xml_str(ps)?;
+    for fragment in [
+        fragments.print_options,
+        fragments.page_margins,
+        fragments.page_setup,
+        fragments.header_footer,
+        fragments.row_breaks,
+        fragments.col_breaks,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.xml_str(fragment)?;
         out.xml_char('\n')?;
     }
 
@@ -11829,100 +12084,19 @@ fn write_xlsx_sheet<W: XmlSink>(
 // source (see `Vm::cell_style_indices`), `None` for a cell built purely in-VBA.
 // Always safe to re-emit unchanged: no VBA statement in this VM ever mutates a
 // cell's style (see `Vm::cell_style_indices`'s own doc comment).
-/// Worksheets with at least this many cells are compressed on a second
-/// thread while the XML is generated.
-const PIPELINED_SHEET_MIN_CELLS: usize = 10_000;
+/// Shared-string index of a save: each distinct cell string and its
+/// position in `sharedStrings.xml`, in order of first use.
+type StrIndex<'a> = std::collections::HashMap<&'a str, usize>;
 
-/// Run `produce` (which writes one zip entry's uncompressed bytes) on this
-/// thread while a helper thread feeds those bytes to `zip`'s compressor, so
-/// XML generation and Deflate overlap. The bytes reach `zip` in the same
-/// order and chunking does not affect the output stream. Falls back to a
-/// plain sequential write where threads are unavailable.
-fn write_pipelined<Z, F>(zip: &mut Z, produce: F) -> std::io::Result<()>
-where
-    Z: std::io::Write + Send,
-    F: FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
-{
-    #[cfg(target_family = "wasm")]
-    {
-        produce(zip)
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        use std::sync::mpsc;
-        const CHUNK: usize = 256 * 1024;
-        struct ChunkSender {
-            buf: Vec<u8>,
-            full: mpsc::SyncSender<Vec<u8>>,
-            empty: mpsc::Receiver<Vec<u8>>,
-        }
-        impl ChunkSender {
-            fn send(&mut self) -> std::io::Result<()> {
-                if self.buf.is_empty() {
-                    return Ok(());
-                }
-                let next = self
-                    .empty
-                    .try_recv()
-                    .unwrap_or_else(|_| Vec::with_capacity(CHUNK));
-                let chunk = std::mem::replace(&mut self.buf, next);
-                self.full
-                    .send(chunk)
-                    .map_err(|_| std::io::Error::other("compression thread stopped"))
-            }
-        }
-        impl std::io::Write for ChunkSender {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if self.buf.len() + bytes.len() > CHUNK && !self.buf.is_empty() {
-                    self.send()?;
-                }
-                self.buf.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut produce = Some(produce);
-        let outcome = std::thread::scope(|scope| {
-            let zip = &mut *zip;
-            let (full_tx, full_rx) = mpsc::sync_channel::<Vec<u8>>(4);
-            let (empty_tx, empty_rx) = mpsc::channel::<Vec<u8>>();
-            let consumer = std::thread::Builder::new()
-                .name("elixcee-deflate".into())
-                .spawn_scoped(scope, move || -> std::io::Result<()> {
-                    for mut chunk in full_rx {
-                        zip.write_all(&chunk)?;
-                        chunk.clear();
-                        let _ = empty_tx.send(chunk);
-                    }
-                    Ok(())
-                });
-            let Ok(consumer) = consumer else {
-                // No thread available: write sequentially below.
-                return None;
-            };
-            let produce = produce.take().expect("producer runs once");
-            let mut sender = ChunkSender {
-                buf: Vec::with_capacity(CHUNK),
-                full: full_tx,
-                empty: empty_rx,
-            };
-            let produced = produce(&mut sender).and_then(|()| sender.send());
-            drop(sender);
-            let consumed = consumer
-                .join()
-                .unwrap_or_else(|_| Err(std::io::Error::other("compression thread panicked")));
-            // A consumer error explains a producer "thread stopped" error.
-            Some(consumed.and(produced))
-        });
-        match outcome {
-            Some(result) => result,
-            None => (produce.take().expect("producer not run yet"))(zip),
-        }
-    }
+/// `text`'s shared-string index, given the next free one if it is new.
+fn shared_string_index<'a>(index: &mut StrIndex<'a>, text: &'a str) -> usize {
+    let next = index.len();
+    *index.entry(text).or_insert(next)
 }
+
+/// Worksheets with at least this many cells are compressed on helper
+/// threads while the XML is generated.
+const PIPELINED_SHEET_MIN_CELLS: usize = 10_000;
 
 /// Size of the in-memory batches `write_xlsx_sheet` hands to its sink.
 const SHEET_XML_BATCH_BYTES: usize = 64 * 1024;
@@ -11950,33 +12124,66 @@ fn push_i64(out: &mut String, n: i64) {
     push_u64(out, n.unsigned_abs());
 }
 
-/// Fast path of [`xlsx_cell_xml`] for a cell without a formula holding a
-/// number, string or boolean: the same XML, appended without the formatting
-/// machinery. Returns `false` (and appends nothing) for every other value,
-/// which the caller then writes with `xlsx_cell_xml`.
-fn push_plain_cell_xml(
+/// A worksheet cell as `write_xlsx_sheet` orders it: a plain value copied
+/// out of the cell map, any other cell by reference, or a position that only
+/// carries row/cell formatting.
+#[derive(Clone, Copy)]
+enum SheetSlot<'a> {
+    Plain(PlainValue<'a>),
+    Cell(&'a vm::CellContent),
+    Empty,
+}
+
+/// A cell without a formula holding a number, string or boolean: the values
+/// [`push_plain_cell_xml`] writes without the formatting machinery.
+#[derive(Clone, Copy)]
+enum PlainValue<'a> {
+    Integer(i64),
+    Float(f64),
+    /// `&String`, not `&str`: a thin pointer keeps the slot at 16 bytes.
+    Str(&'a String),
+    Boolean(bool),
+}
+
+impl<'a> PlainValue<'a> {
+    fn of(cell: &'a vm::CellContent) -> Option<Self> {
+        if cell.formula.is_some() {
+            return None;
+        }
+        Some(match &cell.value {
+            Variant::Integer(n) => Self::Integer(*n),
+            Variant::Float(f) => Self::Float(*f),
+            Variant::Str(text) => Self::Str(text),
+            Variant::Boolean(b) => Self::Boolean(*b),
+            _ => return None,
+        })
+    }
+}
+
+/// Fast path of [`xlsx_cell_xml`] for a [`PlainValue`]: the same XML,
+/// appended without the formatting machinery.
+fn push_plain_cell_xml<'a>(
     out: &mut String,
     cell_ref: &str,
-    v: &Variant,
-    str_index: &std::collections::HashMap<String, usize>,
+    v: PlainValue<'a>,
+    str_index: &mut StrIndex<'a>,
     style_idx: Option<u32>,
-) -> bool {
+) {
     let (type_attr, write_value): (&str, &dyn Fn(&mut String)) = match v {
-        Variant::Integer(n) => ("", &move |out: &mut String| push_i64(out, *n)),
-        Variant::Float(f) => ("", &move |out: &mut String| {
+        PlainValue::Integer(n) => ("", &move |out: &mut String| push_i64(out, n)),
+        PlainValue::Float(f) => ("", &move |out: &mut String| {
             use std::fmt::Write as _;
             let _ = write!(out, "{f}");
         }),
-        Variant::Str(text) => {
-            let idx = str_index[text.as_str()];
+        PlainValue::Str(text) => {
+            let idx = shared_string_index(str_index, text);
             (" t=\"s\"", &move |out: &mut String| {
                 push_u64(out, idx as u64)
             })
         }
-        Variant::Boolean(b) => (" t=\"b\"", &move |out: &mut String| {
-            out.push(if *b { '1' } else { '0' })
+        PlainValue::Boolean(b) => (" t=\"b\"", &move |out: &mut String| {
+            out.push(if b { '1' } else { '0' })
         }),
-        _ => return false,
     };
     out.push_str("<c r=\"");
     out.push_str(cell_ref);
@@ -11990,7 +12197,6 @@ fn push_plain_cell_xml(
     out.push_str("><v>");
     write_value(out);
     out.push_str("</v></c>");
-    true
 }
 
 /// Sort `(row << 32 | col, _)` keys ascending. Large sheets are bucketed by
@@ -12028,11 +12234,11 @@ fn sort_packed_cells<T: Copy>(cells: &mut Vec<(u64, T)>) {
     *cells = sorted;
 }
 
-fn xlsx_cell_xml<W: XmlSink>(
+fn xlsx_cell_xml<'a, W: XmlSink>(
     out: &mut W,
     cell_ref: &str,
-    v: &Variant,
-    str_index: &std::collections::HashMap<String, usize>,
+    v: &'a Variant,
+    str_index: &mut StrIndex<'a>,
     style_idx: Option<u32>,
     formula: Option<&str>,
 ) -> std::io::Result<bool> {
@@ -12060,7 +12266,7 @@ fn xlsx_cell_xml<W: XmlSink>(
             Ok(true)
         }
         Variant::Str(s) => {
-            let idx = str_index[s.as_str()];
+            let idx = shared_string_index(str_index, s);
             out.xml_fmt(format_args!(
                 "<c r=\"{}\"{} t=\"s\">",
                 cell_ref,
@@ -12132,7 +12338,15 @@ fn xlsx_cell_xml<W: XmlSink>(
                 ) => v.clone(),
                 _ => Variant::Empty,
             };
-            xlsx_cell_xml(out, cell_ref, &first, str_index, style_idx, formula)
+            // Never a string, so it needs no shared-string index.
+            xlsx_cell_xml(
+                out,
+                cell_ref,
+                &first,
+                &mut StrIndex::default(),
+                style_idx,
+                formula,
+            )
         }
         Variant::Null | Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => Ok(false),
     }
@@ -12172,7 +12386,7 @@ fn write_cell_value<W: XmlSink, T: std::fmt::Display>(
 /// without cloning every string into a second long-lived `Vec<String>`.
 fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     out: &mut W,
-    index: &std::collections::HashMap<String, usize>,
+    index: &StrIndex<'_>,
     phonetic: &std::collections::HashMap<String, String>,
 ) -> std::io::Result<()> {
     let count = index.len();
@@ -12183,16 +12397,16 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
          count=\"{count}\" uniqueCount=\"{count}\">\n"
     )?;
 
-    let mut ordered: Vec<(&String, usize)> = index
+    let mut ordered: Vec<(&str, usize)> = index
         .iter()
-        .map(|(value, &position)| (value, position))
+        .map(|(value, &position)| (*value, position))
         .collect();
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
-        if let Some(element) = phonetic.get(s.as_str()) {
+        if let Some(element) = phonetic.get(s) {
             // The source `<si>` with its furigana (`<rPh>`) readings.
             writeln!(out, "{element}")?;
-        } else if s.trim() != s.as_str() {
+        } else if s.trim() != s {
             writeln!(
                 out,
                 "<si><t xml:space=\"preserve\">{}</t></si>",
@@ -12208,10 +12422,7 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
 /// Check whether the source shared-string table can be copied without creating
 /// a second owned table. The index stores the source-compatible output order,
 /// so compare by index directly instead of materializing a temporary Vec.
-fn shared_string_table_matches_index(
-    source: &[String],
-    index: &std::collections::HashMap<String, usize>,
-) -> bool {
+fn shared_string_table_matches_index(source: &[String], index: &StrIndex<'_>) -> bool {
     source.len() == index.len()
         && index.iter().all(|(value, position)| {
             source
@@ -12276,7 +12487,7 @@ mod shared_strings_tests {
         let index = values
             .iter()
             .enumerate()
-            .map(|(position, value)| (value.clone(), position))
+            .map(|(position, value)| (value.as_str(), position))
             .collect::<HashMap<_, _>>();
         let expected = build_xlsx_shared_strings(&values);
         let mut actual = Vec::new();
@@ -12293,7 +12504,7 @@ mod shared_strings_tests {
         );
         let phonetic = crate::reader::xlsx_phonetic_shared_strings(source);
         assert_eq!(phonetic.len(), 1);
-        let index = [("new".to_string(), 0), ("山田".to_string(), 1)]
+        let index = [("new", 0), ("山田", 1)]
             .into_iter()
             .collect::<HashMap<_, _>>();
         let mut out = Vec::new();
@@ -12309,7 +12520,7 @@ mod shared_strings_tests {
 
     #[test]
     fn source_table_match_checks_order_and_contents_without_rebuilding_table() {
-        let index = [("first".to_string(), 0), ("second".to_string(), 1)]
+        let index = [("first", 0), ("second", 1)]
             .into_iter()
             .collect::<HashMap<_, _>>();
         assert!(shared_string_table_matches_index(
@@ -13219,7 +13430,7 @@ mod cell_ref_tests {
         write_xlsx_sheet(
             &vm,
             &name,
-            &HashMap::new(),
+            &mut HashMap::new(),
             &OpaqueWorksheetFragments::default(),
             None,
             None,
@@ -13838,7 +14049,7 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, read_values, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, read_values, repair_workbook, run_macro,
         validate_workbook,
     };
 
@@ -15974,6 +16185,83 @@ mod tests {
         s
     }
 
+    #[test]
+    fn page_setup_tab_color_and_names_are_written_and_survive_a_second_save() {
+        let prog = crate::parser::parse(
+            "Sub M()\n\
+             Range(\"A1\").Value = 1\n\
+             With ActiveSheet.PageSetup\n\
+             .Orientation = xlLandscape\n\
+             .Zoom = False\n\
+             .FitToPagesWide = 1\n\
+             .FitToPagesTall = False\n\
+             .CenterHeader = \"月次 & 集計\"\n\
+             .PrintGridlines = True\n\
+             .PrintArea = \"A1:C9\"\n\
+             .PrintTitleRows = \"$1:$1\"\n\
+             End With\n\
+             ActiveSheet.Tab.Color = RGB(0, 0, 255)\n\
+             ThisWorkbook.Names.Add Name:=\"Total\", RefersTo:=\"=sheet1!$A$1\"\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "M").unwrap();
+        let path = "/tmp/elixcee_test_page_setup_save.xlsx";
+        save_workbook_impl(&vm, path).unwrap();
+        let check = |path: &str| {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+            let sheet = zip_text(&mut zip, "xl/worksheets/sheet1.xml");
+            let workbook = zip_text(&mut zip, "xl/workbook.xml");
+            assert!(
+                sheet.contains(
+                    "<sheetPr><tabColor rgb=\"FF0000FF\"/><pageSetUpPr fitToPage=\"1\"/></sheetPr>"
+                ),
+                "{sheet}"
+            );
+            let options = sheet
+                .find("<printOptions gridLines=\"1\"/>")
+                .expect("printOptions");
+            let setup = sheet
+                .find("<pageSetup orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/>")
+                .expect("pageSetup");
+            let header = sheet
+                .find("<headerFooter><oddHeader>&amp;C月次 &amp; 集計</oddHeader></headerFooter>")
+                .unwrap_or_else(|| panic!("{sheet}"));
+            assert!(options < setup && setup < header);
+            for name in [
+                "<definedName name=\"Total\">sheet1!$A$1</definedName>",
+                "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">sheet1!$A$1:$C$9</definedName>",
+                "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">sheet1!$1:$1</definedName>",
+            ] {
+                assert!(workbook.contains(name), "{workbook}");
+            }
+        };
+        check(path);
+        // Loaded again and saved untouched, every fragment passes through.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).unwrap();
+        let again = "/tmp/elixcee_test_page_setup_save_again.xlsx";
+        save_workbook_impl(&reloaded, again).unwrap();
+        check(again);
+        // A second macro run replaces the print area instead of adding one.
+        let prog =
+            crate::parser::parse("Sub M()\nActiveSheet.PageSetup.PrintArea = \"B2:D4\"\nEnd Sub\n")
+                .unwrap();
+        reloaded.run_sub(&prog, "M").unwrap();
+        save_workbook_impl(&reloaded, again).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(again).unwrap()).unwrap();
+        let workbook = zip_text(&mut zip, "xl/workbook.xml");
+        assert_eq!(
+            workbook.matches("_xlnm.Print_Area").count(),
+            1,
+            "{workbook}"
+        );
+        assert!(workbook.contains("sheet1!$B$2:$D$4"), "{workbook}");
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(again);
+    }
+
     /// 0.16.0-A3: a from-scratch `Vm()` (no loaded source at all) creating a table needs
     /// its OWN worksheet `.rels` synthesized from nothing -- the case that never existed
     /// in this codebase before this phase (only an already-loaded sheet's `.rels` was
@@ -17429,6 +17717,12 @@ mod tests {
 }
 
 // ── Differential read tests: calamine (oracle) vs hand-written reader ─────────
+#[cfg(test)]
+mod chart_rewrite_sweep_tests;
+#[cfg(test)]
+mod drawing_rewrite_sweep_tests;
+#[cfg(test)]
+mod lib_helper_tests;
 #[cfg(test)]
 mod save_edit_tests;
 #[cfg(test)]

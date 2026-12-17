@@ -12,24 +12,40 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
+mod borders;
+mod filters;
 mod formatting;
 mod host_io;
+mod merge;
+pub(crate) mod page_setup;
+mod range_ops;
+#[cfg(test)]
+mod report_macro_tests;
+mod sheet_ops;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
 #[cfg(test)]
+mod edit_history_tests;
+#[cfg(test)]
 mod edit_queue_tests;
 mod object_chain;
 mod range_rules;
+mod range_sort;
 #[cfg(test)]
 mod sheet_state_tests;
+#[cfg(test)]
+mod sort_tests;
 #[cfg(test)]
 mod spill_shape_tests;
 #[cfg(test)]
 mod stmt_error_tests;
+#[cfg(test)]
+mod stmt_sweep_tests;
 mod tables;
 mod workbooks;
 pub use range_rules::RuleRef;
+pub use range_sort::{SortKey, SortKind, SortRef};
 pub use tables::TableRef;
 mod worksheet_function;
 use crate::reader::{
@@ -61,7 +77,8 @@ const MAX_WORKSHEET_COLUMN: u32 = 16_384;
 
 /// The cells `Range.Value = arr` writes for a VBA array, row by row over
 /// `area`. A 2-D array maps element `(lb1 + r, lb2 + c)` to cell `(r, c)`; a
-/// 1-D array is one row, repeated on every row of the range. Cells past the
+/// 1-D array is one row, repeated on every row of the range, and a 2-D array
+/// with one row or one column is repeated the same way. Cells past the
 /// array's edge get `#N/A`, as in Excel.
 fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String> {
     let rows = area.rows() as usize;
@@ -93,6 +110,10 @@ fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String>
             let width = second.len().max(0) as usize;
             for r in 0..rows {
                 for c in 0..cols {
+                    // A single column (or row) is repeated across the
+                    // range, as Excel does.
+                    let r = if height == 1 { 0 } else { r };
+                    let c = if width == 1 { 0 } else { c };
                     out.push(if r < height && c < width {
                         cell(&array.elements[r * width + c])?
                     } else {
@@ -158,6 +179,40 @@ fn validate_cell_coordinates(row: u32, col: u32) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The button a headless `MsgBox(prompt, buttons)` returns: the dialog's
+/// default button (`vbDefaultButton2`/`3` pick the second/third).
+fn msgbox_default_answer(buttons: i64) -> i64 {
+    // vbOK 1, vbCancel 2, vbAbort 3, vbRetry 4, vbIgnore 5, vbYes 6, vbNo 7
+    let choices: &[i64] = match buttons & 7 {
+        1 => &[1, 2],
+        2 => &[3, 4, 5],
+        3 => &[6, 7, 2],
+        4 => &[6, 7],
+        5 => &[4, 2],
+        _ => &[1],
+    };
+    let default = ((buttons >> 8) & 3) as usize;
+    choices.get(default).copied().unwrap_or(choices[0])
+}
+
+/// A multi-cell `Range.Value` as VBA sees it: a 2-D array indexed
+/// `(1 To rows, 1 To columns)`, even for a single row or column.
+pub(crate) fn range_value_array(rows: u32, cols: u32, values: Vec<Variant>) -> Variant {
+    Variant::VbaArray(Box::new(VbaArray {
+        bounds: vec![
+            ArrayBound {
+                lower: 1,
+                upper: rows as i64,
+            },
+            ArrayBound {
+                lower: 1,
+                upper: cols as i64,
+            },
+        ],
+        elements: values,
+    }))
 }
 
 /// Message prefix of the error raised for an unmodeled statement when
@@ -602,6 +657,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The one-cell rectangle at `(row, col)`.
+    pub fn cell(row: u32, col: u32) -> Self {
+        Rect {
+            start_row: row,
+            start_col: col,
+            end_row: row,
+            end_col: col,
+        }
+    }
+
     pub fn rows(&self) -> u32 {
         self.end_row - self.start_row + 1
     }
@@ -756,48 +821,61 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
-/// The order in which to insert a loaded sheet's cell list (unique keys)
-/// into a freshly sized map: grouped by each key's home bucket, via a
-/// two-pass counting sort on the bucket's high bits. Inserting a million
-/// cells in document order writes the table at random and is dominated by
-/// cache misses; in bucket order the writes walk the table almost
-/// sequentially. Only the insertion order changes, never the contents.
-fn bucket_order<V>(
-    list: &[((u32, u32), V)],
+/// Reorders a loaded sheet's cell list (unique keys), in place, so that
+/// inserting it front to back into a freshly sized map walks the table
+/// almost sequentially: cells are grouped by the high bits of their home
+/// bucket (an American flag sort, one pass of swaps, no second list).
+/// Inserting a million cells in document order writes the table at random,
+/// and reading the list in bucket order reads it at random; both are
+/// dominated by cache misses. Only the insertion order changes, never the
+/// contents.
+fn group_by_home_bucket<V>(
+    list: &mut [((u32, u32), V)],
     hasher: &std::collections::hash_map::RandomState,
-) -> Vec<u32> {
+) {
     use std::hash::BuildHasher;
     let len = list.len();
     if len < 4096 {
-        return (0..len as u32).collect();
+        return;
     }
     // hashbrown sizes the table to the next power of two above 8/7 of the
     // capacity and takes the home bucket from the hash's low bits. (Only
-    // speed depends on this matching.)
+    // speed depends on this matching.) 256 groups keep both the swap
+    // targets and each group's slice of the table cache friendly.
     let buckets = (len * 8 / 7).next_power_of_two() as u64;
-    const GROUP_BITS: u32 = 12;
+    const GROUP_BITS: u32 = 8;
     let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
-    let groups: Vec<u16> = list
+    let mut groups: Vec<u8> = list
         .iter()
-        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u16)
+        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8)
         .collect();
-    let mut starts = vec![0u32; 1 << GROUP_BITS];
+    let mut next = [0usize; 1 << GROUP_BITS];
     for &group in &groups {
-        starts[group as usize] += 1;
+        next[group as usize] += 1;
     }
-    let mut total = 0u32;
-    for start in starts.iter_mut() {
-        let count = *start;
-        *start = total;
+    let mut total = 0;
+    for slot in next.iter_mut() {
+        let count = *slot;
+        *slot = total;
         total += count;
     }
-    let mut order = vec![0u32; len];
-    for (index, &group) in groups.iter().enumerate() {
-        let slot = &mut starts[group as usize];
-        order[*slot as usize] = index as u32;
-        *slot += 1;
+    let mut ends = [0usize; 1 << GROUP_BITS];
+    ends[..(1 << GROUP_BITS) - 1].copy_from_slice(&next[1..]);
+    ends[(1 << GROUP_BITS) - 1] = len;
+    for group in 0..1usize << GROUP_BITS {
+        while next[group] < ends[group] {
+            let index = next[group];
+            let home = groups[index] as usize;
+            if home == group {
+                next[group] += 1;
+            } else {
+                let target = next[home];
+                list.swap(index, target);
+                groups.swap(index, target);
+                next[home] += 1;
+            }
+        }
     }
-    order
 }
 
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
@@ -1061,6 +1139,11 @@ pub enum ObjectRef {
     /// `r.Validation`, `r.FormatConditions` or one condition (see
     /// `vm/range_rules.rs`).
     Rule(RuleRef),
+    /// The `AutoFilter` of a worksheet or table (see `vm/filters.rs`).
+    AutoFilter(filters::AutoFilterRef),
+    /// `ws.Sort`, `lo.Sort`, their `SortFields` or one field (see
+    /// `vm/range_sort.rs`).
+    Sort(SortRef),
     /// The null object reference: an object variable that exists but holds
     /// no live object. Two ways in — `Dim r As Range` (declared, never
     /// `Set`) and an explicit `Set r = Nothing` — and real VBA can't tell
@@ -1303,7 +1386,8 @@ pub const OBJECT_NOT_SET: &str = "Object variable or With block variable not set
 const COLLECTION_INVALID_INDEX: &str = "Invalid procedure call or argument";
 const COLLECTION_DUPLICATE_KEY: &str =
     "This key is already associated with an element of this collection";
-type FormulaAstCache = HashMap<String, HashMap<(u32, u32), (String, Option<formula::FormulaExpr>)>>;
+type CachedFormulaAst = (String, Option<formula::FormulaExpr>);
+type FormulaAstCache = HashMap<String, HashMap<(u32, u32), CachedFormulaAst>>;
 
 /// A bounded, explicit edit to one existing chart series. Formulas use the
 /// chart XML spelling (for example `Sheet1!$A$1:$A$3`, without a leading `=`).
@@ -1571,6 +1655,15 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
             context,
             range_rules::rule_type_name(&rule)
         )),
+        ObjectRef::AutoFilter(_) => Err(format!(
+            "{}: expected a Range object, got an AutoFilter reference",
+            context
+        )),
+        ObjectRef::Sort(sort) => Err(format!(
+            "{}: expected a Range object, got a {} reference",
+            context,
+            range_sort::sort_type_name(&sort)
+        )),
         ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
     }
 }
@@ -1678,6 +1771,29 @@ struct EditHistoryState {
     workbook_formula_structure_dirty: bool,
     ooxml_structural_edit_dirty: bool,
     spill_rects: HashMap<String, HashMap<(u32, u32), SpillRect>>,
+}
+
+/// One undo/redo step. A plain cell edit records only the cells it can touch
+/// (`Cells`), so undo history no longer copies the whole workbook on every
+/// edit; anything else keeps a full snapshot (`Full`).
+#[derive(Clone)]
+enum EditHistoryEntry {
+    Full(Box<EditHistoryState>),
+    Cells(Box<CellEditDelta>),
+}
+
+/// The pre-edit contents of the cells one edit may change on one sheet: the
+/// edited rectangle plus every spill range on that sheet (an edit can clear a
+/// spill). Undoing swaps them back and returns the inverse delta for redo.
+#[derive(Clone)]
+struct CellEditDelta {
+    sheet: String,
+    cells: Vec<((u32, u32), Option<CellContent>)>,
+    asts: Vec<((u32, u32), Option<CachedFormulaAst>)>,
+    spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
+    active_sheet: String,
+    next_append_rows: HashMap<String, u32>,
+    ooxml_structural_edit_dirty: bool,
 }
 
 #[derive(Clone)]
@@ -2016,6 +2132,9 @@ pub struct Vm {
     /// Simple workbook-defined names loaded from `xl/workbook.xml`. Kept
     /// separate from `named_ranges`, which is the VBA runtime table.
     loaded_named_ranges: HashMap<String, String>,
+    /// Defined names read from a source with no `xl/workbook.xml` (`.xls`),
+    /// which the `.xlsx` writer emits in its place.
+    pub(crate) binary_source_defined_names: Vec<reader::XlsxDefinedName>,
     /// Sheet-local named ranges: lowercase sheet key -> lowercase name -> A1 range.
     pub(crate) scoped_named_ranges: HashMap<String, HashMap<String, String>>,
     /// User-defined types: lowercase type name → vec of (field_name, vba_type).
@@ -2127,8 +2246,8 @@ pub struct Vm {
     /// Bounded snapshots for explicit cell/formula edits. Other VM state is
     /// deliberately not included: these commands only mutate worksheet data
     /// and formula caches, while VBA execution state is never rewound.
-    edit_undo: Vec<EditHistoryState>,
-    edit_redo: Vec<EditHistoryState>,
+    edit_undo: Vec<EditHistoryEntry>,
+    edit_redo: Vec<EditHistoryEntry>,
     edit_transaction: Option<EditTransaction>,
     /// Set to true by `move_sheet` only; once true, `save_xlsx_impl` drops any
     /// `<definedNames>` passthrough even if no sheet was deleted. A
@@ -2271,6 +2390,9 @@ pub struct Vm {
     /// `save_xlsx_impl` (`src/lib.rs`, safe round-trip milestone) to
     /// re-emit `<mergeCells>` on save.
     pub(crate) merged_ranges: HashMap<String, Vec<MergeRect>>,
+    /// `Worksheet.Sort` / `ListObject.Sort` settings, keyed by sheet key and
+    /// table name (empty for the sheet's own Sort object).
+    sort_states: HashMap<(String, String), range_sort::SortState>,
     /// Hidden row/column metadata per sheet (Milestone B7b), keyed the same
     /// way as `merged_ranges`/`protected_sheets`. Populated by
     /// `populate_from_sheets` from the reader's `WorkbookSheet::
@@ -2401,6 +2523,12 @@ pub struct Vm {
     /// `add_conditional_format_on_sheet`, written after the source's own
     /// `<conditionalFormatting>` blocks (which stay byte for byte).
     pub(crate) new_conditional_formats: HashMap<String, Vec<ConditionalFormatRule>>,
+    /// `ws.PageSetup.X = v`: sheet key -> property -> value (see page_setup.rs).
+    pub(crate) page_setups: HashMap<String, BTreeMap<String, Variant>>,
+    /// Defined names a macro added (`Names.Add`, `Range.Name = ...`).
+    pub(crate) added_names: Vec<page_setup::AddedName>,
+    /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
+    pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
     /// the sheet's drawing (created when the sheet has none).
     pub(crate) new_images: HashMap<String, Vec<ImageSpec>>,
@@ -2478,6 +2606,17 @@ pub struct Vm {
     /// its own) since load -- gates `build_xlsx_sheet`'s `<autoFilter>` emission exactly
     /// like `data_validations_touched` gates `<dataValidations>`. Never cleared once set.
     pub(crate) autofilters_touched: HashSet<String>,
+    /// Ranges filtered in place by `Range.AdvancedFilter`, per sheet (the
+    /// list including its header row), until `ShowAllData`.
+    pub(crate) advanced_filters: HashMap<String, MergeRect>,
+    /// Sheets edited since their formulas were last calculated. In automatic
+    /// calculation a macro's next cell read recalculates them first, so it
+    /// sees what Excel would (`refresh_formulas_for_read`).
+    recalc_pending: HashSet<String>,
+    /// Whether any cell may hold a formula: set when a run starts and when a
+    /// formula is written, so macros on formula-free workbooks never pay for
+    /// recalculation on reads.
+    formula_cells_present: bool,
     /// Per-sheet origin facts (0.10.0-A), keyed the same way as `merged_ranges`.
     /// Populated unconditionally by `populate_from_sheets` for every sheet that came from
     /// a real `WorkbookSheet` (unlike `merged_ranges`/`sheet_visibility`/
@@ -2676,6 +2815,7 @@ impl Vm {
             current_class_instances: Vec::new(),
             named_ranges: HashMap::new(),
             loaded_named_ranges: HashMap::new(),
+            binary_source_defined_names: Vec::new(),
             scoped_named_ranges: HashMap::new(),
             type_defs: HashMap::new(),
             col_rows: HashMap::new(),
@@ -2752,6 +2892,7 @@ impl Vm {
             clipboard: None,
             protected_sheets: HashSet::new(),
             merged_ranges: HashMap::new(),
+            sort_states: HashMap::new(),
             sheet_visibility: HashMap::new(),
             cell_style_indices: HashMap::new(),
             cell_number_formats: HashMap::new(),
@@ -2768,6 +2909,9 @@ impl Vm {
             source_comments: HashMap::new(),
             comment_edits: HashMap::new(),
             new_conditional_formats: HashMap::new(),
+            page_setups: HashMap::new(),
+            added_names: Vec::new(),
+            tab_colors: HashMap::new(),
             new_images: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
@@ -2779,6 +2923,9 @@ impl Vm {
             data_validations_touched: HashSet::new(),
             autofilters: HashMap::new(),
             autofilters_touched: HashSet::new(),
+            advanced_filters: HashMap::new(),
+            recalc_pending: HashSet::new(),
+            formula_cells_present: false,
             worksheet_origins: HashMap::new(),
             object_variables: HashMap::new(),
             object_variable_types: HashMap::new(),
@@ -3030,6 +3177,10 @@ impl Vm {
         self.named_ranges
             .get(&addr.to_lowercase())
             .and_then(|real| parse_multi_area_addr(real))
+            .or_else(|| {
+                self.structured_ref_rect(&self.active_sheet, addr)
+                    .map(|rect| vec![rect])
+            })
     }
 
     pub fn cells(&self) -> &HashMap<(u32, u32), CellContent> {
@@ -3041,6 +3192,7 @@ impl Vm {
     pub fn cells_mut(&mut self) -> &mut HashMap<(u32, u32), CellContent> {
         self.cell_index_dirty = true;
         self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.insert(self.active_sheet.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -4031,6 +4183,9 @@ impl Vm {
         }
     }
 
+    /// Maps table structured references (`Sales[Amount]`) to stand-in defined
+    /// names the formula parser accepts. Each stand-in is letters only and
+    /// unique per table, column and specifier (see `structured_token_part`).
     fn structured_formula_ranges(&self) -> (HashMap<String, String>, HashMap<String, String>) {
         let mut ranges = HashMap::new();
         let mut named_ranges = HashMap::new();
@@ -4072,10 +4227,7 @@ impl Vm {
                 };
                 let table_names = [&table.name, &table.display_name];
                 for table_name in table_names {
-                    let base_token = format!("ElixceeTable{}", table_name)
-                        .chars()
-                        .filter(|ch| ch.is_ascii_alphabetic())
-                        .collect::<String>();
+                    let base_token = format!("elixceetable{}qz", structured_token_part(table_name));
                     register(
                         format!("{}[#Headers]", table_name),
                         format!("{}Headers", base_token).to_ascii_lowercase(),
@@ -4103,10 +4255,8 @@ impl Vm {
                     for (index, column) in table.columns.iter().enumerate() {
                         let col = table.ref_range.0.1 + index as u32;
                         let col_letter = crate::formula::eval::col_to_letter(col);
-                        let token_base = format!("{}{}", base_token, column.name)
-                            .chars()
-                            .filter(|ch| ch.is_ascii_alphabetic())
-                            .collect::<String>();
+                        let token_base =
+                            format!("{}{}qz", base_token, structured_token_part(&column.name));
                         register(
                             format!("{}[{}]", table_name, column.name),
                             token_base.clone().to_ascii_lowercase(),
@@ -4160,10 +4310,12 @@ impl Vm {
                             let right_col = table.ref_range.0.1 + right_index as u32;
                             let left_name = &table.columns[left_index].name;
                             let right_name = &table.columns[right_index].name;
-                            let token_base = format!("{}{}{}", base_token, left_name, right_name)
-                                .chars()
-                                .filter(|ch| ch.is_ascii_alphanumeric())
-                                .collect::<String>();
+                            let token_base = format!(
+                                "{}{}qz{}qz",
+                                base_token,
+                                structured_token_part(left_name),
+                                structured_token_part(right_name)
+                            );
                             register(
                                 format!("{}[[{}]:[{}]]", table_name, left_name, right_name),
                                 format!("{}Range", token_base).to_ascii_lowercase(),
@@ -5333,7 +5485,20 @@ impl Vm {
     pub fn write_rect(&mut self, key: &str, top_left: (u32, u32), values: &[Vec<Variant>]) {
         let (r1, c1) = top_left;
         let sheet_key = key.to_lowercase();
-        self.record_edit_history();
+        let width = values.iter().map(Vec::len).max().unwrap_or(0) as u32;
+        if values.is_empty() || width == 0 {
+            self.record_edit_history();
+        } else {
+            self.record_cell_edit_history(
+                &sheet_key,
+                Rect {
+                    start_row: r1,
+                    start_col: c1,
+                    end_row: r1.saturating_add(values.len() as u32 - 1),
+                    end_col: c1.saturating_add(width - 1),
+                },
+            );
+        }
         let mut changed = values
             .iter()
             .enumerate()
@@ -5385,6 +5550,7 @@ impl Vm {
         self.update_cached_tiles_for_rect(&sheet_key, (r1, c1), values);
         if formula_structure_changed {
             self.formula_plan.remove(&sheet_key);
+            self.recalc_pending.insert(sheet_key.to_string());
             self.formula_dirty_cells.remove(&sheet_key);
         } else {
             self.mark_formula_dependents(&sheet_key, &changed);
@@ -5683,21 +5849,15 @@ impl Vm {
             .collect()
     }
 
-    /// Sorts a rectangular range on `key`, in place, by a single 1-based absolute
-    /// key column. Extracted from `Stmt::RangeSort`'s formerly-inline body so both
-    /// the VBA statement and PyVm's `sort_range` share one implementation.
-    /// `header` excludes the range's first row from the sort (data starts at
-    /// `r1+1`) without moving it. `key_col` outside `c1..=c2` silently clamps via
-    /// `saturating_sub` -- a pre-existing behavior from the original inline code,
-    /// preserved as-is for the VBA path; PyVm's own `sort_range` validates
-    /// `key_col` explicitly instead of inheriting this silent clamp.
+    /// Sorts a rectangular range on `key`, in place, by one 1-based absolute
+    /// key column (see `sort_block_on_sheet` for the multi-key form). `header`
+    /// keeps the range's first row where it is. A `key_col` left of `c1` is
+    /// treated as `c1`, and one right of `c2` leaves the order unchanged;
+    /// PyVm's `sort_range` validates `key_col` before calling this.
     ///
-    /// Deliberately does NOT check sheet protection -- matches R1's
-    /// `write_rect`/`set_range` precedent (a bulk cell-value write bypasses
-    /// protection in the Python API even though VBA's own equivalent path does
-    /// check it -- confirmed at `write_range_ref_value`). The VBA
-    /// `Stmt::RangeSort` arm keeps its own protection check before calling
-    /// this, so VBA's existing tested behavior is unaffected.
+    /// Deliberately does NOT check sheet protection -- matches
+    /// `write_rect`/`set_range` (a bulk cell-value write from Python).
+    /// The VBA `Range.Sort` path checks protection itself.
     #[allow(clippy::too_many_arguments)]
     pub fn sort_range_on_sheet(
         &mut self,
@@ -5710,16 +5870,18 @@ impl Vm {
         descending: bool,
         header: bool,
     ) {
-        let data_r1 = if header { r1 + 1 } else { r1 };
-        let key_off = key_col.saturating_sub(c1) as usize;
-        let mut rows = self.read_rect(key, data_r1, c1, r2, c2);
-        rows.sort_by(|a, b| {
-            let va = a.get(key_off).unwrap_or(&Variant::Empty);
-            let vb = b.get(key_off).unwrap_or(&Variant::Empty);
-            let ord = cmp_variants(va, vb);
-            if descending { ord.reverse() } else { ord }
-        });
-        self.write_rect(key, (data_r1, c1), &rows);
+        let rect = Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        };
+        let keys = [SortKey {
+            index: key_col.max(c1),
+            descending,
+            ..SortKey::default()
+        }];
+        self.sort_block_on_sheet(key, rect, &keys, Some(header), false, false);
     }
 
     /// Creates a merge over `(r1,c1)..(r2,c2)` on `key`. Rejects a single-cell
@@ -6147,6 +6309,14 @@ impl Vm {
         columns: &[FilterColumn],
     ) {
         let ((r1, c1), (r2, _)) = ref_range;
+        // The filtered sheet's own cells, not the active sheet's.
+        let cell = |vm: &Vm, row: u32, col: u32| {
+            vm.sheets
+                .get(key)
+                .and_then(|cells| cells.get(&(row, col)))
+                .map(|c| c.value.clone())
+                .unwrap_or(Variant::Empty)
+        };
         let thresholds: HashMap<u32, f64> = columns
             .iter()
             .filter_map(|col| {
@@ -6154,7 +6324,12 @@ impl Vm {
                     return None;
                 };
                 let mut values: Vec<f64> = ((r1 + 1)..=r2)
-                    .filter_map(|row| to_f64(&self.get_cell(row, c1 + col.col_offset)).ok())
+                    .filter_map(|row| match cell(self, row, c1 + col.col_offset) {
+                        value @ (Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)) => {
+                            to_f64(&value).ok()
+                        }
+                        _ => None,
+                    })
                     .collect();
                 if values.is_empty() {
                     return None;
@@ -6178,9 +6353,15 @@ impl Vm {
 
         for row in (r1 + 1)..=r2 {
             let passes = columns.iter().all(|col| {
-                let value = self.get_cell(row, c1 + col.col_offset);
+                let value = cell(self, row, c1 + col.col_offset);
                 if let FilterCriteria::Top10 { top, .. } = &col.criteria {
-                    return match (thresholds.get(&col.col_offset), to_f64(&value).ok()) {
+                    let number = match &value {
+                        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => {
+                            to_f64(&value).ok()
+                        }
+                        _ => None,
+                    };
+                    return match (thresholds.get(&col.col_offset), number) {
                         (Some(&thresh), Some(v)) => {
                             if *top {
                                 v >= thresh
@@ -6477,17 +6658,109 @@ impl Vm {
     /// matches `merge_cells`' own "validate/check before mutating the map"
     /// convention.
     pub fn set_row_hidden_on_sheet(&mut self, key: &str, row: u32, hidden: bool) {
+        let was_hidden = self
+            .sheet_visibility
+            .get(key)
+            .is_some_and(|vis| interval_list_contains(&vis.hidden_rows, row));
+        if was_hidden == hidden {
+            return;
+        }
         if hidden {
             let vis = self.sheet_visibility.entry(key.to_string()).or_default();
-            if !interval_list_contains(&vis.hidden_rows, row) {
-                vis.hidden_rows.push(Interval {
-                    start: row,
-                    end: row,
-                });
-            }
+            vis.hidden_rows.push(Interval {
+                start: row,
+                end: row,
+            });
         } else if let Some(vis) = self.sheet_visibility.get_mut(key) {
             vis.hidden_rows = remove_unit_from_intervals(&vis.hidden_rows, row);
         }
+        // SUBTOTAL and AGGREGATE read hidden rows, so every formula must be
+        // evaluated again on the next recalculation.
+        self.invalidate_formula_results();
+    }
+
+    /// Forgets every incremental-recalculation plan, so the next
+    /// recalculation evaluates every formula again.
+    pub(crate) fn invalidate_formula_results(&mut self) {
+        self.formula_plan.clear();
+        self.formula_dirty_cells.clear();
+        self.workbook_formula_tracking_valid = false;
+        self.recalc_pending.extend(self.sheet_order.iter().cloned());
+    }
+
+    /// Before a macro reads a cell: in automatic calculation, recalculates
+    /// the sheets edited since the last calculation, as Excel would have
+    /// done after each edit. Only cancellation is reported; any other
+    /// recalculation failure leaves the cached values, as before.
+    fn refresh_formulas_for_read(&mut self) -> Result<(), String> {
+        if self.recalc_pending.is_empty() {
+            return Ok(());
+        }
+        if !self.formula_cells_present || self.calc_mode != CalculationMode::Automatic {
+            if !self.formula_cells_present {
+                self.recalc_pending.clear();
+            }
+            return Ok(());
+        }
+        let mut pending: Vec<String> = self.recalc_pending.drain().collect();
+        pending.sort();
+        for sheet in pending {
+            if !self.sheets.contains_key(&sheet) {
+                continue;
+            }
+            match self.with_active_sheet(&sheet, |vm| vm.recalculate_all()) {
+                Err(error) if error.starts_with("CANCELED") => return Err(error),
+                _ => {}
+            }
+        }
+        self.recalc_pending.clear();
+        Ok(())
+    }
+
+    /// The hidden rows of every sheet for SUBTOTAL/AGGREGATE, with `host` as
+    /// the sheet a single-sheet evaluation reads, kept until the guard drops.
+    pub(crate) fn hidden_rows_guard(&self, host: &str) -> formula::HiddenRowsGuard {
+        formula::HiddenRowsGuard::set(self.hidden_rows_context(host))
+    }
+
+    fn hidden_rows_context(&self, host: &str) -> Option<std::rc::Rc<formula::HiddenRows>> {
+        let mut sheets = HashMap::new();
+        for (key, vis) in &self.sheet_visibility {
+            if vis.hidden_rows.is_empty() {
+                continue;
+            }
+            let mut filter_spans = Vec::new();
+            if let Some(af) = self.autofilters.get(key)
+                && !af.columns.is_empty()
+            {
+                let ((r1, _), (r2, _)) = af.ref_range;
+                filter_spans.push((r1 + 1, r2));
+            }
+            if let Some(&((r1, _), (r2, _))) = self.advanced_filters.get(key) {
+                filter_spans.push((r1 + 1, r2));
+            }
+            for table in self.tables.get(key).into_iter().flatten() {
+                if let Some(((r1, _), (r2, _))) = table.auto_filter_ref
+                    && !table.autofilter_columns.is_empty()
+                {
+                    filter_spans.push((r1 + 1, r2));
+                }
+            }
+            sheets.insert(
+                key.to_ascii_lowercase(),
+                formula::SheetHiddenRows {
+                    hidden: vis.hidden_rows.iter().map(|i| (i.start, i.end)).collect(),
+                    filter_spans,
+                },
+            );
+        }
+        if sheets.is_empty() {
+            return None;
+        }
+        Some(std::rc::Rc::new(formula::HiddenRows {
+            host: host.to_ascii_lowercase(),
+            sheets,
+        }))
     }
 
     /// Column-axis mirror of `set_row_hidden_on_sheet`.
@@ -6539,9 +6812,10 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_)) => {
-                    WithValue::Object(reference)
-                }
+                reference @ (ObjectRef::Table(_)
+                | ObjectRef::Rule(_)
+                | ObjectRef::AutoFilter(_)
+                | ObjectRef::Sort(_)) => WithValue::Object(reference),
                 ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
                     WithValue::Unmodeled
                 }
@@ -6573,9 +6847,12 @@ impl Vm {
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
-                Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) => {
-                    WithValue::Object(reference)
-                }
+                Some(
+                    reference @ (ObjectRef::Table(_)
+                    | ObjectRef::Rule(_)
+                    | ObjectRef::AutoFilter(_)
+                    | ObjectRef::Sort(_)),
+                ) => WithValue::Object(reference),
                 Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
@@ -6740,6 +7017,8 @@ impl Vm {
                     self.write_range_ref_value(&r, f == "formula", &v)?;
                 } else if FORMAT_PROPERTIES.contains(&path.as_str()) {
                     self.range_format_write(&r, &path, &v)?;
+                } else if path == "mergecells" {
+                    self.range_merge_cells_write(&r, &v)?;
                 } else if path == "numberformat" {
                     let code = vba_to_str(&v);
                     for area in &r.areas {
@@ -6804,6 +7083,7 @@ impl Vm {
                 let path = fields.join(".");
                 match reference {
                     ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v)?,
+                    ObjectRef::Sort(sort) => self.sort_property_set(sort, &path, &v)?,
                     ObjectRef::Table(table) => {
                         let value = variant_literal_expr(&v)?;
                         self.table_property_set(table, &path, &value)?;
@@ -6819,7 +7099,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var)
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
         }
@@ -7030,6 +7310,27 @@ impl Vm {
             | ("validation", ObjectRef::Rule(RuleRef::Validation(_)))
             | ("formatconditions", ObjectRef::Rule(RuleRef::FormatConditions(_)))
             | ("formatcondition", ObjectRef::Rule(RuleRef::FormatCondition { .. }))
+            | (
+                "sort",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::Sort,
+                    ..
+                }),
+            )
+            | (
+                "sortfields",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::SortFields,
+                    ..
+                }),
+            )
+            | (
+                "sortfield",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::SortField(_),
+                    ..
+                }),
+            )
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
@@ -7249,10 +7550,10 @@ impl Vm {
                     Self::default_module_variable(variable.type_name.as_deref())
                 }
             } else if variable.array_dims.is_empty() {
-                Variant::VbaArray(VbaArray {
+                Variant::VbaArray(Box::new(VbaArray {
                     bounds: vec![],
                     elements: vec![],
-                })
+                }))
             } else {
                 let bounds = self.eval_array_bounds(&variable.array_dims)?;
                 let mut array = VbaArray::new_zeroed(bounds)?;
@@ -7268,7 +7569,7 @@ impl Vm {
                     );
                     array.elements.fill(default);
                 }
-                Variant::VbaArray(array)
+                Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
             self.module_variables.insert(key, value);
@@ -7568,6 +7869,7 @@ impl Vm {
             ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
             ObjectRef::Table(table) => tables::table_type_name(&table).to_string(),
             ObjectRef::Rule(rule) => range_rules::rule_type_name(&rule).to_string(),
+            ObjectRef::Sort(sort) => range_sort::sort_type_name(&sort).to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -9131,7 +9433,9 @@ impl Vm {
             Variant::Null => ("n", String::new()),
             other => ("v", vba_to_str(&other)),
         };
-        if key.is_empty() {
+        // "" and Empty are ordinary keys (blank cells used as keys); Null
+        // is not a valid key.
+        if kind == "n" {
             return Err(COLLECTION_INVALID_INDEX.to_string());
         }
         let key = if kind == "s" && compare_mode == 1 {
@@ -9162,7 +9466,65 @@ impl Vm {
             .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string())
     }
 
-    fn dictionary_scalar_value(&self, id: u64, key: &Variant) -> Result<Variant, String> {
+    /// `d(key) = v` / `d.Item(key) = v`: update or add.
+    fn dictionary_set(&mut self, id: u64, key_value: Variant, v: Variant) -> Result<(), String> {
+        let compare_mode = self
+            .dictionaries
+            .get(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+            .compare_mode;
+        let key = Self::dictionary_key(key_value, compare_mode)?;
+        let is_new = !self
+            .dictionaries
+            .get(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+            .entries
+            .iter()
+            .any(|entry| entry.key == key);
+        if is_new {
+            let current_len = self
+                .dictionaries
+                .get(&id)
+                .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+                .entries
+                .len();
+            self.check_collection_capacity(current_len)?;
+        }
+        let dictionary = self
+            .dictionaries
+            .get_mut(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
+        if let Some(entry) = dictionary.entries.iter_mut().find(|entry| entry.key == key) {
+            entry.value = CollectionValue::Scalar(v);
+        } else {
+            dictionary.entries.push(DictionaryEntry {
+                key,
+                value: CollectionValue::Scalar(v),
+            });
+        }
+        Ok(())
+    }
+
+    /// `d(key)` / `d.Item(key)` read. A key that isn't there is added with
+    /// an Empty value, as Scripting.Dictionary does, so the common
+    /// `d(k) = d(k) + x` running-total idiom works.
+    fn dictionary_scalar_value(&mut self, id: u64, key: &Variant) -> Result<Variant, String> {
+        let dictionary = self
+            .dictionaries
+            .get_mut(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
+        let normalized = Self::dictionary_key(key.clone(), dictionary.compare_mode)?;
+        if !dictionary
+            .entries
+            .iter()
+            .any(|entry| entry.key == normalized)
+        {
+            dictionary.entries.push(DictionaryEntry {
+                key: normalized,
+                value: CollectionValue::Scalar(Variant::Empty),
+            });
+            return Ok(Variant::Empty);
+        }
         match self.dictionary_value(id, key)? {
             CollectionValue::Scalar(value) => Ok(value),
             CollectionValue::Object(_) => Err("Object required Set assignment".to_string()),
@@ -9398,6 +9760,8 @@ impl Vm {
                 | ObjectRef::HostWorkbook(_)
                 | ObjectRef::Table(_)
                 | ObjectRef::Rule(_)
+                | ObjectRef::AutoFilter(_)
+                | ObjectRef::Sort(_)
                 | ObjectRef::Nothing => {}
             }
         }
@@ -9577,6 +9941,15 @@ impl Vm {
                     "'{}' is a {} object, not a Worksheet",
                     name,
                     range_rules::rule_type_name(&rule)
+                )),
+                Some(ObjectRef::AutoFilter(_)) => Err(format!(
+                    "'{}' is an AutoFilter object, not a Worksheet",
+                    name
+                )),
+                Some(ObjectRef::Sort(sort)) => Err(format!(
+                    "'{}' is a {} object, not a Worksheet",
+                    name,
+                    range_sort::sort_type_name(&sort)
                 )),
                 Some(ObjectRef::Collection(_)) => Err(format!(
                     "'{}' is a Collection object, not a Worksheet",
@@ -9793,6 +10166,10 @@ impl Vm {
                     self.sheet_states.insert(key, state);
                 }
                 Ok(())
+            }
+            "autofiltermode" => {
+                let value = self.eval_expr(value)?;
+                self.set_worksheet_autofilter_mode(&key, &value)
             }
             _ => Err(format!("Worksheet property '{}' is not writable", property)),
         }
@@ -10032,6 +10409,10 @@ impl Vm {
             self.column_widths.remove(key);
             self.freeze_panes.remove(key);
             self.hyperlink_edits.remove(key);
+            self.page_setups.remove(key);
+            self.tab_colors.remove(key);
+            self.added_names
+                .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.source_comments.remove(key);
             self.comment_edits.remove(key);
             self.new_conditional_formats.remove(key);
@@ -10260,6 +10641,17 @@ impl Vm {
         }
         if let Some(v) = self.hyperlink_edits.remove(&old_key) {
             self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.page_setups.remove(&old_key) {
+            self.page_setups.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.tab_colors.remove(&old_key) {
+            self.tab_colors.insert(new_key.clone(), v);
+        }
+        for name in &mut self.added_names {
+            if name.local_sheet.as_deref() == Some(old_key.as_str()) {
+                name.local_sheet = Some(new_key.clone());
+            }
         }
         if let Some(v) = self.source_comments.remove(&old_key) {
             self.source_comments.insert(new_key.clone(), v);
@@ -12433,6 +12825,9 @@ impl Vm {
                     };
                     return Ok(ObjectRef::Worksheet(key));
                 }
+                if reference == ObjectRef::Workbook && member == "names" {
+                    return Ok(ObjectRef::Rule(RuleRef::Names(None)));
+                }
                 if let ObjectRef::HostWorkbook(index) = reference
                     && member == "activesheet"
                 {
@@ -12442,7 +12837,10 @@ impl Vm {
                 }
                 if matches!(
                     reference,
-                    ObjectRef::Range(_) | ObjectRef::Worksheet(_) | ObjectRef::Table(_)
+                    ObjectRef::Range(_)
+                        | ObjectRef::Worksheet(_)
+                        | ObjectRef::Table(_)
+                        | ObjectRef::Sort(_)
                 ) && NAV_MEMBERS.contains(&member.as_str())
                 {
                     return self.object_nav(reference, member, &[]);
@@ -12505,6 +12903,10 @@ impl Vm {
                             [_, _] => self.object_nav(reference.clone(), "cells", args),
                             _ => Err(format!("Worksheet.{} requires row and column", method)),
                         },
+                        // `ws.Columns("A:E")`, `ws.Rows(1)`, `ws.ListObjects("T")`.
+                        "rows" | "columns" | "listobjects" => {
+                            self.object_nav(reference.clone(), method, args)
+                        }
                         _ => Err(format!(
                             "Worksheet method '{}' does not return an object",
                             method
@@ -12927,10 +13329,11 @@ impl Vm {
     /// time — see `eval_object_expr`) rather than `self.active_sheet`,
     /// which may have changed since. A multi-area range has no single
     /// `.Value` in real VBA either (`Areas(n)` first).
-    fn read_range_ref_value(&self, r: &RangeRef) -> Result<Variant, String> {
+    fn read_range_ref_value(&mut self, r: &RangeRef) -> Result<Variant, String> {
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — read through .Areas(n) instead".to_string()
         })?;
+        self.settle_formulas_in(&r.sheet, area)?;
         let sheet_cells = self.sheets.get(&r.sheet);
         let get = |row: u32, col: u32| {
             sheet_cells
@@ -12945,7 +13348,7 @@ impl Vm {
                 .flat_map(|row| (area.start_col..=area.end_col).map(move |col| (row, col)))
                 .map(|(row, col)| get(row, col))
                 .collect();
-            Ok(Variant::Array(arr))
+            Ok(range_value_array(area.rows(), area.cols(), arr))
         }
     }
 
@@ -12959,6 +13362,18 @@ impl Vm {
         is_formula: bool,
         v: &Variant,
     ) -> Result<(), String> {
+        // `rng.SpecialCells(xlCellTypeBlanks).Value = 0`: a single value is
+        // written to every area, as in Excel.
+        if r.areas.len() > 1 && !matches!(v, Variant::Array(_) | Variant::VbaArray(_)) {
+            for area in r.areas.clone() {
+                self.write_range_ref_value(
+                    &RangeRef::single(r.sheet.clone(), area),
+                    is_formula,
+                    v,
+                )?;
+            }
+            return Ok(());
+        }
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — write through .Areas(n) instead".to_string()
         })?;
@@ -13001,6 +13416,26 @@ impl Vm {
     /// `area_cells` is new — every area's cells, always populated, feeding
     /// item 5's multi-area Paste.
     fn copy_areas_to_clipboard(&mut self, sheet: String, areas: Vec<Rect>, source_addr: String) {
+        // Areas that share their columns and don't overlap (the visible rows
+        // of a filtered list, `SpecialCells(xlCellTypeVisible)`) copy as one
+        // block with the rows closed up, as in Excel.
+        let areas = if areas.len() > 1
+            && areas
+                .iter()
+                .all(|a| a.start_col == areas[0].start_col && a.end_col == areas[0].end_col)
+        {
+            let mut sorted = areas.clone();
+            sorted.sort_by_key(|a| a.start_row);
+            let disjoint = sorted
+                .windows(2)
+                .all(|pair| pair[0].end_row < pair[1].start_row);
+            if disjoint {
+                return self.copy_stacked_rows_to_clipboard(sheet, sorted, source_addr);
+            }
+            areas
+        } else {
+            areas
+        };
         let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
         let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
         let get = |row: u32, col: u32| -> Variant {
@@ -13038,6 +13473,50 @@ impl Vm {
             span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
             areas,
             area_cells,
+        });
+    }
+
+    /// `copy_areas_to_clipboard` for row bands sharing their columns: the
+    /// clipboard holds one rectangle of every band's rows, top to bottom.
+    fn copy_stacked_rows_to_clipboard(
+        &mut self,
+        sheet: String,
+        bands: Vec<Rect>,
+        source_addr: String,
+    ) {
+        let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
+        let first = bands[0];
+        let cells: Vec<Vec<Variant>> = bands
+            .iter()
+            .flat_map(|band| band.start_row..=band.end_row)
+            .map(|row| {
+                (first.start_col..=first.end_col)
+                    .map(|col| {
+                        sheet_cells
+                            .get(&(row, col))
+                            .map(|c| c.value.clone())
+                            .unwrap_or(Variant::Empty)
+                    })
+                    .collect()
+            })
+            .collect();
+        let rows = cells.len() as u32;
+        let block = Rect {
+            start_row: first.start_row,
+            start_col: first.start_col,
+            end_row: first.start_row + rows - 1,
+            end_col: first.end_col,
+        };
+        self.clipboard = Some(ClipboardState {
+            source_addr,
+            src_sheet: sheet,
+            rows,
+            cols: first.cols(),
+            cells: cells.clone(),
+            span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
+            areas: vec![block],
+            area_cells: vec![cells],
         });
     }
 
@@ -13511,6 +13990,9 @@ impl Vm {
         if reader::is_legacy_path(path) {
             self.queue_loaded_number_formats_for_save();
         }
+        if reader::is_legacy_path(path) {
+            self.binary_source_defined_names = defined_names.clone();
+        }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
     }
@@ -13535,7 +14017,9 @@ impl Vm {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
         if reader::is_legacy_path(path) {
-            return Ok(());
+            let declarations = reader::binary_defined_names(path)?;
+            self.binary_source_defined_names = declarations.clone();
+            return self.load_simple_defined_names_from_decls(&declarations);
         }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
             .map_err(|e| format!("cannot read '{}': {}", path, e))?
@@ -13718,9 +14202,10 @@ impl Vm {
                 target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
             }
             let formulas_present = !formulas.is_empty();
-            let list_order = cell_list
-                .as_ref()
-                .map(|list| bucket_order(list, target_cells.hasher()));
+            let mut cell_list = cell_list;
+            if let Some(list) = cell_list.as_mut() {
+                group_by_home_bucket(list, target_cells.hasher());
+            }
             let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
@@ -13746,10 +14231,9 @@ impl Vm {
                 );
             };
             match cell_list {
-                Some(mut list) => {
-                    for index in list_order.unwrap_or_default() {
-                        let (position, cell) = &mut list[index as usize];
-                        insert_cell(*position, std::mem::replace(cell, SheetCell::Bool(false)));
+                Some(list) => {
+                    for (position, cell) in list {
+                        insert_cell(position, cell);
                     }
                 }
                 None => {
@@ -13881,6 +14365,7 @@ impl Vm {
     fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut HashMap<(u32, u32), CellContent>> {
         self.cell_index_dirty = true;
         let key = name.to_lowercase();
+        self.recalc_pending.insert(key.clone());
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -14446,6 +14931,13 @@ impl Vm {
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.next_append_rows.clear();
+        self.formula_cells_present = self
+            .sheets
+            .values()
+            .any(|cells| cells.values().any(|cell| cell.formula.is_some()));
+        if self.formula_cells_present {
+            self.recalc_pending.extend(self.sheet_order.iter().cloned());
+        }
         self.dir_listing = None;
         // Best effort: a source file that vanished after load only loses
         // code-name lookups, not the run.
@@ -17071,10 +17563,11 @@ impl Vm {
                 }
                 // Sheet names keep their case; the A1 part is uppercased,
                 // the same as a literal address.
-                Ok(match text.rsplit_once('!') {
+                let text = match text.rsplit_once('!') {
                     Some((sheet, cells)) => format!("{}!{}", sheet, cells.to_uppercase()),
                     None => text.to_uppercase(),
-                })
+                };
+                Ok(parser::normalize_range_span(&text))
             })
             .collect()
     }
@@ -17512,6 +18005,10 @@ impl Vm {
                 }
             }
             Stmt::BareCall { name, args } => {
+                // `DoEvents`: nothing else is waiting to run.
+                if name == "doevents" && args.is_empty() && !self.user_subs.contains_key(name) {
+                    return Ok(());
+                }
                 if self.call_procedure_statement(name, args)? {
                     // A user procedure, which wins over a built-in name.
                 } else if name == "randomize" && args.len() <= 1 {
@@ -17549,24 +18046,7 @@ impl Vm {
                     return self.workbook_method(workbook, method, args);
                 }
                 if let Some(ObjectRef::Worksheet(key)) = reference {
-                    if !args.is_empty() {
-                        return Err(format!("Worksheet.{} expects no arguments", method));
-                    }
-                    match method.as_str() {
-                        "activate" | "select" => {
-                            self.activate_worksheet(&Vm::sheet_key_expr(&key))?;
-                        }
-                        "delete" => {
-                            let display = self.sheet_display_name(&key);
-                            self.remove_sheet(&key, &display)?;
-                        }
-                        _ => {
-                            return Err(format!(
-                                "Worksheet method '{}' is not implemented",
-                                method
-                            ));
-                        }
-                    }
+                    self.worksheet_method(&key, method, args)?;
                 } else if let Some(ObjectRef::Dictionary(id)) = reference {
                     if method == "removeall" && args.is_empty() {
                         self.dictionaries
@@ -17579,10 +18059,23 @@ impl Vm {
                     }
                 } else if let Some(ObjectRef::Rule(rule)) = reference {
                     return self.rule_method(rule, method, args);
+                } else if let Some(ObjectRef::Sort(sort)) = reference {
+                    return self.sort_method(sort, method, args);
                 } else if let Some(ObjectRef::Table(table)) = reference {
                     return self.table_method(table, method, args);
+                } else if let Some(ObjectRef::AutoFilter(filter)) = reference {
+                    return self.autofilter_method(filter, method, args);
                 } else if let Some(ObjectRef::Range(range)) = reference {
-                    if matches!(method.as_str(), "clear" | "clearcontents") {
+                    if method == "sort" {
+                        return self.range_sort(range, args);
+                    }
+                    if method == "autofilter" {
+                        return self.range_autofilter(range, args);
+                    } else if method == "advancedfilter" {
+                        return self.range_advanced_filter(range, args);
+                    } else if matches!(method.as_str(), "merge" | "unmerge") {
+                        self.range_merge_method(&range, method, args)?;
+                    } else if matches!(method.as_str(), "clear" | "clearcontents") {
                         if !args.is_empty() {
                             return Err(format!("Range.{} expects no arguments", method));
                         }
@@ -17805,49 +18298,36 @@ impl Vm {
                     (Axis::Column, false) => self.insert_cols_on_sheet(&key, start, count)?,
                 }
             }
-            Stmt::RangeSort {
-                addr,
-                key_col,
-                descending,
-                header,
-            } => {
-                let active = self.active_sheet.clone();
-                self.check_sheet_not_protected(&active, &active)?;
+            Stmt::RangeSort { addr, args } => {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeSort: invalid address '{}'", addr))?;
-                self.sort_range_on_sheet(&active, r1, c1, r2, c2, *key_col, *descending, *header);
+                let range = RangeRef::single(
+                    self.active_sheet.clone(),
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                );
+                self.range_sort(range, args)?;
             }
-            Stmt::RangeAutoFilter {
-                addr,
-                field,
-                criteria1,
-            } => {
+            Stmt::RangeAutoFilter { addr, args } => {
                 let active = self.active_sheet.clone();
-                self.check_sheet_not_protected(&active, &active)?;
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeAutoFilter: invalid address '{}'", addr))?;
-                // A bare AutoFilter turns on the filter object without hiding rows.
-                // Keep an existing filter over the same range so successive VBA calls
-                // compose criteria across columns instead of discarding prior state.
-                let same_range = self
-                    .autofilters
-                    .get(&active)
-                    .is_some_and(|filter| filter.ref_range == ((r1, c1), (r2, c2)));
-                if !same_range {
-                    self.add_autofilter_on_sheet(&active, ((r1, c1), (r2, c2)));
-                }
-                if let (Some(field_expr), Some(criteria_expr)) = (field, criteria1) {
-                    // Field is 1-based, relative to addr's own left edge.
-                    let field_off = to_f64(&self.eval_expr(field_expr)?)? as u32;
-                    let criteria = vba_to_str(&self.eval_expr(criteria_expr)?);
-                    self.set_filter_column_on_sheet(
-                        &active,
-                        field_off.saturating_sub(1),
-                        FilterCriteria::Values(vec![criteria]),
-                    )?;
-                }
+                let range = RangeRef::single(
+                    active,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                );
+                return self.range_autofilter(range, args);
             }
             Stmt::RangeCopy { src, dst } => {
                 let areas = self
@@ -18127,7 +18607,16 @@ impl Vm {
                 args,
                 value,
             } => {
-                let Some(ObjectRef::Class(id)) = self.object_target_ref(target)? else {
+                let reference = self.object_target_ref(target)?;
+                if let Some(ObjectRef::Dictionary(id)) = reference
+                    && member == "item"
+                    && args.len() == 1
+                {
+                    let key = self.eval_expr(&args[0])?;
+                    let v = self.eval_expr(value)?;
+                    return self.dictionary_set(id, key, v);
+                }
+                let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
                         "Object member '{}' requires a class instance",
                         member
@@ -18259,6 +18748,19 @@ impl Vm {
                     });
                     self.active_sheet = prev;
                     notify?;
+                } else if matches!(v, Variant::Array(_) | Variant::VbaArray(_)) {
+                    // `ws.Range("A1:C1").Value = Array(...)` spreads the
+                    // array over the range, like the unqualified form.
+                    let target = RangeRef::single(
+                        key.clone(),
+                        Rect {
+                            start_row: r1,
+                            start_col: c1,
+                            end_row: r2,
+                            end_col: c2,
+                        },
+                    );
+                    self.write_range_ref_value(&target, false, &v)?;
                 } else {
                     for r in r1..=r2 {
                         for c in c1..=c2 {
@@ -18390,15 +18892,15 @@ impl Vm {
                     // "Subscript out of range", same as real VBA.
                     self.variables.insert(
                         name.clone(),
-                        Variant::VbaArray(VbaArray {
+                        Variant::VbaArray(Box::new(VbaArray {
                             bounds: vec![],
                             elements: vec![],
-                        }),
+                        })),
                     );
                 } else {
                     let bounds = self.eval_array_bounds(sizes)?;
                     let arr = VbaArray::new_zeroed(bounds)?;
-                    let value = Variant::VbaArray(arr);
+                    let value = Variant::VbaArray(Box::new(arr));
                     self.check_variant_budget(&value)?;
                     self.variables.insert(name.clone(), value);
                 }
@@ -18458,7 +18960,7 @@ impl Vm {
                     } else {
                         VbaArray::new_zeroed(bounds)?
                     };
-                    let value = Variant::VbaArray(new_arr);
+                    let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
                     self.module_variables.insert(key, value);
                     return Ok(());
@@ -18473,7 +18975,7 @@ impl Vm {
                 } else {
                     VbaArray::new_zeroed(bounds)?
                 };
-                let value = Variant::VbaArray(new_arr);
+                let value = Variant::VbaArray(Box::new(new_arr));
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
             }
@@ -18517,42 +19019,7 @@ impl Vm {
                         ));
                     }
                     let key_value = self.eval_expr(&indices[0])?;
-                    let compare_mode = self
-                        .dictionaries
-                        .get(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                        .compare_mode;
-                    let key = Self::dictionary_key(key_value, compare_mode)?;
-                    let is_new = !self
-                        .dictionaries
-                        .get(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                        .entries
-                        .iter()
-                        .any(|entry| entry.key == key);
-                    if is_new {
-                        let current_len = self
-                            .dictionaries
-                            .get(&id)
-                            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                            .entries
-                            .len();
-                        self.check_collection_capacity(current_len)?;
-                    }
-                    let dictionary = self
-                        .dictionaries
-                        .get_mut(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
-                    if let Some(entry) =
-                        dictionary.entries.iter_mut().find(|entry| entry.key == key)
-                    {
-                        entry.value = CollectionValue::Scalar(v);
-                    } else {
-                        dictionary.entries.push(DictionaryEntry {
-                            key,
-                            value: CollectionValue::Scalar(v),
-                        });
-                    }
+                    self.dictionary_set(id, key_value, v)?;
                     return Ok(());
                 }
                 let idx = self.eval_array_indices(indices)?;
@@ -18701,6 +19168,35 @@ impl Vm {
                 if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
                     return self.rule_property_set(rule, &fields.join("."), &v);
                 }
+                // `ws.PageSetup.Zoom = 80`, `r.Borders.LineStyle = 1`: a
+                // navigation member on a Range/Worksheet/Table variable.
+                if let Some(
+                    reference @ (ObjectRef::Range(_)
+                    | ObjectRef::Worksheet(_)
+                    | ObjectRef::Table(_)),
+                ) = self.object_variable_ref(var)
+                    && fields.len() >= 2
+                    && crate::parser::TABLE_NAV_MEMBERS.contains(&fields[0].as_str())
+                {
+                    let target = self.object_nav(reference, &fields[0], &[])?;
+                    let path = fields[1..].join(".");
+                    return match target {
+                        ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v),
+                        ObjectRef::Range(range) if FORMAT_PROPERTIES.contains(&path.as_str()) => {
+                            self.range_format_write(&range, &path, &v)
+                        }
+                        _ => self.skip_unsupported(&format!(
+                            "property '{}.{}' is not implemented",
+                            fields[0], path
+                        )),
+                    };
+                }
+                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                    return self.skip_unsupported(&format!(
+                        "Worksheet property '{}' is not implemented",
+                        fields.join(".")
+                    ));
+                }
                 // `r.Font.Bold = True` on a Range variable.
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
                     let path = fields.join(".");
@@ -18724,7 +19220,7 @@ impl Vm {
                 let target = self
                     .variables
                     .entry(var.clone())
-                    .or_insert_with(|| Variant::Record(HashMap::new()));
+                    .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
             Stmt::ArrayRecordSet {
@@ -18756,11 +19252,14 @@ impl Vm {
                     } else {
                         let mut fields = HashMap::new();
                         fields.insert(field.clone(), v);
-                        *record = Variant::Record(fields);
+                        *record = Variant::Record(Box::new(fields));
                     }
                     return Ok(());
                 }
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices
+                    .first()
+                    .ok_or_else(|| format!("'{name}' is not an array"))?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let oob_len = match self.variables.get(name) {
                     Some(Variant::Array(arr)) if idx >= arr.len() => Some(arr.len()),
                     Some(Variant::Array(_)) => None,
@@ -18779,7 +19278,7 @@ impl Vm {
                         slot => {
                             let mut m = HashMap::new();
                             m.insert(field.clone(), v);
-                            *slot = Variant::Record(m);
+                            *slot = Variant::Record(Box::new(m));
                         }
                     }
                 }
@@ -18835,11 +19334,19 @@ impl Vm {
                     let value = self.eval_expr(value)?;
                     return self.rule_property_set(rule, field, &value);
                 }
+                if let Some(ObjectRef::Sort(sort)) = self.object_variable_ref(var) {
+                    let value = self.eval_expr(value)?;
+                    return self.sort_property_set(sort, field, &value);
+                }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
                         let v = self.eval_expr(value)?;
                         self.write_range_ref_value(&r, field == "formula", &v)?;
                         return Ok(());
+                    }
+                    if field == "mergecells" {
+                        let v = self.eval_expr(value)?;
+                        return self.range_merge_cells_write(&r, &v);
                     }
                     if field == "numberformat" || FORMAT_PROPERTIES.contains(&field.as_str()) {
                         let v = self.eval_expr(value)?;
@@ -18897,7 +19404,7 @@ impl Vm {
                 let entry = self
                     .variables
                     .entry(var.clone())
-                    .or_insert(Variant::Record(std::collections::HashMap::new()));
+                    .or_insert(Variant::Record(Box::default()));
                 if let Variant::Record(m) = entry {
                     m.insert(field.clone(), v);
                 } else {
@@ -18906,7 +19413,7 @@ impl Vm {
                         Variant::Record({
                             let mut m = std::collections::HashMap::new();
                             m.insert(field.clone(), v);
-                            m
+                            Box::new(m)
                         }),
                     );
                 }
@@ -19106,9 +19613,29 @@ impl Vm {
                     // Sort, filter and paste arguments
                     "xlascending" | "xltoptobottom" | "xlyes" | "xland" => Variant::Integer(1),
                     "xldescending" | "xllefttoright" | "xlno" | "xlor" => Variant::Integer(2),
-                    "xlguess" | "xlsortonvalues" => Variant::Integer(0),
+                    "xlguess" | "xlsortonvalues" | "xlsortnormal" => Variant::Integer(0),
+                    "xlsortcolumns"
+                    | "xlsorttextasnumbers"
+                    | "xlsortoncellcolor"
+                    | "xlpinyin"
+                    | "xlsortvalues" => Variant::Integer(1),
+                    "xlsortrows" | "xlsortonfontcolor" | "xlstroke" | "xlsortlabels" => {
+                        Variant::Integer(2)
+                    }
+                    "xlsortonicon" => Variant::Integer(3),
                     "xltop10items" => Variant::Integer(3),
+                    "xlbottom10items" => Variant::Integer(4),
+                    "xltop10percent" => Variant::Integer(5),
+                    "xlbottom10percent" => Variant::Integer(6),
                     "xlfiltervalues" => Variant::Integer(7),
+                    "xlfiltercellcolor" => Variant::Integer(8),
+                    "xlfilterfontcolor" => Variant::Integer(9),
+                    "xlfiltericon" => Variant::Integer(10),
+                    "xlfilterdynamic" => Variant::Integer(11),
+                    "xlfilterinplace" => Variant::Integer(1),
+                    "xlfiltercopy" => Variant::Integer(2),
+                    "xlfilteraboveaverage" => Variant::Integer(33),
+                    "xlfilterbelowaverage" => Variant::Integer(34),
                     "xlpasteall" => Variant::Integer(-4104),
                     "xlpastevalues" => Variant::Integer(-4163),
                     "xlpasteformulas" => Variant::Integer(-4123),
@@ -19138,6 +19665,16 @@ impl Vm {
                     "xlopenxmlworkbook" => Variant::Integer(51),
                     "xlopenxmlworkbookmacroenabled" => Variant::Integer(52),
                     "xllandscape" => Variant::Integer(2),
+                    // PageSetup.PaperSize / .Order
+                    "xlpaperletter" => Variant::Integer(1),
+                    "xlpaperlegal" => Variant::Integer(5),
+                    "xlpapera3" => Variant::Integer(8),
+                    "xlpapera4" => Variant::Integer(9),
+                    "xlpapera5" => Variant::Integer(11),
+                    "xlpaperb4" => Variant::Integer(12),
+                    "xlpaperb5" => Variant::Integer(13),
+                    "xldownthenover" => Variant::Integer(1),
+                    "xloverthendown" => Variant::Integer(2),
                     // Color constants (BGR, as in VBA)
                     "vbblack" => Variant::Integer(0),
                     "vbred" => Variant::Integer(255),
@@ -19154,6 +19691,23 @@ impl Vm {
                     "vbcancel" => Variant::Integer(2),
                     "vbyes" => Variant::Integer(6),
                     "vbno" => Variant::Integer(7),
+                    "vbabort" => Variant::Integer(3),
+                    "vbretry" => Variant::Integer(4),
+                    "vbignore" => Variant::Integer(5),
+                    // VB MsgBox buttons and icons
+                    "vbokonly" | "vbdefaultbutton1" | "vbapplicationmodal" => Variant::Integer(0),
+                    "vbokcancel" => Variant::Integer(1),
+                    "vbabortretryignore" => Variant::Integer(2),
+                    "vbyesnocancel" => Variant::Integer(3),
+                    "vbyesno" => Variant::Integer(4),
+                    "vbretrycancel" => Variant::Integer(5),
+                    "vbcritical" => Variant::Integer(16),
+                    "vbquestion" => Variant::Integer(32),
+                    "vbexclamation" => Variant::Integer(48),
+                    "vbinformation" => Variant::Integer(64),
+                    "vbdefaultbutton2" => Variant::Integer(256),
+                    "vbdefaultbutton3" => Variant::Integer(512),
+                    "vbsystemmodal" => Variant::Integer(4096),
                     // `Null` is its own value, not Empty: "no valid data"
                     // versus "uninitialized". Folding the two together (as
                     // this line used to) made every documented Null rule
@@ -19170,7 +19724,7 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" | "timer" | "dir" => {
+                    "date" | "now" | "time" | "timer" | "dir" | "rnd" | "freefile" => {
                         return self.eval_vba_func(name, &[]);
                     }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
@@ -19212,6 +19766,8 @@ impl Vm {
             Expr::CellRead { row, col } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 Ok(self.get_cell(r, c))
             }
             Expr::ObjectRead {
@@ -19274,7 +19830,7 @@ impl Vm {
                     ));
                 }
                 if let Some(func) = name.strip_prefix("wsf_")
-                    && !LEGACY_WSF.contains(&func)
+                    && (!LEGACY_WSF.contains(&func) || self.has_whole_line_range_arg(args)?)
                 {
                     return self.eval_worksheet_function(func, args, true);
                 }
@@ -19294,6 +19850,10 @@ impl Vm {
                     let lhs = self.expr_to_object(lhs)?;
                     let rhs = self.expr_to_object(rhs)?;
                     return Ok(Variant::Boolean(lhs == rhs));
+                }
+                if name == "__application_calculate" {
+                    self.recalculate_all()?;
+                    return Ok(Variant::Empty);
                 }
                 if name == "__application_run" {
                     return self.application_run(args);
@@ -19432,6 +19992,16 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeRead: invalid address '{}'", addr))?;
+                let active = self.active_sheet.clone();
+                self.settle_formulas_in(
+                    &active,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 if r1 == r2 && c1 == c2 {
                     Ok(self.get_cell(r1, c1))
                 } else {
@@ -19439,7 +20009,7 @@ impl Vm {
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
                         .map(|(r, c)| self.get_cell(r, c))
                         .collect();
-                    Ok(Variant::Array(arr))
+                    Ok(range_value_array(r2 - r1 + 1, c2 - c1 + 1, arr))
                 }
             }
             Expr::RangeOffsetRead {
@@ -19464,6 +20034,7 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                self.settle_formulas_in(&key, Rect::cell(r, c))?;
                 Ok(self
                     .sheets
                     .get(&key)
@@ -19481,6 +20052,15 @@ impl Vm {
                 self.check_strict_sheet_exists(&display, &key)?;
                 let ((r1, c1), (r2, c2)) = parse_range_addr(addr)
                     .ok_or_else(|| format!("SheetRangeRead: invalid address '{}'", addr))?;
+                self.settle_formulas_in(
+                    &key,
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                )?;
                 let cells = self.sheets.get(&key);
                 let get = |r: u32, c: u32| {
                     cells
@@ -19495,7 +20075,7 @@ impl Vm {
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
                         .map(|(r, c)| get(r, c))
                         .collect();
-                    Ok(Variant::Array(arr))
+                    Ok(range_value_array(r2 - r1 + 1, c2 - c1 + 1, arr))
                 }
             }
             Expr::WorkbookQualifiedSheet { .. } => {
@@ -19560,13 +20140,14 @@ impl Vm {
             } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                let sheet = self.active_sheet.clone();
                 let result = match (dir, prop) {
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
-                    (XlDir::Down, XlEndProp::Row) => self.first_empty_row(c, r).saturating_sub(1),
+                    // Ctrl+Down/Right: the end of the filled block, or the
+                    // next filled cell, or the sheet edge
+                    (XlDir::Down, XlEndProp::Row) => self.range_end(&sheet, r, c, -4121)?.0,
                     (XlDir::Left, XlEndProp::Column) => self.last_nonempty_col(r, c),
-                    (XlDir::Right, XlEndProp::Column) => {
-                        self.first_empty_col(r, c).saturating_sub(1)
-                    }
+                    (XlDir::Right, XlEndProp::Column) => self.range_end(&sheet, r, c, -4161)?.1,
                     (XlDir::Up, XlEndProp::Column) | (XlDir::Down, XlEndProp::Column) => c,
                     (XlDir::Left, XlEndProp::Row) | (XlDir::Right, XlEndProp::Row) => r,
                 };
@@ -19856,8 +20437,9 @@ impl Vm {
                         other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
                 }
-                if let Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) =
-                    self.object_variable_ref(var)
+                if let Some(
+                    reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)),
+                ) = self.object_variable_ref(var)
                 {
                     return self.object_member_value(reference, field, &[]);
                 }
@@ -19949,7 +20531,9 @@ impl Vm {
                     }
                     return self.eval_object_read(&object, last, &[]);
                 }
-                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Worksheet(_) | ObjectRef::Table(_)) =
+                    self.object_variable_ref(var)
+                {
                     let (last, path) = fields.split_last().expect("nested fields");
                     let mut object = ObjectExpr::Var(var.clone());
                     for member in path {
@@ -20026,7 +20610,12 @@ impl Vm {
                 indices,
                 field,
             } => {
-                let idx = to_f64(&self.eval_expr(&indices[0])?)? as usize;
+                let first = indices.first().ok_or_else(|| {
+                    format!(
+                        "'{name}().{field}' is not supported: assign the result to a variable first"
+                    )
+                })?;
+                let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let values = self.variables.get(name).or_else(|| {
                     self.module_variable_key(name)
                         .and_then(|key| self.module_variables.get(&key))
@@ -20207,6 +20796,25 @@ impl Vm {
                 }
                 let factor = 10f64.powi(digits);
                 Ok(as_int_if_whole((f * factor).round_ties_even() / factor))
+            }
+            "ccur" => {
+                // Currency keeps four decimal places, rounding half to even
+                let f = to_f64(vals.first().ok_or("CCur requires 1 argument")?)?;
+                Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
+            }
+            "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
+            "atn" | "sin" | "cos" | "tan" => {
+                let f = to_f64(vals.first().ok_or("Atn/Sin/Cos/Tan requires 1 argument")?)?;
+                Ok(Variant::Float(match name {
+                    "atn" => f.atan(),
+                    "sin" => f.sin(),
+                    "cos" => f.cos(),
+                    _ => f.tan(),
+                }))
+            }
+            "clnglng" => {
+                let v = vals.first().ok_or("CLngLng requires 1 argument")?;
+                Ok(Variant::Integer(to_i64_rounded(v)?))
             }
             "cdbl" | "csng" => {
                 let f = to_f64(vals.first().ok_or("CDbl requires 1 argument")?)?;
@@ -20557,6 +21165,97 @@ impl Vm {
                     Some(v) => Some(to_f64(v)?),
                 };
                 Ok(Variant::Float(crate::formula::eval::vba_rnd(number)))
+            }
+            // MonthName(month [, abbreviate])
+            "monthname" => {
+                let month = vba_round_arg(vals.first().ok_or("MonthName requires 1 argument")?)?;
+                if !(1..=12).contains(&month) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let full = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ][month as usize - 1];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // WeekdayName(weekday [, abbreviate [, firstdayofweek]])
+            "weekdayname" => {
+                let weekday =
+                    vba_round_arg(vals.first().ok_or("WeekdayName requires 1 argument")?)?;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                if !(1..=7).contains(&weekday) || !(0..=7).contains(&first) {
+                    return Err("Invalid procedure call or argument".into());
+                }
+                let first = if first == 0 { 1 } else { first };
+                let names = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                let full = names[((weekday - 1 + first - 1) % 7) as usize];
+                let abbreviate = vals.get(1).is_some_and(is_truthy);
+                Ok(Variant::Str(if abbreviate {
+                    full[..3].to_string()
+                } else {
+                    full.to_string()
+                }))
+            }
+            // DatePart(interval, date [, firstdayofweek])
+            "datepart" => {
+                if vals.len() < 2 {
+                    return Err("DatePart requires 2 arguments".into());
+                }
+                let interval = vba_to_str(&vals[0]).to_lowercase();
+                if matches!(vals[1], Variant::Null) {
+                    return Ok(Variant::Null);
+                }
+                let serial = vba_date_value(&vals[1])?;
+                let days = serial.floor() as i64;
+                let (y, m, d) = vba_ymd_from_days(days);
+                let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+                let first = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => vba_round_arg(v)?,
+                    _ => 1,
+                };
+                let first = if first == 0 { 1 } else { first };
+                let weekday = |days: i64| ((days + 6).rem_euclid(7) + 1 - first).rem_euclid(7) + 1;
+                let jan1 = vba_days_from_ymd(y, 1, 1);
+                Ok(Variant::Integer(match interval.as_str() {
+                    "yyyy" => y,
+                    "q" => (m - 1) / 3 + 1,
+                    "m" => m,
+                    "y" => days - jan1 + 1,
+                    "d" => d,
+                    "w" => weekday(days),
+                    // the week holding Jan 1 is week 1
+                    "ww" => (days - jan1 + weekday(jan1) - 1) / 7 + 1,
+                    "h" => secs / 3600 % 24,
+                    "n" => secs / 60 % 60,
+                    "s" => secs % 60,
+                    _ => return Err("Invalid procedure call or argument".into()),
+                }))
             }
             "timer" => {
                 if !vals.is_empty() {
@@ -20932,7 +21631,9 @@ impl Vm {
             // ── Array functions ──────────────────────────────────────────────
             // `Array(a, b, c)` builds a zero-based, rank-1 VbaArray from its
             // arguments. `Array()` with no arguments is a legal empty array.
-            "array" => Ok(Variant::VbaArray(VbaArray::from_vec(vals.to_vec()))),
+            "array" => Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(
+                vals.to_vec(),
+            )))),
             "split" => {
                 if vals.is_empty() {
                     return Err("Split requires at least 1 argument".into());
@@ -20943,11 +21644,26 @@ impl Vm {
                 } else {
                     " ".to_string()
                 };
-                let parts = s
-                    .split(delim.as_str())
-                    .map(|p| Variant::Str(p.to_string()))
-                    .collect();
-                Ok(Variant::VbaArray(VbaArray::from_vec(parts)))
+                // Limit (the third argument) caps the number of pieces; -1
+                // means all. Split("") is an empty array (UBound -1).
+                let limit = match vals.get(2) {
+                    Some(v) if !matches!(v, Variant::Empty) => to_f64(v)? as i64,
+                    _ => -1,
+                };
+                let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
+                    Vec::new()
+                } else if delim.is_empty() {
+                    vec![Variant::Str(s)]
+                } else if limit > 0 {
+                    s.splitn(limit as usize, delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                } else {
+                    s.split(delim.as_str())
+                        .map(|p| Variant::Str(p.to_string()))
+                        .collect()
+                };
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
             }
             "join" => {
                 if vals.is_empty() {
@@ -21007,6 +21723,28 @@ impl Vm {
                     Err("Range: requires a string address argument".into())
                 }
             }
+            // `If MsgBox("...", vbYesNo) = vbYes Then`: nobody is there to
+            // click, so the dialog's default button is the answer.
+            "msgbox" => {
+                let message = vals.first().ok_or("MsgBox requires a prompt")?;
+                let buttons = match vals.get(1) {
+                    Some(Variant::Empty) | None => 0,
+                    Some(value) => to_i64_rounded(value)?,
+                };
+                self.msgbox_log.push(message.to_string());
+                if self.error_on_msgbox {
+                    self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
+                    return Err(format!("MsgBox: {}", message));
+                }
+                if self.print_msgbox {
+                    println!("{}", message);
+                }
+                Ok(Variant::Integer(msgbox_default_answer(buttons)))
+            }
+            "doevents" => Ok(Variant::Integer(0)),
+            // The file number itself is harmless; `Open ... As #n` is what
+            // stays blocked.
+            "freefile" => Ok(Variant::Integer(1)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
             name if name.starts_with("wsf_") => {
                 let func = &name[4..];
@@ -21046,10 +21784,19 @@ impl Vm {
         } else {
             value
         };
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?
@@ -21140,7 +21887,7 @@ impl Vm {
                 sheet, area.start_row, area.start_col, area.end_row, area.end_col
             ),
         );
-        self.record_edit_history();
+        self.record_cell_edit_history(sheet, area);
         let mut spill_changed = Vec::new();
         for row in area.start_row..=area.end_row {
             for col in area.start_col..=area.end_col {
@@ -21148,6 +21895,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
@@ -21224,7 +21972,15 @@ impl Vm {
         });
         let cell_rows = row_lo..=row_hi;
         let cell_cols = col_lo..=col_hi;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row_lo,
+                start_col: col_lo,
+                end_row: row_hi,
+                end_col: col_hi,
+            },
+        );
         let mut spill_changed = Vec::new();
         for row in cell_rows.clone() {
             for col in cell_cols.clone() {
@@ -21232,6 +21988,7 @@ impl Vm {
             }
         }
         self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
         if self.sheet_cells_mut(sheet).is_none() {
             return Err(format!("sheet '{}' not found", sheet));
@@ -21305,34 +22062,69 @@ impl Vm {
             .map(String::as_str)
     }
 
+    /// The value a formula shows right after it is written: evaluated on the
+    /// active sheet, or `Empty` until the next workbook recalculation when it
+    /// reads another sheet (reading the active sheet would mislead).
+    fn formula_initial_value(
+        &self,
+        expr: &formula::FormulaExpr,
+        row: u32,
+        col: u32,
+    ) -> Result<Variant, String> {
+        if formula::references_another_sheet(expr) {
+            return Ok(Variant::Empty);
+        }
+        let _hidden = self.hidden_rows_guard(&self.active_sheet);
+        let sheet_number = self
+            .sheet_order
+            .iter()
+            .position(|name| name == &self.active_sheet)
+            .map_or(1, |index| index + 1);
+        formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+            formula::with_caller_cell(row, col, || formula::evaluate_formula(expr, self.cells()))
+        })
+    }
+
     pub fn set_cell_formula(&mut self, row: u32, col: u32, formula: &str) -> Result<(), String> {
         validate_cell_coordinates(row, col)?;
         let active = self.active_sheet.clone();
         self.check_sheet_not_protected(&active, &active)?;
-        let expr = formula::parse(formula)?;
-        let value = if formula::references_another_sheet(&expr) {
-            // Workbook-wide evaluation runs on the next explicit recalculate;
-            // do not read the active sheet as a misleading initial value.
-            Variant::Empty
+        let (expr, structured) = match formula::parse(formula) {
+            Ok(expr) => (Some(expr), false),
+            // `=SUM(Sales[Amount])`: table syntax the cell parser doesn't
+            // read. Accept it when it resolves against this workbook's tables
+            // and let workbook recalculation (which rewrites it) compute it.
+            Err(error) => {
+                let (ranges, _) = self.structured_formula_ranges();
+                let normalized = formula::normalize_structured_refs(formula, &ranges, &active, row);
+                if normalized == formula || formula::parse(&normalized).is_err() {
+                    return Err(error);
+                }
+                (None, true)
+            }
+        };
+        let value = if let Some(expr) = expr.as_ref().filter(|_| !structured) {
+            self.formula_initial_value(expr, row, col)?
         } else {
-            let sheet_number = self
-                .sheet_order
-                .iter()
-                .position(|name| name == &self.active_sheet)
-                .map_or(1, |index| index + 1);
-            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::with_caller_cell(row, col, || {
-                    formula::evaluate_formula(&expr, self.cells())
-                })
-            })?
+            Variant::Empty
         };
         self.check_variant_budget(&value)?;
-        self.record_edit_history();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
         self.formula_plan.remove(&active);
+        self.recalc_pending.insert(active.to_string());
         self.formula_dirty_cells.remove(&active);
         let source = formula.to_string();
+        self.formula_cells_present = true;
         self.cells_mut().insert(
             (row, col),
             CellContent {
@@ -21343,7 +22135,7 @@ impl Vm {
         self.formula_ast_cache
             .entry(active)
             .or_default()
-            .insert((row, col), (source, Some(expr)));
+            .insert((row, col), (source, expr));
         self.workbook_formula_dirty
             .entry(self.active_sheet.clone())
             .or_default()
@@ -21362,7 +22154,11 @@ impl Vm {
                 end_row: row,
                 end_col: col,
             },
-        )
+        )?;
+        if structured {
+            self.recalculate_all()?;
+        }
+        Ok(())
     }
 
     /// Register a simple A1 range scoped to one worksheet for workbook formula evaluation.
@@ -21397,8 +22193,8 @@ impl Vm {
         let Some(previous) = self.edit_undo.pop() else {
             return false;
         };
-        self.edit_redo.push(self.capture_edit_history());
-        self.restore_edit_history(previous);
+        let inverse = self.apply_edit_history_entry(previous);
+        self.edit_redo.push(inverse);
         true
     }
 
@@ -21408,8 +22204,8 @@ impl Vm {
         let Some(next) = self.edit_redo.pop() else {
             return false;
         };
-        self.edit_undo.push(self.capture_edit_history());
-        self.restore_edit_history(next);
+        let inverse = self.apply_edit_history_entry(next);
+        self.edit_undo.push(inverse);
         true
     }
 
@@ -21438,9 +22234,7 @@ impl Vm {
         let Some(transaction) = self.edit_transaction.take() else {
             return false;
         };
-        self.edit_undo.push(transaction.state);
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
-        self.edit_redo.clear();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(transaction.state)));
         true
     }
 
@@ -21478,9 +22272,198 @@ impl Vm {
         if self.edit_transaction.is_some() {
             return;
         }
-        self.edit_undo.push(self.capture_edit_history());
-        self.edit_undo.truncate(MAX_EDIT_HISTORY);
+        let state = self.capture_edit_history();
+        self.push_edit_undo(EditHistoryEntry::Full(Box::new(state)));
+    }
+
+    /// `record_edit_history` for an edit that changes cells of `area` on
+    /// `sheet` only (and may clear spill ranges there): records just those
+    /// cells instead of a copy of the workbook. A `Worksheet_Change` handler
+    /// can change anything, so with one active the full snapshot is kept.
+    fn record_cell_edit_history(&mut self, sheet: &str, area: Rect) {
+        if self.edit_transaction.is_some() {
+            return;
+        }
+        let has_change_handler = self.enable_events
+            && self.auto_event_program.as_ref().is_some_and(|program| {
+                program
+                    .subs
+                    .iter()
+                    .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
+            });
+        if has_change_handler || !self.sheets.contains_key(sheet) {
+            self.record_edit_history();
+            return;
+        }
+        let delta = self.capture_cell_edit_delta(sheet, area);
+        self.push_edit_undo(EditHistoryEntry::Cells(Box::new(delta)));
+    }
+
+    /// History for writing spill `rect` on the active sheet.
+    fn record_spill_edit_history(&mut self, rect: SpillRect) {
+        let rows = rect.shape.rows.max(1) as u32;
+        let cols = rect.shape.cols.max(1) as u32;
+        let active = self.active_sheet.clone();
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: rect.origin_row,
+                start_col: rect.origin_col,
+                end_row: rect.origin_row.saturating_add(rows - 1),
+                end_col: rect.origin_col.saturating_add(cols - 1),
+            },
+        );
+    }
+
+    fn push_edit_undo(&mut self, entry: EditHistoryEntry) {
+        self.edit_undo.push(entry);
+        // Bounded history forgets the oldest step, never the newest.
+        if self.edit_undo.len() > MAX_EDIT_HISTORY {
+            let excess = self.edit_undo.len() - MAX_EDIT_HISTORY;
+            self.edit_undo.drain(..excess);
+        }
         self.edit_redo.clear();
+    }
+
+    fn capture_cell_edit_delta(&self, sheet: &str, area: Rect) -> CellEditDelta {
+        let empty = HashMap::new();
+        let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let mut positions: Vec<(u32, u32)> = Vec::new();
+        let span =
+            |start: u32, end: u32| u64::from(end.saturating_sub(start)) + u64::from(end >= start);
+        let area_cells = span(area.start_row, area.end_row) * span(area.start_col, area.end_col);
+        if area_cells <= cells.len() as u64 {
+            for row in area.start_row..=area.end_row {
+                for col in area.start_col..=area.end_col {
+                    positions.push((row, col));
+                }
+            }
+        } else {
+            // A large area (`Cells.ClearContents`): only occupied cells matter.
+            positions.extend(
+                cells
+                    .keys()
+                    .copied()
+                    .filter(|&(row, col)| rect_has_cell(area, row, col)),
+            );
+        }
+        let spill_rects = self.spill_rects.get(sheet).cloned();
+        if let Some(rects) = &spill_rects {
+            for rect in rects.values() {
+                for row_offset in 0..rect.shape.rows {
+                    for col_offset in 0..rect.shape.cols {
+                        if let Some(position) = rect.cell_at(row_offset, col_offset) {
+                            positions.push(position);
+                        }
+                    }
+                }
+            }
+            positions.sort_unstable();
+            positions.dedup();
+        }
+        let asts = self.formula_ast_cache.get(sheet);
+        CellEditDelta {
+            sheet: sheet.to_string(),
+            asts: positions
+                .iter()
+                .map(|position| (*position, asts.and_then(|map| map.get(position)).cloned()))
+                .collect(),
+            cells: positions
+                .into_iter()
+                .map(|position| (position, cells.get(&position).cloned()))
+                .collect(),
+            spill_rects,
+            active_sheet: self.active_sheet.clone(),
+            next_append_rows: self.next_append_rows.clone(),
+            ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
+        }
+    }
+
+    /// Restores `entry` and returns the entry that restores the state it replaced.
+    fn apply_edit_history_entry(&mut self, entry: EditHistoryEntry) -> EditHistoryEntry {
+        match entry {
+            EditHistoryEntry::Full(state) => {
+                let current = self.capture_edit_history();
+                self.restore_edit_history(*state);
+                EditHistoryEntry::Full(Box::new(current))
+            }
+            EditHistoryEntry::Cells(delta) => {
+                EditHistoryEntry::Cells(Box::new(self.swap_cell_edit_delta(*delta)))
+            }
+        }
+    }
+
+    fn swap_cell_edit_delta(&mut self, delta: CellEditDelta) -> CellEditDelta {
+        let CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        } = delta;
+        let mut changed = Vec::with_capacity(cells.len());
+        let cells = match self.sheets.get_mut(&sheet) {
+            Some(map) => cells
+                .into_iter()
+                .map(|(position, old)| {
+                    changed.push(position);
+                    let current = match old {
+                        Some(content) => map.insert(position, content),
+                        None => map.remove(&position),
+                    };
+                    (position, current)
+                })
+                .collect(),
+            // The sheet is gone (deleted since): nothing to put back.
+            None => Vec::new(),
+        };
+        let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
+        let asts = asts
+            .into_iter()
+            .map(|(position, old)| {
+                let current = match old {
+                    Some(ast) => ast_map.insert(position, ast),
+                    None => ast_map.remove(&position),
+                };
+                (position, current)
+            })
+            .collect();
+        let spill_rects = match spill_rects {
+            Some(rects) => self.spill_rects.insert(sheet.clone(), rects),
+            None => self.spill_rects.remove(&sheet),
+        };
+        let active_sheet = std::mem::replace(&mut self.active_sheet, active_sheet);
+        let next_append_rows = std::mem::replace(&mut self.next_append_rows, next_append_rows);
+        let ooxml_structural_edit_dirty = std::mem::replace(
+            &mut self.ooxml_structural_edit_dirty,
+            ooxml_structural_edit_dirty,
+        );
+        // The restored cells are edits like any other: their formulas need
+        // re-planning and their dependents recalculating.
+        self.formula_plan.remove(&sheet);
+        self.recalc_pending.insert(sheet.to_string());
+        self.formula_dirty_cells.remove(&sheet);
+        self.workbook_formula_dirty
+            .entry(sheet.clone())
+            .or_default()
+            .extend(changed);
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
+        self.cell_tile_cache
+            .lock()
+            .expect("cell tile cache mutex poisoned")
+            .remove(&sheet);
+        CellEditDelta {
+            sheet,
+            cells,
+            asts,
+            spill_rects,
+            active_sheet,
+            next_append_rows,
+            ooxml_structural_edit_dirty,
+        }
     }
 
     fn restore_edit_history(&mut self, state: EditHistoryState) {
@@ -21500,6 +22483,47 @@ impl Vm {
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }
 
+    /// Under automatic calculation, brings formula results up to date before
+    /// a macro reads cells of `rect` on `sheet` that hold a formula, the way
+    /// Excel recalculates after every write. Reads of plain values never
+    /// trigger a recalculation.
+    pub(crate) fn settle_formulas_in(&mut self, sheet: &str, rect: Rect) -> Result<(), String> {
+        if self.recalc_pending.is_empty() || self.calc_mode != CalculationMode::Automatic {
+            return Ok(());
+        }
+        let Some(cells) = self.sheets.get(sheet) else {
+            return Ok(());
+        };
+        let area = rect.rows() as u64 * rect.cols() as u64;
+        let has_formula = if area <= cells.len() as u64 {
+            (rect.start_row..=rect.end_row).any(|row| {
+                (rect.start_col..=rect.end_col).any(|col| {
+                    cells
+                        .get(&(row, col))
+                        .is_some_and(|cell| cell.formula.is_some())
+                })
+            })
+        } else {
+            cells.iter().any(|(&(row, col), cell)| {
+                cell.formula.is_some()
+                    && (rect.start_row..=rect.end_row).contains(&row)
+                    && (rect.start_col..=rect.end_col).contains(&col)
+            })
+        };
+        if has_formula {
+            self.refresh_formulas_for_read()?;
+        }
+        Ok(())
+    }
+
+    /// `settle_formulas_in` for every area of `range`.
+    pub(crate) fn settle_formulas_in_range(&mut self, range: &RangeRef) -> Result<(), String> {
+        for area in range.areas.clone() {
+            self.settle_formulas_in(&range.sheet, area)?;
+        }
+        Ok(())
+    }
+
     pub fn recalculate_all(&mut self) -> Result<(), String> {
         if self
             .cancellation
@@ -21509,6 +22533,7 @@ impl Vm {
             return Err("CANCELED: workbook recalculation was canceled".to_string());
         }
         let active = self.active_sheet.clone();
+        let _hidden = self.hidden_rows_guard(&active);
         self.next_append_rows.remove(&active);
         let mut effective_named_ranges = self.loaded_named_ranges.clone();
         effective_named_ranges.extend(self.named_ranges.clone());
@@ -21531,6 +22556,7 @@ impl Vm {
             self.workbook_formula_tracking_valid = true;
             self.workbook_formula_structure_dirty = false;
             self.cell_index_dirty = true;
+            self.recalc_pending.clear();
             return Ok(());
         }
         // `cells_mut()` intentionally exposes the public cell map for
@@ -21564,6 +22590,7 @@ impl Vm {
             });
         if plan_stale {
             self.formula_plan.remove(&active);
+            self.recalc_pending.insert(active.to_string());
             self.formula_dirty_cells.remove(&active);
         }
         if let Some(plan) = self.formula_plan.get(&active).cloned() {
@@ -21879,9 +22906,10 @@ impl Vm {
         origin_col: u32,
         value: &Variant,
     ) -> Result<SpillRect, String> {
-        self.plan_spill_for_value(origin_row, origin_col, value)?
+        let rect = self
+            .plan_spill_for_value(origin_row, origin_col, value)?
             .ok_or_else(|| "cannot apply a scalar value as a spill".to_string())?;
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_for_value_untracked(origin_row, origin_col, value)
     }
 
@@ -21999,7 +23027,7 @@ impl Vm {
             .iter()
             .flat_map(|row| row.iter().cloned())
             .collect::<Vec<_>>();
-        self.record_edit_history();
+        self.record_spill_edit_history(rect);
         self.apply_spill_rect_values(rect, &values)
     }
 
@@ -22024,25 +23052,6 @@ impl Vm {
             .unwrap_or(1)
     }
 
-    /// Find the first empty row in `col` at or below `start_row` (xlDown helper).
-    pub fn first_empty_row(&mut self, col: u32, start_row: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(rows) = self.col_rows.get(&col) {
-            let mut prev = start_row.saturating_sub(1);
-            for &r in rows.range(start_row..) {
-                if r != prev + 1 {
-                    return prev + 1;
-                } // gap found
-                prev = r;
-            }
-            prev + 1
-        } else {
-            start_row // column is entirely empty
-        }
-    }
-
     /// Find the last non-empty column in `row` at or left of `max_col` (xlToLeft).
     pub fn last_nonempty_col(&mut self, row: u32, max_col: u32) -> u32 {
         if self.cell_index_dirty {
@@ -22052,25 +23061,6 @@ impl Vm {
             .get(&row)
             .and_then(|cols| cols.range(..=max_col).next_back().copied())
             .unwrap_or(1)
-    }
-
-    /// Find the first empty column in `row` at or right of `start_col` (xlToRight helper).
-    pub fn first_empty_col(&mut self, row: u32, start_col: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        if let Some(cols) = self.row_cols.get(&row) {
-            let mut prev = start_col.saturating_sub(1);
-            for &c in cols.range(start_col..) {
-                if c != prev + 1 {
-                    return prev + 1;
-                }
-                prev = c;
-            }
-            prev + 1
-        } else {
-            start_col
-        }
     }
 }
 
@@ -22183,12 +23173,13 @@ fn whole_line_areas(addr: &str) -> Option<Vec<Rect>> {
 pub fn parse_multi_area_addr(addr: &str) -> Option<Vec<Rect>> {
     addr.split(',')
         .map(|piece| {
-            let ((start_row, start_col), (end_row, end_col)) = parse_range_addr(piece)?;
+            let ((r1, c1), (r2, c2)) = parse_range_addr(piece)?;
+            // Excel reads `B2:D1` (or `D2:B1`) as `B1:D2`.
             Some(Rect {
-                start_row,
-                start_col,
-                end_row,
-                end_col,
+                start_row: r1.min(r2),
+                start_col: c1.min(c2),
+                end_row: r1.max(r2),
+                end_col: c1.max(c2),
             })
         })
         .collect()
@@ -22283,9 +23274,10 @@ fn shift_table_rect(
 /// unreachable here, every other variant is evaluable from one cell alone.
 fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) -> bool {
     match criteria {
+        // Excel compares filter values without regard to case.
         FilterCriteria::Values(vals) => {
-            let text = vba_to_str(value);
-            vals.iter().any(|v| v == &text)
+            let text = vba_to_str(value).to_lowercase();
+            vals.iter().any(|v| v.to_lowercase() == text)
         }
         FilterCriteria::Blank => matches!(value, Variant::Empty) || vba_to_str(value).is_empty(),
         FilterCriteria::Custom {
@@ -22312,13 +23304,28 @@ fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) -> bool {
     }
 }
 
-/// Applies one `ST_FilterOperator` comparison. Tries numeric comparison first (the
-/// common case for `greaterThan`/`lessThan`/etc. against a real number column), falling
-/// back to text comparison when either side isn't a number -- matches real Excel's own
-/// behavior of comparing numeric filter criteria numerically and text criteria
-/// lexicographically.
+/// Applies one `ST_FilterOperator` comparison the way Excel does: numbers
+/// compare numerically, text compares without regard to case, `equal` and
+/// `notEqual` understand `*`/`?` wildcards, and a single-space value (what
+/// Excel writes for `"<>"`) means blank. A number criterion never matches a
+/// text or blank cell with `<`/`>`, and a blank cell only equals a blank.
 fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool {
-    if let (Ok(cell_n), Ok(val_n)) = (to_f64(cell), val.parse::<f64>()) {
+    let cell_blank = matches!(cell, Variant::Empty) || vba_to_str(cell).is_empty();
+    if val == " " || val.is_empty() {
+        let blank = cell_blank;
+        return match op {
+            "equal" => blank,
+            "notEqual" => !blank,
+            _ => false,
+        };
+    }
+    let cell_number = match cell {
+        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) | Variant::Boolean(_) => {
+            to_f64(cell).ok()
+        }
+        _ => None,
+    };
+    if let (Some(cell_n), Ok(val_n)) = (cell_number, val.trim().parse::<f64>()) {
         return match op {
             "equal" => cell_n == val_n,
             "notEqual" => cell_n != val_n,
@@ -22329,14 +23336,28 @@ fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool {
             _ => false,
         };
     }
-    let cell_s = vba_to_str(cell);
+    if cell_blank {
+        return op == "notEqual";
+    }
+    let cell_s = vba_to_str(cell).to_lowercase();
+    let val_s = val.to_lowercase();
+    if matches!(op, "equal" | "notEqual") {
+        let equal = if val_s.contains(['*', '?', '~']) {
+            formula::wildcard_match(&cell_s, &val_s)
+        } else {
+            cell_s == val_s
+        };
+        return equal == (op == "equal");
+    }
+    if val.trim().parse::<f64>().is_ok() {
+        // A text cell is never greater or less than a number criterion.
+        return false;
+    }
     match op {
-        "equal" => cell_s == val,
-        "notEqual" => cell_s != val,
-        "greaterThan" => cell_s.as_str() > val,
-        "greaterThanOrEqual" => cell_s.as_str() >= val,
-        "lessThan" => cell_s.as_str() < val,
-        "lessThanOrEqual" => cell_s.as_str() <= val,
+        "greaterThan" => cell_s > val_s,
+        "greaterThanOrEqual" => cell_s >= val_s,
+        "lessThan" => cell_s < val_s,
+        "lessThanOrEqual" => cell_s <= val_s,
         _ => false,
     }
 }
@@ -22704,7 +23725,7 @@ fn make_record_default(
             (name.clone(), default)
         })
         .collect();
-    Variant::Record(map)
+    Variant::Record(Box::new(map))
 }
 
 /// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
@@ -22725,7 +23746,7 @@ fn nested_set(target: &mut Variant, fields: &[String], value: Variant) {
             nested_set(&mut inner, rest, value);
             let mut m = HashMap::new();
             m.insert(field.clone(), inner);
-            *target = Variant::Record(m);
+            *target = Variant::Record(Box::new(m));
         }
     }
 }
@@ -23087,15 +24108,16 @@ fn formula_spill_shape(
         },
         "FILTER" => {
             let source = args.first()?;
-            if let FormulaExpr::Range { c1, c2, .. } = source {
-                let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
-                return (cols > 0 && value_len(value).is_multiple_of(cols))
-                    .then_some(ArrayShape::new(value_len(value) / cols, cols))
-                    .or(Some(fallback));
-            }
-            let source_value = spill_source_value(source, cells)?;
-            let source_shape = formula_spill_shape(source, cells, &source_value)
-                .or_else(|| source_value.array_shape())?;
+            let source_shape = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                ArrayShape::new(
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)?;
+                formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())?
+            };
             let include = args
                 .get(1)
                 .and_then(|arg| formula::evaluate(arg, cells).ok());
@@ -23108,7 +24130,12 @@ fn formula_spill_shape(
                 } else {
                     (1, include_len)
                 };
-            let column_include = include_rows == 1 && include_cols == source_shape.cols;
+            // the same test as FILTER itself: a column as tall as the data
+            // picks rows, otherwise a row as wide as the data picks columns
+            let row_include = include_len == source_shape.rows
+                && ((include_rows == source_shape.rows && include_cols == 1)
+                    || source_shape.cols == 1);
+            let column_include = !row_include && include_len == source_shape.cols;
             let shape = if column_include {
                 let count = match include {
                     Some(Variant::Array(values)) => {
@@ -23126,8 +24153,21 @@ fn formula_spill_shape(
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
         "INDEX" => {
-            let FormulaExpr::Range { c1, r1, c2, r2, .. } = args.first()? else {
-                return Some(fallback);
+            let source = args.first()?;
+            let (rows, cols) = if let FormulaExpr::Range { c1, r1, c2, r2, .. } = source {
+                (
+                    (r2.max(r1) - r2.min(r1) + 1) as usize,
+                    (c2.max(c1) - c2.min(c1) + 1) as usize,
+                )
+            } else {
+                let source_value = spill_source_value(source, cells)
+                    .or_else(|| formula::evaluate(source, cells).ok())?;
+                match formula_spill_shape(source, cells, &source_value)
+                    .or_else(|| source_value.array_shape())
+                {
+                    Some(shape) => (shape.rows, shape.cols),
+                    None => formula::array_shape_for_expr(source, cells, value_len(&source_value)),
+                }
             };
             let number = |arg: Option<&FormulaExpr>| -> Option<i64> {
                 match formula::evaluate(arg?, cells).ok()? {
@@ -23142,8 +24182,6 @@ fn formula_spill_shape(
             } else {
                 1
             };
-            let rows = (r2.max(r1) - r2.min(r1) + 1) as usize;
-            let cols = (c2.max(c1) - c2.min(c1) + 1) as usize;
             let shape = match (row, col) {
                 (0, 0) => ArrayShape::new(rows, cols),
                 (0, _) => ArrayShape::new(rows, 1),
@@ -23264,14 +24302,19 @@ fn formula_spill_shape(
                 exact(source_shape.rows, source_shape.cols).or(Some(fallback))
             }
         }
+        "MUNIT" => {
+            let n = match formula::evaluate(args.first()?, cells).ok()? {
+                Variant::Integer(value) if value > 0 => value as usize,
+                Variant::Float(value) if value.is_finite() && value >= 1.0 => value as usize,
+                _ => return Some(fallback),
+            };
+            exact(n, n).or(Some(fallback))
+        }
         "CHOOSECOLS" | "CHOOSEROWS" => {
             let source = args.first()?;
             let source_value = spill_source_value(source, cells)?;
             let source_shape = formula_spill_shape(source, cells, &source_value)
                 .or_else(|| source_value.array_shape())?;
-            if source_shape.rows <= 1 || source_shape.cols <= 1 {
-                return Some(fallback);
-            }
             let mut count = 0usize;
             for arg in &args[1..] {
                 let n = match formula::evaluate(arg, cells).ok()? {
@@ -23626,7 +24669,47 @@ fn formula_spill_shape(
             };
             exact(shape.rows, shape.cols).or(Some(fallback))
         }
-        "MAP" | "IF" => operand_shape(args.first()).or(Some(fallback)),
+        "MAP" | "IF" | "IFERROR" | "IFNA" | "MINVERSE" => {
+            operand_shape(args.first()).or(Some(fallback))
+        }
+        // rows of the first matrix by columns of the second
+        "MMULT" => {
+            let shape_of = |arg: Option<&FormulaExpr>| -> Option<ArrayShape> {
+                let arg = arg?;
+                let arg_value = spill_source_value(arg, cells)?;
+                formula_spill_shape(arg, cells, &arg_value).or_else(|| arg_value.array_shape())
+            };
+            match (shape_of(args.first()), shape_of(args.get(1))) {
+                (Some(a), Some(b)) if a.rows * b.cols == value_len(value) => {
+                    Some(ArrayShape::new(a.rows, b.cols))
+                }
+                _ => Some(fallback),
+            }
+        }
+        // EXPAND(array, rows, [columns]): an omitted size keeps the source's.
+        "EXPAND" => {
+            let source = args.first()?;
+            let source_value = spill_source_value(source, cells)?;
+            let source_shape = formula_spill_shape(source, cells, &source_value)
+                .or_else(|| source_value.array_shape())?;
+            let size = |arg: Option<&FormulaExpr>, default: usize| match arg {
+                None | Some(FormulaExpr::Omitted) => Some(default),
+                Some(arg) => match formula::evaluate(arg, cells).ok()? {
+                    Variant::Integer(n) if n >= 1 => Some(n as usize),
+                    Variant::Float(n) if n.is_finite() && n >= 1.0 => Some(n as usize),
+                    _ => None,
+                },
+            };
+            match (
+                size(args.get(1), source_shape.rows),
+                size(args.get(2), source_shape.cols),
+            ) {
+                (Some(rows), Some(cols)) if rows * cols == value_len(value) => {
+                    Some(ArrayShape::new(rows, cols))
+                }
+                _ => Some(fallback),
+            }
+        }
         "LET" => formula::let_reference_body(args)
             .and_then(|body| operand_shape(Some(&body)))
             .or(Some(fallback)),
@@ -23768,23 +24851,6 @@ fn vba_to_str(v: &Variant) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Variant::Record(_) => "[Record]".into(),
-    }
-}
-
-fn cmp_variants(a: &Variant, b: &Variant) -> std::cmp::Ordering {
-    use std::cmp::Ordering::*;
-    match (a, b) {
-        (Variant::Integer(x), Variant::Integer(y)) => x.cmp(y),
-        (Variant::Float(x), Variant::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
-        (Variant::Integer(x), Variant::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(Equal),
-        (Variant::Float(x), Variant::Integer(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(Equal),
-        (Variant::Str(x), Variant::Str(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
-        (Variant::Empty, Variant::Empty) => Equal,
-        (Variant::Empty, _) => Less,
-        (_, Variant::Empty) => Greater,
-        _ => vba_to_str(a)
-            .to_lowercase()
-            .cmp(&vba_to_str(b).to_lowercase()),
     }
 }
 
@@ -24667,8 +25733,32 @@ fn as_int_if_whole(f: f64) -> Variant {
 /// prefix (`Val("1 2 3")` == 123) isn't attempted — no evidence it's
 /// needed, and this project doesn't guess at rarely-exercised VBA quirks.
 fn parse_vba_val_prefix(s: &str) -> f64 {
-    let trimmed = s.trim_start();
-    let bytes = trimmed.as_bytes();
+    // Val ignores blanks, tabs and line feeds anywhere in the string.
+    let compact: String = s
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
+        .collect();
+    let bytes = compact.as_bytes();
+    // `&H1F` / `&O17`: a hex or octal prefix, signed like an Integer or Long.
+    if bytes.len() > 2 && bytes[0] == b'&' {
+        let radix = match bytes[1].to_ascii_uppercase() {
+            b'H' => 16,
+            b'O' => 8,
+            _ => return 0.0,
+        };
+        let digits: String = compact[2..]
+            .chars()
+            .take_while(|c| c.is_digit(radix))
+            .collect();
+        let Ok(value) = u64::from_str_radix(&digits, radix) else {
+            return 0.0;
+        };
+        return if value <= 0xFFFF && digits.len() <= if radix == 16 { 4 } else { 6 } {
+            f64::from(value as u16 as i16)
+        } else {
+            f64::from(value as u32 as i32)
+        };
+    }
     let mut i = 0;
     if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
         i += 1;
@@ -24690,11 +25780,28 @@ fn parse_vba_val_prefix(s: &str) -> f64 {
             end = j;
             seen_digit = true;
         }
+        i = j;
     }
     if !seen_digit {
         return 0.0;
     }
-    trimmed[..end].parse::<f64>().unwrap_or(0.0)
+    let mut text = compact[..end].to_string();
+    // An exponent (`1e2`, `1D2`) counts when digits follow it.
+    if i == end && i < bytes.len() && matches!(bytes[i], b'e' | b'E' | b'd' | b'D') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        let digits_start = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > digits_start {
+            text.push('e');
+            text.push_str(&compact[i + 1..j]);
+        }
+    }
+    text.parse::<f64>().unwrap_or(0.0)
 }
 
 /// Whole days since the Unix epoch, for `Date`/`Now` — same
@@ -25045,6 +26152,28 @@ fn vba_like(text: &[char], pattern: &[char], compare: OptionCompare) -> Result<b
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+/// Encodes a table or column name as letters only, without collisions, for
+/// the stand-in names of structured references: ASCII letters other than `q`
+/// stay (lower-cased); every other character, `q` included, becomes `q` and
+/// six letters `a`-`p` spelling its code point in hex. Names that differ only
+/// in digits (`Table1`, `Table2`), in non-ASCII text (`売上`, `費用`) or in where
+/// the table name ends and the column name starts can't share a stand-in; the
+/// separator `qz` never occurs inside an encoded part.
+fn structured_token_part(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphabetic() && !ch.eq_ignore_ascii_case(&'q') {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('q');
+            let code = ch as u32;
+            for shift in (0..6).rev() {
+                out.push((b'a' + ((code >> (shift * 4)) & 0xf) as u8) as char);
+            }
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27938,11 +29067,15 @@ mod tests {
         );
         assert_eq!(
             vm.variables["x"],
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            range_value_array(
+                3,
+                1,
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+            )
         );
     }
 
@@ -27955,10 +29088,11 @@ mod tests {
 
     #[test]
     fn test_range_read_2d_row_major() {
-        // A1=1, B1=2, A2=3, B2=4 → Range("A1:B2").Value → [1,2,3,4]
+        // A1=1, B1=2, A2=3, B2=4 → Range("A1:B2").Value is a (1 To 2, 1 To 2) array
         let vm = run(
-            "Sub MySub()\n    Cells(1,1).Value = 1\n    Cells(1,2).Value = 2\n    Cells(2,1).Value = 3\n    Cells(2,2).Value = 4\n    arr = Range(\"A1:B2\").Value\n    a = arr(0)\n    b = arr(1)\n    c = arr(2)\n    d = arr(3)\nEnd Sub\n",
+            "Sub MySub()\n    Cells(1,1).Value = 1\n    Cells(1,2).Value = 2\n    Cells(2,1).Value = 3\n    Cells(2,2).Value = 4\n    arr = Range(\"A1:B2\").Value\n    a = arr(1, 1)\n    b = arr(1, 2)\n    c = arr(2, 1)\n    d = arr(2, 2)\n    e = LBound(arr, 1) & UBound(arr, 1) & LBound(arr, 2) & UBound(arr, 2)\nEnd Sub\n",
         );
+        assert_eq!(vm.variables["e"], Variant::Str("1212".into()));
         assert_eq!(vm.variables["a"], Variant::Integer(1));
         assert_eq!(vm.variables["b"], Variant::Integer(2));
         assert_eq!(vm.variables["c"], Variant::Integer(3));
@@ -28533,17 +29667,60 @@ mod tests {
     }
 
     #[test]
-    fn range_value_array_shape_mismatch_is_rejected_before_mutation() {
-        let program = parser::parse(
-            "Sub MySub()\n    Cells(1,4).Value = 11\n    Cells(2,4).Value = 21\n    Cells(1,1).Value = 99\n    Range(\"A1:B2\").Value = Range(\"D1:D2\").Value\nEnd Sub\n",
-        )
-        .unwrap();
-        let mut vm = Vm::new();
-        let error = vm.run_sub(&program, "MySub").unwrap_err();
-        assert!(error.contains("Range.Value: array shape mismatch"));
-        assert_eq!(vm.get_cell(1, 1), Variant::Integer(99));
-        assert_eq!(vm.get_cell(2, 1), Variant::Empty);
-        assert_eq!(vm.get_cell(1, 2), Variant::Empty);
+    fn accounting_macro_idioms_run_like_excel() {
+        let vm = run("Sub MySub()\n\
+                Worksheets(\"Sheet1\").Range(\"A1:C1\").Value = Array(\"acct\", \"dr\", \"cr\")\n\
+                Range(\"A2:C2\").Value = Array(\"rent\", 100, Empty)\n\
+                Range(\"A3:C3\").Value = Array(\"rent\", 50, 20)\n\
+                Range(\"A4:C4\").Value = Array(\"\", 5, Empty)\n\
+                Dim d As Object, v As Variant, i As Long\n\
+                Set d = CreateObject(\"Scripting.Dictionary\")\n\
+                v = Range(\"A1\").CurrentRegion.Value\n\
+                For i = 2 To UBound(v, 1)\n\
+                    d(v(i, 1)) = d(v(i, 1)) + v(i, 2) - v(i, 3)\n\
+                Next i\n\
+                d.Item(\"extra\") = 7\n\
+                rent = d(\"rent\")\n\
+                blank = d(\"\")\n\
+                n = d.Count\n\
+                With Worksheets(\"Sheet1\").Range(\"E1:E2\")\n\
+                    .Value = 9\n\
+                End With\n\
+                total = WorksheetFunction.Sum(Worksheets(\"Sheet1\").Range(\"B:B\"))\n\
+                answer = MsgBox(\"continue?\", vbYesNo + vbQuestion)\n\
+                second = MsgBox(\"continue?\", vbYesNo + vbDefaultButton2)\n\
+                Application.Calculate\n\
+                DoEvents\n\
+            End Sub\n");
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("dr".into()));
+        assert_eq!(vm.variables["rent"], Variant::Integer(130));
+        assert_eq!(vm.variables["blank"], Variant::Integer(5));
+        assert_eq!(vm.variables["n"], Variant::Integer(3));
+        assert_eq!(vm.get_cell(2, 5), Variant::Integer(9));
+        assert_eq!(vm.variables["total"], Variant::Integer(155));
+        assert_eq!(vm.variables["answer"], Variant::Integer(6));
+        assert_eq!(vm.variables["second"], Variant::Integer(7));
+    }
+
+    #[test]
+    fn msgbox_default_answer_follows_the_buttons_and_default_button() {
+        assert_eq!(msgbox_default_answer(0), 1);
+        assert_eq!(msgbox_default_answer(1 + 256), 2);
+        assert_eq!(msgbox_default_answer(2 + 512), 5);
+        assert_eq!(msgbox_default_answer(3 + 512), 2);
+        assert_eq!(msgbox_default_answer(5), 4);
+        assert_eq!(msgbox_default_answer(4 + 512), 6);
+    }
+
+    #[test]
+    fn range_value_single_column_values_repeat_across_a_wider_range() {
+        let vm = run(
+            "Sub MySub()\n    Cells(1,4).Value = 11\n    Cells(2,4).Value = 21\n    Cells(1,1).Value = 99\n    Range(\"A1:B3\").Value = Range(\"D1:D2\").Value\nEnd Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(11));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(21));
+        assert_eq!(vm.get_cell(3, 1), Variant::Error(ExcelError::NA));
     }
 
     #[test]
@@ -33358,7 +34535,7 @@ mod tests {
 
     // ── skipped (unmodeled) statements ────────────────────────────────────────
 
-    const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Borders.LineStyle = 1\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+    const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Comment.Visible = True\n    Range(\"A2\").Value = 2\nEnd Sub\n";
 
     #[test]
     fn range_variable_property_writes_apply_or_are_reported() {
@@ -33367,7 +34544,7 @@ mod tests {
     Set r = Range(\"A1\")
     r.Value = 1.25
     r.NumberFormat = \"0.0\"
-    r.Borders.LineStyle = 1
+    r.Comment.Visible = True
     With r
         .Locked = True
     End With
@@ -33384,7 +34561,7 @@ End Sub
         assert_eq!(
             reasons,
             vec![
-                "Range property 'borders.linestyle' is not implemented".to_string(),
+                "Range property 'comment.visible' is not implemented".to_string(),
                 "Range property 'locked' is not implemented".to_string(),
             ]
         );
@@ -33433,7 +34610,7 @@ End Sub
         assert!(skipped[0].reason.contains("beep"), "{skipped:?}");
         assert_eq!(skipped[0].count, 3);
         assert!(skipped[0].span.is_some());
-        assert!(skipped[1].reason.contains("borders"), "{skipped:?}");
+        assert!(skipped[1].reason.contains("comment"), "{skipped:?}");
         assert_eq!(skipped[1].count, 1);
         assert_eq!(vm.get_cell(2, 1), Variant::Integer(2));
 
@@ -34055,6 +35232,67 @@ End Sub
     }
 
     #[test]
+    fn cross_sheet_reference_to_a_cyrillic_sheet_name_recalculates() {
+        // Sheet names are keyed in Unicode lower case; formula references
+        // were matched in ASCII lower case, so `Расходы!A1` was an unknown
+        // sheet (a recalculation error) while `расходы!A1` worked.
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Расходы");
+        vm.set_active_sheet("Расходы").unwrap();
+        vm.set_cell_value(1, 1, Variant::Integer(40)).unwrap();
+        vm.ensure_sheet("Итог");
+        vm.set_active_sheet("Итог").unwrap();
+        vm.set_cell_formula(1, 1, "=Расходы!A1+2").unwrap();
+        vm.recalculate_all().unwrap();
+        assert!(
+            matches!(vm.get_cell(1, 1), Variant::Float(v) if v == 42.0)
+                || matches!(vm.get_cell(1, 1), Variant::Integer(42)),
+            "{:?}",
+            vm.get_cell(1, 1)
+        );
+    }
+
+    #[test]
+    fn xls_defined_names_and_date_system_survive_a_save_as_xlsx() {
+        let fixture =
+            |name: &str| format!("{}/tests/fixtures/xls/{name}", env!("CARGO_MANIFEST_DIR"));
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&fixture("rich.xls")).unwrap();
+        assert_eq!(
+            vm.loaded_named_ranges.get("total").map(String::as_str),
+            Some("Main!$B$1")
+        );
+        let out =
+            std::env::temp_dir().join(format!("elixcee_xls_names_{}.xlsx", std::process::id()));
+        crate::save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        let xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(out.to_str().unwrap(), "xl/workbook.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            xml.contains(r#"<definedName name="Total">Main!$B$1</definedName>"#),
+            "{xml}"
+        );
+        // A placeholder for a newer function is not a user's name.
+        assert!(!xml.contains("_xlfn."), "{xml}");
+
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&fixture("d1904.xls")).unwrap();
+        assert!(vm.workbook_date1904());
+        crate::save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        let xml = String::from_utf8(
+            reader::read_raw_zip_entry_if_present(out.to_str().unwrap(), "xl/workbook.xml")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(xml.contains(r#"date1904="1""#), "{xml}");
+        let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
     fn load_workbook_file_propagates_date1904_metadata_to_vm() {
         // Start from a valid workbook produced by the project writer, then
         // add the standard workbookPr flag while preserving every other ZIP
@@ -34389,10 +35627,10 @@ End Sub
         assert!(err.starts_with("BUDGET: VBA string size"), "{err:?}");
         assert_eq!(
             vm.variables["items"],
-            Variant::VbaArray(VbaArray {
+            Variant::VbaArray(Box::new(VbaArray {
                 bounds: vec![ArrayBound { lower: 0, upper: 0 }],
                 elements: vec![Variant::Empty],
-            })
+            }))
         );
     }
 
@@ -34412,7 +35650,7 @@ End Sub
     fn blocked_external_effects_fail_even_with_resume_next() {
         let mut vm = Vm::new();
         let prog = parser::parse(
-            "Sub MySub()\n    On Error Resume Next\n    Set d = CreateObject(\"Scripting.Dictionary\")\n    done = 1\nEnd Sub\n",
+            "Sub MySub()\n    On Error Resume Next\n    Set d = CreateObject(\"Scripting.FileSystemObject\")\n    done = 1\nEnd Sub\n",
         )
         .unwrap();
         let err = vm.run_sub(&prog, "mysub").unwrap_err();
@@ -34821,7 +36059,7 @@ End Sub
         );
         assert_eq!(
             vm.variables["x"],
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)])
+            range_value_array(1, 2, vec![Variant::Integer(1), Variant::Integer(2)])
         );
     }
 
@@ -36208,12 +37446,16 @@ End Sub
         assert_eq!(vm.variables["scalar"], Variant::Integer(7));
         assert_eq!(
             vm.variables["matrix"],
-            Variant::Array(vec![
-                Variant::Integer(7),
-                Variant::Integer(7),
-                Variant::Integer(7),
-                Variant::Error(ExcelError::NA),
-            ])
+            range_value_array(
+                2,
+                2,
+                vec![
+                    Variant::Integer(7),
+                    Variant::Integer(7),
+                    Variant::Integer(7),
+                    Variant::Error(ExcelError::NA),
+                ]
+            )
         );
         assert_eq!(vm.variables["error"], Variant::Error(ExcelError::NA));
     }

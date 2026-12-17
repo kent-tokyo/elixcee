@@ -2,9 +2,11 @@
 //! `ListRow` and `ListColumns` / `ListColumn`, over the tables the VM
 //! already models (`Vm::tables`, saved by the table writer).
 //!
-//! Every object names its table by sheet key and table name and is looked
-//! up again on each use, so a reference stays valid while rows are added or
-//! deleted, the way Excel's objects do.
+//! Every object names its table by sheet key and the table's internal
+//! `name` (`TableDef::name`), which a rename never changes and which is unique
+//! in the workbook, and is looked up again on each use. So a reference stays
+//! valid while rows are added or deleted and after `lo.Name = ...`, the way
+//! Excel's objects do. The user-visible name is `display_name`.
 
 use super::object_chain::MAX_ROW;
 use super::*;
@@ -75,13 +77,20 @@ fn rect(sheet: &str, top: u32, left: u32, bottom: u32, right: u32) -> ObjectRef 
 }
 
 impl Vm {
+    /// The table a `TableRef` names: by internal name first (what table
+    /// objects hold), then by display name.
     fn table_index(&self, sheet: &str, name: &str) -> Result<usize, String> {
         self.tables
             .get(sheet)
             .and_then(|tables| {
-                tables.iter().position(|t| {
-                    t.display_name.eq_ignore_ascii_case(name) || t.name.eq_ignore_ascii_case(name)
-                })
+                tables
+                    .iter()
+                    .position(|t| t.name.eq_ignore_ascii_case(name))
+                    .or_else(|| {
+                        tables
+                            .iter()
+                            .position(|t| t.display_name.eq_ignore_ascii_case(name))
+                    })
             })
             .ok_or_else(|| format!("Table '{}' not found", name))
     }
@@ -133,16 +142,103 @@ impl Vm {
             }
             other => {
                 let name = vba_to_str(other);
-                tables.iter().find(|t| {
-                    t.display_name.eq_ignore_ascii_case(&name) || t.name.eq_ignore_ascii_case(&name)
-                })
+                // `ListObjects("Sales")` means the name the user sees.
+                tables
+                    .iter()
+                    .find(|t| t.display_name.eq_ignore_ascii_case(&name))
+                    .or_else(|| tables.iter().find(|t| t.name.eq_ignore_ascii_case(&name)))
             }
         };
         let table = found.ok_or_else(|| "Subscript out of range".to_string())?;
         Ok(ObjectRef::Table(TableRef::ListObject {
-            name: table.display_name.clone(),
+            name: table.name.clone(),
             sheet,
         }))
+    }
+
+    /// The cells a structured reference names inside `Range(...)` on `sheet`:
+    /// `Sales` (its data rows), `Sales[Amount]`, `Sales[#All]`,
+    /// `Sales[[#Headers],[Amount]]`, `Sales[[Qty]:[Amount]]`, ... — the
+    /// forms the macro recorder writes. `None` when `text` names no table
+    /// on that sheet or a column it doesn't have.
+    pub(super) fn structured_ref_rect(&self, sheet: &str, text: &str) -> Option<Rect> {
+        let text = text.trim();
+        let (name, spec) = match text.find('[') {
+            Some(i) if text.ends_with(']') => (&text[..i], &text[i + 1..text.len() - 1]),
+            Some(_) => return None,
+            None => (text, ""),
+        };
+        let tables = self.tables.get(sheet)?;
+        let table = tables
+            .iter()
+            .find(|t| t.display_name.eq_ignore_ascii_case(name))
+            .or_else(|| tables.iter().find(|t| t.name.eq_ignore_ascii_case(name)))?;
+        let ((top, left), (bottom, right)) = table.ref_range;
+        let first_data = top + table.header_row_count;
+        let last_data = bottom - table.totals_row_count;
+        // Split `[#All],[Qty]:[Amount]` (or a bare `Amount` / `#All`) into
+        // its parts.
+        let parts: Vec<&str> = if spec.starts_with('[') {
+            spec.split(',').map(str::trim).collect()
+        } else if spec.is_empty() {
+            Vec::new()
+        } else {
+            vec![spec]
+        };
+        let (mut row1, mut row2) = (first_data, last_data);
+        let (mut col1, mut col2) = (left, right);
+        let column = |label: &str| {
+            let label = label.trim().trim_start_matches('[').trim_end_matches(']');
+            table
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(label))
+                .map(|i| left + i as u32)
+        };
+        for part in parts {
+            let inner = part.trim_start_matches('[').trim_end_matches(']');
+            match inner.to_ascii_lowercase().as_str() {
+                "#all" => (row1, row2) = (top, bottom),
+                "#data" => (row1, row2) = (first_data, last_data),
+                "#headers" if table.header_row_count > 0 => (row1, row2) = (top, top),
+                "#totals" if table.totals_row_count > 0 => (row1, row2) = (bottom, bottom),
+                "#this row" | "@" | "#headers" | "#totals" => return None,
+                _ => {
+                    let (a, b) = match part.split_once("]:[") {
+                        Some((a, b)) => (column(a)?, column(b)?),
+                        None => {
+                            let c = column(part)?;
+                            (c, c)
+                        }
+                    };
+                    (col1, col2) = (a.min(b), a.max(b));
+                }
+            }
+        }
+        if row1 > row2 {
+            return None;
+        }
+        Some(Rect {
+            start_row: row1,
+            start_col: col1,
+            end_row: row2,
+            end_col: col2,
+        })
+    }
+
+    /// What `lo.Sort.Apply` sorts: the header row (if any) and the data
+    /// rows, never the totals row; and whether there is a header row.
+    pub(super) fn table_sort_block(&self, sheet: &str, name: &str) -> Result<(Rect, bool), String> {
+        let layout = self.table_layout(sheet, name)?;
+        Ok((
+            Rect {
+                start_row: layout.top,
+                start_col: layout.left,
+                end_row: layout.last_data_row(),
+                end_col: layout.right,
+            },
+            layout.header_rows > 0,
+        ))
     }
 
     /// One navigation step from a table object.
@@ -153,6 +249,9 @@ impl Vm {
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
         match (table, member) {
+            (TableRef::ListObject { sheet, name }, "autofilter") if args.is_empty() => {
+                Ok(self.autofilter_object(&sheet, Some(name)))
+            }
             (TableRef::ListObjects(sheet), "item") => {
                 let [item] = args else {
                     return Err("ListObjects.Item takes one name or index".to_string());
@@ -161,6 +260,9 @@ impl Vm {
                 self.list_object_item(sheet, &item)
             }
             (TableRef::ListObjects(sheet), "add") => self.list_objects_add(&sheet, args),
+            (TableRef::ListObject { sheet, name }, "sort") if args.is_empty() => {
+                Ok(Vm::sort_object(sheet, Some(name)))
+            }
             (TableRef::ListObject { sheet, name }, member) => {
                 self.list_object_nav(sheet, name, member, args)
             }
@@ -422,19 +524,61 @@ impl Vm {
                 if new_name.is_empty() || new_name.contains(char::is_whitespace) {
                     return Err(format!("Invalid table name '{}'", new_name));
                 }
-                if self.tables.values().flatten().any(|t| {
-                    !t.display_name.eq_ignore_ascii_case(&name)
-                        && t.display_name.eq_ignore_ascii_case(&new_name)
-                }) {
+                let own = self.table_index(&sheet, &name)?;
+                let taken = self.tables.iter().any(|(key, tables)| {
+                    tables.iter().enumerate().any(|(i, t)| {
+                        !(key == &sheet && i == own)
+                            && (t.display_name.eq_ignore_ascii_case(&new_name)
+                                || t.name.eq_ignore_ascii_case(&new_name))
+                    })
+                });
+                if taken {
                     return Err(format!("A table named '{}' already exists", new_name));
                 }
-                self.edit_table_on_sheet(&sheet, &name, Some(&new_name), None, None, None, &[], &[])
+                let old_name = self.tables[&sheet][own].display_name.clone();
+                self.edit_table_on_sheet(
+                    &sheet,
+                    &name,
+                    Some(&new_name),
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &[],
+                )?;
+                self.rename_table_in_formulas(&old_name, &new_name);
+                Ok(())
             }
             (table, property) => Err(format!(
                 "{} property '{}' can't be set",
                 table_type_name(&table),
                 property
             )),
+        }
+    }
+
+    /// Excel rewrites `Old[Column]` to `New[Column]` in every formula when a
+    /// table is renamed; without it the formulas point at no table.
+    fn rename_table_in_formulas(&mut self, old: &str, new: &str) {
+        let mut changed = false;
+        for (sheet, cells) in self.sheets.iter_mut() {
+            for (position, cell) in cells.iter_mut() {
+                let Some(formula) = cell.formula.as_deref() else {
+                    continue;
+                };
+                if let Some(rewritten) = rename_table_refs(formula, old, new) {
+                    cell.formula = Some(rewritten);
+                    if let Some(cache) = self.formula_ast_cache.get_mut(sheet) {
+                        cache.remove(position);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.formula_plan.clear();
+            self.workbook_formula_structure_dirty = true;
+            self.cell_index_dirty = true;
         }
     }
 
@@ -494,10 +638,12 @@ impl Vm {
             return Err("a table needs at least its header row".to_string());
         }
         let new_ref = ((layout.top, layout.left), (bottom, layout.right));
+        let own = self.table_index(sheet, name)?;
         if let Some(tables) = self.tables.get(sheet)
-            && tables.iter().any(|t| {
-                !t.display_name.eq_ignore_ascii_case(name) && rects_overlap(t.ref_range, new_ref)
-            })
+            && tables
+                .iter()
+                .enumerate()
+                .any(|(i, t)| i != own && rects_overlap(t.ref_range, new_ref))
         {
             return Err("the table would overlap another table".to_string());
         }
@@ -645,7 +791,12 @@ impl Vm {
         let existing: Vec<String> = self
             .tables
             .values()
-            .flat_map(|tables| tables.iter().map(|t| t.display_name.to_lowercase()))
+            .flat_map(|tables| {
+                // A renamed table keeps its original `name`, so avoid both.
+                tables
+                    .iter()
+                    .flat_map(|t| [t.display_name.to_lowercase(), t.name.to_lowercase()])
+            })
             .collect();
         let name = (1..)
             .map(|n| format!("Table{}", n))
@@ -682,7 +833,7 @@ impl Vm {
                         .map(|t| {
                             ObjectRef::Table(TableRef::ListObject {
                                 sheet: sheet.clone(),
-                                name: t.display_name.clone(),
+                                name: t.name.clone(),
                             })
                         })
                         .collect()
@@ -716,6 +867,41 @@ impl Vm {
             }
         })
     }
+}
+
+/// `formula` with each structured reference to table `old` (`old[...]`,
+/// any case, outside string literals) renamed to `new`; `None` if there is none.
+fn rename_table_refs(formula: &str, old: &str, new: &str) -> Option<String> {
+    let chars: Vec<char> = formula.chars().collect();
+    let old_chars: Vec<char> = old.chars().collect();
+    let is_name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '.' || c == '\\';
+    let mut out = String::with_capacity(formula.len());
+    let mut changed = false;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            in_string = !in_string;
+        }
+        if !in_string
+            && (i == 0 || !is_name_char(chars[i - 1]))
+            && chars.len() > i + old_chars.len()
+            && chars[i + old_chars.len()] == '['
+            && chars[i..i + old_chars.len()]
+                .iter()
+                .zip(&old_chars)
+                .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
+        {
+            out.push_str(new);
+            i += old_chars.len();
+            changed = true;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    changed.then_some(out)
 }
 
 pub(super) fn table_type_name(table: &TableRef) -> &'static str {
@@ -829,5 +1015,285 @@ mod tests {
         let mut vm = Vm::new();
         let err = run(&mut vm, &format!("{SETUP}    lo.Name = \"has space\"")).unwrap_err();
         assert!(err.contains("Invalid table name"), "{err}");
+    }
+
+    #[test]
+    fn table_members_methods_and_their_errors() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        let r = run(
+            &mut vm,
+            &format!(
+                "{SETUP}    On Error Resume Next
+    MsgBox \"1 \" & ws.ListObjects.Item(1).Name & ws.ListObjects.Item(\"stock\").Name & \" \" & Err.Description: Err.Clear
+    x = ws.ListObjects.Item(1, 2).Name
+    MsgBox \"2 \" & Err.Description: Err.Clear
+    x = ws.ListObjects(1, 2).Name
+    MsgBox \"3 \" & Err.Description: Err.Clear
+    MsgBox \"4 \" & (lo.TotalsRowRange Is Nothing) & \" \" & lo.ShowTotals & \" \" & lo.ShowHeaders & \" \" & Err.Description: Err.Clear
+    x = lo.ListRows(9).Range.Address
+    MsgBox \"5 \" & Err.Description: Err.Clear
+    x = lo.ListRows(1, 2).Range.Address
+    MsgBox \"6 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(\"Nope\").Index
+    MsgBox \"7 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(1, 2).Index
+    MsgBox \"8 \" & Err.Description: Err.Clear
+    x = lo.Frob
+    MsgBox \"9 \" & Err.Description: Err.Clear
+    x = lo.ListColumns(1).Frob
+    MsgBox \"10 \" & Err.Description: Err.Clear
+    lo.Comment = \"c\"
+    MsgBox \"11 \" & Err.Description: Err.Clear
+    ws.Range(\"A9\").Value = \"H\"
+    ws.ListObjects.Add(1, ws.Range(\"A9:A10\"), , 1).Name = \"Other\"
+    ws.ListObjects(\"Other\").Name = \"STOCK\"
+    MsgBox \"12 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B5\")
+    MsgBox \"13 \" & lo.Range.Address & \" \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A2:B5\")
+    MsgBox \"14 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:C5\")
+    MsgBox \"15 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B2,D4\")
+    MsgBox \"16 \" & Err.Description: Err.Clear
+    lo.Resize 5
+    MsgBox \"17 \" & Err.Description: Err.Clear
+    lo.Resize
+    MsgBox \"18 \" & Err.Description: Err.Clear
+    lo.Resize ws.Range(\"A1:B12\")
+    MsgBox \"19 \" & Err.Description: Err.Clear
+    lo.Unlist
+    MsgBox \"20 \" & Err.Description: Err.Clear
+    lo.ListRows.Add Position:=1
+    MsgBox \"21 \" & Err.Description: Err.Clear
+    lo.ListRows.Add 6
+    MsgBox \"22 \" & lo.ListRows.Count & \" \" & Err.Description: Err.Clear
+    ws.Range(\"A6\").Value = \"blocker\"
+    lo.ListRows.Add
+    MsgBox \"23 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 2, ws.Range(\"F1:F3\")
+    MsgBox \"24 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"F1:F3\"), , 2
+    MsgBox \"25 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1
+    MsgBox \"26 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"F1:F3,H1:H2\")
+    MsgBox \"27 \" & Err.Description: Err.Clear
+    Worksheets.Add.Name = \"S2\"
+    Worksheets(\"Sheet1\").ListObjects.Add 1, Worksheets(\"S2\").Range(\"A1:A3\")
+    MsgBox \"28 \" & Err.Description: Err.Clear
+    ws.ListObjects.Add SourceType:=1, Source:=ws.Range(\"J1:K4\"), XlListObjectHasHeaders:=1
+    MsgBox \"29 \" & ws.ListObjects.Count & \" \" & Err.Description: Err.Clear
+    ws.ListObjects.Add 1, ws.Range(\"A2:B2\")
+    MsgBox \"30 \" & Err.Description: Err.Clear
+    Dim t
+    For Each t In ws.ListObjects
+        MsgBox \"31 \" & t.Name
+    Next
+    lo.ListRows(1).Delete
+    lo.ListRows(1).Delete
+    MsgBox \"32 \" & lo.ListRows.Count & \" \" & (lo.DataBodyRange Is Nothing) & \" \" & Err.Description: Err.Clear
+    Set c = lo.ListColumns(2)
+    lo.Resize ws.Range(\"A1:B1\")
+    MsgBox \"33 \" & Err.Description: Err.Clear"
+            ),
+        );
+        r.unwrap();
+        let expected = [
+            "1 StockStock ",
+            "2 ListObjects.Item takes one name or index",
+            "3 ListObjects takes one name or index",
+            "4 True False True ",
+            "5 Subscript out of range",
+            "6 ListRows takes one index",
+            "7 Subscript out of range",
+            "8 ListColumns takes one name or index",
+            "9 ListObject property 'frob' is not implemented",
+            "10 ListColumn property 'frob' is not implemented",
+            "11 ListObject property 'comment' can't be set",
+            "12 A table named 'STOCK' already exists",
+            "13 $A$1:$B$5 ",
+            "14 ListObject.Resize must keep the table's top-left cell",
+            "15 ListObject.Resize can only change the number of rows",
+            "16 ListObject.Resize needs one area",
+            "17 expected a Range",
+            "18 ListObject.Resize takes one Range",
+            "19 the table would overlap another table",
+            "20 ",
+            "21 ListRows.Add with a Position inside the table is not supported; add at the end",
+            "22 4 ListRows.Add with a Position inside the table is not supported; add at the end",
+            "23 ListRows.Add: the row below the table is not empty (cells are not shifted)",
+            "24 ListObjects.Add supports only SourceType xlSrcRange",
+            "25 ListObjects.Add with xlNo (no header row) is not supported",
+            "26 ListObjects.Add needs a Source range",
+            "27 ListObjects.Add needs a one-area range",
+            "28 ListObjects.Add: the Source is on another sheet",
+            "29 2 table header row must have no blank cells",
+            "30 table range overlaps an existing table on this sheet",
+            "31 Stock",
+            "31 Other",
+            "32 2 False ",
+            "33 a table needs at least its header row",
+        ];
+        assert_eq!(vm.take_messages(), expected);
+    }
+
+    /// `Range.Formula = "=SUM(Sales[Amt])"` is accepted and calculated, and
+    /// renaming the table rewrites the formula as Excel does.
+    #[test]
+    fn structured_reference_formulas_from_vba_follow_table_renames() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        run(
+            &mut vm,
+            "    Range(\"A1\").Value = \"Amt\": Range(\"A2\").Value = 2: Range(\"A3\").Value = 5
+    Dim lo As ListObject
+    Set lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:A3\"), , xlYes)
+    lo.Name = \"Sales\"
+    Range(\"C1\").Formula = \"=SUM(Sales[Amt])\"
+    MsgBox Range(\"C1\").Value
+    lo.Name = \"Regions\"
+    lo.ListRows.Add
+    lo.ListRows(3).Range.Value = 10
+    MsgBox Range(\"C1\").Formula",
+        )
+        .unwrap();
+        assert_eq!(vm.take_messages(), ["7", "=SUM(Regions[Amt])"]);
+        vm.recalculate_all().unwrap();
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(17));
+        let err = run(&mut vm, "    Range(\"D1\").Formula = \"=SUM(Nope[Amt])\"").unwrap_err();
+        assert!(err.contains("Expected"), "{err}");
+    }
+
+    /// Tables whose names differ only in digits or non-ASCII text keep
+    /// separate structured references (their stand-in names collided).
+    #[test]
+    fn structured_references_to_similar_table_names_stay_apart() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        run(
+            &mut vm,
+            "    Range(\"A1\").Value = \"Amt\": Range(\"A2\").Value = 1
+    Range(\"B1\").Value = \"Amt\": Range(\"B2\").Value = 20
+    Range(\"C1\").Value = \"Amt\": Range(\"C2\").Value = 300
+    Range(\"D1\").Value = \"Amt\": Range(\"D2\").Value = 4000
+    ActiveSheet.ListObjects.Add xlSrcRange, Range(\"A1:A2\"), , xlYes
+    ActiveSheet.ListObjects.Add xlSrcRange, Range(\"B1:B2\"), , xlYes
+    ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"C1:C2\"), , xlYes).Name = \"売上\"
+    ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"D1:D2\"), , xlYes).Name = \"費用\"
+    Range(\"F1\").Formula = \"=SUM(Table1[Amt])\"
+    Range(\"F2\").Formula = \"=SUM(Table2[Amt])\"
+    Range(\"F3\").Formula = \"=SUM(売上[Amt])\"
+    Range(\"F4\").Formula = \"=SUM(費用[Amt])\"",
+        )
+        .unwrap();
+        vm.recalculate_all().unwrap();
+        let got: Vec<Variant> = (1..=4).map(|r| vm.get_cell(r, 6)).collect();
+        assert_eq!(
+            got,
+            [1, 20, 300, 4000].map(Variant::Integer),
+            "{:?}",
+            vm.tables["sheet1"]
+                .iter()
+                .map(|t| &t.display_name)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rename_table_refs_rewrites_only_that_tables_references() {
+        let cases = [
+            ("=SUM(Sales[Amt])", Some("=SUM(Regions[Amt])")),
+            (
+                "=sales[@Amt]*2+SALES[[#Totals],[Amt]]",
+                Some("=Regions[@Amt]*2+Regions[[#Totals],[Amt]]"),
+            ),
+            ("=SUM(MySales[Amt])+\"Sales[x]\"", None),
+            ("=Sales!A1+Sales2[Amt]", None),
+        ];
+        for (formula, expected) in cases {
+            assert_eq!(
+                rename_table_refs(formula, "Sales", "Regions").as_deref(),
+                expected,
+                "{formula}"
+            );
+        }
+    }
+
+    /// A table object keeps working after `lo.Name = ...`, and tables created
+    /// after a rename never reuse a live internal name (1.0.21 evaluation).
+    #[test]
+    fn table_objects_survive_renames_and_new_tables_get_unique_names() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        run(
+            &mut vm,
+            "    Range(\"A1\").Value = \"Region\": Range(\"A2\").Value = \"Kyoto\"
+    Range(\"B1\").Value = \"Amount\": Range(\"B2\").Value = 2
+    ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:A2\"), , xlYes).Name = \"Sales\"
+    ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"B1:B2\"), , xlYes).Name = \"Costs\"
+    MsgBox ActiveSheet.ListObjects(\"Costs\").Range.Address & \" \" & ActiveSheet.ListObjects(\"Sales\").Range.Address
+    Dim lo As ListObject
+    Set lo = ActiveSheet.ListObjects(\"Sales\")
+    lo.Name = \"Regions\"
+    lo.ListRows.Add
+    lo.ListRows(2).Range.Value = \"Osaka\"
+    MsgBox lo.Name & \" \" & lo.Range.Address & \" \" & Range(\"A3\").Value
+    Dim t
+    For Each t In ActiveSheet.ListObjects
+        t.Name = t.Name & \"X\"
+        MsgBox t.Name & \" \" & t.Range.Address
+    Next
+    On Error Resume Next
+    lo.Name = \"Table2\"
+    MsgBox Err.Description",
+        )
+        .unwrap();
+        assert_eq!(
+            vm.take_messages(),
+            [
+                "$B$1:$B$2 $A$1:$A$2",
+                "Regions $A$1:$A$3 Osaka",
+                "RegionsX $A$1:$A$3",
+                "CostsX $B$1:$B$2",
+                "A table named 'Table2' already exists",
+            ]
+        );
+        let names: Vec<&str> = vm.tables["sheet1"]
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["Table1", "Table2"]);
+    }
+
+    #[test]
+    fn renamed_tables_keep_their_names_and_chains_read_through() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        run(
+            &mut vm,
+            &format!(
+                "{SETUP}    ws.Range(\"A9\").Value = \"H\"
+    Dim other As ListObject
+    Set other = ws.ListObjects.Add(xlSrcRange, ws.Range(\"A9:A10\"), , xlYes)
+    MsgBox other.Name & \" \" & other.Range.Address & \" \" & ws.ListObjects(2).Name
+    MsgBox lo.Parent.Name & \" \" & lo.DataBodyRange.Rows.Count & \" \" & lo.HeaderRowRange.Cells.Count
+    Dim t
+    For Each t In ws.ListObjects
+        MsgBox t.Name & \" \" & t.Range.Address
+    Next"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            vm.take_messages(),
+            [
+                "Table2 $A$9:$A$10 Table2",
+                "sheet1 2 2",
+                "Stock $A$1:$B$3",
+                "Table2 $A$9:$A$10"
+            ]
+        );
     }
 }

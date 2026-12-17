@@ -306,7 +306,9 @@ fn aggregate_covers_every_function_number() {
     close("=AGGREGATE(11,0,A1:A5)", 2.0);
     close("=AGGREGATE(12,0,A1:A4)", 2.5);
     close("=AGGREGATE(12,0,A1:A5)", 3.0);
-    close("=AGGREGATE(13,0,A1:A5)", 1.0);
+    // no value repeats: no mode, as MODE.SNGL
+    error("=AGGREGATE(13,0,A1:A5)", ExcelError::NA);
+    close("=AGGREGATE(13,0,A1:A5,A2)", 2.0);
     close("=AGGREGATE(14,0,A1:A5,2)", 4.0);
     close("=AGGREGATE(15,0,A1:A5,2)", 2.0);
     close("=AGGREGATE(16,0,A1:A5,0.5)", 3.0);

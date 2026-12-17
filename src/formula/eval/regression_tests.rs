@@ -387,3 +387,359 @@ fn approximate_lookups_order_text_like_excel() {
         assert_eq!(calc(formula), Ok(expected), "{formula}");
     }
 }
+
+fn sales() -> HashMap<(u32, u32), CellContent> {
+    let mut cells = HashMap::new();
+    let rows = [
+        ("N", "x", 2023, 10),
+        ("N", "y", 2023, 20),
+        ("N", "x", 2024, 30),
+        ("S", "y", 2023, 40),
+        ("S", "x", 2024, 50),
+        ("S", "y", 2024, 60),
+        ("N", "y", 2024, 70),
+        ("S", "x", 2023, 80),
+    ];
+    for (i, (region, product, year, amount)) in rows.iter().enumerate() {
+        let r = i as u32 + 1;
+        for (c, value) in [
+            (1, Variant::Str(region.to_string())),
+            (2, Variant::Str(product.to_string())),
+            (3, Variant::Integer(*year)),
+            (4, Variant::Integer(*amount)),
+        ] {
+            cells.insert(
+                (r, c),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
+    }
+    cells
+}
+
+fn render(value: &Variant) -> String {
+    match value {
+        Variant::Array(items) => items.iter().map(render).collect::<Vec<_>>().join(","),
+        Variant::Str(s) => s.clone(),
+        Variant::Empty => String::new(),
+        Variant::Error(e) => e.to_string(),
+        other => vba_to_str_for_tests(other),
+    }
+}
+
+fn vba_to_str_for_tests(value: &Variant) -> String {
+    match value {
+        Variant::Integer(n) => n.to_string(),
+        Variant::Float(f) => format!("{f}"),
+        Variant::Boolean(b) => b.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn pivotby_and_groupby_layouts() {
+    let formulas = [
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM)",
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM,0,2)",
+        "=PIVOTBY(A1:B8,C1:C8,D1:D8,SUM,0,-2)",
+        "=PIVOTBY(A1:A8,B1:C8,D1:D8,SUM,0,1,,2)",
+        "=PIVOTBY(A1:A8,B1:C8,D1:D8,SUM,0,1,,-2)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,HSTACK(SUM,COUNT))",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,VSTACK(SUM,MAX))",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,HSTACK(SUM,COUNT),0,0,,0)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,VSTACK(SUM,MAX),0,1,,1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,3)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,-1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,1,1,-1)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,PERCENTOF)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,,1,,A1:A8=\"N\")",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1,,1,,,2)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,3)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,1.5)",
+        "=PIVOTBY(A1:A8,C1:C8,D1:D8,SUM,0,\"x\")",
+        "=PIVOTBY(A1:A8,C1:C7,D1:D8,SUM)",
+        "=GROUPBY(A1:B8,D1:D8,SUM,0,2)",
+        "=GROUPBY(A1:B8,D1:D8,SUM,0,-2)",
+        "=GROUPBY(A1:A8,D1:D8,HSTACK(SUM,AVERAGE))",
+        "=GROUPBY(A1:A8,D1:D8,VSTACK(SUM,MIN))",
+        "=GROUPBY(A1:A8,C1:D8,SUM,0,1,-1)",
+        "=GROUPBY(A1:A8,D1:D8,SUM,0,1,,A1:A8=\"S\")",
+        "=GROUPBY(A1:A8,D1:D8,SUM,0,1,,,1)",
+        "=GROUPBY(A1:A8,D1:D8,COUNTA)",
+        "=GROUPBY(A1:A8,D1:D8,LAMBDA(x,MAX(x)-MIN(x)))",
+    ];
+    let lines: Vec<String> = formulas
+        .iter()
+        .map(|formula| {
+            let value = evaluate(&fparse(formula).unwrap(), &sales())
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+            format!("{formula} => {}", render(&value))
+        })
+        .collect();
+    let expected: Vec<&str> = include_str!("pivot_layouts_expected.txt").lines().collect();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn parser_limits_and_damaged_formulas_are_errors_not_panics() {
+    // a main-thread-sized stack: 256 nested parentheses in a debug build
+    // need more than the 2 MB a test thread gets
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(parser_limits_body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn parser_limits_body() {
+    let expect_err = |formula: &str, needle: &str| {
+        let err = fparse(formula).expect_err(formula);
+        assert!(err.contains(needle), "{formula}: {err}");
+    };
+    expect_err(&format!("={}1", "-".repeat(300)), "maximum depth");
+    expect_err(
+        &format!("={}1{}", "(".repeat(300), ")".repeat(300)),
+        "depth",
+    );
+    for op in ["+", "&", "*", "^", "=", "%+"] {
+        expect_err(
+            &format!("={}", vec!["1"; 100_001].join(op)),
+            "too many operands",
+        );
+    }
+    let many = |r: &str| format!("=SUM({})", vec![r; 5000].join(","));
+    expect_err(&many("A1"), "too many operands");
+    expect_err(&many("A1:B2"), "too many operands");
+    assert!(fparse(&format!("=SUM({})", vec!["A1"; 4000].join(","))).is_ok());
+    expect_err(
+        &format!("={}", "ABS(".repeat(300) + "1" + &")".repeat(300)),
+        "depth",
+    );
+    expect_err("={1,2;3", "array constant");
+    expect_err("={1,(2)}", "array constant");
+    assert!(matches!(calc("=2>=1"), Ok(Variant::Boolean(true))));
+    let formulas = [
+        "=SUM(Sheet1!$A$1:$B$2,'My Sheet'!C3,{1,2;3,4},-A:A,1:1)>=IF(A1<>\"x\",1.5E+3,#N/A)",
+        "=LET(x,SEQUENCE(3),y,LAMBDA(a,a*2),MAP(x,y))&TEXT(DATE(2020,1,2),\"yyyy\")",
+        "=Table1[[#Headers],[Qty]]+INDEX(Table1[Qty],1)%+[Book.xlsx]Sheet1!A1^2",
+        "=_xlfn.XLOOKUP(\"a\",A1:A9,B1:B9,,0)*-+-R1C1",
+    ];
+    for formula in formulas {
+        for (cut, _) in formula.char_indices().skip(1) {
+            let _ = fparse(&formula[..cut]).map(|expr| evaluate(&expr, &HashMap::new()));
+        }
+    }
+}
+#[test]
+fn filter_picks_rows_or_columns_of_computed_arrays() {
+    let values = |formula: &str| match calc(formula) {
+        Ok(Variant::Array(values)) => values,
+        other => panic!("{formula}: {other:?}"),
+    };
+    assert_eq!(
+        values("=FILTER(SEQUENCE(4),SEQUENCE(4)>2)"),
+        vec![Variant::Integer(3), Variant::Integer(4)]
+    );
+    assert_eq!(
+        values("=FILTER({1,2;3,4},{1,0})"),
+        vec![Variant::Integer(1), Variant::Integer(3)]
+    );
+    assert_eq!(
+        values("=FILTER({1,2;3,4},{TRUE;FALSE})"),
+        vec![Variant::Integer(1), Variant::Integer(2)]
+    );
+    assert_eq!(
+        values("=FILTER({1,2,3},{1,0,1})"),
+        vec![Variant::Integer(1), Variant::Integer(3)]
+    );
+    assert!(calc("=FILTER({1,2;3,4},{1,0,1})").is_err());
+}
+
+/// `sales()` plus column E holding numbers mixed with text, an error, a
+/// boolean and an empty string.
+fn mixed() -> HashMap<(u32, u32), CellContent> {
+    let mut cells = sales();
+    let column = [
+        Variant::Integer(5),
+        Variant::Str("t".into()),
+        Variant::Error(ExcelError::DivZero),
+        Variant::Float(2.5),
+        Variant::Boolean(true),
+        Variant::Integer(8),
+        Variant::Str(String::new()),
+        Variant::Integer(1),
+    ];
+    for (i, value) in column.into_iter().enumerate() {
+        cells.insert(
+            (i as u32 + 1, 5),
+            CellContent {
+                formula: None,
+                value,
+            },
+        );
+    }
+    cells
+}
+
+#[test]
+fn aggregate_and_subtotal_over_mixed_values() {
+    let mut formulas = Vec::new();
+    for function in 1..=19 {
+        for option in 0..=7 {
+            let k = match function {
+                14 | 15 => ",2",
+                16 | 18 => ",0.5",
+                17 => ",2.7",
+                19 => ",1",
+                _ => "",
+            };
+            formulas.push(format!("=AGGREGATE({function},{option},E1:E8{k})"));
+            formulas.push(format!("=AGGREGATE({function},{option},D1:D8{k})"));
+        }
+    }
+    for function in (1..=11).chain(101..=111) {
+        formulas.push(format!("=SUBTOTAL({function},D1:D8,E1:E8)"));
+        formulas.push(format!("=SUBTOTAL({function},D1:D8)"));
+    }
+    formulas.extend(
+        [
+            "=AGGREGATE(14,6,E1:E8)",
+            "=AGGREGATE(14,6,E1:E8,9)",
+            "=AGGREGATE(16,6,E1:E8,2)",
+            "=AGGREGATE(20,0,D1:D8)",
+            "=AGGREGATE(1,8,D1:D8)",
+            "=AGGREGATE(1,0)",
+            "=AGGREGATE(4,0,D1:D8,E1:E8)",
+            "=AGGREGATE(7,0,D1)",
+            "=AGGREGATE(13,0,D1:D8)",
+            "=AGGREGATE(13,0,{1,2,2,3,3})",
+            "=MODE.SNGL(D1:D8)",
+            "=QUARTILE.INC(D1:D8,2.7)",
+            "=AGGREGATE(13,6,{1,2,3})",
+            "=SUBTOTAL(12,D1:D8)",
+            "=SUBTOTAL(9)",
+        ]
+        .map(String::from),
+    );
+    let cells = mixed();
+    let got: String = formulas
+        .iter()
+        .map(|formula| {
+            let value = fparse(formula)
+                .and_then(|expr| evaluate(&expr, &cells))
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+            format!("{formula} => {}\n", render(&value))
+        })
+        .collect();
+    if std::env::var_os("UPDATE_EXPECT").is_some() {
+        std::fs::write("src/formula/eval/aggregate_expected.txt", &got).unwrap();
+        return;
+    }
+    assert_eq!(got, include_str!("aggregate_expected.txt"));
+}
+
+#[test]
+fn rare_argument_shapes() {
+    let mut formulas: Vec<String> = Vec::new();
+    for month in [
+        "Jan", "February", "mar", "April", "May", "jun", "July", "Aug", "Sept", "October", "nov",
+        "December", "Foo",
+    ] {
+        formulas.push(format!("=DATEVALUE(\"5 {month} 2020\")"));
+        formulas.push(format!("=MONTH(\"{month} 5, 2020\")"));
+    }
+    for code in [
+        "BEF", "LUF", "DEM", "ESP", "FRF", "IEP", "ITL", "NLG", "ATS", "PTE", "FIM", "GRD", "SIT",
+        "XXX",
+    ] {
+        formulas.push(format!("=EUROCONVERT(100,\"{code}\",\"EUR\")"));
+        formulas.push(format!("=EUROCONVERT(100,\"EUR\",\"{code}\",TRUE,3)"));
+    }
+    for weekend in (1..=7).chain(11..=17).chain([0, 99]) {
+        formulas.push(format!(
+            "=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,31),{weekend})"
+        ));
+    }
+    formulas.push("=WORKDAY.INTL(DATE(2024,1,1),10,\"0000011\")".into());
+    formulas.push("=WORKDAY.INTL(DATE(2024,1,1),10,\"1111111\")".into());
+    for name in [
+        "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH", "SEC", "SECH", "CSC", "CSCH", "COT",
+        "COTH", "ACOT", "ACOTH",
+    ] {
+        for x in ["0", "0.5", "2", "-3", "\"x\"", "1E+308"] {
+            formulas.push(format!("={name}({x})"));
+        }
+        formulas.push(format!("={name}(1,2)"));
+    }
+    for z in [
+        "i", "-i", "+i", "3", "-2.5", "4j", "1+i", "2-3i", "1.5e2+2i", "x", "1+2k", "", "+", "-",
+    ] {
+        formulas.push(format!("=IMABS(\"{z}\")"));
+        formulas.push(format!("=IMREAL(\"{z}\")&\"|\"&IMAGINARY(\"{z}\")"));
+    }
+    for (xml, xpath) in [
+        ("<a><b>1</b><b>2</b></a>", "//b"),
+        ("<a><b x=\"7\">1</b></a>", "//b/@x"),
+        ("<?xml version=\"1.0\"?><!-- c --><a><b>1</b></a>", "/a/b"),
+        ("<a><b>1</c></a>", "//b"),
+        ("<a><b>1", "//b"),
+        ("<a><b>1</b></a>", "//b/text()"),
+        ("<a><b>1</b></a>", ""),
+        ("<a><b/></a>tail", "//b"),
+        ("<a><b><c>q</c></b></a>", "/a//c"),
+        ("<a><b>1</b>", "//z"),
+    ] {
+        formulas.push(format!(
+            "=FILTERXML(\"{}\",\"{xpath}\")",
+            xml.replace('"', "\"\"")
+        ));
+    }
+    for function in 1..=11 {
+        formulas.push(format!("=SUBTOTAL({function},A1:B8)"));
+        formulas.push(format!("=SUBTOTAL({function},D1)"));
+    }
+    formulas.extend(
+        [
+            "=CHOOSE({1,2},10,20)",
+            "=CHOOSE({1;3},A1:A2,B1:B2,C1:C2)",
+            "=CHOOSE({1,9},1,2)",
+            "=CHOOSE(SEQUENCE(2),D1:D2,D3:D4)",
+            "=XLOOKUP(10,D1:D8,A1:B8)",
+            "=XLOOKUP(10,A1:B8,D1:D8)",
+            "=LOOKUP(25,D1:D8,A1:A8)",
+            "=LOOKUP(25,D1:D8,A1:A2)",
+        ]
+        .map(String::from),
+    );
+    let cells = sales();
+    let got: String = formulas
+        .iter()
+        .map(|formula| {
+            let value = fparse(formula)
+                .and_then(|expr| evaluate(&expr, &cells))
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+            format!("{formula} => {}\n", render(&rounded(value)))
+        })
+        .collect();
+    if std::env::var_os("UPDATE_EXPECT").is_some() {
+        std::fs::write("src/formula/eval/rare_arguments_expected.txt", &got).unwrap();
+        return;
+    }
+    assert_eq!(got, include_str!("rare_arguments_expected.txt"));
+}
+
+/// Floats rounded to 12 significant digits: the last digits of libm results
+/// (ACOSH, ...) differ between platforms.
+fn rounded(value: Variant) -> Variant {
+    match value {
+        Variant::Float(f) if f.is_finite() => {
+            Variant::Float(format!("{f:.11e}").parse().unwrap_or(f))
+        }
+        Variant::Array(items) => Variant::Array(items.into_iter().map(rounded).collect()),
+        other => other,
+    }
+}

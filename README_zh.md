@@ -1,16 +1,16 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.20/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.20-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.20)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.21/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.21-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.21)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 
 elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Microsoft Excel，
 即可编辑 `.xlsx`／`.xlsm`、重新计算受支持的公式，并运行或诊断数据处理 VBA。
 项目也提供 CLI 和实验性的 JavaScript/WASM 包。
 
-当前版本为 `1.0.20`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
+当前版本为 `1.0.21`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的
 数据处理子集，不保证任意 VBA 或原生 PivotTable 的编辑。
 
@@ -67,11 +67,12 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
+`repair` 可修复损坏的文件（下载中断、ZIP 或 XML 损坏、引用丢失等），保存为新文件并列出所有改动（见 [docs/repair.md](docs/repair.md)）。自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
 
 ## 支持范围
 

@@ -20,6 +20,16 @@ pub enum RuleRef {
     /// `r.FormatConditions.Add(...)` / `r.FormatConditions(i)`: index into
     /// `Vm::new_conditional_formats[sheet]`.
     FormatCondition { sheet: String, index: usize },
+    /// `r.Borders` (`index` None) or `r.Borders(xlEdgeBottom)`.
+    Borders { range: RangeRef, index: Option<i64> },
+    /// `ws.PageSetup` (sheet key).
+    PageSetup(String),
+    /// `ws.Tab` (sheet key).
+    Tab(String),
+    /// `ws.Hyperlinks` (sheet key).
+    Hyperlinks(String),
+    /// `ThisWorkbook.Names` (`None`) or `ws.Names` (sheet key).
+    Names(Option<String>),
 }
 
 pub(super) fn rule_type_name(rule: &RuleRef) -> &'static str {
@@ -27,6 +37,12 @@ pub(super) fn rule_type_name(rule: &RuleRef) -> &'static str {
         RuleRef::Validation(_) => "Validation",
         RuleRef::FormatConditions(_) => "FormatConditions",
         RuleRef::FormatCondition { .. } => "FormatCondition",
+        RuleRef::Borders { index: None, .. } => "Borders",
+        RuleRef::Borders { .. } => "Border",
+        RuleRef::PageSetup(_) => "PageSetup",
+        RuleRef::Names(_) => "Names",
+        RuleRef::Tab(_) => "Tab",
+        RuleRef::Hyperlinks(_) => "Hyperlinks",
     }
 }
 
@@ -229,6 +245,16 @@ impl Vm {
                 RuleRef::FormatConditions(range),
                 "adduniquevalues" | "addtop10" | "addaboveaverage" | "adddatabar" | "addcolorscale",
             ) => self.format_conditions_add_special(&range, member, args),
+            (RuleRef::Borders { range, index: None }, "item") => {
+                let [index] = args else {
+                    return Err("Borders.Item takes one index".to_string());
+                };
+                let index = to_i64_rounded(&self.eval_expr(index)?)?;
+                Ok(ObjectRef::Rule(RuleRef::Borders {
+                    range,
+                    index: Some(index),
+                }))
+            }
             (RuleRef::FormatConditions(range), "item") => {
                 let [index] = args else {
                     return Err("FormatConditions.Item takes one index".to_string());
@@ -253,6 +279,14 @@ impl Vm {
     ) -> Result<ObjectRef, String> {
         match (member, args) {
             ("validation", []) => Ok(ObjectRef::Rule(RuleRef::Validation(range))),
+            ("borders", []) => Ok(ObjectRef::Rule(RuleRef::Borders { range, index: None })),
+            ("borders", [index]) => {
+                let index = to_i64_rounded(&self.eval_expr(index)?)?;
+                Ok(ObjectRef::Rule(RuleRef::Borders {
+                    range,
+                    index: Some(index),
+                }))
+            }
             ("formatconditions", []) => Ok(ObjectRef::Rule(RuleRef::FormatConditions(range))),
             ("formatconditions", [index]) => {
                 let index = to_f64(&self.eval_expr(index)?)? as i64;
@@ -269,6 +303,21 @@ impl Vm {
     ) -> Result<Variant, String> {
         match rule {
             RuleRef::Validation(range) => self.validation_member(&range, member),
+            RuleRef::Borders { range, index } => self.borders_read(&range, index, member),
+            RuleRef::PageSetup(sheet) => self.page_setup_read(&sheet, member),
+            RuleRef::Tab(sheet) => self.tab_read(&sheet, member),
+            RuleRef::Hyperlinks(_) => {
+                Err(format!("Hyperlinks property '{member}' is not implemented"))
+            }
+            RuleRef::Names(sheet) => match member {
+                "count" => Ok(Variant::Integer(
+                    self.added_names
+                        .iter()
+                        .filter(|n| n.local_sheet == sheet)
+                        .count() as i64,
+                )),
+                _ => Err(format!("Names property '{member}' is not implemented")),
+            },
             RuleRef::FormatConditions(range) => match member {
                 "count" => Ok(Variant::Integer(
                     self.format_condition_slots(&range).len() as i64
@@ -346,12 +395,20 @@ impl Vm {
     ) -> Result<(), String> {
         match rule {
             RuleRef::Validation(range) => self.validation_set(&range, property, value),
+            RuleRef::Borders { range, index } => self.borders_set(&range, index, property, value),
+            RuleRef::Tab(sheet) => self.tab_set(&sheet, property, value),
+            RuleRef::PageSetup(sheet) => {
+                self.check_sheet_not_protected(&sheet, &sheet)?;
+                self.page_setup_set(&sheet, property, value)
+            }
             RuleRef::FormatCondition { sheet, index } => {
                 self.format_condition_set(&sheet, index, property, value)
             }
-            RuleRef::FormatConditions(_) => self.skip_unsupported(&format!(
-                "FormatConditions property '{property}' is not implemented"
-            )),
+            RuleRef::FormatConditions(_) | RuleRef::Names(_) | RuleRef::Hyperlinks(_) => self
+                .skip_unsupported(&format!(
+                    "{} property '{property}' is not implemented",
+                    rule_type_name(&rule)
+                )),
         }
     }
 
@@ -363,6 +420,19 @@ impl Vm {
     ) -> Result<(), String> {
         match (rule, method) {
             (RuleRef::Validation(range), "add") => self.validation_add(&range, args),
+            (RuleRef::Hyperlinks(sheet), "add") => self.hyperlinks_add(&sheet, args),
+            (RuleRef::Names(sheet), "add") => {
+                let values = self.chain_args(args, &["name", "refersto"], "Names.Add")?;
+                let name = values[0]
+                    .as_ref()
+                    .map(vba_to_str)
+                    .ok_or("Names.Add requires Name")?;
+                let refers_to = values[1]
+                    .as_ref()
+                    .map(vba_to_str)
+                    .ok_or("Names.Add requires RefersTo")?;
+                self.add_defined_name(&name, sheet, &refers_to)
+            }
             (RuleRef::Validation(range), "modify") => {
                 self.validation_delete(&range);
                 self.validation_add(&range, args)
@@ -1020,5 +1090,216 @@ mod tests {
         assert_eq!(validation_formula("whole", "10".into()), "10");
         assert_eq!(validation_formula_text("list", "\"a,b\""), "a,b");
         assert_eq!(validation_formula_text("list", "$A$1:$A$3"), "=$A$1:$A$3");
+    }
+
+    #[test]
+    fn every_validation_and_format_condition_shape_reads_back() {
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        let r = run(
+            &mut vm,
+            "    On Error Resume Next
+    Dim t, o
+    For t = 0 To 8
+        For o = 1 To 9
+            Range(\"A1\").Validation.Delete
+            Range(\"A1\").Validation.Add Type:=t, Operator:=o, Formula1:=\"1\", Formula2:=\"9\", AlertStyle:=(o Mod 4)
+            If Err.Number <> 0 Then
+                MsgBox \"V\" & t & \"/\" & o & \" \" & Err.Description: Err.Clear
+            Else
+                With Range(\"A1\").Validation
+                    MsgBox \"V\" & t & \"/\" & o & \" \" & .Type & \" \" & .Operator & \" \" & .Formula1 & \" \" & .Formula2 & \" \" & .AlertStyle & \" \" & .ShowInput & \" \" & .ShowError & \" \" & .InputMessage & \" \" & .ErrorTitle & \" \" & .ErrorMessage
+                    If Err.Number <> 0 Then MsgBox \"VE \" & Err.Description: Err.Clear
+                End With
+            End If
+        Next
+    Next
+    Range(\"A1\").Validation.Add Type:=7, Formula1:=\"=A2>0\"
+    With Range(\"A1\").Validation
+        .IgnoreBlank = False
+        .ShowInput = False
+        .ShowError = False
+        .InputMessage = \"in\"
+        .ErrorTitle = \"et\"
+        .AlertStyle = 3
+        .InCellDropdown = True
+        .IMEMode = 1
+        .Bogus = 1
+        MsgBox \"S \" & .IgnoreBlank & .ShowInput & .ShowError & .InputMessage & .ErrorTitle & .AlertStyle & \" \" & Err.Description: Err.Clear
+        .AlertStyle = 9
+        MsgBox \"S2 \" & Err.Description: Err.Clear
+        x = .Nope
+        MsgBox \"S3 \" & Err.Description: Err.Clear
+        .Modify Type:=1, Operator:=1, Formula1:=\"2\", Formula2:=\"3\"
+        MsgBox \"S4 \" & .Formula1 & Err.Description: Err.Clear
+    End With
+    Range(\"A1\").Validation.Add Type:=3
+    MsgBox \"S5 \" & Err.Description: Err.Clear
+    Range(\"Z9\").Validation.ShowInput = True
+    MsgBox \"S6 \" & Err.Description: Err.Clear
+    Dim i
+    For i = 0 To 13
+        Range(\"C1:C5\").FormatConditions.Delete
+        Range(\"C1:C5\").FormatConditions.Add Type:=i, Operator:=((i Mod 8) + 1), Formula1:=\"=1\", Formula2:=\"=5\", String:=\"ab\", TextOperator:=(i Mod 5)
+        If Err.Number <> 0 Then
+            MsgBox \"F\" & i & \" \" & Err.Description: Err.Clear
+        Else
+            With Range(\"C1\").FormatConditions(1)
+                MsgBox \"F\" & i & \" \" & .Type & \" \" & .Operator & \" \" & .Formula1 & \" \" & .Formula2 & \" \" & .StopIfTrue & \" \" & .Font.Bold & .Font.Italic & \" \" & .Font.Color & \" \" & .AppliesTo.Address
+                If Err.Number <> 0 Then MsgBox \"FE \" & Err.Description: Err.Clear
+            End With
+        End If
+    Next
+    Range(\"D1:D4\").FormatConditions.AddUniqueValues
+    Range(\"D1:D4\").FormatConditions(1).DupeUnique = 1
+    MsgBox \"U \" & Range(\"D1\").FormatConditions(1).Type & Err.Description: Err.Clear
+    Range(\"E1:E4\").FormatConditions.AddAboveAverage
+    Range(\"E1:E4\").FormatConditions.AddDatabar
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=2
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=3
+    Range(\"E1:E4\").FormatConditions.AddColorScale ColorScaleType:=4
+    MsgBox \"C \" & Range(\"E1\").FormatConditions.Count & \" \" & Range(\"E1\").FormatConditions(1).Type & Range(\"E1\").FormatConditions(2).Type & Range(\"E1\").FormatConditions(3).Type & \" \" & Err.Description: Err.Clear
+    Range(\"E1:E4\").FormatConditions.AddDatabar 1
+    MsgBox \"C2 \" & Err.Description: Err.Clear
+    With Range(\"E1\").FormatConditions(1)
+        .Font.Italic = True
+        .Font.Underline = True
+        .Modify Type:=1, Operator:=3, Formula1:=\"=7\"
+        MsgBox \"M \" & .Type & .Operator & .Formula1 & \" \" & Err.Description: Err.Clear
+        .Delete
+    End With
+    MsgBox \"D \" & Range(\"E1\").FormatConditions.Count
+    x = Range(\"E1\").FormatConditions(9).Type
+    MsgBox \"D2 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions.Item(1, 2)
+    MsgBox \"D3 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions.Bogus
+    MsgBox \"D4 \" & Err.Description: Err.Clear
+    Range(\"E1\").FormatConditions.Bogus = 1
+    MsgBox \"D5 \" & Err.Description: Err.Clear
+    Range(\"E1\").FormatConditions(1).Frob
+    MsgBox \"D6 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").Validation.Frob(1)
+    MsgBox \"D7 \" & Err.Description: Err.Clear
+    x = Range(\"E1\").FormatConditions(1).Formula2
+    MsgBox \"D8 \" & Err.Description: Err.Clear",
+        );
+        r.unwrap();
+        let expected = [
+            "V0/1 0 1 1 9 1 True True   ",
+            "V0/2 0 1 1 9 2 True True   ",
+            "V0/3 0 1 1 9 3 True True   ",
+            "V0/4 Invalid AlertStyle 0",
+            "V0/5 0 1 1 9 1 True True   ",
+            "V0/6 0 1 1 9 2 True True   ",
+            "V0/7 0 1 1 9 3 True True   ",
+            "V0/8 Invalid AlertStyle 0",
+            "V0/9 0 1 1 9 1 True True   ",
+            "V1/1 1 1 1 9 1 True True   ",
+            "V1/2 1 2 1 9 2 True True   ",
+            "V1/3 1 3 1 9 3 True True   ",
+            "V1/4 Invalid AlertStyle 0",
+            "V1/5 1 5 1 9 1 True True   ",
+            "V1/6 1 6 1 9 2 True True   ",
+            "V1/7 1 7 1 9 3 True True   ",
+            "V1/8 Invalid AlertStyle 0",
+            "V1/9 Invalid operator 9",
+            "V2/1 2 1 1 9 1 True True   ",
+            "V2/2 2 2 1 9 2 True True   ",
+            "V2/3 2 3 1 9 3 True True   ",
+            "V2/4 Invalid AlertStyle 0",
+            "V2/5 2 5 1 9 1 True True   ",
+            "V2/6 2 6 1 9 2 True True   ",
+            "V2/7 2 7 1 9 3 True True   ",
+            "V2/8 Invalid AlertStyle 0",
+            "V2/9 Invalid operator 9",
+            "V3/1 3 1 1 9 1 True True   ",
+            "V3/2 3 1 1 9 2 True True   ",
+            "V3/3 3 1 1 9 3 True True   ",
+            "V3/4 Invalid AlertStyle 0",
+            "V3/5 3 1 1 9 1 True True   ",
+            "V3/6 3 1 1 9 2 True True   ",
+            "V3/7 3 1 1 9 3 True True   ",
+            "V3/8 Invalid AlertStyle 0",
+            "V3/9 3 1 1 9 1 True True   ",
+            "V4/1 4 1 1 9 1 True True   ",
+            "V4/2 4 2 1 9 2 True True   ",
+            "V4/3 4 3 1 9 3 True True   ",
+            "V4/4 Invalid AlertStyle 0",
+            "V4/5 4 5 1 9 1 True True   ",
+            "V4/6 4 6 1 9 2 True True   ",
+            "V4/7 4 7 1 9 3 True True   ",
+            "V4/8 Invalid AlertStyle 0",
+            "V4/9 Invalid operator 9",
+            "V5/1 5 1 1 9 1 True True   ",
+            "V5/2 5 2 1 9 2 True True   ",
+            "V5/3 5 3 1 9 3 True True   ",
+            "V5/4 Invalid AlertStyle 0",
+            "V5/5 5 5 1 9 1 True True   ",
+            "V5/6 5 6 1 9 2 True True   ",
+            "V5/7 5 7 1 9 3 True True   ",
+            "V5/8 Invalid AlertStyle 0",
+            "V5/9 Invalid operator 9",
+            "V6/1 6 1 1 9 1 True True   ",
+            "V6/2 6 2 1 9 2 True True   ",
+            "V6/3 6 3 1 9 3 True True   ",
+            "V6/4 Invalid AlertStyle 0",
+            "V6/5 6 5 1 9 1 True True   ",
+            "V6/6 6 6 1 9 2 True True   ",
+            "V6/7 6 7 1 9 3 True True   ",
+            "V6/8 Invalid AlertStyle 0",
+            "V6/9 Invalid operator 9",
+            "V7/1 7 1 1 9 1 True True   ",
+            "V7/2 7 1 1 9 2 True True   ",
+            "V7/3 7 1 1 9 3 True True   ",
+            "V7/4 Invalid AlertStyle 0",
+            "V7/5 7 1 1 9 1 True True   ",
+            "V7/6 7 1 1 9 2 True True   ",
+            "V7/7 7 1 1 9 3 True True   ",
+            "V7/8 Invalid AlertStyle 0",
+            "V7/9 7 1 1 9 1 True True   ",
+            "V8/1 Validation.Add: invalid Type 8",
+            "V8/2 Validation.Add: invalid Type 8",
+            "V8/3 Validation.Add: invalid Type 8",
+            "V8/4 Validation.Add: invalid Type 8",
+            "V8/5 Validation.Add: invalid Type 8",
+            "V8/6 Validation.Add: invalid Type 8",
+            "V8/7 Validation.Add: invalid Type 8",
+            "V8/8 Validation.Add: invalid Type 8",
+            "V8/9 Validation.Add: invalid Type 8",
+            "S FalseFalseFalseinet3 ",
+            "S2 Invalid AlertStyle 9",
+            "S3 Validation property 'nope' is not implemented",
+            "S4 2",
+            "S5 Application-defined or object-defined error (the range already has data validation; call .Validation.Delete first)",
+            "S6 Application-defined or object-defined error (the range has no data validation)",
+            "F0 FormatConditions.Add Type 0 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F1 1 2 =1 =5 False FalseFalse  $C$1:$C$5",
+            "FE FormatCondition.Operator: not a cell-value rule",
+            "F3 FormatConditions.Add Type 3 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F4 FormatConditions.Add Type 4 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F5 FormatConditions.Add Type 5 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F6 FormatConditions.Add Type 6 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F7 FormatConditions.Add Type 7 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F8 FormatConditions.Add Type 8 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F9 Invalid TextOperator 4",
+            "F10 FormatConditions.Add Type 10 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F11 FormatConditions.Add Type 11 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F12 FormatConditions.Add Type 12 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "F13 FormatConditions.Add Type 13 is not supported (use xlCellValue, xlExpression or xlTextString)",
+            "U 8",
+            "C 4 1243 Invalid ColorScaleType 4",
+            "C2 FormatConditions.adddatabar takes no arguments here",
+            "M 13=7 ",
+            "D 3",
+            "D2 Subscript out of range",
+            "D3 FormatConditions.Item takes one index",
+            "D4 FormatConditions property 'bogus' is not implemented",
+            "D5 ",
+            "D6 ",
+            "D7 Application-defined or object-defined error (the range has no data validation)",
+            "D8 FormatCondition.Formula2: this rule has no second formula",
+        ];
+        assert_eq!(vm.take_messages(), expected);
     }
 }

@@ -1,4 +1,4 @@
-// Minimal XLSX/ODS reader — replaces calamine as a runtime dependency.
+// Minimal XLSX/ODS reader; .xls and .xlsb are in reader/xls.rs and reader/xlsb.rs.
 // Supports: .xlsx, .xlsm (Office Open XML ZIP), .ods (OpenDocument ZIP).
 // Row/col indices are 1-based, matching the VM's convention.
 
@@ -15,10 +15,17 @@ use std::time::{Duration, Instant};
 use elixcee_types::ExcelError;
 use zip::ZipArchive;
 
+mod biff_ftab;
+mod cfb;
 pub(crate) mod fast_values;
 mod foreign;
+mod ptg;
+mod xls;
+mod xlsb;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use foreign::decode_text;
+#[cfg(test)]
+mod damaged_xml_tests;
 #[cfg(not(target_family = "wasm"))]
 pub mod rows;
 pub use fast_values::{
@@ -96,6 +103,11 @@ pub struct ReadLimits {
     pub max_shared_strings: usize,
     /// Largest total text of the shared-strings table (default 256 MiB).
     pub max_shared_strings_bytes: usize,
+    /// Largest total text of one sheet's cells once each cell holds its own
+    /// copy of its shared string (default 1 GiB). A small file whose cells
+    /// all point at one huge shared string would otherwise expand to many
+    /// gigabytes.
+    pub max_sheet_text_bytes: usize,
 }
 
 impl Default for ReadLimits {
@@ -108,6 +120,7 @@ impl Default for ReadLimits {
             max_sheet_cells: SHEET_MAX_CELLS,
             max_shared_strings: SHARED_STRINGS_MAX_COUNT,
             max_shared_strings_bytes: SHARED_STRINGS_MAX_TOTAL_BYTES,
+            max_sheet_text_bytes: SHEET_MAX_TEXT_BYTES,
         }
     }
 }
@@ -125,6 +138,7 @@ impl ReadLimits {
                 "max_shared_strings_bytes",
                 self.max_shared_strings_bytes as u64,
             ),
+            ("max_sheet_text_bytes", self.max_sheet_text_bytes as u64),
         ] {
             if value == 0 {
                 return Err(format!("{name} must be greater than zero"));
@@ -1307,8 +1321,7 @@ pub enum SheetCell {
     Error(ExcelError),
 }
 
-/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .ods (and .xls/.xlsb
-/// with the `legacy-formats` feature).
+/// Read a spreadsheet file into sheets. Supports .xlsx, .xlsm, .xls, .xlsb and .ods.
 ///
 /// The extension is validated before opening the path (matching is
 /// case-insensitive), then the content decides how the file is read: an
@@ -1349,9 +1362,8 @@ pub fn read_workbook_with_options(
     match format {
         foreign::SourceFormat::Xlsx => read_xlsx(path, options),
         foreign::SourceFormat::Ods => read_ods(path, options),
-        foreign::SourceFormat::Xls | foreign::SourceFormat::Xlsb => {
-            read_legacy(path, options, format == foreign::SourceFormat::Xlsb)
-        }
+        foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
+        foreign::SourceFormat::Xls => xls::read_xls(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text => foreign::read_text(path, options),
@@ -1366,161 +1378,14 @@ pub(crate) fn is_legacy_path(path: &str) -> bool {
         .is_some_and(is_legacy_extension)
 }
 
-/// `.xls` and `.xlsb`, read through calamine when the `legacy-formats` feature is on.
+/// `.xls` and `.xlsb`: binary workbooks with no OOXML parts, read by
+/// `reader/xls.rs` and `reader/xlsb.rs`.
 pub(crate) fn is_legacy_extension(extension: &str) -> bool {
     extension.eq_ignore_ascii_case("xls") || extension.eq_ignore_ascii_case("xlsb")
 }
 
 pub(crate) fn unsupported_input_extension() -> String {
-    if cfg!(feature = "legacy-formats") {
-        "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
-    } else {
-        "unsupported input extension; use .xlsx, .xlsm, or .ods".to_string()
-    }
-}
-
-#[cfg(not(feature = "legacy-formats"))]
-fn read_legacy(
-    _path: &str,
-    _options: &ReadOptions,
-    _xlsb: bool,
-) -> Result<Vec<WorkbookSheet>, String> {
-    Err("reading .xls/.xlsb needs elixcee built with the `legacy-formats` feature".to_string())
-}
-
-/// Reads `.xls`/`.xlsb` with calamine: cell values, formula text, date cells (as
-/// serials with a date number format), sheet visibility and `.xls` merges.
-/// Styles, comments, tables and other objects are not imported.
-#[cfg(feature = "legacy-formats")]
-fn read_legacy(
-    path: &str,
-    options: &ReadOptions,
-    xlsb: bool,
-) -> Result<Vec<WorkbookSheet>, String> {
-    use calamine::{Data, Reader, SheetType, SheetVisible};
-
-    let budget = ReadBudget::new(options)?;
-    budget.check()?;
-    // Chosen by content, not extension: an .xls may hold an .xlsb package.
-    let mut workbook = if xlsb {
-        calamine::open_workbook::<calamine::Xlsb<_>, _>(path)
-            .map(calamine::Sheets::Xlsb)
-            .map_err(|e| e.to_string())
-    } else {
-        calamine::open_workbook::<calamine::Xls<_>, _>(path)
-            .map(calamine::Sheets::Xls)
-            .map_err(|e| match e {
-                calamine::XlsError::Password => foreign::encrypted_workbook_error(path),
-                other => other.to_string(),
-            })
-    }?;
-    let metadata: Vec<calamine::Sheet> = workbook.sheets_metadata().to_vec();
-    let mut sheets = Vec::new();
-    for meta in &metadata {
-        if meta.typ != SheetType::WorkSheet {
-            continue;
-        }
-        let range = workbook
-            .worksheet_range(&meta.name)
-            .map_err(|e| format!("sheet '{}': {e}", meta.name))?;
-        budget.check()?;
-        let mut cells = HashMap::new();
-        let mut cell_number_formats = HashMap::new();
-        let (top, left) = range.start().unwrap_or((0, 0));
-        for (r, c, value) in range.used_cells() {
-            let key = (top + r as u32 + 1, left + c as u32 + 1);
-            let cell = match value {
-                Data::Empty => continue,
-                Data::Int(v) => SheetCell::Integer(*v),
-                Data::Float(v) => num_to_cell(*v),
-                Data::String(v) => SheetCell::Str(v.clone()),
-                Data::Bool(v) => SheetCell::Bool(*v),
-                Data::DateTime(v) => {
-                    let serial = v.as_f64();
-                    let code = if v.is_duration() {
-                        "[h]:mm:ss"
-                    } else if serial.fract() == 0.0 {
-                        "yyyy-mm-dd"
-                    } else if serial < 1.0 {
-                        "hh:mm:ss"
-                    } else {
-                        "yyyy-mm-dd hh:mm:ss"
-                    };
-                    cell_number_formats.insert(key, code.to_string());
-                    num_to_cell(serial)
-                }
-                Data::DateTimeIso(v) | Data::DurationIso(v) => SheetCell::Str(v.clone()),
-                Data::Error(e) => SheetCell::Error(match e {
-                    calamine::CellErrorType::Div0 => ExcelError::DivZero,
-                    calamine::CellErrorType::NA | calamine::CellErrorType::GettingData => {
-                        ExcelError::NA
-                    }
-                    calamine::CellErrorType::Name => ExcelError::Name,
-                    calamine::CellErrorType::Null => ExcelError::Null,
-                    calamine::CellErrorType::Num => ExcelError::Num,
-                    calamine::CellErrorType::Ref => ExcelError::Ref,
-                    calamine::CellErrorType::Value => ExcelError::Value,
-                    // `CellErrorType` is `#[non_exhaustive]` since calamine 0.39; an
-                    // error kind this model has no slot for reads as #N/A, the same
-                    // fallback `GettingData` already gets.
-                    _ => ExcelError::NA,
-                }),
-            };
-            cells.insert(key, cell);
-        }
-        let mut formulas = HashMap::new();
-        if let Ok(formula_range) = workbook.worksheet_formula(&meta.name) {
-            let (ftop, fleft) = formula_range.start().unwrap_or((0, 0));
-            for (r, c, text) in formula_range.used_cells() {
-                let text = text.trim_start_matches('=');
-                if !text.is_empty() {
-                    formulas.insert(
-                        (ftop + r as u32 + 1, fleft + c as u32 + 1),
-                        text.to_string(),
-                    );
-                }
-            }
-        }
-        let merged_ranges = match &mut workbook {
-            calamine::Sheets::Xls(xls) => xls
-                .merge_cells_by_sheet_name(&meta.name)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|d| ((d.start.0 + 1, d.start.1 + 1), (d.end.0 + 1, d.end.1 + 1)))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let sheet_state = match meta.visible {
-            SheetVisible::Visible => None,
-            SheetVisible::Hidden => Some("hidden".to_string()),
-            SheetVisible::VeryHidden => Some("veryHidden".to_string()),
-        };
-        sheets.push(WorkbookSheet {
-            name: meta.name.clone(),
-            cells,
-            sheet_id: None,
-            workbook_rel_id: None,
-            source_part_name: None,
-            merged_ranges,
-            hidden_rows: Vec::new(),
-            hidden_columns: Vec::new(),
-            raw_style_indices: HashMap::new(),
-            formulas,
-            cell_number_formats,
-            sheet_state,
-            row_heights: HashMap::new(),
-            column_widths: Vec::new(),
-            row_styles: HashMap::new(),
-            column_styles: Vec::new(),
-            tables: Vec::new(),
-            data_validations: Vec::new(),
-            conditional_format_ranges: Vec::new(),
-            comment_cells: Vec::new(),
-            comment_notes: Vec::new(),
-            autofilter: None,
-        });
-    }
-    Ok(sheets)
+    "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
 }
 
 /// Read an in-memory XLSX/XLSM (Office Open XML ZIP) buffer into sheets — the buffer-
@@ -1986,6 +1851,34 @@ const SHEET_MAX_CELLS: usize = 5_000_000;
 const SHEET_MAX_MERGES: usize = 1_000_000;
 const SHARED_STRINGS_MAX_COUNT: usize = 1_000_000;
 const SHARED_STRINGS_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const SHEET_MAX_TEXT_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Counts the shared-string text a sheet copies into its cells against
+/// `ReadLimits::max_sheet_text_bytes`.
+pub(crate) struct SheetTextBudget {
+    used: usize,
+    max: usize,
+}
+
+impl SheetTextBudget {
+    pub(crate) fn new(limits: &ReadLimits) -> Self {
+        Self {
+            used: 0,
+            max: limits.max_sheet_text_bytes,
+        }
+    }
+
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        self.used = self.used.saturating_add(bytes);
+        if self.used > self.max {
+            return Err(format!(
+                "sheet text is too large: its cells repeat shared strings to more than {} bytes (max_sheet_text_bytes)",
+                self.max
+            ));
+        }
+        Ok(())
+    }
+}
 const DEFINED_NAMES_MAX_COUNT: usize = 100_000;
 const DEFINED_NAME_MAX_TEXT_BYTES: usize = 1024 * 1024;
 
@@ -2268,7 +2161,12 @@ impl<'xml> XmlBudgetValidator<'xml> {
                         self.name, XML_MAX_TEXT_NODE_BYTES
                     ));
                 }
-                if self.depth == 0 && !text.trim().is_empty() {
+                // A UTF-8 byte-order mark before the declaration is not text.
+                if self.depth == 0
+                    && !text
+                        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .is_empty()
+                {
                     return Err(format!(
                         "XML document has non-whitespace text outside the root element: {}",
                         self.name
@@ -2585,7 +2483,14 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
             || name == "xl/workbook.xml"
             || name == "xl/styles.xml"
             || name.starts_with("xl/worksheets/");
-        if needed_for_save {
+        let is_worksheet = name.starts_with("xl/worksheets/") && name.ends_with(".xml");
+        if is_worksheet {
+            // The writer regenerates every cell, so only the elements around
+            // `<sheetData>` are needed. Skipping the cells keeps a large
+            // sheet's XML out of memory during save.
+            buf = read_xml_without_sheet_data(&mut entry.by_ref().take(ZIP_ENTRY_MAX_BYTES))
+                .map_err(|e| e.to_string())?;
+        } else if needed_for_save {
             entry
                 .by_ref()
                 .take(ZIP_ENTRY_MAX_BYTES)
@@ -2595,6 +2500,72 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
         out.insert(name, buf);
     }
     Ok(out)
+}
+
+/// Reads worksheet XML with the contents of its `<sheetData>` element
+/// dropped (written back as `<sheetData/>`), streaming, so the cells are
+/// never held in memory. Everything else is kept byte for byte. XML without
+/// an unprefixed `<sheetData>` element is returned whole.
+pub(crate) fn read_xml_without_sheet_data<R: Read>(reader: &mut R) -> std::io::Result<Vec<u8>> {
+    const OPEN: &[u8] = b"<sheetData";
+    const CLOSE: &[u8] = b"</sheetData>";
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut scan_from = 0;
+    // Phase 1: copy until the complete `<sheetData ...>` open tag is in `out`.
+    let (open_at, body_at) = 'open: loop {
+        loop {
+            let Some(pos) = find_bytes(&out[scan_from..], OPEN).map(|p| p + scan_from) else {
+                scan_from = out.len().saturating_sub(OPEN.len() - 1);
+                break;
+            };
+            let after = pos + OPEN.len();
+            let Some(gt) = out[after..].iter().position(|&b| b == b'>') else {
+                scan_from = pos;
+                break; // the tag continues in the next chunk
+            };
+            let gt = after + gt;
+            if !matches!(out[after], b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+                scan_from = after; // `<sheetDataX`: not our element
+                continue;
+            }
+            if out[gt - 1] == b'/' {
+                // `<sheetData/>`: no cells to drop.
+                reader.read_to_end(&mut out)?;
+                return Ok(out);
+            }
+            break 'open (pos, gt + 1);
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&chunk[..n]);
+    };
+    let mut pending = out.split_off(body_at);
+    out.truncate(open_at);
+    out.extend_from_slice(b"<sheetData/>");
+    // Phase 2: drop everything up to and including `</sheetData>`.
+    loop {
+        if let Some(pos) = find_bytes(&pending, CLOSE) {
+            out.extend_from_slice(&pending[pos + CLOSE.len()..]);
+            reader.read_to_end(&mut out)?;
+            return Ok(out);
+        }
+        let keep = pending.len().min(CLOSE.len() - 1);
+        pending.drain(..pending.len() - keep);
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            // Unterminated `<sheetData>`: the source was malformed; keep what
+            // surrounds it.
+            return Ok(out);
+        }
+        pending.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    memchr::memmem::find(haystack, needle)
 }
 
 /// Read one bounded ZIP entry, returning `None` when the entry is absent.
@@ -4124,13 +4095,17 @@ pub(crate) fn read_workbook_for_vm(
     {
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
+        let sheets = read_workbook_with_options(path, options)?;
+        let legacy = is_legacy_path(path);
+        let defined_names = if legacy {
+            binary_defined_names(path)?
+        } else {
+            Vec::new()
+        };
         return Ok(VmWorkbook {
-            sheets: read_workbook_with_options(path, options)?
-                .into_iter()
-                .map(|sheet| (sheet, None))
-                .collect(),
-            date1904: false,
-            defined_names: Vec::new(),
+            sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
+            date1904: legacy && xlsx_date1904_for_path(path)?,
+            defined_names,
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -4455,7 +4430,11 @@ fn xlsx_workbook_date1904(xml: &str) -> bool {
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
     if is_legacy_path(path) {
-        return Ok(false);
+        return match foreign::detect(path)? {
+            foreign::SourceFormat::Xlsb => xlsb::date1904_for_path(path),
+            foreign::SourceFormat::Xls => xls::date1904_for_path(path),
+            _ => Ok(false),
+        };
     }
     let Some(bytes) = read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {
         return Ok(false);
@@ -4574,6 +4553,15 @@ pub struct XlsxDefinedName {
     pub name: String,
     pub local_sheet_id: Option<usize>,
     pub raw_text: String,
+}
+
+/// Defined names of an `.xls` workbook (with formula text); empty for `.xlsb`
+/// and other sources with no names this reader decodes.
+pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, String> {
+    match foreign::detect(path)? {
+        foreign::SourceFormat::Xls => xls::defined_names_for_path(path),
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Returns defined-name declarations in document order, preserving scope.
@@ -5652,7 +5640,14 @@ pub(crate) fn with_font_edit(font_span: &str, edit: &FontEdit) -> String {
 /// maps to `fgColor` alone, matching how Excel's own single-color fill picker writes this
 /// shape. `color_argb` is already-normalized 8-hex-digit ARGB, same convention as
 /// `FontEdit::color_argb`.
+/// `FillEdit::color_argb` value that removes a cell's fill
+/// (`Interior.ColorIndex = xlNone`).
+pub(crate) const NO_FILL: &str = "none";
+
 pub(crate) fn build_solid_fill(color_argb: &str) -> String {
+    if color_argb == NO_FILL {
+        return "<fill><patternFill patternType=\"none\"/></fill>".to_string();
+    }
     format!(
         "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/><bgColor indexed=\"64\"/></patternFill></fill>",
         crate::xml_escape(color_argb)
@@ -5924,6 +5919,9 @@ fn xlsx_sheet_cells_impl(
     validation_budget: Option<&ReadBudget>,
 ) -> Result<XlsxSheetData, String> {
     let mut iter = XmlIter::new(xml);
+    let default_limits = ReadLimits::default();
+    let mut text_budget =
+        SheetTextBudget::new(validation_budget.map_or(&default_limits, |budget| &budget.limits));
     let mut validator = validation_name
         .map(|name| match validation_budget {
             Some(budget) => XmlBudgetValidator::within(name, xml, &budget.limits),
@@ -6161,6 +6159,7 @@ fn xlsx_sheet_cells_impl(
                             && cur_col > 0
                             && let Some(c) = xlsx_parse_cell("", &cur_type, shared)
                         {
+                            charge_shared_text(&mut text_budget, &cur_type, &c)?;
                             cells.insert((cur_row, cur_col), c);
                         }
                         in_v = false;
@@ -6190,6 +6189,7 @@ fn xlsx_sheet_cells_impl(
                     };
                     let cell = xlsx_parse_cell(raw, &cur_type, shared);
                     if let Some(c) = cell {
+                        charge_shared_text(&mut text_budget, &cur_type, &c)?;
                         cells.insert((cur_row, cur_col), c);
                     }
                     in_v = false;
@@ -6270,6 +6270,18 @@ pub(crate) fn decode_xstring(s: &str) -> Cow<'_, str> {
         i += ch.len_utf8();
     }
     Cow::Owned(out)
+}
+
+/// A shared-string cell's copied text counts against the sheet's text budget.
+fn charge_shared_text(
+    budget: &mut SheetTextBudget,
+    cell_type: &str,
+    cell: &SheetCell,
+) -> Result<(), String> {
+    match (cell_type, cell) {
+        ("s", SheetCell::Str(text)) => budget.charge(text.len()),
+        _ => Ok(()),
+    }
 }
 
 fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
@@ -9234,7 +9246,7 @@ mod from_bytes_tests {
     }
 }
 
-#[cfg(all(test, feature = "legacy-formats"))]
+#[cfg(test)]
 mod legacy_format_tests {
     use super::*;
 
@@ -9264,13 +9276,16 @@ mod legacy_format_tests {
         assert_eq!(show(data.cells.get(&(4, 1))), "s総計");
         assert_eq!(show(data.cells.get(&(4, 5))), "e#DIV/0!");
         assert_eq!(show(data.cells.get(&(2, 4))), "i45306");
+        // The workbook's own format codes (calamine reduced them to generic
+        // ones).
         assert_eq!(
             data.cell_number_formats.get(&(2, 4)).map(String::as_str),
-            Some("yyyy-mm-dd")
+            Some("yyyy\\-mm\\-dd")
         );
-        assert_eq!(
-            data.cell_number_formats.get(&(3, 4)).map(String::as_str),
-            Some("yyyy-mm-dd hh:mm:ss")
+        assert!(
+            data.cell_number_formats
+                .get(&(3, 4))
+                .is_some_and(|code| crate::formula::is_date_format(code))
         );
         assert_eq!(
             data.formulas.get(&(4, 2)).map(String::as_str),
@@ -9279,5 +9294,66 @@ mod legacy_format_tests {
         assert_eq!(data.merged_ranges, vec![((1, 7), (2, 8))]);
         assert_eq!(sheets[1].sheet_state.as_deref(), Some("hidden"));
         assert!(sheets[2].cells.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sheet_data_skip_tests {
+    use super::read_xml_without_sheet_data;
+    use std::io::Read;
+
+    /// Hands out at most `step` bytes per read, to cross every boundary.
+    struct Trickle<'a>(&'a [u8], usize);
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.len().min(self.1).min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    fn strip(xml: &str) -> String {
+        let whole = read_xml_without_sheet_data(&mut xml.as_bytes()).unwrap();
+        for step in [1, 2, 3, 7, 11, 64 * 1024] {
+            let trickled = read_xml_without_sheet_data(&mut Trickle(xml.as_bytes(), step)).unwrap();
+            assert_eq!(trickled, whole, "step {step}");
+        }
+        String::from_utf8(whole).unwrap()
+    }
+
+    #[test]
+    fn drops_only_the_cells() {
+        let xml = concat!(
+            r#"<worksheet><sheetPr/><sheetData attr="1"><row r="1"><c r="A1"><v>1</v></c></row>"#,
+            r#"</sheetData><pageMargins left="0.7"/></worksheet>"#
+        );
+        assert_eq!(
+            strip(xml),
+            r#"<worksheet><sheetPr/><sheetData/><pageMargins left="0.7"/></worksheet>"#
+        );
+    }
+
+    #[test]
+    fn keeps_xml_without_sheet_data_cells_whole() {
+        for xml in [
+            "<worksheet><sheetData/><pageMargins/></worksheet>",
+            "<worksheet><sheetData /></worksheet>",
+            "<x:worksheet><x:sheetData><x:row/></x:sheetData></x:worksheet>",
+            "<worksheet><sheetDataX/></worksheet>",
+            "",
+        ] {
+            assert_eq!(strip(xml), xml);
+        }
+        // An element whose name merely starts with `sheetData` is not it.
+        assert_eq!(
+            strip("<a><sheetDataX/><sheetData><row/></sheetData></a>"),
+            "<a><sheetDataX/><sheetData/></a>"
+        );
+    }
+
+    #[test]
+    fn an_unterminated_sheet_data_keeps_what_precedes_it() {
+        assert_eq!(strip("<w><sheetData><row>"), "<w><sheetData/>");
     }
 }

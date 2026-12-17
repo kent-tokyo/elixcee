@@ -1,16 +1,16 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.20/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.0.20-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.20)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.0.21/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.0.21-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.0.21)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kent-tokyo/elixcee)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 
 Microsoft Excelなしで、`.xlsx`／`.xlsm`を編集し、対応する数式を再計算し、
 データ処理向けVBAを実行・診断できるRust/Python製のヘッドレスExcelランタイムです。
 CLIと実験的なJavaScript/WASMパッケージも提供します。
 
-現行リリースは`1.0.20`です。ブラウザーplaygroundでは、範囲選択、セル編集、
+現行リリースは`1.0.21`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
 試せます。限定されたVBAの実行と診断も確認できます。ブラウザー版のVBAは限定された
 データ処理サブセットであり、任意のVBAや
@@ -70,11 +70,12 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-自動処理には`--json`を使います。仕様は[docs/agent-contract.md](docs/agent-contract.md)にあります。
+`repair`は壊れたファイル（途中で切れたダウンロード、壊れたZIPやXML、参照切れなど）を修復して別ファイルに保存し、変更点をすべて一覧にします（[docs/repair.md](docs/repair.md)）。自動処理には`--json`を使います。仕様は[docs/agent-contract.md](docs/agent-contract.md)にあります。
 
 ## 対応範囲
 

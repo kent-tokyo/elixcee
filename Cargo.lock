@@ -285,13 +285,16 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elixcee"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
  "calamine",
+ "crc32fast",
  "criterion",
  "elixcee-types",
  "encoding_rs",
+ "flate2",
  "libc",
+ "memchr",
  "proptest",
  "pyo3",
  "regex",
@@ -306,7 +309,7 @@ version = "0.4.3"
 
 [[package]]
 name = "elixcee-wasm"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "elixcee",
  "wasm-bindgen",

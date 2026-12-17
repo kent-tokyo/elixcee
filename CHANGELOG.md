@@ -4,6 +4,219 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: merged cells. `Range.Merge` (also `Across:=True`), `Range.UnMerge`,
+  `Range.MergeCells` (read and write) and `Range.MergeArea` now run on any
+  Range, Range variable, `Selection` or `With` block, and the merges are saved
+  with the workbook. They used to be skipped (I1002). As in Excel, merging keeps
+  only the upper-left value and absorbs any merge the range touches.
+- VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
+  `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
+  Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
+- Faster writing (1M cells, 100k rows x 10 columns, 4 cores): the stream
+  writer (`XlsxStreamWriter`, Python `create_stream`) takes about 40% less
+  time, saving a workbook about 14% less and load + one-cell edit + save
+  about 9% less. Large worksheets are now compressed on up to four threads
+  in independent pieces joined into one Deflate stream (files grow under
+  1%), and a save gives each shared string its index while the worksheets
+  are written instead of in a separate pass over every cell. The ZIP
+  container is written by elixcee itself (`src/zip_out.rs`), without ZIP64:
+  each part already had to stay under 4 GiB, and now the whole file does too.
+- Faster loading (same workbook): `load_workbook` takes about 23% less
+  time and load + one-cell edit + save about 17% less (including the
+  writing gains above). Loading now scans a large worksheet on several
+  threads, as `read_values` already did, also collecting formulas, styles
+  and row heights/hidden rows from each piece.
+- VBA filtering: `Range.AutoFilter` now understands comparison criteria
+  (`">5"`, `"<>x"`), wildcards, blanks/non-blanks, `Criteria2` with
+  `Operator:=xlAnd`/`xlOr`, value lists (`Array(...)` with
+  `xlFilterValues`), date groups and the top/bottom-N operators. Before, any
+  criteria was compared as plain text, so `">5"` hid every row. It works on
+  `ws.Range(...)`, Range variables, `With` blocks and tables
+  (`lo.Range.AutoFilter`), and a filter on another sheet reads that sheet's
+  cells (it read the active sheet). Also new: `ws.ShowAllData`,
+  `ws.AutoFilterMode`, `ws.FilterMode`, the `AutoFilter` object
+  (`ws.AutoFilter.Range`, `.ShowAllData`), `Range.AdvancedFilter` (in place
+  or copied, with `Unique:=True`), and copying `SpecialCells(xlCellTypeVisible)`
+  of a filtered list as one block. A bare `.AutoFilter` on a filtered sheet
+  now turns the filter off, as in Excel.
+- VBA: a macro that writes cells and then reads a formula cell now gets the
+  recalculated result, as in Excel's automatic calculation (it got the value
+  from before the write until the macro ended). Applies to `Range`/`Cells`
+  reads on any sheet, cross-sheet formulas, filters and `WorksheetFunction`
+  range arguments. Reads of plain values never trigger a recalculation;
+  under `Application.Calculation = xlCalculationManual` values stay as they
+  were until it is switched back.
+- Formulas: `SUBTOTAL` leaves out rows a filter hides (101–111 also rows
+  hidden by hand), and `AGGREGATE` options 1, 3, 5 and 7 leave out hidden
+  rows. Before, hidden rows were always counted.
+- Filters compare text without regard to case, as Excel does (`"apple"`
+  matched only `apple`, not `Apple`); this also applies to filters set from
+  Python.
+- VBA (accounting and month-end macros): `v = ws.Range("A1:G100").Value`
+  is now a 2-D array `v(1 To rows, 1 To columns)` as in Excel. It was a flat
+  0-based list, so `v(i, 3)` and `UBound(v, 2)` were wrong. Writing an array
+  to `Worksheets("x").Range(...)` no longer stores "[array]" in every cell,
+  and a one-row or one-column array repeats across a larger range.
+- VBA: `CreateObject("Scripting.Dictionary")` gives the in-memory dictionary
+  (it stopped the run as a blocked external effect). Reading a missing key
+  (`d(k) = d(k) + amount`) adds it with an Empty value, `d.Item(k) = v`
+  works, and `""` is a valid key.
+- VBA: `With Worksheets("x").Range("A1:B9")` / `.Cells(r, c)` blocks parse
+  (they were a parse error), `MsgBox(...)` can be used as a function (it
+  returns the default button) with `vbYesNo`/`vbQuestion` and the other
+  button constants, `Application.Calculate` parses, and a bare `DoEvents` is
+  no longer reported as skipped.
+- VBA: `WorksheetFunction.Max/Sum/CountIf/...(ws.Range("A:A"))` on whole
+  columns works, and a single-cell criterion on another sheet
+  (`SumIfs(journal.Range("E:E"), journal.Range("C:C"), budget.Range("B2"))`)
+  is passed as its value instead of failing.
+- Compatibility corpus: three month-end workflow cases on a Japanese journal
+  workbook (totals per account, budget vs actual, department rollup).
+- VBA (report formatting and printing): `Borders` (`LineStyle`, `Weight`,
+  `Color`, `ColorIndex`, each edge, `BorderAround`), `Interior.ColorIndex` /
+  `Font.ColorIndex`, `IndentLevel` and `NumberFormatLocal` run and are saved
+  (they were skipped). `ws.PageSetup` (orientation, paper size, zoom or fit to
+  pages, margins, centring, gridlines, headers and footers, `PrintArea`,
+  `PrintTitleRows`/`Columns`) is kept and written to the saved file;
+  `Application.InchesToPoints` / `CentimetersToPoints` work. Saving a loaded
+  workbook now keeps its headers, footers, print options and page breaks
+  (they were dropped).
+- VBA: `Names.Add` defines a name that is saved and usable as
+  `Range("Name")`; `ws.Copy`/`ws.Move` with `Before:=`/`After:=`,
+  `ws.Tab.Color`, `ws.Calculate`, `ws.Columns(...)`/`ws.Rows(...)` on a sheet
+  variable, `AutoFit`, `Range.Replace`, `RemoveDuplicates`, `AddComment`,
+  `ClearComments` and `Hyperlinks.Add` run (they were skipped or failed), and
+  `SpecialCells(...).Value = x` writes every area. `PrintOut` and
+  `PrintPreview` are reported as skipped with a clearer reason.
+- Compatibility corpus: a fourth month-end case formats and print-sets a
+  budget report (sheet copy, borders, AutoFit, page setup, names, links).
+- New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
+  output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
+  new file and lists every change. It recovers files whose ZIP directory is
+  gone or truncated, re-reads malformed XML, drops dangling relationships,
+  rebuilds missing package, workbook and content-type parts, and fixes the
+  sheet, row, cell, merge and table problems `validate` reports. The input is
+  never changed. See [docs/repair.md](docs/repair.md).
+- `validate`: new `dxf-index` error for a conditional format whose `dxfId`
+  is past styles.xml's `<dxfs>`. Strict OOXML workbooks (the
+  `purl.oclc.org` relationships namespace) and parts whose names differ
+  from their relationship targets only in letter case are no longer
+  reported as broken.
+- Reader: a UTF-8 byte-order mark before a part's XML declaration no longer
+  fails the load with "non-whitespace text outside the root element".
+- VBA sorting: `Range.Sort` takes up to three keys (`Key2`, `Order2`, `Key3`,
+  `Order3`, also by position), `Header:=xlGuess`, `MatchCase`,
+  `Orientation:=xlLeftToRight` and `DataOption:=xlSortTextAsNumbers`, works on
+  Range variables (`r.Sort Key1:=r.Columns(2)`, a syntax error before) and
+  inside `With`, and sorts a single cell's current region as Excel does
+  (`Range("A1").Sort ...`). The macro recorder's form now runs:
+  `ws.Sort.SortFields.Clear`, `.SortFields.Add`/`Add2` with `Order`,
+  `CustomOrder` and `DataOption`, `.SetRange`, `.Header`, `.MatchCase`,
+  `.Orientation`, `.Apply`, also on `ListObject.Sort`. Sorting follows Excel:
+  numbers, text, logicals, errors, with blank cells last in both directions
+  (blanks used to come first when ascending). Formulas in the sorted range
+  now move with their rows, their relative references adjusted as Excel
+  does (`=B2*C2` moved to row 5 reads `=B5*C5`); they used to be replaced by
+  their values. Cell formatting stays in place. A key outside the sorted range
+  is now an error, not a silent no-op. Sorting by cell color, font color or
+  icon is refused rather than ignored.
+- VBA: `Range("Sales[Amount]")`, `Range("Sales[[#All],[Amount]]")`,
+  `Range("Sales[#Headers]")` and `Range("Sales")` name a table's cells, as
+  the macro recorder writes them.
+- Python: `Vm.sort_range` takes several keys (`keys=[2, (3, True)]`),
+  `left_to_right=True` and `match_case=True`; the one-key form is unchanged.
+- Reader: `.xls` workbooks are read by elixcee's own reader (OLE compound
+  file and BIFF8/BIFF5 records) instead of calamine, which is no longer a
+  dependency of the library (only of its tests). `.xls` now opens in every
+  build; the `legacy-formats` feature only adds code-page decoding
+  (Shift_JIS/GBK/Big5/EUC-KR text files and Excel 5.0/95 text). Checked
+  against calamine on ten `.xls` files from Excel, LibreOffice, xlwt and
+  SheetJS: every value matches. Also new: each cell keeps its real number
+  format, defined names are loaded (so `=Total*2` calculates) and written
+  to the saved `.xlsx`, the 1904 date system is kept, 3D references
+  (`SUM(Jan:Mar!A1)`) and whole columns (`A:A`) are written as Excel does
+  (calamine dropped the second sheet and wrote `A$1:A$65536`), and an array
+  formula stays on its top-left cell. Reading is faster: 1.2 million cells
+  in 0.24 s (0.40 s through calamine). Excel 5.0/95 formulas are read
+  too. On 623 real-world `.xls` files (Apache POI, calamine, xlrd and
+  ExcelDataReader test data) 563 open (554 before, and one panicked inside
+  calamine), and 82% of recalculated formulas match Excel's cached value
+  (69% before, mostly because defined names were missing). Damaged files
+  read further: an unreadable number format, a damaged text cell or a byte
+  left over before a `CONTINUE` record no longer refuses the workbook, and
+  overlapping shared formulas take the one their cell points to.
+- Formulas: a reference to a sheet whose name has non-ASCII capital
+  letters (`=Расходы!A1`) failed recalculation with "unknown worksheet";
+  sheet names are now compared case-insensitively in Unicode.
+- VBA tables: a `ListObject` variable keeps working after `lo.Name = ...`
+  (`lo.ListRows.Add` then failed with "the table would overlap another
+  table"). Table objects now track the table's internal name, which a rename
+  never changes; a rename to a name another table uses internally is refused.
+- VBA tables: `Range("C1").Formula = "=SUM(Sales[Amount])"` is accepted and
+  calculated (it raised "Expected ')' after arguments"), and renaming a table
+  rewrites `Sales[...]` in every formula, as Excel does.
+- Formulas: structured references to tables whose names differ only in
+  digits or non-ASCII text (`Table1`/`Table2`, `売上`/`費用`) resolved to the
+  same table.
+
+- Reader: a small workbook whose cells all point at one huge shared string
+  (Apache POI's `poc-shared-strings.xlsx`: 110 KB, one 1 MB string, 12,000
+  cells) used up all memory while every cell got its own copy and the
+  process was killed. Loading now stops with an error once a sheet's copied
+  text passes the new `ReadLimits::max_sheet_text_bytes` (default 1 GiB).
+  `read_values` still keeps such strings shared on its fast path.
+- Faster and leaner on large workbooks (1M cells, 100k rows x 10 columns):
+  load + one-cell edit + save takes about 40% less time and 40% less peak
+  memory, `read_values` about a third less time, `load_workbook` about 18%
+  less. An undoable cell edit now records only the cells it can change, not
+  a copy of the whole workbook (it copied every cell on each edit and kept up
+  to 128 such copies); undo history beyond 128 steps forgets the oldest step
+  (it dropped the newest). Saving no longer re-reads the cells of the source
+  worksheet XML, builds the shared-string table without sorting every string
+  cell, and writes cells in row order without revisiting the cell map.
+  `read_values` scans large worksheets on several threads.
+- **Breaking (Rust API, `elixcee-types`):** `Variant::VbaArray` and
+  `Variant::Record` now hold a `Box` (`VbaArray(Box<VbaArray>)`,
+  `Record(Box<HashMap<String, Variant>>)`), which shrinks `Variant` from 56
+  to 32 bytes and every stored cell from 80 to 56 bytes: about 50 MiB less
+  memory per million loaded cells. Code that builds these two variants
+  wraps the value in `Box::new`; matching on them is unchanged. Python, the
+  CLI and `@elixcee/xlsx` are not affected.
+- VBA: `Val` follows Excel (skips spaces/tabs inside the number, reads
+  `&H`/`&O` and `1e3`/`1d3`); `Split` takes its Limit argument and returns
+  an empty array for an empty string; bare `Rnd`, `MonthName`,
+  `WeekdayName` and `DatePart` run.
+- VBA: a table added after another table was renamed got a duplicate default
+  name; `lo.Parent.Name` on a ListObject returned "".
+- Formulas: `GROUPBY`/`PIVOTBY` sort groups ascending by default and accept
+  an omitted sort or filter argument (it gave #VALUE!). `IFERROR`, `IFNA`,
+  `MINVERSE`, `MMULT` and `EXPAND` spill with the right shape.
+- Formulas: `FILTER` on a computed array (`=FILTER(SEQUENCE(4),SEQUENCE(4)>2)`)
+  returned every value unfiltered; it filters now, and a row of flags as
+  wide as the data picks columns (`=FILTER(A1:B6,{1,0})`, which gave
+  #VALUE!). `MODE`, `MODE.SNGL` and `AGGREGATE(13, ...)` return #N/A when no
+  value repeats (they returned the smallest value), count non-whole numbers
+  and return tied modes in the order they first appear. `QUARTILE` and
+  `AGGREGATE(17/19, ...)` truncate a fractional quart. `MUNIT`, and `INDEX` /
+  `CHOOSEROWS` over computed arrays, spill with the right shape.
+- Formulas: `WORKDAY.INTL` with the weekend mask `"1111111"` (no working
+  day) hung; it is an error now, as in Excel. `EUROCONVERT` rounded to
+  significant digits instead of the currency's decimal places
+  (`=EUROCONVERT(100,"DEM","EUR")` gave 51; it gives 51.13).
+- Formulas: a formula with a very long operator chain (`=1+1+...`, 100,000
+  terms) crashed the process with a stack overflow; more than 4,096 operands
+  (Excel's 8,192-character limit allows no more) is now a parse error.
+- VBA: array parameters (`Sub S(arr() As Long)`) parse; `CCur`, `CVar`,
+  `CLngLng`, `Atn`, `Sin`, `Cos` and `Tan` run; `Cells(r, c).End(xlDown)` /
+  `End(xlToRight)` from an empty cell go to the next filled cell or the sheet
+  edge (they returned the row above). `F().Prop` on a function result is an
+  error instead of a crash.
+
+## [1.0.21] - 2026-12-17
+
+- `elixcee-wasm` 0.1.8 tracks `elixcee` 1.0.21 (3D references follow tab
+  order). `elixcee-types` stays at 0.4.3. `@elixcee/xlsx` stays at 0.1.3.
+
 Found by running elixcee over about 3,000 real-world workbooks
 ([compat/realworld](compat/realworld/README.md)): the test files of Apache
 POI, calamine, xlrd, XlsxWriter, ClosedXML, ExcelDataReader, exceljs,
@@ -53,7 +266,14 @@ statistics files (e-Stat and others).
 - Formulas: moving, inserting, copying or deleting a sheet recalculates 3D
   references in the VM (`move_sheet` left `SUM(Jan:Mar!A1)` at its old value).
   Python's dependency graph and cycle check also follow the tab order.
-
+- Reader: `.xlsb` workbooks are read by elixcee's own binary-record reader
+  instead of calamine, so they open in every build without the
+  `legacy-formats` feature. Values and formulas (shared formulas included)
+  match what calamine read; in addition, each cell keeps its real number
+  format (calamine reduced dates to a generic code), merged ranges and the
+  1904 date system are imported, an array formula stays on its top-left cell
+  only (as in an `.xlsx`), and a formula with a token the decoder does not
+  know keeps its cached value instead of getting wrong text.
 - Formulas: `ROW()` and `COLUMN()` without an argument return the position
   of the cell holding the formula; they always returned 1. `ROW(A5)` on a
   second sheet during workbook recalculation returned 2000005; it returns 5.

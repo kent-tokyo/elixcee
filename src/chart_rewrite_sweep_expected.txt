@@ -1,0 +1,140 @@
+full/0/formulas: err chart series marker is missing
+full/0/line colors: ok +0
+full/0/fill colors: ok +0
+full/0/caches: ok +198
+full/0/axis titles: ok +123
+full/1/formulas: err chart series marker is missing
+full/1/line colors: err chart series is missing <c:spPr>
+full/1/fill colors: err chart series is missing <c:spPr>
+full/1/caches: ok +198
+full/1/axis titles: ok +3
+full/5/formulas: err chart series index 5 is out of range
+full/5/line colors: err chart series index 5 is out of range
+full/5/fill colors: err chart series index 5 is out of range
+full/5/caches: err chart series index 5 is out of range
+full/5/axis titles: err chart axis index 5 is out of range
+full/title: ok +0
+full/legend b: ok +0
+full/overlay: ok +0
+full/overlay off: same
+full/show value: ok +0
+full/label pos: ok +22
+full/label pos bad: err chart data-label position is outside the OOXML vocabulary
+full/label format: ok +46
+full/label format bad: err chart data-label number format is invalid
+full/separator: ok +29
+full/separator bad: err chart data-label separator is invalid
+full/style: ok +1
+full/style bad: err chart style must be in the range 1..=48
+attributed series/0/formulas: err chart series marker is missing
+attributed series/0/line colors: err chart series <c:spPr> is unterminated
+attributed series/0/fill colors: err chart series <c:spPr> is unterminated
+attributed series/0/caches: ok +198
+attributed series/0/axis titles: ok +123
+attributed series/1/formulas: err chart series index 1 is out of range
+attributed series/1/line colors: err chart series index 1 is out of range
+attributed series/1/fill colors: err chart series index 1 is out of range
+attributed series/1/caches: err chart series index 1 is out of range
+attributed series/1/axis titles: ok +3
+attributed series/5/formulas: err chart series index 5 is out of range
+attributed series/5/line colors: err chart series index 5 is out of range
+attributed series/5/fill colors: err chart series index 5 is out of range
+attributed series/5/caches: err chart series index 5 is out of range
+attributed series/5/axis titles: err chart axis index 5 is out of range
+attributed series/title: ok +0
+attributed series/legend b: ok +54
+attributed series/overlay: err chart legend overlay requires an existing legend
+attributed series/overlay off: err chart legend overlay requires an existing legend
+attributed series/show value: err chart data-labels element is missing
+attributed series/label pos: err chart data-labels element is missing
+attributed series/label pos bad: err chart data-label position is outside the OOXML vocabulary
+attributed series/label format: err chart data-labels element is missing
+attributed series/label format bad: err chart data-label number format is invalid
+attributed series/separator: err chart data-labels element is missing
+attributed series/separator bad: err chart data-label separator is invalid
+attributed series/style: ok +1
+attributed series/style bad: err chart style must be in the range 1..=48
+bare/0/formulas: err chart series index 0 is out of range
+bare/0/line colors: err chart series index 0 is out of range
+bare/0/fill colors: err chart series index 0 is out of range
+bare/0/caches: err chart series index 0 is out of range
+bare/0/axis titles: err chart axis index 0 is out of range
+bare/1/formulas: err chart series index 1 is out of range
+bare/1/line colors: err chart series index 1 is out of range
+bare/1/fill colors: err chart series index 1 is out of range
+bare/1/caches: err chart series index 1 is out of range
+bare/1/axis titles: err chart axis index 1 is out of range
+bare/5/formulas: err chart series index 5 is out of range
+bare/5/line colors: err chart series index 5 is out of range
+bare/5/fill colors: err chart series index 5 is out of range
+bare/5/caches: err chart series index 5 is out of range
+bare/5/axis titles: err chart axis index 5 is out of range
+bare/title: err chart title element is missing and plotArea is unavailable
+bare/legend b: err chart legend position element is missing and plotArea is unavailable
+bare/overlay: err chart legend overlay requires an existing legend
+bare/overlay off: err chart legend overlay requires an existing legend
+bare/show value: err chart data-labels element is missing
+bare/label pos: err chart data-labels element is missing
+bare/label pos bad: err chart data-label position is outside the OOXML vocabulary
+bare/label format: err chart data-labels element is missing
+bare/label format bad: err chart data-label number format is invalid
+bare/separator: err chart data-labels element is missing
+bare/separator bad: err chart data-label separator is invalid
+bare/style: ok +19
+bare/style bad: err chart style must be in the range 1..=48
+unterminated series/0/formulas: err chart series element is unterminated
+unterminated series/0/line colors: err chart series element is unterminated
+unterminated series/0/fill colors: err chart series element is unterminated
+unterminated series/0/caches: err chart series element is unterminated
+unterminated series/0/axis titles: ok +123
+unterminated series/1/formulas: err chart series element is unterminated
+unterminated series/1/line colors: err chart series element is unterminated
+unterminated series/1/fill colors: err chart series element is unterminated
+unterminated series/1/caches: err chart series element is unterminated
+unterminated series/1/axis titles: ok +3
+unterminated series/5/formulas: err chart series element is unterminated
+unterminated series/5/line colors: err chart series element is unterminated
+unterminated series/5/fill colors: err chart series element is unterminated
+unterminated series/5/caches: err chart series element is unterminated
+unterminated series/5/axis titles: err chart axis index 5 is out of range
+unterminated series/title: ok +0
+unterminated series/legend b: ok +0
+unterminated series/overlay: ok +20
+unterminated series/overlay off: ok +20
+unterminated series/show value: err chart data-labels element is missing
+unterminated series/label pos: err chart data-labels element is missing
+unterminated series/label pos bad: err chart data-label position is outside the OOXML vocabulary
+unterminated series/label format: err chart data-labels element is missing
+unterminated series/label format bad: err chart data-label number format is invalid
+unterminated series/separator: err chart data-labels element is missing
+unterminated series/separator bad: err chart data-label separator is invalid
+unterminated series/style: ok +1
+unterminated series/style bad: err chart style must be in the range 1..=48
+no style or legend pos/0/formulas: err chart series marker is missing
+no style or legend pos/0/line colors: err chart series is missing <c:spPr>
+no style or legend pos/0/fill colors: err chart series is missing <c:spPr>
+no style or legend pos/0/caches: ok +198
+no style or legend pos/0/axis titles: ok +123
+no style or legend pos/1/formulas: err chart series index 1 is out of range
+no style or legend pos/1/line colors: err chart series index 1 is out of range
+no style or legend pos/1/fill colors: err chart series index 1 is out of range
+no style or legend pos/1/caches: err chart series index 1 is out of range
+no style or legend pos/1/axis titles: ok +3
+no style or legend pos/5/formulas: err chart series index 5 is out of range
+no style or legend pos/5/line colors: err chart series index 5 is out of range
+no style or legend pos/5/fill colors: err chart series index 5 is out of range
+no style or legend pos/5/caches: err chart series index 5 is out of range
+no style or legend pos/5/axis titles: err chart axis index 5 is out of range
+no style or legend pos/title: ok +0
+no style or legend pos/legend b: ok +54
+no style or legend pos/overlay: same
+no style or legend pos/overlay off: ok +0
+no style or legend pos/show value: err chart data-labels element is missing
+no style or legend pos/label pos: err chart data-labels element is missing
+no style or legend pos/label pos bad: err chart data-label position is outside the OOXML vocabulary
+no style or legend pos/label format: err chart data-labels element is missing
+no style or legend pos/label format bad: err chart data-label number format is invalid
+no style or legend pos/separator: err chart data-labels element is missing
+no style or legend pos/separator bad: err chart data-label separator is invalid
+no style or legend pos/style: ok +19
+no style or legend pos/style bad: err chart style must be in the range 1..=48

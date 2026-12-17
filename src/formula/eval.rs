@@ -22,6 +22,94 @@ thread_local! {
     /// Workbook recalculation stacks sheets at row offsets; INDIRECT needs
     /// them to resolve a reference built from text (`"Sheet2!A1"`).
     static SHEET_OFFSETS: RefCell<Option<IndirectSheets>> = const { RefCell::new(None) };
+    /// Hidden and filtered rows of every sheet, for SUBTOTAL and AGGREGATE.
+    static HIDDEN_ROWS: RefCell<Option<Rc<HiddenRows>>> = const { RefCell::new(None) };
+}
+
+/// Rows a host has hidden, so SUBTOTAL can skip rows a filter hides and
+/// SUBTOTAL 101-111 / AGGREGATE options 1, 3, 5 and 7 can skip every hidden
+/// row. Sheet names are lower case; row spans are 1-based and inclusive.
+#[derive(Debug, Default)]
+pub(crate) struct HiddenRows {
+    /// The sheet whose cells a non-workbook evaluation reads.
+    pub host: String,
+    pub sheets: HashMap<String, SheetHiddenRows>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SheetHiddenRows {
+    /// Hidden rows, for any reason.
+    pub hidden: Vec<(u32, u32)>,
+    /// Data rows under an active filter: a hidden row inside one of these
+    /// spans was hidden by the filter.
+    pub filter_spans: Vec<(u32, u32)>,
+}
+
+/// Which hidden rows an aggregate skips.
+#[derive(Clone, Copy, PartialEq)]
+enum RowSkip {
+    None,
+    /// Rows hidden by a filter (SUBTOTAL 1-11).
+    Filtered,
+    /// Every hidden row (SUBTOTAL 101-111, AGGREGATE options 1/3/5/7).
+    Hidden,
+}
+
+/// Keeps `rows` as the hidden-row context until dropped.
+pub(crate) struct HiddenRowsGuard {
+    previous: Option<Rc<HiddenRows>>,
+}
+
+impl HiddenRowsGuard {
+    pub(crate) fn set(rows: Option<Rc<HiddenRows>>) -> Self {
+        let previous = HIDDEN_ROWS.with(|context| context.replace(rows));
+        Self { previous }
+    }
+}
+
+impl Drop for HiddenRowsGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        HIDDEN_ROWS.with(|context| *context.borrow_mut() = previous);
+    }
+}
+
+fn in_spans(spans: &[(u32, u32)], row: u32) -> bool {
+    spans.iter().any(|&(start, end)| start <= row && row <= end)
+}
+
+/// A predicate telling whether an evaluator row is skipped under `skip`, or
+/// `None` when no row can be (no context, or nothing hidden).
+fn hidden_row_filter(skip: RowSkip) -> Option<impl Fn(u32) -> bool> {
+    if skip == RowSkip::None {
+        return None;
+    }
+    let rows = HIDDEN_ROWS.with(|context| context.borrow().clone())?;
+    if rows.sheets.values().all(|sheet| sheet.hidden.is_empty()) {
+        return None;
+    }
+    let offsets =
+        SHEET_OFFSETS.with(|context| context.borrow().as_ref().map(|s| Rc::clone(&s.offsets)));
+    Some(move |row: u32| {
+        let (sheet, local) = match &offsets {
+            Some(offsets) => {
+                let stride = crate::formula::workbook::SHEET_ROW_STRIDE;
+                let base = row - row % stride;
+                match offsets.iter().find(|(_, offset)| **offset == base) {
+                    Some((name, _)) => (name.as_str(), row - base),
+                    None => return false,
+                }
+            }
+            None => (rows.host.as_str(), row),
+        };
+        let Some(state) = rows.sheets.get(sheet) else {
+            return false;
+        };
+        if !in_spans(&state.hidden, local) {
+            return false;
+        }
+        skip == RowSkip::Hidden || in_spans(&state.filter_spans, local)
+    })
 }
 
 #[derive(Clone)]
@@ -2966,6 +3054,12 @@ fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {
     matches_parsed(val, &parse_db_criteria(criteria))
 }
 
+/// Database (DSUM / Advanced Filter) criteria matching: plain text means
+/// "begins with", everything else follows the COUNTIF rules.
+pub(crate) fn database_criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_criteria(val, criteria)
+}
+
 /// A database criteria cell: plain text means "begins with" ("a" matches
 /// "apple"); anything else follows the COUNTIF rules.
 fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
@@ -3424,33 +3518,38 @@ fn func_mode_mult(
     if args.is_empty() {
         return Err("MODE.MULT requires at least 1 argument".into());
     }
-    let vals: Vec<i64> = collect_all(args, cells)?
+    let vals: Vec<f64> = collect_all(args, cells)?
         .into_iter()
         .filter_map(|v| match v {
-            Variant::Integer(n) => Some(n),
-            Variant::Float(f) if f.fract() == 0.0 => Some(f as i64),
+            Variant::Integer(n) => Some(n as f64),
+            Variant::Float(f) => Some(f),
             _ => None,
         })
         .collect();
     if vals.is_empty() {
         return Err("MODE.MULT: no numeric values".into());
     }
-    let mut freq: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    // counts in order of first appearance: Excel returns the tied modes in
+    // the order they first occur
+    let mut counts: Vec<(f64, usize)> = Vec::new();
     for &v in &vals {
-        *freq.entry(v).or_insert(0) += 1;
+        match counts.iter_mut().find(|(seen, _)| *seen == v) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((v, 1)),
+        }
     }
-    let max_freq = *freq.values().max().unwrap();
-    let mut modes: Vec<i64> = freq
+    let max_freq = counts.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    if max_freq < 2 {
+        return Ok(Variant::Error(ExcelError::NA));
+    }
+    let mut modes = counts
         .into_iter()
-        .filter_map(|(value, count)| (count == max_freq).then_some(value))
-        .collect();
-    modes.sort_unstable();
+        .filter(|&(_, count)| count == max_freq)
+        .map(|(value, _)| as_integer_if_whole(value));
     if spill {
-        Ok(Variant::Array(
-            modes.into_iter().map(Variant::Integer).collect(),
-        ))
+        Ok(Variant::Array(modes.collect()))
     } else {
-        Ok(Variant::Integer(modes[0]))
+        Ok(modes.next().unwrap_or(Variant::Error(ExcelError::NA)))
     }
 }
 
@@ -4193,7 +4292,9 @@ fn collect_aggregate_values(
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
     ignore_nested: bool,
+    skip: RowSkip,
 ) -> Result<Vec<Variant>, String> {
+    let skip_row = hidden_row_filter(skip);
     let mut values = Vec::new();
     for expr in args {
         match expr {
@@ -4209,6 +4310,9 @@ fn collect_aggregate_values(
                     ));
                 }
                 for row in *rmin..=*rmax {
+                    if skip_row.as_ref().is_some_and(|skipped| skipped(row)) {
+                        continue;
+                    }
                     for col in *cmin..=*cmax {
                         if ignore_nested
                             && cells
@@ -4252,7 +4356,14 @@ fn func_subtotal(
     }
     let fn_num = to_float(&evaluate(&args[0], cells)?)? as u32;
     let rest = &args[1..];
-    let values = collect_aggregate_values(rest, cells, true)?;
+    // SUBTOTAL always leaves out rows a filter hides; 101-111 also leave out
+    // rows hidden by hand.
+    let skip = if fn_num > 100 {
+        RowSkip::Hidden
+    } else {
+        RowSkip::Filtered
+    };
+    let values = collect_aggregate_values(rest, cells, true, skip)?;
     if let Some(error) = values.iter().find_map(|value| match value {
         Variant::Error(error) => Some(error.clone()),
         _ => None,
@@ -4260,7 +4371,6 @@ fn func_subtotal(
         return Ok(Variant::Error(error));
     }
     let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
-    // 101-111 = ignore hidden rows (same behavior here since no hidden rows)
     match fn_num % 100 {
         1 => {
             if nums.is_empty() {
@@ -4720,8 +4830,9 @@ fn func_quartile(
         .iter()
         .filter_map(as_f64)
         .collect();
-    let quart = to_float(&evaluate(&args[1], cells)?)?;
-    if !quart.is_finite() || quart.fract() != 0.0 || !(0.0..=4.0).contains(&quart) {
+    // a fractional quart is truncated, as in Excel
+    let quart = to_float(&evaluate(&args[1], cells)?)?.trunc();
+    if !quart.is_finite() || !(0.0..=4.0).contains(&quart) {
         return Err("QUARTILE: quart must be an integer from 0 to 4".into());
     }
     percentile_value(nums, quart / 4.0, exclusive)
@@ -4987,12 +5098,16 @@ fn func_aggregate(
     };
     let rest = &args[2..];
     // Options 0-3 ignore nested SUBTOTAL/AGGREGATE; options 2, 3, 6, 7
-    // ignore worksheet errors. Hidden-row options are accepted, but the core
-    // cell model has no hidden-row metadata, so they currently behave like
-    // their visible-row counterparts.
+    // ignore worksheet errors; options 1, 3, 5, 7 ignore hidden rows (when
+    // the host supplies them, see `HiddenRows`).
     let ignore_nested = options < 4;
     let ignore_errors = matches!(options, 2 | 3 | 6 | 7);
-    let mut values = collect_aggregate_values(rest, cells, ignore_nested)?;
+    let skip = if options % 2 == 1 {
+        RowSkip::Hidden
+    } else {
+        RowSkip::None
+    };
+    let mut values = collect_aggregate_values(rest, cells, ignore_nested, skip)?;
     if !ignore_errors
         && let Some(error) = values.iter().find_map(|value| match value {
             Variant::Error(error) => Some(error.clone()),
@@ -5007,7 +5122,7 @@ fn func_aggregate(
     let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
     let aggregate_nums = |expr: &FormulaExpr| -> Result<Vec<f64>, String> {
         Ok(
-            collect_aggregate_values(std::slice::from_ref(expr), cells, ignore_nested)?
+            collect_aggregate_values(std::slice::from_ref(expr), cells, ignore_nested, skip)?
                 .into_iter()
                 .filter_map(|value| match value {
                     Variant::Error(_) if ignore_errors => None,
@@ -5110,6 +5225,10 @@ fn func_aggregate(
                 *frequencies.entry(value.to_bits()).or_insert(0_usize) += 1;
             }
             let maximum = frequencies.values().copied().max().unwrap_or(0);
+            if maximum < 2 {
+                // like MODE.SNGL: no value repeats, so there is no mode
+                return Ok(Variant::Error(ExcelError::NA));
+            }
             frequencies
                 .into_iter()
                 .filter_map(|(value, count)| (count == maximum).then_some(f64::from_bits(value)))
@@ -5142,9 +5261,10 @@ fn func_aggregate(
             let k = to_float(&evaluate(&rest[1], cells)?)?;
             match fn_num % 100 {
                 16 => percentile_value(data, k, false),
-                17 => percentile_value(data, k / 4.0, false),
+                // QUARTILE takes a whole quart: 2.7 is the median
+                17 => percentile_value(data, k.trunc() / 4.0, false),
                 18 => percentile_value(data, k, true),
-                19 => percentile_value(data, k / 4.0, true),
+                19 => percentile_value(data, k.trunc() / 4.0, true),
                 _ => unreachable!(),
             }
         }
@@ -6728,6 +6848,11 @@ fn parse_weekend_mask(v: &Variant) -> Result<[bool; 7], String> {
             let mut mask = [false; 7];
             for (i, c) in s.chars().enumerate() {
                 mask[i] = c == '1';
+            }
+            if mask.iter().all(|&weekend| weekend) {
+                // Excel rejects a week with no working day; WORKDAY.INTL
+                // would otherwise search for one forever
+                return Err("NETWORKDAYS.INTL: the weekend mask leaves no working day".into());
             }
             Ok(mask)
         }
@@ -13710,7 +13835,11 @@ fn func_groupby(
         data_values.drain(..data_cols);
         group_rows -= 1;
     }
-    let filter = if let Some(filter_expr) = args.get(6) {
+    let present = |index: usize| {
+        args.get(index)
+            .filter(|expr| !matches!(expr, FormulaExpr::Omitted))
+    };
+    let filter = if let Some(filter_expr) = present(6) {
         let flags = eval_as_bool_array(filter_expr, cells)?;
         if flags.len() != group_rows {
             return Ok(Variant::Error(ExcelError::Value));
@@ -13742,7 +13871,7 @@ fn func_groupby(
             groups.push((key, vec![row_values]));
         }
     }
-    let sort_orders = if let Some(sort_expr) = args.get(5) {
+    let sort_orders = if let Some(sort_expr) = present(5) {
         let value = evaluate(sort_expr, cells)?;
         let scalar_order = |value: &Variant| match value {
             Variant::Integer(value) if *value == 1 || *value == -1 => Some(*value),
@@ -13770,7 +13899,8 @@ fn func_groupby(
     } else {
         vec![1; group_cols]
     };
-    if args.get(5).is_some() {
+    // Excel sorts the groups ascending unless told otherwise.
+    {
         groups.sort_by(|left, right| {
             left.0
                 .iter()
@@ -14110,6 +14240,9 @@ fn func_pivotby(
     {
         return Ok(Variant::Error(ExcelError::Value));
     }
+    // Excel sorts row and column fields ascending unless told otherwise.
+    let row_sort_order = row_sort_order.or_else(|| Some((1..=row_cols as i64).collect()));
+    let col_sort_order = col_sort_order.or_else(|| Some((1..=col_cols as i64).collect()));
     let sort_aggregate =
         |row_key: Option<&[Variant]>, col_key: Option<&[Variant]>, data_col: usize| {
             let group = row_values
@@ -14569,79 +14702,48 @@ fn func_filter(
     let data_values = flatten_array_vals(collect_values(&args[0], cells)?);
     let (data_rows, data_cols) = array_shape_for_expr(&args[0], cells, data_values.len());
     let (include_rows, include_cols) = array_shape_for_expr(&args[1], cells, include.len());
-    let row_include = include_rows == data_rows && include_cols == 1;
-    let column_include = include_rows == 1 && include_cols == data_cols;
-    if !matches!(args[0], FormulaExpr::Range { .. })
-        && data_rows > 1
-        && data_cols > 1
-        && (row_include || column_include)
-    {
-        let mut result = Vec::new();
-        if row_include {
-            for (row, keep) in include.iter().copied().enumerate() {
-                if keep {
-                    result.extend(
-                        data_values[row * data_cols..(row + 1) * data_cols]
-                            .iter()
-                            .cloned(),
-                    );
-                }
-            }
+    // `include` picks rows when it is a column as tall as the data, columns
+    // when it is a row as wide as the data. A one-row or one-column source
+    // takes a vector of its length whichever way it lies, since the shape
+    // of a computed include vector is not always known.
+    let row_include = include.len() == data_rows
+        && ((include_rows == data_rows && include_cols == 1) || data_cols == 1);
+    let column_include = !row_include
+        && include.len() == data_cols
+        && ((include_rows == 1 && include_cols == data_cols) || data_rows == 1);
+    if !row_include && !column_include {
+        return Err(if matches!(args[0], FormulaExpr::Range { .. }) {
+            format!(
+                "FILTER: data has {} rows but include has {} elements",
+                data_rows,
+                include.len()
+            )
         } else {
-            for row in 0..data_rows {
-                for (col, keep) in include.iter().copied().enumerate() {
-                    if keep {
-                        result.push(data_values[row * data_cols + col].clone());
-                    }
-                }
+            format!(
+                "FILTER: 2D data requires a {}-row or {}-column include vector",
+                data_rows, data_cols
+            )
+        });
+    }
+    let mut result = Vec::new();
+    for (row, values) in data_values.chunks(data_cols.max(1)).enumerate() {
+        if row_include && !include[row] {
+            continue;
+        }
+        for (col, value) in values.iter().enumerate() {
+            if !column_include || include[col] {
+                result.push(value.clone());
             }
         }
-        if result.is_empty() {
-            return if args.len() >= 3 {
-                evaluate(&args[2], cells)
-            } else {
-                Ok(Variant::Error(ExcelError::NA))
-            };
-        }
-        return Ok(wrap_array(result));
     }
-    if !matches!(args[0], FormulaExpr::Range { .. }) && data_rows > 1 && data_cols > 1 {
-        return Err(format!(
-            "FILTER: 2D data requires a {}-row or {}-column include vector",
-            data_rows, data_cols
-        ));
+    if result.is_empty() {
+        return if args.len() >= 3 {
+            evaluate(&args[2], cells)
+        } else {
+            Ok(Variant::Error(ExcelError::NA))
+        };
     }
-
-    match &args[0] {
-        FormulaExpr::Range { c1, r1, c2, r2, .. } => {
-            let data_rows = (*r2 - *r1 + 1) as usize;
-            if include.len() != data_rows {
-                return Err(format!(
-                    "FILTER: data has {} rows but include has {} elements",
-                    data_rows,
-                    include.len()
-                ));
-            }
-            let mut result = vec![];
-            for (i, inc) in include.iter().enumerate() {
-                if *inc {
-                    let row = *r1 + i as u32;
-                    for col in *c1..=*c2 {
-                        result.push(cell_val(cells, row, col));
-                    }
-                }
-            }
-            if result.is_empty() {
-                return if args.len() >= 3 {
-                    evaluate(&args[2], cells)
-                } else {
-                    Ok(Variant::Error(ExcelError::NA))
-                };
-            }
-            Ok(wrap_array(result))
-        }
-        _ => evaluate(&args[0], cells),
-    }
+    Ok(wrap_array(result))
 }
 
 // ── UNIQUE ────────────────────────────────────────────────────────────────────
@@ -15870,7 +15972,9 @@ fn func_euroconvert(
     }
     let mut result = euros * target_rate;
     if !full_precision {
-        result = round_significant(result, target_precision as i32);
+        // the currency's precision is decimal places (2 for EUR, 0 for BEF)
+        let scale = 10f64.powi(target_precision as i32);
+        result = (result * scale).round() / scale;
     }
     if !result.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
@@ -21670,7 +21774,11 @@ mod tests {
             calc("=AGGREGATE(8,0,A1:A3)", &c),
             Variant::Float(value) if (value - (200.0_f64 / 3.0).sqrt()).abs() < 1e-12
         ));
-        assert_eq!(calc("=AGGREGATE(13,0,A1:A3)", &c), Variant::Integer(10));
+        // no value repeats: no mode, as MODE.SNGL
+        assert_eq!(
+            calc("=AGGREGATE(13,0,A1:A3)", &c),
+            Variant::Error(ExcelError::NA)
+        );
         assert_eq!(calc("=AGGREGATE(17,0,A1:A3,2)", &c), Variant::Integer(20));
         assert_eq!(calc("=AGGREGATE(18,0,A1:A3,0.5)", &c), Variant::Integer(20));
         assert_eq!(calc("=AGGREGATE(20,0,A1:A3,20)", &c), Variant::Float(0.5));
@@ -23191,15 +23299,15 @@ mod tests {
                 Variant::Str("a".into()),
                 Variant::Str("x".into()),
                 Variant::Integer(1),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(2),
                 Variant::Str("a".into()),
                 Variant::Str("y".into()),
                 Variant::Integer(3),
                 Variant::Str("a".into()),
                 Variant::Str("Subtotal".into()),
                 Variant::Integer(4),
+                Variant::Str("b".into()),
+                Variant::Str("x".into()),
+                Variant::Integer(2),
                 Variant::Str("b".into()),
                 Variant::Str("y".into()),
                 Variant::Integer(4),
