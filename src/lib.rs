@@ -9980,7 +9980,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let workbook_root_attrs = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_root_attrs(xml, "workbook"))
-        .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
+        .map(|attrs| {
+            reader::ensure_r_prefix_bound(&attrs)
+                .unwrap_or_else(|| reader::transitional_root_attrs(&attrs))
+        });
     let workbook_pr = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "workbookPr"))
@@ -10240,7 +10243,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         // guarantee that prefix is actually bound before being reused verbatim.
         let root_attrs = source_xml
             .and_then(|xml| reader::extract_root_attrs(xml, "worksheet"))
-            .and_then(|attrs| reader::ensure_r_prefix_bound(&attrs));
+            .map(|attrs| {
+                reader::ensure_r_prefix_bound(&attrs)
+                    .unwrap_or_else(|| reader::transitional_root_attrs(&attrs))
+            });
         let sheet_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetPr"));
         let sheet_views = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetViews"));
         let sheet_views = match vm.freeze_panes_override(&sheet_name.to_lowercase()) {
@@ -13992,11 +13998,43 @@ fn ods_cell_xml(v: &Variant) -> String {
 }
 
 pub(crate) fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    let escaped = s
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+        .replace('\'', "&apos;");
+    encode_xstring(&escaped)
+}
+
+/// Writes characters XML 1.0 cannot carry (control characters other than
+/// tab, line feed and carriage return) as OOXML `_xHHHH_` escapes, as Excel
+/// does, and protects a literal `_xHHHH_` in the text as `_x005F_xHHHH_` so a
+/// reader does not decode it.
+fn encode_xstring(s: &str) -> String {
+    let needs_control = s
+        .chars()
+        .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'));
+    if !needs_control && !s.contains("_x") {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 8);
+    for (i, ch) in s.char_indices() {
+        if (ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
+            out.push_str(&format!("_x{:04X}_", ch as u32));
+        } else if ch == '_'
+            && i + 7 <= s.len()
+            && bytes[i + 1] == b'x'
+            && bytes[i + 6] == b'_'
+            && bytes[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
+        {
+            out.push_str("_x005F_");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 // ── Module ────────────────────────────────────────────────────────────────────

@@ -25,13 +25,13 @@
 
 use super::{
     CellList, ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
-    XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell,
-    parse_cell_ref, resolve_xlsx_target, validate_shared_strings_within,
-    validate_sheet_model_within, validate_workbook_model_count, validate_workbook_sheet_elements,
-    validate_workbook_sheets, validate_xml_preamble, validate_zip_archive_with_budget,
-    xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl, xlsx_sheet_cells_validated,
-    xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels,
-    xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
+    XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter,
+    decode_xstring, num_to_cell, parse_cell_ref, resolve_xlsx_target,
+    validate_shared_strings_within, validate_sheet_model_within, validate_workbook_model_count,
+    validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
+    validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
+    xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
+    xlsx_worksheet_rels, xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
     zip_read_text_with_budget,
 };
 use std::borrow::Cow;
@@ -1273,6 +1273,10 @@ impl<'a> Scanner<'a> {
                     Some(SheetCell::Float(f)) => FastCell::Float(f),
                     Some(SheetCell::Bool(b)) => FastCell::Bool(b),
                     Some(SheetCell::Error(e)) => FastCell::Error(e),
+                    Some(SheetCell::Str(_)) if raw.contains("_x") => {
+                        self.owned.push(decode_xstring(raw).into_owned());
+                        FastCell::Owned((self.owned.len() - 1) as u32)
+                    }
                     Some(SheetCell::Str(_)) => match &decoded {
                         Cow::Borrowed(_) => {
                             let offset = raw.as_ptr() as usize - self.s.as_ptr() as usize;
@@ -1301,6 +1305,11 @@ impl<'a> Scanner<'a> {
 
     /// An inline-string cell's text (not trimmed, entities decoded).
     fn text_cell(&mut self, raw: &str, start: usize) -> FastCell {
+        if raw.contains("_x") {
+            let text = decode_xstring(&xml_unescape_cow(raw)).into_owned();
+            self.owned.push(text);
+            return FastCell::Owned((self.owned.len() - 1) as u32);
+        }
         match xml_unescape_cow(raw) {
             Cow::Borrowed(_) => FastCell::Slice {
                 start: start as u32,

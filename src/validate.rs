@@ -771,7 +771,11 @@ fn check_relationships(package: &Package, out: &mut Findings) -> Rels {
                 );
             }
             let suffix = rel_type_suffix(ty);
-            if el.attr("TargetMode") == Some("External") {
+            // A hyperlink whose target is only a fragment (`#Sheet2!A1`) points
+            // inside this workbook; Excel writes shape hyperlinks that way.
+            if el.attr("TargetMode") == Some("External")
+                || (suffix == "hyperlink" && target.starts_with('#'))
+            {
                 entry.insert(id.to_string(), (suffix, String::new()));
                 continue;
             }

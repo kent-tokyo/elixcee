@@ -224,6 +224,44 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee-wasm` 0.1.8 tracks `elixcee` 1.0.21 (3D references follow tab
   order). `elixcee-types` stays at 0.4.3. `@elixcee/xlsx` stays at 0.1.3.
 
+Found by running elixcee over about 3,000 real-world workbooks
+([compat/realworld](compat/realworld/README.md)): the test files of Apache
+POI, calamine, xlrd, XlsxWriter, ClosedXML, ExcelDataReader, exceljs,
+excelize and xlsx-populate, plus 63 Japanese and Taiwanese government
+statistics files (e-Stat and others).
+
+- Reading: XML parts that start with a UTF-8 byte order mark open. ClosedXML,
+  EPPlus and the Open XML SDK write one; 203 of the corpus files failed with
+  "non-whitespace text outside the root element".
+- Reading and saving: OOXML `_xHHHH_` escapes are decoded (`_x000D_` is a
+  carriage return in a cell) and control characters are written back as
+  escapes. A `.xls` string holding a NUL produced a `.xlsx` that elixcee and
+  openpyxl refused to reopen.
+- Saving: Excel 2010+ conditional formats kept in `<extLst>` (icon sets, data
+  bars as `<x14:conditionalFormatting>`) were copied to the top level of the
+  worksheet, where their prefix is undeclared, so openpyxl and other strict
+  readers rejected the saved file.
+- Saving a Strict OOXML workbook keeps the namespace declarations that copied
+  elements use (`<workbookView xr2:uid=...>`); the saved `workbook.xml` was
+  not well-formed.
+- `elixcee validate`: a hyperlink relationship whose target is a location in
+  the workbook (`#Sheet2!A1`, as Excel writes shape hyperlinks) is no longer
+  reported as a missing part.
+- VBA: identifiers may use any letter, so `Sub 集計()` and `Dim 合計 As Long`
+  parse (they failed with "expected identifier").
+- VBA: `Global` module variables and constants, `Attribute X.VB_...` lines
+  inside recorded macros, `Rnd([n])` and `Randomize [seed]` are supported.
+- Formulas: a formula that refers to an empty cell (`=A1`) is 0, as in Excel,
+  not blank.
+- Formulas: `FLOOR.MATH`/`CEILING.MATH` honor the mode argument for negative
+  numbers and ignore the sign of the significance; `FLOOR`/`CEILING` with a
+  positive number and a negative significance are `#NUM!`.
+- Formulas: `COUNTIF`/`COUNTIFS` with an array criterion
+  (`SUM(COUNTIF(A:A, {"x","y"}))`) count each criterion; they counted none.
+  `--(A1:A3)` negates every cell of the range, so `SUMPRODUCT(--(A1:A3))`
+  works. `VALUE` passes errors and numbers through (`VALUE(#REF!)` is
+  `#REF!`).
+
 - Formulas: 3D references (`SUM(Jan:Mar!A1)`) through the Rust API and
   `@elixcee/xlsx` (WASM) sum the sheets between the two tabs. They sorted
   sheets by name instead, so with tabs Jan, Feb, Mar, Jun the sum covered
