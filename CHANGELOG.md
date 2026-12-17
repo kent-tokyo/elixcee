@@ -24,6 +24,24 @@ All notable changes to this project are documented in this file, following the [
   is passed as its value instead of failing.
 - Compatibility corpus: three month-end workflow cases on a Japanese journal
   workbook (totals per account, budget vs actual, department rollup).
+- VBA (report formatting and printing): `Borders` (`LineStyle`, `Weight`,
+  `Color`, `ColorIndex`, each edge, `BorderAround`), `Interior.ColorIndex` /
+  `Font.ColorIndex`, `IndentLevel` and `NumberFormatLocal` run and are saved
+  (they were skipped). `ws.PageSetup` (orientation, paper size, zoom or fit to
+  pages, margins, centring, gridlines, headers and footers, `PrintArea`,
+  `PrintTitleRows`/`Columns`) is kept and written to the saved file;
+  `Application.InchesToPoints` / `CentimetersToPoints` work. Saving a loaded
+  workbook now keeps its headers, footers, print options and page breaks
+  (they were dropped).
+- VBA: `Names.Add` defines a name that is saved and usable as
+  `Range("Name")`; `ws.Copy`/`ws.Move` with `Before:=`/`After:=`,
+  `ws.Tab.Color`, `ws.Calculate`, `ws.Columns(...)`/`ws.Rows(...)` on a sheet
+  variable, `AutoFit`, `Range.Replace`, `RemoveDuplicates`, `AddComment`,
+  `ClearComments` and `Hyperlinks.Add` run (they were skipped or failed), and
+  `SpecialCells(...).Value = x` writes every area. `PrintOut` and
+  `PrintPreview` are reported as skipped with a clearer reason.
+- Compatibility corpus: a fourth month-end case formats and print-sets a
+  budget report (sheet copy, borders, AutoFit, page setup, names, links).
 - New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
   output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
   new file and lists every change. It recovers files whose ZIP directory is

@@ -12,8 +12,14 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
+mod borders;
 mod formatting;
 mod host_io;
+pub(crate) mod page_setup;
+mod range_ops;
+#[cfg(test)]
+mod report_macro_tests;
+mod sheet_ops;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
@@ -2499,6 +2505,12 @@ pub struct Vm {
     /// `add_conditional_format_on_sheet`, written after the source's own
     /// `<conditionalFormatting>` blocks (which stay byte for byte).
     pub(crate) new_conditional_formats: HashMap<String, Vec<ConditionalFormatRule>>,
+    /// `ws.PageSetup.X = v`: sheet key -> property -> value (see page_setup.rs).
+    pub(crate) page_setups: HashMap<String, BTreeMap<String, Variant>>,
+    /// Defined names a macro added (`Names.Add`, `Range.Name = ...`).
+    pub(crate) added_names: Vec<page_setup::AddedName>,
+    /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
+    pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
     /// the sheet's drawing (created when the sheet has none).
     pub(crate) new_images: HashMap<String, Vec<ImageSpec>>,
@@ -2868,6 +2880,9 @@ impl Vm {
             source_comments: HashMap::new(),
             comment_edits: HashMap::new(),
             new_conditional_formats: HashMap::new(),
+            page_setups: HashMap::new(),
+            added_names: Vec::new(),
+            tab_colors: HashMap::new(),
             new_images: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
@@ -10234,6 +10249,10 @@ impl Vm {
             self.column_widths.remove(key);
             self.freeze_panes.remove(key);
             self.hyperlink_edits.remove(key);
+            self.page_setups.remove(key);
+            self.tab_colors.remove(key);
+            self.added_names
+                .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.source_comments.remove(key);
             self.comment_edits.remove(key);
             self.new_conditional_formats.remove(key);
@@ -10462,6 +10481,17 @@ impl Vm {
         }
         if let Some(v) = self.hyperlink_edits.remove(&old_key) {
             self.hyperlink_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.page_setups.remove(&old_key) {
+            self.page_setups.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.tab_colors.remove(&old_key) {
+            self.tab_colors.insert(new_key.clone(), v);
+        }
+        for name in &mut self.added_names {
+            if name.local_sheet.as_deref() == Some(old_key.as_str()) {
+                name.local_sheet = Some(new_key.clone());
+            }
         }
         if let Some(v) = self.source_comments.remove(&old_key) {
             self.source_comments.insert(new_key.clone(), v);
@@ -12635,6 +12665,9 @@ impl Vm {
                     };
                     return Ok(ObjectRef::Worksheet(key));
                 }
+                if reference == ObjectRef::Workbook && member == "names" {
+                    return Ok(ObjectRef::Rule(RuleRef::Names(None)));
+                }
                 if let ObjectRef::HostWorkbook(index) = reference
                     && member == "activesheet"
                 {
@@ -12710,6 +12743,10 @@ impl Vm {
                             [_, _] => self.object_nav(reference.clone(), "cells", args),
                             _ => Err(format!("Worksheet.{} requires row and column", method)),
                         },
+                        // `ws.Columns("A:E")`, `ws.Rows(1)`, `ws.ListObjects("T")`.
+                        "rows" | "columns" | "listobjects" => {
+                            self.object_nav(reference.clone(), method, args)
+                        }
                         _ => Err(format!(
                             "Worksheet method '{}' does not return an object",
                             method
@@ -13164,6 +13201,18 @@ impl Vm {
         is_formula: bool,
         v: &Variant,
     ) -> Result<(), String> {
+        // `rng.SpecialCells(xlCellTypeBlanks).Value = 0`: a single value is
+        // written to every area, as in Excel.
+        if r.areas.len() > 1 && !matches!(v, Variant::Array(_) | Variant::VbaArray(_)) {
+            for area in r.areas.clone() {
+                self.write_range_ref_value(
+                    &RangeRef::single(r.sheet.clone(), area),
+                    is_formula,
+                    v,
+                )?;
+            }
+            return Ok(());
+        }
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — write through .Areas(n) instead".to_string()
         })?;
@@ -17755,24 +17804,7 @@ impl Vm {
                     return self.workbook_method(workbook, method, args);
                 }
                 if let Some(ObjectRef::Worksheet(key)) = reference {
-                    if !args.is_empty() {
-                        return Err(format!("Worksheet.{} expects no arguments", method));
-                    }
-                    match method.as_str() {
-                        "activate" | "select" => {
-                            self.activate_worksheet(&Vm::sheet_key_expr(&key))?;
-                        }
-                        "delete" => {
-                            let display = self.sheet_display_name(&key);
-                            self.remove_sheet(&key, &display)?;
-                        }
-                        _ => {
-                            return Err(format!(
-                                "Worksheet method '{}' is not implemented",
-                                method
-                            ));
-                        }
-                    }
+                    self.worksheet_method(&key, method, args)?;
                 } else if let Some(ObjectRef::Dictionary(id)) = reference {
                     if method == "removeall" && args.is_empty() {
                         self.dictionaries
@@ -18901,6 +18933,35 @@ impl Vm {
                 if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
                     return self.rule_property_set(rule, &fields.join("."), &v);
                 }
+                // `ws.PageSetup.Zoom = 80`, `r.Borders.LineStyle = 1`: a
+                // navigation member on a Range/Worksheet/Table variable.
+                if let Some(
+                    reference @ (ObjectRef::Range(_)
+                    | ObjectRef::Worksheet(_)
+                    | ObjectRef::Table(_)),
+                ) = self.object_variable_ref(var)
+                    && fields.len() >= 2
+                    && crate::parser::TABLE_NAV_MEMBERS.contains(&fields[0].as_str())
+                {
+                    let target = self.object_nav(reference, &fields[0], &[])?;
+                    let path = fields[1..].join(".");
+                    return match target {
+                        ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v),
+                        ObjectRef::Range(range) if FORMAT_PROPERTIES.contains(&path.as_str()) => {
+                            self.range_format_write(&range, &path, &v)
+                        }
+                        _ => self.skip_unsupported(&format!(
+                            "property '{}.{}' is not implemented",
+                            fields[0], path
+                        )),
+                    };
+                }
+                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
+                    return self.skip_unsupported(&format!(
+                        "Worksheet property '{}' is not implemented",
+                        fields.join(".")
+                    ));
+                }
                 // `r.Font.Bold = True` on a Range variable.
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
                     let path = fields.join(".");
@@ -19354,6 +19415,16 @@ impl Vm {
                     "xlopenxmlworkbook" => Variant::Integer(51),
                     "xlopenxmlworkbookmacroenabled" => Variant::Integer(52),
                     "xllandscape" => Variant::Integer(2),
+                    // PageSetup.PaperSize / .Order
+                    "xlpaperletter" => Variant::Integer(1),
+                    "xlpaperlegal" => Variant::Integer(5),
+                    "xlpapera3" => Variant::Integer(8),
+                    "xlpapera4" => Variant::Integer(9),
+                    "xlpapera5" => Variant::Integer(11),
+                    "xlpaperb4" => Variant::Integer(12),
+                    "xlpaperb5" => Variant::Integer(13),
+                    "xldownthenover" => Variant::Integer(1),
+                    "xloverthendown" => Variant::Integer(2),
                     // Color constants (BGR, as in VBA)
                     "vbblack" => Variant::Integer(0),
                     "vbred" => Variant::Integer(255),
@@ -19403,7 +19474,7 @@ impl Vm {
                     // identifier might be a function call" (that would risk
                     // masking a genuine variable-name typo as a function
                     // call instead of the clearer "Undefined variable").
-                    "date" | "now" | "time" | "timer" | "dir" | "rnd" => {
+                    "date" | "now" | "time" | "timer" | "dir" | "rnd" | "freefile" => {
                         return self.eval_vba_func(name, &[]);
                     }
                     _ => return Err(format!("Undefined variable: '{}'", name)),
@@ -21391,6 +21462,9 @@ impl Vm {
                 Ok(Variant::Integer(msgbox_default_answer(buttons)))
             }
             "doevents" => Ok(Variant::Integer(0)),
+            // The file number itself is harmless; `Open ... As #n` is what
+            // stays blocked.
+            "freefile" => Ok(Variant::Integer(1)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
             name if name.starts_with("wsf_") => {
                 let func = &name[4..];
@@ -34099,7 +34173,7 @@ mod tests {
 
     // ── skipped (unmodeled) statements ────────────────────────────────────────
 
-    const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Borders.LineStyle = 1\n    Range(\"A2\").Value = 2\nEnd Sub\n";
+    const SKIP_SRC: &str = "Sub Main()\n    Range(\"A1\").Value = 1\n    For i = 1 To 3\n        Beep\n    Next\n    Range(\"A1:B2\").Comment.Visible = True\n    Range(\"A2\").Value = 2\nEnd Sub\n";
 
     #[test]
     fn range_variable_property_writes_apply_or_are_reported() {
@@ -34108,7 +34182,7 @@ mod tests {
     Set r = Range(\"A1\")
     r.Value = 1.25
     r.NumberFormat = \"0.0\"
-    r.Borders.LineStyle = 1
+    r.Comment.Visible = True
     With r
         .Locked = True
     End With
@@ -34125,7 +34199,7 @@ End Sub
         assert_eq!(
             reasons,
             vec![
-                "Range property 'borders.linestyle' is not implemented".to_string(),
+                "Range property 'comment.visible' is not implemented".to_string(),
                 "Range property 'locked' is not implemented".to_string(),
             ]
         );
@@ -34174,7 +34248,7 @@ End Sub
         assert!(skipped[0].reason.contains("beep"), "{skipped:?}");
         assert_eq!(skipped[0].count, 3);
         assert!(skipped[0].span.is_some());
-        assert!(skipped[1].reason.contains("borders"), "{skipped:?}");
+        assert!(skipped[1].reason.contains("comment"), "{skipped:?}");
         assert_eq!(skipped[1].count, 1);
         assert_eq!(vm.get_cell(2, 1), Variant::Integer(2));
 
