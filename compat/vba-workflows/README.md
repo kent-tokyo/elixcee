@@ -16,6 +16,10 @@ runner verifies both the detailed error kind and stable `termination_class`,
 and stores the observed classification in its report. It also enables the
 bounded CLI trace and stores only its event count and digest, not trace values.
 
+`workbooks/accounting_journal.xlsx` (a small Japanese journal, budget and
+summary sheet) is built by `workbooks/make_accounting_journal.py` and is used by
+the month-end cases in `fixtures/AccountingClose.bas`.
+
 Validate the contract with:
 
 ```sh

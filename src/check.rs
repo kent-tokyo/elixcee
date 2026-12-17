@@ -267,6 +267,7 @@ fn is_resolvable(
                 | "__rows_address"
                 | "__workbook_name"
                 | "__application_run"
+                | "__application_calculate"
                 | "__application_ontime"
                 | "__is_nothing"
                 | "__is_same"
@@ -2670,7 +2671,7 @@ mod tests {
     #[test]
     fn create_object_is_an_explicitly_blocked_external_effect() {
         let diags = run_check(
-            "Sub Main()\n    Set d = CreateObject(\"Scripting.Dictionary\")\nEnd Sub\n",
+            "Sub Main()\n    Set d = CreateObject(\"Scripting.FileSystemObject\")\nEnd Sub\n",
             "f.bas",
             Some("Main"),
         );

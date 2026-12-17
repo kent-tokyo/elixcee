@@ -70,7 +70,8 @@ const MAX_WORKSHEET_COLUMN: u32 = 16_384;
 
 /// The cells `Range.Value = arr` writes for a VBA array, row by row over
 /// `area`. A 2-D array maps element `(lb1 + r, lb2 + c)` to cell `(r, c)`; a
-/// 1-D array is one row, repeated on every row of the range. Cells past the
+/// 1-D array is one row, repeated on every row of the range, and a 2-D array
+/// with one row or one column is repeated the same way. Cells past the
 /// array's edge get `#N/A`, as in Excel.
 fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String> {
     let rows = area.rows() as usize;
@@ -102,6 +103,10 @@ fn vba_array_cells(array: &VbaArray, area: Rect) -> Result<Vec<Variant>, String>
             let width = second.len().max(0) as usize;
             for r in 0..rows {
                 for c in 0..cols {
+                    // A single column (or row) is repeated across the
+                    // range, as Excel does.
+                    let r = if height == 1 { 0 } else { r };
+                    let c = if width == 1 { 0 } else { c };
                     out.push(if r < height && c < width {
                         cell(&array.elements[r * width + c])?
                     } else {
@@ -167,6 +172,40 @@ fn validate_cell_coordinates(row: u32, col: u32) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The button a headless `MsgBox(prompt, buttons)` returns: the dialog's
+/// default button (`vbDefaultButton2`/`3` pick the second/third).
+fn msgbox_default_answer(buttons: i64) -> i64 {
+    // vbOK 1, vbCancel 2, vbAbort 3, vbRetry 4, vbIgnore 5, vbYes 6, vbNo 7
+    let choices: &[i64] = match buttons & 7 {
+        1 => &[1, 2],
+        2 => &[3, 4, 5],
+        3 => &[6, 7, 2],
+        4 => &[6, 7],
+        5 => &[4, 2],
+        _ => &[1],
+    };
+    let default = ((buttons >> 8) & 3) as usize;
+    choices.get(default).copied().unwrap_or(choices[0])
+}
+
+/// A multi-cell `Range.Value` as VBA sees it: a 2-D array indexed
+/// `(1 To rows, 1 To columns)`, even for a single row or column.
+pub(crate) fn range_value_array(rows: u32, cols: u32, values: Vec<Variant>) -> Variant {
+    Variant::VbaArray(Box::new(VbaArray {
+        bounds: vec![
+            ArrayBound {
+                lower: 1,
+                upper: rows as i64,
+            },
+            ArrayBound {
+                lower: 1,
+                upper: cols as i64,
+            },
+        ],
+        elements: values,
+    }))
 }
 
 /// Message prefix of the error raised for an unmodeled statement when
@@ -9376,7 +9415,9 @@ impl Vm {
             Variant::Null => ("n", String::new()),
             other => ("v", vba_to_str(&other)),
         };
-        if key.is_empty() {
+        // "" and Empty are ordinary keys (blank cells used as keys); Null
+        // is not a valid key.
+        if kind == "n" {
             return Err(COLLECTION_INVALID_INDEX.to_string());
         }
         let key = if kind == "s" && compare_mode == 1 {
@@ -9407,7 +9448,65 @@ impl Vm {
             .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string())
     }
 
-    fn dictionary_scalar_value(&self, id: u64, key: &Variant) -> Result<Variant, String> {
+    /// `d(key) = v` / `d.Item(key) = v`: update or add.
+    fn dictionary_set(&mut self, id: u64, key_value: Variant, v: Variant) -> Result<(), String> {
+        let compare_mode = self
+            .dictionaries
+            .get(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+            .compare_mode;
+        let key = Self::dictionary_key(key_value, compare_mode)?;
+        let is_new = !self
+            .dictionaries
+            .get(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+            .entries
+            .iter()
+            .any(|entry| entry.key == key);
+        if is_new {
+            let current_len = self
+                .dictionaries
+                .get(&id)
+                .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+                .entries
+                .len();
+            self.check_collection_capacity(current_len)?;
+        }
+        let dictionary = self
+            .dictionaries
+            .get_mut(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
+        if let Some(entry) = dictionary.entries.iter_mut().find(|entry| entry.key == key) {
+            entry.value = CollectionValue::Scalar(v);
+        } else {
+            dictionary.entries.push(DictionaryEntry {
+                key,
+                value: CollectionValue::Scalar(v),
+            });
+        }
+        Ok(())
+    }
+
+    /// `d(key)` / `d.Item(key)` read. A key that isn't there is added with
+    /// an Empty value, as Scripting.Dictionary does, so the common
+    /// `d(k) = d(k) + x` running-total idiom works.
+    fn dictionary_scalar_value(&mut self, id: u64, key: &Variant) -> Result<Variant, String> {
+        let dictionary = self
+            .dictionaries
+            .get_mut(&id)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
+        let normalized = Self::dictionary_key(key.clone(), dictionary.compare_mode)?;
+        if !dictionary
+            .entries
+            .iter()
+            .any(|entry| entry.key == normalized)
+        {
+            dictionary.entries.push(DictionaryEntry {
+                key: normalized,
+                value: CollectionValue::Scalar(Variant::Empty),
+            });
+            return Ok(Variant::Empty);
+        }
         match self.dictionary_value(id, key)? {
             CollectionValue::Scalar(value) => Ok(value),
             CollectionValue::Object(_) => Err("Object required Set assignment".to_string()),
@@ -13209,7 +13308,7 @@ impl Vm {
                 .flat_map(|row| (area.start_col..=area.end_col).map(move |col| (row, col)))
                 .map(|(row, col)| get(row, col))
                 .collect();
-            Ok(Variant::Array(arr))
+            Ok(range_value_array(area.rows(), area.cols(), arr))
         }
     }
 
@@ -17853,6 +17952,10 @@ impl Vm {
                 }
             }
             Stmt::BareCall { name, args } => {
+                // `DoEvents`: nothing else is waiting to run.
+                if name == "doevents" && args.is_empty() && !self.user_subs.contains_key(name) {
+                    return Ok(());
+                }
                 if !self.call_procedure_statement(name, args)? {
                     // Not a procedure: an unmodeled built-in statement such
                     // as `Beep` or `Shell "..."`, skipped as before.
@@ -18459,7 +18562,16 @@ impl Vm {
                 args,
                 value,
             } => {
-                let Some(ObjectRef::Class(id)) = self.object_target_ref(target)? else {
+                let reference = self.object_target_ref(target)?;
+                if let Some(ObjectRef::Dictionary(id)) = reference
+                    && member == "item"
+                    && args.len() == 1
+                {
+                    let key = self.eval_expr(&args[0])?;
+                    let v = self.eval_expr(value)?;
+                    return self.dictionary_set(id, key, v);
+                }
+                let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
                         "Object member '{}' requires a class instance",
                         member
@@ -18591,6 +18703,19 @@ impl Vm {
                     });
                     self.active_sheet = prev;
                     notify?;
+                } else if matches!(v, Variant::Array(_) | Variant::VbaArray(_)) {
+                    // `ws.Range("A1:C1").Value = Array(...)` spreads the
+                    // array over the range, like the unqualified form.
+                    let target = RangeRef::single(
+                        key.clone(),
+                        Rect {
+                            start_row: r1,
+                            start_col: c1,
+                            end_row: r2,
+                            end_col: c2,
+                        },
+                    );
+                    self.write_range_ref_value(&target, false, &v)?;
                 } else {
                     for r in r1..=r2 {
                         for c in c1..=c2 {
@@ -18849,42 +18974,7 @@ impl Vm {
                         ));
                     }
                     let key_value = self.eval_expr(&indices[0])?;
-                    let compare_mode = self
-                        .dictionaries
-                        .get(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                        .compare_mode;
-                    let key = Self::dictionary_key(key_value, compare_mode)?;
-                    let is_new = !self
-                        .dictionaries
-                        .get(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                        .entries
-                        .iter()
-                        .any(|entry| entry.key == key);
-                    if is_new {
-                        let current_len = self
-                            .dictionaries
-                            .get(&id)
-                            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                            .entries
-                            .len();
-                        self.check_collection_capacity(current_len)?;
-                    }
-                    let dictionary = self
-                        .dictionaries
-                        .get_mut(&id)
-                        .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
-                    if let Some(entry) =
-                        dictionary.entries.iter_mut().find(|entry| entry.key == key)
-                    {
-                        entry.value = CollectionValue::Scalar(v);
-                    } else {
-                        dictionary.entries.push(DictionaryEntry {
-                            key,
-                            value: CollectionValue::Scalar(v),
-                        });
-                    }
+                    self.dictionary_set(id, key_value, v)?;
                     return Ok(());
                 }
                 let idx = self.eval_array_indices(indices)?;
@@ -19513,6 +19603,23 @@ impl Vm {
                     "vbcancel" => Variant::Integer(2),
                     "vbyes" => Variant::Integer(6),
                     "vbno" => Variant::Integer(7),
+                    "vbabort" => Variant::Integer(3),
+                    "vbretry" => Variant::Integer(4),
+                    "vbignore" => Variant::Integer(5),
+                    // VB MsgBox buttons and icons
+                    "vbokonly" | "vbdefaultbutton1" | "vbapplicationmodal" => Variant::Integer(0),
+                    "vbokcancel" => Variant::Integer(1),
+                    "vbabortretryignore" => Variant::Integer(2),
+                    "vbyesnocancel" => Variant::Integer(3),
+                    "vbyesno" => Variant::Integer(4),
+                    "vbretrycancel" => Variant::Integer(5),
+                    "vbcritical" => Variant::Integer(16),
+                    "vbquestion" => Variant::Integer(32),
+                    "vbexclamation" => Variant::Integer(48),
+                    "vbinformation" => Variant::Integer(64),
+                    "vbdefaultbutton2" => Variant::Integer(256),
+                    "vbdefaultbutton3" => Variant::Integer(512),
+                    "vbsystemmodal" => Variant::Integer(4096),
                     // `Null` is its own value, not Empty: "no valid data"
                     // versus "uninitialized". Folding the two together (as
                     // this line used to) made every documented Null rule
@@ -19635,7 +19742,7 @@ impl Vm {
                     ));
                 }
                 if let Some(func) = name.strip_prefix("wsf_")
-                    && !LEGACY_WSF.contains(&func)
+                    && (!LEGACY_WSF.contains(&func) || self.has_whole_line_range_arg(args)?)
                 {
                     return self.eval_worksheet_function(func, args, true);
                 }
@@ -19655,6 +19762,10 @@ impl Vm {
                     let lhs = self.expr_to_object(lhs)?;
                     let rhs = self.expr_to_object(rhs)?;
                     return Ok(Variant::Boolean(lhs == rhs));
+                }
+                if name == "__application_calculate" {
+                    self.recalculate_all()?;
+                    return Ok(Variant::Empty);
                 }
                 if name == "__application_run" {
                     return self.application_run(args);
@@ -19810,7 +19921,7 @@ impl Vm {
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
                         .map(|(r, c)| self.get_cell(r, c))
                         .collect();
-                    Ok(Variant::Array(arr))
+                    Ok(range_value_array(r2 - r1 + 1, c2 - c1 + 1, arr))
                 }
             }
             Expr::RangeOffsetRead {
@@ -19876,7 +19987,7 @@ impl Vm {
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
                         .map(|(r, c)| get(r, c))
                         .collect();
-                    Ok(Variant::Array(arr))
+                    Ok(range_value_array(r2 - r1 + 1, c2 - c1 + 1, arr))
                 }
             }
             Expr::WorkbookQualifiedSheet { .. } => {
@@ -21516,6 +21627,25 @@ impl Vm {
                     Err("Range: requires a string address argument".into())
                 }
             }
+            // `If MsgBox("...", vbYesNo) = vbYes Then`: nobody is there to
+            // click, so the dialog's default button is the answer.
+            "msgbox" => {
+                let message = vals.first().ok_or("MsgBox requires a prompt")?;
+                let buttons = match vals.get(1) {
+                    Some(Variant::Empty) | None => 0,
+                    Some(value) => to_i64_rounded(value)?,
+                };
+                self.msgbox_log.push(message.to_string());
+                if self.error_on_msgbox {
+                    self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
+                    return Err(format!("MsgBox: {}", message));
+                }
+                if self.print_msgbox {
+                    println!("{}", message);
+                }
+                Ok(Variant::Integer(msgbox_default_answer(buttons)))
+            }
+            "doevents" => Ok(Variant::Integer(0)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
             name if name.starts_with("wsf_") => {
                 let func = &name[4..];
@@ -28837,11 +28967,15 @@ mod tests {
         );
         assert_eq!(
             vm.variables["x"],
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            range_value_array(
+                3,
+                1,
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+            )
         );
     }
 
@@ -28854,10 +28988,11 @@ mod tests {
 
     #[test]
     fn test_range_read_2d_row_major() {
-        // A1=1, B1=2, A2=3, B2=4 → Range("A1:B2").Value → [1,2,3,4]
+        // A1=1, B1=2, A2=3, B2=4 → Range("A1:B2").Value is a (1 To 2, 1 To 2) array
         let vm = run(
-            "Sub MySub()\n    Cells(1,1).Value = 1\n    Cells(1,2).Value = 2\n    Cells(2,1).Value = 3\n    Cells(2,2).Value = 4\n    arr = Range(\"A1:B2\").Value\n    a = arr(0)\n    b = arr(1)\n    c = arr(2)\n    d = arr(3)\nEnd Sub\n",
+            "Sub MySub()\n    Cells(1,1).Value = 1\n    Cells(1,2).Value = 2\n    Cells(2,1).Value = 3\n    Cells(2,2).Value = 4\n    arr = Range(\"A1:B2\").Value\n    a = arr(1, 1)\n    b = arr(1, 2)\n    c = arr(2, 1)\n    d = arr(2, 2)\n    e = LBound(arr, 1) & UBound(arr, 1) & LBound(arr, 2) & UBound(arr, 2)\nEnd Sub\n",
         );
+        assert_eq!(vm.variables["e"], Variant::Str("1212".into()));
         assert_eq!(vm.variables["a"], Variant::Integer(1));
         assert_eq!(vm.variables["b"], Variant::Integer(2));
         assert_eq!(vm.variables["c"], Variant::Integer(3));
@@ -29432,17 +29567,60 @@ mod tests {
     }
 
     #[test]
-    fn range_value_array_shape_mismatch_is_rejected_before_mutation() {
-        let program = parser::parse(
-            "Sub MySub()\n    Cells(1,4).Value = 11\n    Cells(2,4).Value = 21\n    Cells(1,1).Value = 99\n    Range(\"A1:B2\").Value = Range(\"D1:D2\").Value\nEnd Sub\n",
-        )
-        .unwrap();
-        let mut vm = Vm::new();
-        let error = vm.run_sub(&program, "MySub").unwrap_err();
-        assert!(error.contains("Range.Value: array shape mismatch"));
-        assert_eq!(vm.get_cell(1, 1), Variant::Integer(99));
-        assert_eq!(vm.get_cell(2, 1), Variant::Empty);
-        assert_eq!(vm.get_cell(1, 2), Variant::Empty);
+    fn accounting_macro_idioms_run_like_excel() {
+        let vm = run("Sub MySub()\n\
+                Worksheets(\"Sheet1\").Range(\"A1:C1\").Value = Array(\"acct\", \"dr\", \"cr\")\n\
+                Range(\"A2:C2\").Value = Array(\"rent\", 100, Empty)\n\
+                Range(\"A3:C3\").Value = Array(\"rent\", 50, 20)\n\
+                Range(\"A4:C4\").Value = Array(\"\", 5, Empty)\n\
+                Dim d As Object, v As Variant, i As Long\n\
+                Set d = CreateObject(\"Scripting.Dictionary\")\n\
+                v = Range(\"A1\").CurrentRegion.Value\n\
+                For i = 2 To UBound(v, 1)\n\
+                    d(v(i, 1)) = d(v(i, 1)) + v(i, 2) - v(i, 3)\n\
+                Next i\n\
+                d.Item(\"extra\") = 7\n\
+                rent = d(\"rent\")\n\
+                blank = d(\"\")\n\
+                n = d.Count\n\
+                With Worksheets(\"Sheet1\").Range(\"E1:E2\")\n\
+                    .Value = 9\n\
+                End With\n\
+                total = WorksheetFunction.Sum(Worksheets(\"Sheet1\").Range(\"B:B\"))\n\
+                answer = MsgBox(\"continue?\", vbYesNo + vbQuestion)\n\
+                second = MsgBox(\"continue?\", vbYesNo + vbDefaultButton2)\n\
+                Application.Calculate\n\
+                DoEvents\n\
+            End Sub\n");
+        assert_eq!(vm.get_cell(1, 2), Variant::Str("dr".into()));
+        assert_eq!(vm.variables["rent"], Variant::Integer(130));
+        assert_eq!(vm.variables["blank"], Variant::Integer(5));
+        assert_eq!(vm.variables["n"], Variant::Integer(3));
+        assert_eq!(vm.get_cell(2, 5), Variant::Integer(9));
+        assert_eq!(vm.variables["total"], Variant::Integer(155));
+        assert_eq!(vm.variables["answer"], Variant::Integer(6));
+        assert_eq!(vm.variables["second"], Variant::Integer(7));
+    }
+
+    #[test]
+    fn msgbox_default_answer_follows_the_buttons_and_default_button() {
+        assert_eq!(msgbox_default_answer(0), 1);
+        assert_eq!(msgbox_default_answer(1 + 256), 2);
+        assert_eq!(msgbox_default_answer(2 + 512), 5);
+        assert_eq!(msgbox_default_answer(3 + 512), 2);
+        assert_eq!(msgbox_default_answer(5), 4);
+        assert_eq!(msgbox_default_answer(4 + 512), 6);
+    }
+
+    #[test]
+    fn range_value_single_column_values_repeat_across_a_wider_range() {
+        let vm = run(
+            "Sub MySub()\n    Cells(1,4).Value = 11\n    Cells(2,4).Value = 21\n    Cells(1,1).Value = 99\n    Range(\"A1:B3\").Value = Range(\"D1:D2\").Value\nEnd Sub\n",
+        );
+        assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(11));
+        assert_eq!(vm.get_cell(2, 2), Variant::Integer(21));
+        assert_eq!(vm.get_cell(3, 1), Variant::Error(ExcelError::NA));
     }
 
     #[test]
@@ -35372,7 +35550,7 @@ End Sub
     fn blocked_external_effects_fail_even_with_resume_next() {
         let mut vm = Vm::new();
         let prog = parser::parse(
-            "Sub MySub()\n    On Error Resume Next\n    Set d = CreateObject(\"Scripting.Dictionary\")\n    done = 1\nEnd Sub\n",
+            "Sub MySub()\n    On Error Resume Next\n    Set d = CreateObject(\"Scripting.FileSystemObject\")\n    done = 1\nEnd Sub\n",
         )
         .unwrap();
         let err = vm.run_sub(&prog, "mysub").unwrap_err();
@@ -35781,7 +35959,7 @@ End Sub
         );
         assert_eq!(
             vm.variables["x"],
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)])
+            range_value_array(1, 2, vec![Variant::Integer(1), Variant::Integer(2)])
         );
     }
 
@@ -37168,12 +37346,16 @@ End Sub
         assert_eq!(vm.variables["scalar"], Variant::Integer(7));
         assert_eq!(
             vm.variables["matrix"],
-            Variant::Array(vec![
-                Variant::Integer(7),
-                Variant::Integer(7),
-                Variant::Integer(7),
-                Variant::Error(ExcelError::NA),
-            ])
+            range_value_array(
+                2,
+                2,
+                vec![
+                    Variant::Integer(7),
+                    Variant::Integer(7),
+                    Variant::Integer(7),
+                    Variant::Error(ExcelError::NA),
+                ]
+            )
         );
         assert_eq!(vm.variables["error"], Variant::Error(ExcelError::NA));
     }
