@@ -1,0 +1,97 @@
+# elixcee-mcp
+
+A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server for
+[elixcee](https://github.com/kent-tokyo/elixcee). It lets an AI assistant such
+as Claude open Excel workbooks, read and write cells and formulas,
+recalculate, run or check VBA, and save the result — headless, without
+Microsoft Excel.
+
+It speaks MCP over stdio and is a single native binary.
+
+## Install
+
+```bash
+cargo install elixcee-mcp
+# with legacy .xls input as well:
+cargo install elixcee-mcp --features legacy-formats
+```
+
+Prebuilt binaries (`elixcee-mcp-<platform>`) are attached to each
+[GitHub Release](https://github.com/kent-tokyo/elixcee/releases) from v1.1.0.
+
+## Connect it to a client
+
+**Claude Code**
+
+```bash
+claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+**Claude Desktop** (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "elixcee": {
+      "command": "elixcee-mcp",
+      "args": ["--root", "/Users/me/Documents/Spreadsheets"]
+    }
+  }
+}
+```
+
+Other MCP clients use the same command and arguments.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `open_workbook` | Open `.xlsx`, `.xlsm`, `.xlsb` or `.ods` into memory; returns a `workbook_id` and each sheet's used range |
+| `create_workbook` | Start a new empty workbook, optionally with named sheets |
+| `list_workbooks` | Workbooks held open, with sheets and used ranges |
+| `read_range` | Values of a range (or the used range) as rows; optionally the formulas too |
+| `write_range` | Write a block of values; strings starting with `=` are formulas, `'` keeps text as is, `null` clears. Recalculates afterwards |
+| `recalculate` | Recalculate every formula, including dynamic-array spills |
+| `run_vba` | Run a VBA Sub against a workbook in elixcee's sandboxed VM; returns messages, skipped statements and changed cells |
+| `check_vba` | Static check of VBA source without running it |
+| `save_workbook` | Save to `.xlsx`, `.xlsm` or `.ods`; refuses to replace a file unless `overwrite` is true |
+| `close_workbook` | Forget an open workbook without saving |
+| `validate_workbook` | Find the structural problems that make Excel offer to repair a file |
+
+Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
+JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such
+as `#DIV/0!`; empty cells as `null`.
+
+## Safety
+
+- **Files:** the server reads and writes only under the `--root` folders
+  (repeatable; the current directory by default). Paths are canonicalized,
+  so `..` and symlinks cannot leave a root. Relative paths start at the first
+  root.
+- **VBA:** macros run in elixcee's VM, not in Excel: no shell, no network, no
+  file writes, no COM. `Dir` is off unless `allow_dir` names a folder inside a
+  root, and `Workbooks.Open` sees only the files passed in `workbooks`, which
+  are never written. A run has a time limit (30 s by default) and the VM's
+  instruction budget.
+- **All or nothing:** a macro or a `write_range` works on a copy; the open
+  workbook changes only if every step, including the recalculation, succeeds.
+- **Saving:** `save_workbook` reads the new file back before it replaces
+  anything, never replaces an existing file unless asked, and is not offered
+  at all with `--read-only`.
+
+## Options
+
+```text
+--root <dir>         Folder the server may read and write (repeatable)
+--read-only          Do not offer save_workbook
+--max-cells <n>      Most cells one read_range / write_range call may touch (default 10000)
+--timeout-ms <n>     Default VBA time limit in milliseconds (default 30000)
+--max-workbooks <n>  Most workbooks open at once (default 16)
+```
+
+VBA is passed to `run_vba` as text; the server does not extract the VBA
+project stored inside an `.xlsm`.
+
+## License
+
+MIT

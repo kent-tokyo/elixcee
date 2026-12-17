@@ -102,3 +102,15 @@ jobs:
           else
             cargo publish -p elixcee-wasm
           fi
+
+      # The MCP server binary crate depends on the matching elixcee release,
+      # which the wait step above has already seen in the index.
+      - name: cargo publish -p elixcee-mcp (skips if this version is already live)
+        run: |
+          VERSION=$(grep -m1 '^version' crates/elixcee-mcp/Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          if curl -sf -H "User-Agent: elixcee-ci (https://github.com/kent-tokyo/elixcee)" \
+               "https://crates.io/api/v1/crates/elixcee-mcp/$VERSION" -o /dev/null; then
+            echo "elixcee-mcp $VERSION is already published, skipping"
+          else
+            cargo publish -p elixcee-mcp
+          fi

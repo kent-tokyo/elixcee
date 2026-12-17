@@ -23,6 +23,13 @@ All notable changes to this project are documented in this file, following the [
 - `UPPER`, `LOWER` and VBA `UCase`, `LCase`, `StrConv` change one letter at a
   time as Excel does: `UPPER("straße")` is `STRAßE` (it was `STRASSE`).
 
+- New `elixcee-mcp` crate: an MCP (Model Context Protocol) server over
+  stdio, so AI assistants such as Claude can open workbooks, read and write
+  cells and formulas, recalculate, run or check VBA in the sandboxed VM, and
+  save. File access is limited to the `--root` folders; a macro or write
+  changes the open workbook only if it fully succeeds; saving never replaces
+  a file unless asked. Install with `cargo install elixcee-mcp`; release
+  binaries are named `elixcee-mcp-<platform>`.
 - VBA: merged cells. `Range.Merge` (also `Across:=True`), `Range.UnMerge`,
   `Range.MergeCells` (read and write) and `Range.MergeArea` now run on any
   Range, Range variable, `Selection` or `With` block, and the merges are saved
