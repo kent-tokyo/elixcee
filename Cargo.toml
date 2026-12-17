@@ -15,6 +15,8 @@ readme = "README.md"
 exclude = [
     "compat/benchmarks/",
     "examples/bench_workbook.rs",
+    "examples/realworld_check.rs",
+    "compat/realworld/",
     "src/bin/measure_formula_dirty.rs",
     "src/bin/measure_reader_inprocess.rs",
     "src/bin/measure_reader_vm_load.rs",
@@ -23,7 +25,7 @@ exclude = [
 ]
 
 [workspace]
-members = ["crates/elixcee-types", "crates/elixcee-wasm"]
+members = ["crates/elixcee-types", "crates/elixcee-wasm", "crates/elixcee-mcp"]
 # fuzz/ is edition 2021 (root is 2024) and built via its own `cargo fuzz`
 # toolchain — excluded so it keeps resolving as its own workspace root
 # rather than being swept into this one.

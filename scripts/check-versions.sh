@@ -38,6 +38,18 @@ if [[ -f "$types_toml" ]]; then
   fi
 fi
 
+# Crates that build on elixcee pin the root release they were tested with;
+# a release bump that misses one would publish it against an older elixcee.
+for member in crates/elixcee-wasm/Cargo.toml crates/elixcee-mcp/Cargo.toml; do
+  if [[ -f "$member" ]]; then
+    pinned=$(grep -m1 '^elixcee = ' "$member" | sed -E 's/.*version = "([^"]*)".*/\1/')
+    if [[ -n "$pinned" && "$pinned" != "$cargo_version" ]]; then
+      echo "check-versions: $member pins elixcee $pinned, but the root crate is $cargo_version" >&2
+      exit 1
+    fi
+  fi
+done
+
 # @elixcee/xlsx versions independently of the root crate (see ROADMAP.md), so this
 # doesn't cross-check its version against Cargo.toml/pyproject.toml — it only guards
 # the one concrete drift this project has actually hit: "private" flipped to false

@@ -18009,7 +18009,15 @@ impl Vm {
                 if name == "doevents" && args.is_empty() && !self.user_subs.contains_key(name) {
                     return Ok(());
                 }
-                if !self.call_procedure_statement(name, args)? {
+                if self.call_procedure_statement(name, args)? {
+                    // A user procedure, which wins over a built-in name.
+                } else if name == "randomize" && args.len() <= 1 {
+                    let seed = match args.first() {
+                        Some(arg) => Some(to_f64(&self.eval_expr(arg)?)?),
+                        None => None,
+                    };
+                    crate::formula::eval::vba_randomize(seed);
+                } else {
                     // Not a procedure: an unmodeled built-in statement such
                     // as `Beep` or `Shell "..."`, skipped as before.
                     let reason = parser::bare_statement_reason(name);
@@ -21148,8 +21156,16 @@ impl Vm {
                 // Same TypeName caveat as "time" above.
                 Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
             }
-            // Rnd([n]): a number in [0, 1).
-            "rnd" => Ok(Variant::Float(crate::formula::random_unit())),
+            "rnd" => {
+                if vals.len() > 1 {
+                    return Err("Rnd takes at most one argument".into());
+                }
+                let number = match vals.first() {
+                    None | Some(Variant::Empty) => None,
+                    Some(v) => Some(to_f64(v)?),
+                };
+                Ok(Variant::Float(crate::formula::eval::vba_rnd(number)))
+            }
             // MonthName(month [, abbreviate])
             "monthname" => {
                 let month = vba_round_arg(vals.first().ok_or("MonthName requires 1 argument")?)?;
