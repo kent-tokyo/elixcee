@@ -5333,9 +5333,9 @@ fn func_upper(
     if args.len() != 1 {
         return Err("UPPER requires 1 argument".into());
     }
-    Ok(Variant::Str(
-        to_str(&evaluate(&args[0], cells)?).to_uppercase(),
-    ))
+    Ok(Variant::Str(crate::formula::cjk::excel_upper(&to_str(
+        &evaluate(&args[0], cells)?,
+    ))))
 }
 
 fn func_lower(
@@ -5345,9 +5345,9 @@ fn func_lower(
     if args.len() != 1 {
         return Err("LOWER requires 1 argument".into());
     }
-    Ok(Variant::Str(
-        to_str(&evaluate(&args[0], cells)?).to_lowercase(),
-    ))
+    Ok(Variant::Str(crate::formula::cjk::excel_lower(&to_str(
+        &evaluate(&args[0], cells)?,
+    ))))
 }
 
 fn func_phonetic(
@@ -21240,6 +21240,15 @@ mod tests {
         let c = HashMap::new();
         assert_eq!(calc("=UPPER(\"hello\")", &c), Variant::Str("HELLO".into()));
         assert_eq!(calc("=LOWER(\"HELLO\")", &c), Variant::Str("hello".into()));
+        // One letter in, one letter out, as in Excel: ß stays ß, İ becomes i.
+        assert_eq!(
+            calc("=UPPER(\"straße őrült\")", &c),
+            Variant::Str("STRAßE ŐRÜLT".into())
+        );
+        assert_eq!(
+            calc("=LOWER(\"İSTANBUL ŐR\")", &c),
+            Variant::Str("istanbul őr".into())
+        );
         assert_eq!(
             calc("=PROPER(\"hello world\")", &c),
             Variant::Str("Hello World".into())

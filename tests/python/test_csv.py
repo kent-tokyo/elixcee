@@ -100,6 +100,22 @@ def main() -> None:
         xcsv.write_csv(xcsv.read_csv(sjis), sjis_out, encoding="cp932")
         with open(sjis_out, "rb") as handle:
             assert handle.read().decode("cp932") == "氏名,金額\r\n山田太郎,1000\r\n"
+        # European Excel: Windows-1250 bytes, ';' delimiter, decimal comma and
+        # space (or no-break space) grouping; writing back keeps the format.
+        hu = os.path.join(tmp, "hu.csv")
+        with open(hu, "wb") as handle:
+            handle.write("Név;Összeg;Kód\r\nŐrs Ű;1 234,5;007\r\nX;1\u00a0000;1.5\r\n".encode("cp1250"))
+        hu_vm = xcsv.read_csv(hu, encoding="cp1250", decimal=",", thousands=" ")
+        assert hu_vm.get_range("A2:C3") == [["Őrs Ű", 1234.5, "007"], ["X", 1000, "1.5"]], hu_vm.get_range("A2:C3")
+        hu_out = os.path.join(tmp, "hu_out.csv")
+        xcsv.write_csv(hu_vm, hu_out, encoding="cp1250", decimal=",")
+        with open(hu_out, "rb") as handle:
+            assert handle.read().decode("cp1250") == "Név;Összeg;Kód\r\nŐrs Ű;1234,5;007\r\nX;1000;1.5\r\n"
+        de = io.StringIO("Menge;Preis\r\n1.234;2,50\r\n1.23;12.34,5\r\n")
+        assert xcsv.read_csv(de, delimiter=";", decimal=",", thousands=".").get_range("A2:B3") == [
+            [1234, 2.5],
+            ["1.23", "12.34,5"],
+        ]
 
     print("csv ok")
 

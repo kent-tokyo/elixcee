@@ -50,15 +50,16 @@ __all__ = [
 _TAB_SUFFIXES = (".tsv", ".tab")
 
 
-def _delimiter_for(path: Any, delimiter: str | None) -> str:
-    """Use *delimiter* if given, else a tab for ``.tsv``/``.tab`` paths, else a comma."""
+def _delimiter_for(path: Any, delimiter: str | None, decimal: str = ".") -> str:
+    """Use *delimiter* if given, else a tab for ``.tsv``/``.tab`` paths, else a
+    semicolon when numbers use a decimal comma (European Excel), else a comma."""
     if delimiter is not None:
         return delimiter
     if isinstance(path, (str, bytes, _os.PathLike)):
         name = _os.fsdecode(_os.fspath(path)).lower()
         if name.endswith(_TAB_SUFFIXES):
             return "\t"
-    return ","
+    return ";" if decimal == "," else ","
 
 # Plain decimal numbers only: an optional minus sign, no leading zeros on the
 # integer part (so "007" and zip codes stay text), and an optional fraction.
@@ -66,9 +67,38 @@ _NUMBER = _re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?\Z")
 _MAX_EXACT_INT = 2**53
 
 
-def _convert(text: str) -> Any:
+_SPACES = (" ", "\u00a0", "\u202f")
+_GROUPED = _re.compile(r"-?\d{1,3}(?:\x00\d{3})+(?:\.\d+)?\Z")
+
+
+def _normalize(text: str, decimal: str, thousands: str | None) -> str | None:
+    """*text* with ``.`` as the decimal point and no grouping, or None when it
+    uses the separators wrongly (groups not of three digits, a ``.`` when
+    ``,`` is the decimal separator)."""
+    if thousands is not None:
+        marks = _SPACES if thousands in _SPACES else (thousands,)
+        for mark in marks:
+            text = text.replace(mark, "\x00")
+    if decimal != ".":
+        if "." in text:
+            return None
+        text = text.replace(decimal, ".")
+    if "\x00" in text:
+        if not _GROUPED.match(text):
+            return None
+        text = text.replace("\x00", "")
+    return text
+
+
+def _convert(text: str, decimal: str = ".", thousands: str | None = None) -> Any:
     if text == "":
         return None
+    if decimal != "." or thousands is not None:
+        plain = _normalize(text, decimal, thousands)
+        if plain is None:
+            return text
+        value = _convert(plain)
+        return text if isinstance(value, str) else value
     if _NUMBER.match(text):
         if "." in text:
             return float(text)
@@ -97,7 +127,7 @@ def _decode_auto(data: bytes, source: Any) -> str:
     except UnicodeDecodeError:
         raise ValueError(
             f"{_os.fspath(source)!s}: text is neither UTF-8 nor Shift_JIS; "
-            "pass encoding= (for example 'gbk', 'big5' or 'euc-kr')"
+            "pass encoding= (for example 'cp1250', 'cp1252', 'gbk', 'big5' or 'euc-kr')"
         ) from None
 
 
@@ -119,6 +149,8 @@ def read_csv(
     delimiter: str | None = None,
     encoding: str | None = None,
     convert: bool = True,
+    decimal: str = ".",
+    thousands: str | None = None,
     vm: Any = None,
 ) -> Any:
     """Read a CSV file (path or text file object) into a sheet of a ``Vm``.
@@ -129,9 +161,18 @@ def read_csv(
     *delimiter* defaults to a tab for ``.tsv``/``.tab`` paths and a comma
     otherwise. Without *encoding*, a file is read as UTF-16 (with a BOM),
     UTF-8 (with or without a BOM) or else Shift_JIS (``cp932``); pass
-    ``encoding="gbk"``, ``"big5"``, ``"euc-kr"`` and so on for other files.
+    ``encoding="gbk"``, ``"big5"``, ``"euc-kr"``, ``"cp1250"`` (Central
+    European), ``"cp1252"`` (Western European) and so on for other files.
+
+    *decimal* is the decimal separator: pass ``decimal=","`` for files from
+    German, French, Hungarian and most other European Excel installs, where
+    the delimiter then defaults to ``;``. *thousands* is a separator to
+    accept inside numbers (``"."``, ``" "`` — which also matches the no-break
+    spaces Excel writes — or ``"'"``); groups must have three digits.
     """
-    rows = _read_rows(source, _delimiter_for(source, delimiter), encoding)
+    if len(decimal) != 1 or decimal not in ".,":
+        raise ValueError("decimal must be '.' or ','")
+    rows = _read_rows(source, _delimiter_for(source, delimiter, decimal), encoding)
     while rows and not any(rows[-1]):
         rows.pop()
     if vm is None:
@@ -143,7 +184,8 @@ def read_csv(
     if not rows or width == 0:
         return vm
     matrix = [
-        [(_convert(v) if convert else (v if v != "" else None)) for v in r] + [None] * (width - len(r))
+        [(_convert(v, decimal, thousands) if convert else (v if v != "" else None)) for v in r]
+        + [None] * (width - len(r))
         for r in rows
     ]
     # Large files go in bands so one Python list never holds the whole sheet twice.
@@ -155,7 +197,7 @@ def read_csv(
     return vm
 
 
-def _format(value: Any) -> str:
+def _format(value: Any, decimal: str = ".") -> str:
     if value is None:
         return ""
     if value is True:
@@ -171,7 +213,7 @@ def _format(value: Any) -> str:
     if isinstance(value, float):
         if value.is_integer() and abs(value) < 1e15:
             return str(int(value))
-        return repr(value)
+        return repr(value).replace(".", decimal) if decimal != "." else repr(value)
     return str(value)
 
 
@@ -194,6 +236,7 @@ def write_csv(
     delimiter: str | None = None,
     encoding: str = "utf-8",
     recalculate: bool = False,
+    decimal: str = ".",
 ) -> None:
     """Write one sheet of a workbook (a path or a ``Vm``) as CSV.
 
@@ -202,9 +245,15 @@ def write_csv(
     Excel on Windows, which needs the BOM to detect UTF-8, or
     ``encoding="cp932"`` for tools that expect Shift_JIS. *delimiter*
     defaults to a tab for ``.tsv``/``.tab`` paths and a comma otherwise.
+    ``decimal=","`` writes 3.5 as ``3,5`` (with ``;`` as the default
+    delimiter), as German, French or Hungarian Excel expects; use
+    ``encoding="cp1250"`` or ``"cp1252"`` for tools that need a Windows
+    code page.
     """
-    delimiter = _delimiter_for(dest, delimiter)
-    rows = [[_format(v) for v in row] for row in _rows_of(source, sheet, recalculate)]
+    if len(decimal) != 1 or decimal not in ".,":
+        raise ValueError("decimal must be '.' or ','")
+    delimiter = _delimiter_for(dest, delimiter, decimal)
+    rows = [[_format(v, decimal) for v in row] for row in _rows_of(source, sheet, recalculate)]
     while rows and not any(rows[-1]):
         rows.pop()
     if isinstance(dest, (str, bytes, _os.PathLike)):

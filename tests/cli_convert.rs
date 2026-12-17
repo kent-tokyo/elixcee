@@ -56,3 +56,44 @@ fn tsv_round_trips_through_xlsx() {
     assert!(!out.status.success());
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn european_decimal_comma_round_trips() {
+    let directory =
+        std::env::temp_dir().join(format!("elixcee-cli-convert-eu-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    // German/Hungarian Excel CSV: ';' delimiter, decimal comma, '.' grouping.
+    std::fs::write(path("in.csv"), "Név;Összeg\r\nŐrs;1.234,5\r\nkód;1.23\r\n").unwrap();
+    let out = run(&[
+        &path("in.csv"),
+        &path("out.xlsx"),
+        "--decimal",
+        ",",
+        "--thousands",
+        ".",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    use elixcee::reader::SheetCell;
+    let sheets = elixcee::reader::read_workbook(&path("out.xlsx")).unwrap();
+    let cells = &sheets[0].cells;
+    assert!(matches!(cells.get(&(2, 2)), Some(SheetCell::Float(v)) if *v == 1234.5));
+    assert!(matches!(cells.get(&(3, 2)), Some(SheetCell::Str(s)) if s == "1.23"));
+
+    let out = run(&[&path("out.xlsx"), &path("back.csv"), "--decimal", "comma"]);
+    assert!(out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(path("back.csv")).unwrap(),
+        "Név;Összeg\r\nŐrs;1234,5\r\nkód;1.23\r\n"
+    );
+    assert!(
+        !run(&[&path("in.csv"), &path("x.xlsx"), "--decimal", ";"])
+            .status
+            .success()
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}

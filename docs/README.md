@@ -36,6 +36,8 @@ replacement.
 | Current priorities and remaining gates | [Roadmap](../ROADMAP.md) |
 | Headless file processing: VBA implementation phases and xlflow comparison protocol | [VBA strengthening plan](headless-vba-plan.md) (planned, not current API coverage) |
 | Roadmap dependency classification | [Dependency audit](roadmap-dependency-audit-2026-09-10.md) |
+| Japanese, Chinese, Korean workbooks | [CJK](cjk.md) |
+| European languages (locale tags, decimal-comma CSV, code pages) | [European](european.md) |
 | Will my VBA macro run? | [VBA at a glance](../FUNCTIONS.md#vba-at-a-glance) |
 | VBA and formula coverage | [FUNCTIONS](../FUNCTIONS.md) |
 | Formula argument/mode contracts | [formula-contracts.json](../compat/formula-contracts.json); validate with `python3 -B scripts/check-formula-dispatch.py --check-docs --check-contracts` |

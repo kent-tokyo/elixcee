@@ -132,7 +132,7 @@ fn usage() -> ! {
          \x20   relationships, bad content types, sheet/row/cell problems) into a new\n\
          \x20   file (default <name>.repaired.xlsx; the input is never changed) and\n\
          \x20   lists every change. Exits 0 when the result validates without errors.\n\
-           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom] [--encoding <name>]\n\
+           elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom] [--encoding <name>] [--decimal ,] [--thousands <space|.|'>]\n\
          \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
          \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
@@ -455,6 +455,15 @@ fn run_check_command(args: &[String]) -> ! {
     process::exit(if ok { 0 } else { 1 });
 }
 
+/// The delimiter for a path: a tab for `.tsv`/`.tab`, a semicolon when
+/// numbers use a decimal comma (as European Excel writes CSV), else a comma.
+fn default_delimiter(path: &str, decimal: char) -> char {
+    match elixcee::delimited::delimiter_for_path(path) {
+        ',' if decimal == ',' => ';',
+        d => d,
+    }
+}
+
 /// `elixcee convert <input> <output>`: CSV/TSV to `.xlsx`, or a workbook
 /// sheet to CSV/TSV. The direction and the delimiter come from the file
 /// extensions (`.tsv`/`.tab` are tab-separated) unless `--delimiter` is given.
@@ -466,6 +475,8 @@ fn run_convert_command(args: &[String]) -> ! {
     let mut convert = true;
     let mut bom = false;
     let mut encoding: Option<String> = None;
+    let mut decimal = '.';
+    let mut thousands: Option<char> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -505,6 +516,25 @@ fn run_convert_command(args: &[String]) -> ! {
                         .unwrap_or_else(|| die("--encoding requires a name such as shift_jis")),
                 );
             }
+            "--decimal" => {
+                i += 1;
+                decimal = match args.get(i).map(String::as_str) {
+                    Some("," | "comma") => ',',
+                    Some("." | "point" | "dot") => '.',
+                    _ => die("--decimal takes , (comma) or . (point)"),
+                };
+            }
+            "--thousands" => {
+                i += 1;
+                thousands = match args.get(i).map(String::as_str) {
+                    Some("space" | " ") => Some(' '),
+                    Some("." | "point" | "dot") => Some('.'),
+                    Some("," | "comma") => Some(','),
+                    Some("'" | "apostrophe") => Some('\''),
+                    Some("none") => None,
+                    _ => die("--thousands takes space, ., , or '"),
+                };
+            }
             a if a.starts_with('-') && a.len() > 1 => die(&format!("unknown option: {}", a)),
             _ => paths.push(args[i].clone()),
         }
@@ -520,10 +550,12 @@ fn run_convert_command(args: &[String]) -> ! {
             die("--sheet applies to workbook input only");
         }
         let options = delimited::TextOptions {
-            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&input)),
+            delimiter: delimiter.unwrap_or_else(|| default_delimiter(&input, decimal)),
             convert,
             bom,
             encoding: encoding.clone(),
+            decimal,
+            thousands,
         };
         delimited::delimited_to_xlsx(&input, &output, &options)
     } else {
@@ -531,10 +563,12 @@ fn run_convert_command(args: &[String]) -> ! {
             die("convert writes .csv/.tsv/.tab/.txt from workbook input");
         }
         let options = delimited::TextOptions {
-            delimiter: delimiter.unwrap_or_else(|| delimited::delimiter_for_path(&output)),
+            delimiter: delimiter.unwrap_or_else(|| default_delimiter(&output, decimal)),
             convert,
             bom,
             encoding,
+            decimal,
+            thousands,
         };
         delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options)
     };

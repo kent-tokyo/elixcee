@@ -2,6 +2,7 @@ pub mod ast;
 pub(crate) mod cjk;
 pub mod eval;
 mod numfmt;
+mod numfmt_locales;
 pub mod parser;
 pub mod rewrite;
 mod workbook;
