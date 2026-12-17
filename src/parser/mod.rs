@@ -1730,7 +1730,9 @@ impl Parser {
         }
 
         // ── Sheets/Worksheets("name") ─────────────────────────────────────────
-        if self.is_ident("sheets") || self.is_ident("worksheets") {
+        if (self.is_ident("sheets") || self.is_ident("worksheets"))
+            && !self.with_header_continues_after_sheet()
+        {
             self.advance();
             if *self.peek() == Tok::LParen {
                 self.advance();
@@ -1849,6 +1851,32 @@ impl Parser {
         })
     }
 
+    /// `With Worksheets(...)` followed by `.Sort` (or another member): the
+    /// header is an object expression, not the sheet itself.
+    fn with_header_continues_after_sheet(&self) -> bool {
+        if *self.peek_at(1) != Tok::LParen {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut i = self.pos + 1;
+        while let Some(tok) = self.tokens.get(i) {
+            match tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.tokens.get(i + 1), Some(Tok::Dot))
+                            && matches!(self.tokens.get(i + 2), Some(Tok::Ident(m)) if m == "sort");
+                    }
+                }
+                Tok::Newline | Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
     /// `With <object>.Font` / `With <object>.Interior` (the header must end
     /// there). Restores the position and returns `None` otherwise.
     fn try_parse_with_format(&mut self) -> Result<Option<Stmt>, String> {
@@ -1929,6 +1957,20 @@ impl Parser {
                 });
             }
         };
+
+        // `.SortFields.Clear` / `.SortFields.Add Key:=...` inside `With ws.Sort`.
+        if head == "sortfields" && *self.peek_at(1) == Tok::Dot {
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
+            self.pos = start - 1; // back to the leading '.'
+            if let Ok(Some(stmt)) = self.parse_object_chain_stmt()
+                && self.is_stmt_end()
+            {
+                return Ok(stmt);
+            }
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+        }
 
         if head == "add" || head == "remove" {
             let start = self.pos;
@@ -2011,7 +2053,10 @@ impl Parser {
         // bare members stay reported as unsupported.
         if fields.len() == 1
             && self.is_stmt_end()
-            && matches!(fields[0].as_str(), "delete" | "clear" | "clearcontents")
+            && matches!(
+                fields[0].as_str(),
+                "delete" | "clear" | "clearcontents" | "apply"
+            )
         {
             return Ok(Stmt::ObjectMethodCall {
                 target: ObjectTarget::CurrentWith,
@@ -2450,7 +2495,9 @@ impl Parser {
                         target: ObjectTarget::CurrentWith,
                         member: member.clone(),
                     };
-                    if NAV_MEMBERS.contains(&member.as_str()) {
+                    if NAV_MEMBERS.contains(&member.as_str())
+                        && (member != "sort" || self.sort_is_object_at(0))
+                    {
                         self.parse_object_suffix(read)
                     } else {
                         Ok(Some(read))
@@ -2739,6 +2786,17 @@ impl Parser {
     /// belongs to a different grammar entirely — see `Stmt::RecordSet`'s
     /// object-variable special case in the VM) is left unconsumed: this
     /// function only ever advances past a `.` it's about to fully parse.
+    /// Whether a `.Sort` whose next token is at `offset` is the Sort
+    /// *object* (`ws.Sort.SortFields...`, `With ws.Sort`) rather than the
+    /// `Range.Sort Key1:=...` method: it is followed by a `.` or ends the
+    /// statement.
+    fn sort_is_object_at(&self, offset: usize) -> bool {
+        matches!(
+            self.peek_at(offset),
+            Tok::Dot | Tok::Newline | Tok::Eof | Tok::Colon
+        )
+    }
+
     fn parse_object_suffix(&mut self, base: ObjectExpr) -> Result<Option<ObjectExpr>, String> {
         let mut cur = base;
         loop {
@@ -2775,6 +2833,7 @@ impl Parser {
                 continue;
             }
             if let Tok::Ident(member) = self.peek_at(1).clone()
+                && (member != "sort" || self.sort_is_object_at(2))
                 && (NAV_MEMBERS.contains(&member.as_str())
                     || (matches!(member.as_str(), "worksheets" | "sheets")
                         && *self.peek_at(2) == Tok::LParen
@@ -2806,10 +2865,11 @@ impl Parser {
             if let ObjectExpr::Nav { member: list, .. } = &cur
                 && matches!(
                     list.as_str(),
-                    "listrows" | "listobjects" | "listcolumns" | "formatconditions"
+                    "listrows" | "listobjects" | "listcolumns" | "formatconditions" | "sortfields"
                 )
                 && (self.is_ident_at(1, "add")
                     || self.is_ident_at(1, "item")
+                    || (list == "sortfields" && self.is_ident_at(1, "add2"))
                     || (list == "formatconditions"
                         && [
                             "adduniquevalues",
@@ -3159,76 +3219,10 @@ impl Parser {
                 })
             }
             "sort" => {
-                // Optional kwargs: Key1:=Range("A1"), Order1:=xlAscending/xlDescending,
-                // Header:=xlYes/xlNo, etc.
-                let mut key_col: u32 = 1;
-                let mut descending = false;
-                let mut header = false;
-                while *self.peek() != Tok::Newline && *self.peek() != Tok::Eof {
-                    if !matches!(self.peek(), Tok::Ident(_)) {
-                        self.advance();
-                        continue;
-                    }
-                    let kw_name = self.consume_ident()?;
-                    if *self.peek() != Tok::ColonEq {
-                        continue;
-                    }
-                    self.advance(); // :=
-                    match kw_name.as_str() {
-                        "key1" => {
-                            if self.is_ident("range") {
-                                self.advance();
-                                self.expect_tok(Tok::LParen)?;
-                                let key_addr = self.consume_str()?;
-                                self.expect_tok(Tok::RParen)?;
-                                let trimmed = key_addr.trim_matches('"');
-                                if let Some((col, _)) = parse_cell_addr(trimmed) {
-                                    key_col = col;
-                                }
-                            } else {
-                                self.parse_expr()?;
-                            }
-                        }
-                        "order1" => {
-                            let val = match self.peek().clone() {
-                                Tok::Ident(s) => {
-                                    self.advance();
-                                    s
-                                }
-                                _ => {
-                                    self.parse_expr()?;
-                                    String::new()
-                                }
-                            };
-                            descending = val.to_ascii_lowercase().contains("descend");
-                        }
-                        "header" => {
-                            let val = match self.peek().clone() {
-                                Tok::Ident(s) => {
-                                    self.advance();
-                                    s
-                                }
-                                _ => {
-                                    self.parse_expr()?;
-                                    String::new()
-                                }
-                            };
-                            header = val.to_ascii_lowercase().contains("yes");
-                        }
-                        _ => {
-                            self.parse_expr()?;
-                        }
-                    }
-                    if *self.peek() == Tok::Comma {
-                        self.advance();
-                    }
-                }
-                Ok(Stmt::RangeSort {
-                    addr,
-                    key_col,
-                    descending,
-                    header,
-                })
+                // Key1:=, Order1:=, Key2:=, ..., Header:=, Orientation:=,
+                // MatchCase:= -- evaluated by the VM (`vm/range_sort.rs`).
+                let args = self.parse_bare_call_args()?;
+                Ok(Stmt::RangeSort { addr, args })
             }
             "autofilter" => {
                 // Optional kwargs: Field:=n, Criteria1:=v, plus real VBA's
@@ -5301,6 +5295,13 @@ const WHOLE_SHEET_ADDR: &str = "A1:XFD1048576";
 /// Properties a chained Range/Worksheet statement can set
 /// (`Stmt::ObjectPropertySet`); anything else stays `Unsupported`.
 const CHAIN_PROPERTIES: &[&str] = &[
+    // Sort / SortField
+    "header",
+    "matchcase",
+    "orientation",
+    "sortmethod",
+    "order",
+    "dataoption",
     // Validation
     "ignoreblank",
     "incelldropdown",
@@ -5353,6 +5354,9 @@ const CHAIN_METHODS: &[&str] = &[
     "autofilter",
     "merge",
     "unmerge",
+    "add2",
+    "setrange",
+    "apply",
 ];
 
 /// `ActiveSheet` as an object expression.
@@ -5390,19 +5394,6 @@ fn col_letters(mut col: u32) -> String {
     }
     out.reverse();
     String::from_utf8(out).unwrap_or_default()
-}
-
-fn parse_cell_addr(addr: &str) -> Option<(u32, u32)> {
-    let addr = addr.trim().to_uppercase();
-    let alpha_end = addr.find(|c: char| c.is_ascii_digit())?;
-    if alpha_end == 0 {
-        return None;
-    }
-    let col = addr[..alpha_end]
-        .chars()
-        .fold(0u32, |acc, c| acc * 26 + (c as u32 - 'A' as u32 + 1));
-    let row: u32 = addr[alpha_end..].parse().ok()?;
-    Some((col, row))
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────
