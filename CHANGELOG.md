@@ -30,6 +30,20 @@ All notable changes to this project are documented in this file, following the [
 - Filters compare text without regard to case, as Excel does (`"apple"`
   matched only `apple`, not `Apple`); this also applies to filters set from
   Python.
+- New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
+  output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
+  new file and lists every change. It recovers files whose ZIP directory is
+  gone or truncated, re-reads malformed XML, drops dangling relationships,
+  rebuilds missing package, workbook and content-type parts, and fixes the
+  sheet, row, cell, merge and table problems `validate` reports. The input is
+  never changed. See [docs/repair.md](docs/repair.md).
+- `validate`: new `dxf-index` error for a conditional format whose `dxfId`
+  is past styles.xml's `<dxfs>`. Strict OOXML workbooks (the
+  `purl.oclc.org` relationships namespace) and parts whose names differ
+  from their relationship targets only in letter case are no longer
+  reported as broken.
+- Reader: a UTF-8 byte-order mark before a part's XML declaration no longer
+  fails the load with "non-whitespace text outside the root element".
 - VBA sorting: `Range.Sort` takes up to three keys (`Key2`, `Order2`, `Key3`,
   `Order3`, also by position), `Header:=xlGuess`, `MatchCase`,
   `Orientation:=xlLeftToRight` and `DataOption:=xlSortTextAsNumbers`, works on

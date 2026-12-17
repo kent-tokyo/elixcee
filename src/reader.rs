@@ -2161,7 +2161,12 @@ impl<'xml> XmlBudgetValidator<'xml> {
                         self.name, XML_MAX_TEXT_NODE_BYTES
                     ));
                 }
-                if self.depth == 0 && !text.trim().is_empty() {
+                // A UTF-8 byte-order mark before the declaration is not text.
+                if self.depth == 0
+                    && !text
+                        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .is_empty()
+                {
                     return Err(format!(
                         "XML document has non-whitespace text outside the root element: {}",
                         self.name
