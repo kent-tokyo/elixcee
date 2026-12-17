@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Tag or ref to publish from (e.g. v1.0.21)"
+        description: "Tag or ref to publish from (e.g. v1.1.0)"
         required: true
-        default: "v1.0.21"
+        default: "v1.1.0"
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
 
       # elixcee-types has no dependency on elixcee, so it can publish standalone.
       # Idempotent across releases: elixcee-types changes far less often than
-      # elixcee itself (elixcee 1.0.21 still uses elixcee-types 0.4.3),
+      # elixcee itself (elixcee 1.1.0 uses elixcee-types 0.5.0),
       # so most runs of this workflow should skip this step rather than fail
       # on crates.io's "already uploaded" error for a version already live.
       - name: cargo publish -p elixcee-types (skips if this version is already live)

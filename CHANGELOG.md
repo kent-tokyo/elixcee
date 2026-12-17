@@ -8,6 +8,16 @@ All notable changes to this project are documented in this file, following the [
   rows while it is still being decompressed, instead of after. `read_values`
   on 1M cells (100k rows x 10 columns, 4 cores) takes about a third less
   time; `load_workbook` gains a little. Peak memory is about the same.
+
+## [1.1.0] - 2026-12-17
+
+- `elixcee-types` 0.5.0 (the boxed `Variant::VbaArray`/`Variant::Record`
+  below), `elixcee-wasm` 0.1.9 tracks `elixcee` 1.1.0, and the new
+  `elixcee-mcp` 0.1.0 is published for the first time. `@elixcee/xlsx` stays
+  at 0.1.3. Two small Rust API changes make this a minor release: the boxed
+  `Variant` payloads and the new `TextOptions` fields `decimal`/`thousands`
+  (see their entries below).
+
 - Faster streaming row reader (`reader::rows::RowReader`, Python
   `open_stream`), issue #147: reading 300,000 rows x 8 columns takes about
   0.4 s instead of 6.6-6.9 s (about as fast as `read_values`), still in a

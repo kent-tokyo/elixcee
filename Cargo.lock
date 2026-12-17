@@ -285,7 +285,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elixcee"
-version = "1.0.21"
+version = "1.1.0"
 dependencies = [
  "calamine",
  "crc32fast",
@@ -313,11 +313,11 @@ dependencies = [
 
 [[package]]
 name = "elixcee-types"
-version = "0.4.3"
+version = "0.5.0"
 
 [[package]]
 name = "elixcee-wasm"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "elixcee",
  "wasm-bindgen",
