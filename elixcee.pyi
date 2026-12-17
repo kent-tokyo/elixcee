@@ -63,6 +63,27 @@ def validate(path: str) -> list[ValidationFinding]:
     for a non-ZIP file and OSError if it cannot be read. See docs/validate.md."""
     ...
 
+class RepairAction(TypedDict):
+    part: str
+    code: str
+    message: str
+
+class RepairResult(TypedDict):
+    output: str
+    ok: bool
+    errors_before: int | None
+    errors: int
+    actions: list[RepairAction]
+    remaining: list[ValidationFinding]
+
+def repair(path: str, output: str | None = None, overwrite: bool = False) -> RepairResult:
+    """Repair a damaged .xlsx/.xlsm (broken ZIP, malformed XML, dangling
+    relationships, content types, sheet/row/cell problems) into a new file,
+    by default <name>.repaired.<ext>; the input is never changed. `ok` means
+    the result has no validate() errors. Raises ValueError when nothing could
+    be recovered and OSError on I/O errors. See docs/repair.md."""
+    ...
+
 def create_stream(path: str, max_pending_bytes: int | None = None, max_rows: int | None = None, max_columns: int | None = None) -> StreamWriter: ...
 def create_stream_bounded(
     path: str,
