@@ -1354,23 +1354,38 @@ class Vm:
     def sort_range(
         self,
         addr: str,
-        key_col: int,
+        key_col: int | None = None,
         descending: bool = False,
         header: bool = False,
         sheet: str | None = None,
+        *,
+        keys: list[int | tuple[int, bool]] | None = None,
+        match_case: bool = False,
+        left_to_right: bool = False,
     ) -> None:
-        """Python-native, single-key sort of a rectangular range, in place.
+        """Sort a rectangular range in place, like Excel's Sort dialog.
 
-        Not from openpyxl (which has no sort primitive of its own) — this
-        exposes the existing VBA ``Range(addr).Sort key:=, order:=,
-        header:=`` statement's exact behavior to Python.
+        Not from openpyxl (which has no sort primitive of its own).
 
-        *header=True* excludes *addr*'s first row from the sort; it stays
-        exactly where it is. Does **not** check sheet protection — matches
-        :meth:`set_range`'s bulk cell-value-write precedent.
+        One key: ``sort_range("A1:C10", 2, descending=True, header=True)``
+        (*key_col* is the sheet's absolute column number). Several keys,
+        most significant first: ``keys=[2, (3, True)]`` — each an absolute
+        column number, or a ``(column, descending)`` pair. With
+        *left_to_right=True* the columns are reordered instead and each key
+        is an absolute *row* number; *header=True* then keeps the first
+        column in place. *match_case=True* sorts lower case before upper
+        case; otherwise text compares without case.
 
-        Raises ``ValueError`` on a bad or oversized address, a *key_col*
-        outside *addr*'s own column span, or an unknown *sheet* name.
+        Order follows Excel: numbers and dates, then text, then logicals,
+        then errors; blank cells always last; equal keys keep their order.
+        Formulas move with their rows, relative references adjusted as in
+        Excel; cell formatting stays in place.
+        Does **not** check sheet protection — matches :meth:`set_range`'s
+        bulk cell-value-write precedent.
+
+        Raises ``ValueError`` on a bad or oversized address, a key outside
+        *addr*, both or neither of *key_col* and *keys*, or an unknown
+        *sheet* name.
         """
         ...
 
