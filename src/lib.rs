@@ -4945,55 +4945,125 @@ impl PyVm {
             .collect()
     }
 
-    /// Python-native, single-key sort of a rectangular range, in place. Not
-    /// from openpyxl (which has no sort primitive of its own) — this exposes
-    /// the existing VBA ``Range(addr).Sort key:=, order:=, header:=``
-    /// statement's exact behavior to Python.
+    /// Sort a rectangular range in place, like Excel's Sort dialog. Not
+    /// from openpyxl (which has no sort primitive of its own).
     ///
-    /// ``header=True`` excludes *addr*'s first row from the sort; it stays
-    /// exactly where it is. Unlike the VBA statement (which silently clamps
-    /// an out-of-range ``key_col``), this raises ``ValueError`` if *key_col*
-    /// falls outside *addr*'s own column span.
+    /// One key: ``sort_range("A1:C10", 2, descending=True, header=True)``
+    /// (``key_col`` is the sheet's absolute column number). Several keys,
+    /// most significant first: ``keys=[2, (3, True)]`` — each an absolute
+    /// column number, or a ``(column, descending)`` pair. With
+    /// ``left_to_right=True`` the columns are reordered instead and each key
+    /// is an absolute *row* number; ``header=True`` then keeps the first
+    /// column in place. ``match_case=True`` sorts lower case before upper
+    /// case; otherwise text compares without case.
+    ///
+    /// Order follows Excel: numbers and dates, then text, then logicals,
+    /// then errors; blank cells always last; equal keys keep their order.
+    /// Formulas move with their rows, relative references adjusted as in
+    /// Excel; cell formatting stays in place.
     ///
     /// Does **not** check sheet protection — matches ``set_range``'s bulk
     /// cell-value-write precedent.
     ///
-    /// Raises ``ValueError`` on a bad address, an out-of-bounds *key_col*, or
-    /// an unknown *sheet* name.
-    #[pyo3(signature = (addr, key_col, descending = false, header = false, sheet = None))]
+    /// Raises ``ValueError`` on a bad address, a key outside *addr*, both or
+    /// neither of *key_col* and *keys*, or an unknown *sheet* name.
+    #[pyo3(signature = (
+        addr,
+        key_col = None,
+        descending = false,
+        header = false,
+        sheet = None,
+        *,
+        keys = None,
+        match_case = false,
+        left_to_right = false
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn sort_range(
         &mut self,
         addr: &str,
-        key_col: u32,
+        key_col: Option<u32>,
         descending: bool,
         header: bool,
         sheet: Option<&str>,
+        keys: Option<Vec<Bound<'_, PyAny>>>,
+        match_case: bool,
+        left_to_right: bool,
     ) -> PyResult<()> {
         const MAX_ROW: u32 = 1_048_576;
         const MAX_COL: u32 = 16_384;
-        let ((r1, c1), (r2, c2)) =
-            validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let ((r1, c1), (r2, c2)) = validate_range_addr(addr).map_err(value_error)?;
         // Same ceiling as insert_rows/delete_rows -- validate_range_addr only
         // rejects 0 and reversed spans, not an absurdly large upper bound.
         // Unlike get_range/iter_rows (a large-but-harmless allocation), an
         // unbounded address here feeds a real write into the saved file.
         if r2 > MAX_ROW || c2 > MAX_COL {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(value_error(format!(
                 "range exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL}), got row {r2}, col {c2}"
             )));
         }
-        if key_col < c1 || key_col > c2 {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "key_col {key_col} is outside the range's column span {c1}..={c2}"
-            )));
+        let mut sort_keys: Vec<vm::SortKey> = Vec::new();
+        match (key_col, keys) {
+            (Some(index), None) => sort_keys.push(vm::SortKey {
+                index,
+                descending,
+                ..vm::SortKey::default()
+            }),
+            (None, Some(keys)) if !keys.is_empty() => {
+                for key in keys {
+                    let (index, key_descending) = if let Ok(index) = key.extract::<u32>() {
+                        (index, descending)
+                    } else if let Ok(pair) = key.extract::<(u32, bool)>() {
+                        pair
+                    } else {
+                        return Err(value_error(
+                            "each key must be a column number or a (column, descending) pair"
+                                .to_string(),
+                        ));
+                    };
+                    sort_keys.push(vm::SortKey {
+                        index,
+                        descending: key_descending,
+                        ..vm::SortKey::default()
+                    });
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(value_error(
+                    "give either key_col or keys, not both".to_string(),
+                ));
+            }
+            (None, _) => return Err(value_error("key_col or keys is required".to_string())),
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner
-            .sort_range_on_sheet(&key, r1, c1, r2, c2, key_col, descending, header);
+        let (low, high, what) = if left_to_right {
+            (r1, r2, "row")
+        } else {
+            (c1, c2, "column")
+        };
+        for key in &sort_keys {
+            if key.index < low || key.index > high {
+                return Err(value_error(format!(
+                    "sort key {what} {} is outside the range's {what} span {low}..={high}",
+                    key.index
+                )));
+            }
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let rect = vm::Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        };
+        self.inner.sort_block_on_sheet(
+            &key,
+            rect,
+            &sort_keys,
+            Some(header),
+            left_to_right,
+            match_case,
+        );
         Ok(())
     }
 }

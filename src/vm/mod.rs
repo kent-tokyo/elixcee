@@ -23,8 +23,11 @@ mod edit_history_tests;
 mod edit_queue_tests;
 mod object_chain;
 mod range_rules;
+mod range_sort;
 #[cfg(test)]
 mod sheet_state_tests;
+#[cfg(test)]
+mod sort_tests;
 #[cfg(test)]
 mod spill_shape_tests;
 #[cfg(test)]
@@ -34,6 +37,7 @@ mod stmt_sweep_tests;
 mod tables;
 mod workbooks;
 pub use range_rules::RuleRef;
+pub use range_sort::{SortKey, SortKind, SortRef};
 pub use tables::TableRef;
 mod worksheet_function;
 use crate::reader::{
@@ -1117,6 +1121,9 @@ pub enum ObjectRef {
     /// `r.Validation`, `r.FormatConditions` or one condition (see
     /// `vm/range_rules.rs`).
     Rule(RuleRef),
+    /// `ws.Sort`, `lo.Sort`, their `SortFields` or one field (see
+    /// `vm/range_sort.rs`).
+    Sort(SortRef),
     /// The null object reference: an object variable that exists but holds
     /// no live object. Two ways in — `Dim r As Range` (declared, never
     /// `Set`) and an explicit `Set r = Nothing` — and real VBA can't tell
@@ -1627,6 +1634,11 @@ fn expect_range_ref(obj: ObjectRef, context: &str) -> Result<RangeRef, String> {
             "{}: expected a Range object, got a {} reference",
             context,
             range_rules::rule_type_name(&rule)
+        )),
+        ObjectRef::Sort(sort) => Err(format!(
+            "{}: expected a Range object, got a {} reference",
+            context,
+            range_sort::sort_type_name(&sort)
         )),
         ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
     }
@@ -2354,6 +2366,9 @@ pub struct Vm {
     /// `save_xlsx_impl` (`src/lib.rs`, safe round-trip milestone) to
     /// re-emit `<mergeCells>` on save.
     pub(crate) merged_ranges: HashMap<String, Vec<MergeRect>>,
+    /// `Worksheet.Sort` / `ListObject.Sort` settings, keyed by sheet key and
+    /// table name (empty for the sheet's own Sort object).
+    sort_states: HashMap<(String, String), range_sort::SortState>,
     /// Hidden row/column metadata per sheet (Milestone B7b), keyed the same
     /// way as `merged_ranges`/`protected_sheets`. Populated by
     /// `populate_from_sheets` from the reader's `WorkbookSheet::
@@ -2836,6 +2851,7 @@ impl Vm {
             clipboard: None,
             protected_sheets: HashSet::new(),
             merged_ranges: HashMap::new(),
+            sort_states: HashMap::new(),
             sheet_visibility: HashMap::new(),
             cell_style_indices: HashMap::new(),
             cell_number_formats: HashMap::new(),
@@ -3114,6 +3130,10 @@ impl Vm {
         self.named_ranges
             .get(&addr.to_lowercase())
             .and_then(|real| parse_multi_area_addr(real))
+            .or_else(|| {
+                self.structured_ref_rect(&self.active_sheet, addr)
+                    .map(|rect| vec![rect])
+            })
     }
 
     pub fn cells(&self) -> &HashMap<(u32, u32), CellContent> {
@@ -5780,21 +5800,15 @@ impl Vm {
             .collect()
     }
 
-    /// Sorts a rectangular range on `key`, in place, by a single 1-based absolute
-    /// key column. Extracted from `Stmt::RangeSort`'s formerly-inline body so both
-    /// the VBA statement and PyVm's `sort_range` share one implementation.
-    /// `header` excludes the range's first row from the sort (data starts at
-    /// `r1+1`) without moving it. `key_col` outside `c1..=c2` silently clamps via
-    /// `saturating_sub` -- a pre-existing behavior from the original inline code,
-    /// preserved as-is for the VBA path; PyVm's own `sort_range` validates
-    /// `key_col` explicitly instead of inheriting this silent clamp.
+    /// Sorts a rectangular range on `key`, in place, by one 1-based absolute
+    /// key column (see `sort_block_on_sheet` for the multi-key form). `header`
+    /// keeps the range's first row where it is. A `key_col` left of `c1` is
+    /// treated as `c1`, and one right of `c2` leaves the order unchanged;
+    /// PyVm's `sort_range` validates `key_col` before calling this.
     ///
-    /// Deliberately does NOT check sheet protection -- matches R1's
-    /// `write_rect`/`set_range` precedent (a bulk cell-value write bypasses
-    /// protection in the Python API even though VBA's own equivalent path does
-    /// check it -- confirmed at `write_range_ref_value`). The VBA
-    /// `Stmt::RangeSort` arm keeps its own protection check before calling
-    /// this, so VBA's existing tested behavior is unaffected.
+    /// Deliberately does NOT check sheet protection -- matches
+    /// `write_rect`/`set_range` (a bulk cell-value write from Python).
+    /// The VBA `Range.Sort` path checks protection itself.
     #[allow(clippy::too_many_arguments)]
     pub fn sort_range_on_sheet(
         &mut self,
@@ -5807,16 +5821,18 @@ impl Vm {
         descending: bool,
         header: bool,
     ) {
-        let data_r1 = if header { r1 + 1 } else { r1 };
-        let key_off = key_col.saturating_sub(c1) as usize;
-        let mut rows = self.read_rect(key, data_r1, c1, r2, c2);
-        rows.sort_by(|a, b| {
-            let va = a.get(key_off).unwrap_or(&Variant::Empty);
-            let vb = b.get(key_off).unwrap_or(&Variant::Empty);
-            let ord = cmp_variants(va, vb);
-            if descending { ord.reverse() } else { ord }
-        });
-        self.write_rect(key, (data_r1, c1), &rows);
+        let rect = Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        };
+        let keys = [SortKey {
+            index: key_col.max(c1),
+            descending,
+            ..SortKey::default()
+        }];
+        self.sort_block_on_sheet(key, rect, &keys, Some(header), false, false);
     }
 
     /// Creates a merge over `(r1,c1)..(r2,c2)` on `key`. Rejects a single-cell
@@ -6636,7 +6652,7 @@ impl Vm {
                 ),
                 ObjectRef::Worksheet(key) => WithValue::Sheet(key),
                 ObjectRef::Dictionary(id) => WithValue::Dictionary(id),
-                reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_)) => {
+                reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)) => {
                     WithValue::Object(reference)
                 }
                 ObjectRef::Workbook | ObjectRef::HostWorkbook(_) | ObjectRef::Nothing => {
@@ -6670,9 +6686,9 @@ impl Vm {
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
-                Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) => {
-                    WithValue::Object(reference)
-                }
+                Some(
+                    reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)),
+                ) => WithValue::Object(reference),
                 Some(ObjectRef::Workbook | ObjectRef::HostWorkbook(_)) => WithValue::Unmodeled,
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
@@ -6901,6 +6917,7 @@ impl Vm {
                 let path = fields.join(".");
                 match reference {
                     ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v)?,
+                    ObjectRef::Sort(sort) => self.sort_property_set(sort, &path, &v)?,
                     ObjectRef::Table(table) => {
                         let value = variant_literal_expr(&v)?;
                         self.table_property_set(table, &path, &value)?;
@@ -7127,6 +7144,27 @@ impl Vm {
             | ("validation", ObjectRef::Rule(RuleRef::Validation(_)))
             | ("formatconditions", ObjectRef::Rule(RuleRef::FormatConditions(_)))
             | ("formatcondition", ObjectRef::Rule(RuleRef::FormatCondition { .. }))
+            | (
+                "sort",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::Sort,
+                    ..
+                }),
+            )
+            | (
+                "sortfields",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::SortFields,
+                    ..
+                }),
+            )
+            | (
+                "sortfield",
+                ObjectRef::Sort(SortRef {
+                    kind: SortKind::SortField(_),
+                    ..
+                }),
+            )
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
@@ -7665,6 +7703,7 @@ impl Vm {
             ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
             ObjectRef::Table(table) => tables::table_type_name(&table).to_string(),
             ObjectRef::Rule(rule) => range_rules::rule_type_name(&rule).to_string(),
+            ObjectRef::Sort(sort) => range_sort::sort_type_name(&sort).to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -9555,6 +9594,7 @@ impl Vm {
                 | ObjectRef::HostWorkbook(_)
                 | ObjectRef::Table(_)
                 | ObjectRef::Rule(_)
+                | ObjectRef::Sort(_)
                 | ObjectRef::Nothing => {}
             }
         }
@@ -9734,6 +9774,11 @@ impl Vm {
                     "'{}' is a {} object, not a Worksheet",
                     name,
                     range_rules::rule_type_name(&rule)
+                )),
+                Some(ObjectRef::Sort(sort)) => Err(format!(
+                    "'{}' is a {} object, not a Worksheet",
+                    name,
+                    range_sort::sort_type_name(&sort)
                 )),
                 Some(ObjectRef::Collection(_)) => Err(format!(
                     "'{}' is a Collection object, not a Worksheet",
@@ -12599,7 +12644,10 @@ impl Vm {
                 }
                 if matches!(
                     reference,
-                    ObjectRef::Range(_) | ObjectRef::Worksheet(_) | ObjectRef::Table(_)
+                    ObjectRef::Range(_)
+                        | ObjectRef::Worksheet(_)
+                        | ObjectRef::Table(_)
+                        | ObjectRef::Sort(_)
                 ) && NAV_MEMBERS.contains(&member.as_str())
                 {
                     return self.object_nav(reference, member, &[]);
@@ -17737,9 +17785,14 @@ impl Vm {
                     }
                 } else if let Some(ObjectRef::Rule(rule)) = reference {
                     return self.rule_method(rule, method, args);
+                } else if let Some(ObjectRef::Sort(sort)) = reference {
+                    return self.sort_method(sort, method, args);
                 } else if let Some(ObjectRef::Table(table)) = reference {
                     return self.table_method(table, method, args);
                 } else if let Some(ObjectRef::Range(range)) = reference {
+                    if method == "sort" {
+                        return self.range_sort(range, args);
+                    }
                     if matches!(method.as_str(), "clear" | "clearcontents") {
                         if !args.is_empty() {
                             return Err(format!("Range.{} expects no arguments", method));
@@ -17963,18 +18016,20 @@ impl Vm {
                     (Axis::Column, false) => self.insert_cols_on_sheet(&key, start, count)?,
                 }
             }
-            Stmt::RangeSort {
-                addr,
-                key_col,
-                descending,
-                header,
-            } => {
-                let active = self.active_sheet.clone();
-                self.check_sheet_not_protected(&active, &active)?;
+            Stmt::RangeSort { addr, args } => {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeSort: invalid address '{}'", addr))?;
-                self.sort_range_on_sheet(&active, r1, c1, r2, c2, *key_col, *descending, *header);
+                let range = RangeRef::single(
+                    self.active_sheet.clone(),
+                    Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    },
+                );
+                self.range_sort(range, args)?;
             }
             Stmt::RangeAutoFilter {
                 addr,
@@ -18983,6 +19038,10 @@ impl Vm {
                     let value = self.eval_expr(value)?;
                     return self.rule_property_set(rule, field, &value);
                 }
+                if let Some(ObjectRef::Sort(sort)) = self.object_variable_ref(var) {
+                    let value = self.eval_expr(value)?;
+                    return self.sort_property_set(sort, field, &value);
+                }
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
                         let v = self.eval_expr(value)?;
@@ -19254,7 +19313,16 @@ impl Vm {
                     // Sort, filter and paste arguments
                     "xlascending" | "xltoptobottom" | "xlyes" | "xland" => Variant::Integer(1),
                     "xldescending" | "xllefttoright" | "xlno" | "xlor" => Variant::Integer(2),
-                    "xlguess" | "xlsortonvalues" => Variant::Integer(0),
+                    "xlguess" | "xlsortonvalues" | "xlsortnormal" => Variant::Integer(0),
+                    "xlsortcolumns"
+                    | "xlsorttextasnumbers"
+                    | "xlsortoncellcolor"
+                    | "xlpinyin"
+                    | "xlsortvalues" => Variant::Integer(1),
+                    "xlsortrows" | "xlsortonfontcolor" | "xlstroke" | "xlsortlabels" => {
+                        Variant::Integer(2)
+                    }
+                    "xlsortonicon" => Variant::Integer(3),
                     "xltop10items" => Variant::Integer(3),
                     "xlfiltervalues" => Variant::Integer(7),
                     "xlpasteall" => Variant::Integer(-4104),
@@ -20026,8 +20094,9 @@ impl Vm {
                         other => self.object_member_value(ObjectRef::Range(r), other, &[]),
                     };
                 }
-                if let Some(reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_))) =
-                    self.object_variable_ref(var)
+                if let Some(
+                    reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)),
+                ) = self.object_variable_ref(var)
                 {
                     return self.object_member_value(reference, field, &[]);
                 }
@@ -24346,23 +24415,6 @@ fn vba_to_str(v: &Variant) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Variant::Record(_) => "[Record]".into(),
-    }
-}
-
-fn cmp_variants(a: &Variant, b: &Variant) -> std::cmp::Ordering {
-    use std::cmp::Ordering::*;
-    match (a, b) {
-        (Variant::Integer(x), Variant::Integer(y)) => x.cmp(y),
-        (Variant::Float(x), Variant::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
-        (Variant::Integer(x), Variant::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(Equal),
-        (Variant::Float(x), Variant::Integer(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(Equal),
-        (Variant::Str(x), Variant::Str(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
-        (Variant::Empty, Variant::Empty) => Equal,
-        (Variant::Empty, _) => Less,
-        (_, Variant::Empty) => Greater,
-        _ => vba_to_str(a)
-            .to_lowercase()
-            .cmp(&vba_to_str(b).to_lowercase()),
     }
 }
 

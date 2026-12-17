@@ -406,6 +406,8 @@ pub const NAV_MEMBERS: &[&str] = &[
     "totalsrowrange",
     "validation",
     "formatconditions",
+    "sort",
+    "sortfields",
 ];
 
 /// Members of [`NAV_MEMBERS`] that always start a navigation chain after an
@@ -640,14 +642,11 @@ pub enum Stmt {
         index: Expr,
         delete: bool,
     },
+    /// `Range(addr).Sort Key1:=..., Order1:=..., Key2:=..., Header:=...`:
+    /// the arguments are evaluated at run time (see `vm/range_sort.rs`).
     RangeSort {
         addr: String,
-        key_col: u32,
-        descending: bool,
-        /// `Header:=xlYes` -- excludes `addr`'s first row from the sort (it stays in
-        /// place). `Header:=xlNo` or omitted (VBA's real default is `xlGuess`, not
-        /// modeled -- no fixture/report evidence either way) both mean `false`.
-        header: bool,
+        args: Vec<Expr>,
     },
     /// `Range(addr).AutoFilter [Field:=n, Criteria1:=v]` (GitHub #5). VM-side only:
     /// `addr`'s first row is always the header (never hidden); when `field`/`criteria1`
