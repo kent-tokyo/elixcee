@@ -5,6 +5,7 @@ pub mod diagnose;
 pub mod diagnoseworkbook;
 pub mod diagnostics;
 pub mod formula;
+mod par;
 pub mod parser;
 pub mod reader;
 pub mod repair;
@@ -12202,7 +12203,9 @@ fn push_plain_cell_xml<'a>(
 /// Sort `(row << 32 | col, _)` keys ascending. Large sheets are bucketed by
 /// row first (a counting sort, linear and cache friendly), then each row's
 /// handful of cells is sorted by column; small inputs use a plain sort.
-fn sort_packed_cells<T: Copy>(cells: &mut Vec<(u64, T)>) {
+/// Large inputs are bucketed on several threads: the scatter is bound by
+/// cache misses, which threads overlap.
+fn sort_packed_cells<T: Copy + Send + Sync>(cells: &mut Vec<(u64, T)>) {
     let len = cells.len();
     let max_row = cells.iter().map(|&(key, _)| key >> 32).max().unwrap_or(0) as usize;
     // The bucket table must stay small next to the cells themselves.
@@ -12210,27 +12213,71 @@ fn sort_packed_cells<T: Copy>(cells: &mut Vec<(u64, T)>) {
         cells.sort_unstable_by_key(|&(key, _)| key);
         return;
     }
-    let mut starts = vec![0u32; max_row + 2];
-    for &(key, _) in cells.iter() {
-        starts[(key >> 32) as usize + 1] += 1;
-    }
-    for i in 1..starts.len() {
-        starts[i] += starts[i - 1];
-    }
-    let bounds = starts.clone();
-    // Every slot is overwritten below (each element gets a distinct slot).
-    let mut sorted: Vec<(u64, T)> = vec![cells[0]; len];
-    for &cell in cells.iter() {
-        let slot = &mut starts[(cell.0 >> 32) as usize];
-        sorted[*slot as usize] = cell;
-        *slot += 1;
-    }
-    for window in bounds.windows(2) {
-        let row = &mut sorted[window[0] as usize..window[1] as usize];
-        if row.len() > 1 {
-            row.sort_unstable_by_key(|&(key, _)| key);
+    let threads = par::threads(len);
+    let chunk_len = len.div_ceil(threads);
+    // Per-thread row counts, then per-thread write positions: thread `t`
+    // writes its cells of row `r` after those of threads before it.
+    let mut counts: Vec<Vec<u32>> = par::run_chunks(cells.chunks(chunk_len), |chunk| {
+        let mut count = vec![0u32; max_row + 1];
+        for &(key, _) in chunk {
+            count[(key >> 32) as usize] += 1;
+        }
+        count
+    });
+    let mut bounds = Vec::with_capacity(max_row + 2);
+    let mut next = 0u32;
+    for row in 0..=max_row {
+        bounds.push(next);
+        for count in counts.iter_mut() {
+            let n = count[row];
+            count[row] = next;
+            next += n;
         }
     }
+    bounds.push(next);
+    let mut sorted: Vec<(u64, T)> = Vec::with_capacity(len);
+    let target = par::SendPtr(sorted.as_mut_ptr());
+    let jobs: Vec<_> = cells.chunks(chunk_len).zip(counts).collect();
+    par::run_chunks(jobs.into_iter(), |(chunk, mut starts)| {
+        let target = &target;
+        for &cell in chunk {
+            let slot = &mut starts[(cell.0 >> 32) as usize];
+            // SAFETY: the positions handed to the threads are disjoint and
+            // together cover `0..len` once, all inside the capacity.
+            unsafe { target.0.add(*slot as usize).write(cell) };
+            *slot += 1;
+        }
+    });
+    // SAFETY: every slot in `0..len` was written above.
+    unsafe { sorted.set_len(len) };
+    // Then each row by column, the rows split between the threads.
+    let mut rest: &mut [(u64, T)] = &mut sorted;
+    let mut row_groups = Vec::with_capacity(threads);
+    let mut taken = 0usize;
+    let mut row = 0usize;
+    for t in 1..=threads {
+        let goal = len * t / threads;
+        let first_row = row;
+        while row <= max_row && (bounds[row + 1] as usize) <= goal {
+            row += 1;
+        }
+        if t == threads {
+            row = max_row + 1;
+        }
+        let end = bounds[row] as usize;
+        let (group, tail) = std::mem::take(&mut rest).split_at_mut(end - taken);
+        row_groups.push((group, &bounds[first_row..=row], taken));
+        rest = tail;
+        taken = end;
+    }
+    par::run_chunks(row_groups.into_iter(), |(group, rows, base)| {
+        for window in rows.windows(2) {
+            let cells = &mut group[window[0] as usize - base..window[1] as usize - base];
+            if cells.len() > 1 {
+                cells.sort_unstable_by_key(|&(key, _)| key);
+            }
+        }
+    });
     *cells = sorted;
 }
 
@@ -14102,6 +14149,36 @@ mod elixcee {
 mod tests {
     use super::*;
     use calamine::{Reader, Xlsx, open_workbook};
+
+    #[test]
+    fn sorting_packed_cells_matches_a_plain_sort() {
+        // Sizes on both sides of the bucketed and the threaded paths, with
+        // rows shuffled the way a hash map hands them out.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for (len, rows) in [(100, 7), (5000, 400), (300_000, 30_000), (300_000, 3)] {
+            let mut cells: Vec<(u64, u32)> = (0..len)
+                .map(|i| {
+                    let row = next() % rows + 1;
+                    let col = next() % 20 + 1;
+                    ((row << 32) | col, i as u32)
+                })
+                .collect();
+            let mut want = cells.clone();
+            want.sort_unstable_by_key(|&(key, _)| key);
+            super::sort_packed_cells(&mut cells);
+            let keys = |v: &[(u64, u32)]| v.iter().map(|c| c.0).collect::<Vec<_>>();
+            assert_eq!(keys(&cells), keys(&want), "len {len} rows {rows}");
+            let mut payloads: Vec<u32> = cells.iter().map(|c| c.1).collect();
+            payloads.sort_unstable();
+            assert!(payloads.iter().copied().eq(0..len as u32));
+        }
+    }
 
     #[test]
     fn structural_ooxml_reference_gate_detects_chart_and_pivot_packages() {

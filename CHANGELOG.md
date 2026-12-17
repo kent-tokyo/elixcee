@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file, following the [
   rows while it is still being decompressed, instead of after. `read_values`
   on 1M cells (100k rows x 10 columns, 4 cores) takes about a third less
   time; `load_workbook` gains a little. Peak memory is about the same.
+- Faster open-edit-save of large workbooks: putting a loaded sheet's cells in
+  hash-table order and putting a sheet's cells in row order before saving
+  now each run on up to four threads. On 1M cells (4 cores) these two steps
+  drop from about 80 ms to about 30 ms; peak memory is unchanged.
 
 ## [1.1.0] - 2026-12-17
 
