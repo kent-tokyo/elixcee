@@ -8,22 +8,23 @@
 //! strings table is still read whole, as every row may refer to any entry).
 //! Python's `elixcee.open_stream` is built on this reader.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, RecvTimeoutError},
 };
 use std::time::Duration;
 
-use super::fast_values::{FastCell, scan_row};
+use super::fast_values::{FastCell, format_id_is_date, scan_row};
 use super::{
-    ReadBudget, ReadLimits, ReadOptions, SheetCell, resolve_xlsx_target,
-    validate_shared_string_refs, validate_shared_strings_within, validate_workbook_sheet_elements,
-    validate_workbook_sheets, validate_zip_archive_with_budget, xlsx_shared_strings,
-    xlsx_sheet_cells, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
+    ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, resolve_xlsx_target,
+    validate_shared_string_refs, validate_workbook_sheet_elements, validate_workbook_sheets,
+    validate_zip_archive_with_budget, xlsx_shared_strings_each, xlsx_sheet_cells, xlsx_styles,
+    xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
     zip_read_text_with_budget,
 };
 
@@ -105,6 +106,131 @@ pub(crate) struct RawRows {
     rows: VecDeque<(usize, usize, bool)>,
 }
 
+/// What the most recently returned row's cells carry besides their values:
+/// see [`RowReader::row_meta`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CellMeta {
+    /// The cell's style: its `s` attribute, an index into the workbook's
+    /// cell formats (`0`, the default style, when absent). Pass it to
+    /// [`RowReader::number_format`] or [`RowReader::is_date_style`].
+    pub style: u32,
+    /// The cell is a `t="d"` cell: its value is ISO 8601 date/time text
+    /// (such as `2026-12-17T09:30:00`), returned as [`SheetCell::Str`].
+    pub iso_date: bool,
+}
+
+/// The number format of a cell style ([`RowReader::number_format`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NumberFormat<'a> {
+    /// `numFmtId` (`0`, General, when the style names none). Ids below 164
+    /// without a `code` are Excel's built-in formats (14–22, 27–36, 45–47
+    /// and 50–58 show dates or times).
+    pub id: u32,
+    /// The format code from `<numFmts>` (such as `[$-411]ggge"年"m"月"d"日"`),
+    /// or `None` for a built-in format.
+    pub code: Option<&'a str>,
+}
+
+/// The shared strings table, kept in one buffer: one `String` per entry
+/// costs about 50 bytes of overhead each.
+pub(crate) struct SharedStrings {
+    text: String,
+    /// End of each entry in `text`; entry `i` starts where `i - 1` ends.
+    ends: Vec<usize>,
+    /// The table as separate strings, built only if a row needs the full
+    /// reader.
+    list: OnceLock<Vec<String>>,
+}
+
+impl SharedStrings {
+    /// Parse `xl/sharedStrings.xml`, within `limits` (same checks and
+    /// errors as the other readers).
+    fn from_xml(xml: &str, limits: &ReadLimits) -> Result<Self, String> {
+        let mut text = String::new();
+        let mut ends = Vec::new();
+        xlsx_shared_strings_each(xml, |entry: Cow<'_, str>| {
+            text.push_str(&entry);
+            ends.push(text.len());
+        });
+        if ends.len() > limits.max_shared_strings {
+            return Err(format!(
+                "shared strings table is too large ({}; maximum is {})",
+                ends.len(),
+                limits.max_shared_strings
+            ));
+        }
+        if text.len() > limits.max_shared_strings_bytes {
+            return Err(format!(
+                "shared strings table is too large ({} bytes; maximum is {} bytes)",
+                text.len(),
+                limits.max_shared_strings_bytes
+            ));
+        }
+        text.shrink_to_fit();
+        ends.shrink_to_fit();
+        Ok(Self {
+            text,
+            ends,
+            list: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Entry `index` (which must be in range).
+    pub(crate) fn get(&self, index: usize) -> &str {
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        &self.text[start..self.ends[index]]
+    }
+
+    /// The table as separate strings, for the full reader.
+    fn list(&self) -> &[String] {
+        self.list
+            .get_or_init(|| (0..self.len()).map(|i| self.get(i).to_string()).collect())
+    }
+}
+
+impl From<Vec<String>> for SharedStrings {
+    fn from(strings: Vec<String>) -> Self {
+        let mut text = String::new();
+        let mut ends = Vec::with_capacity(strings.len());
+        for entry in &strings {
+            text.push_str(entry);
+            ends.push(text.len());
+        }
+        Self {
+            text,
+            ends,
+            list: OnceLock::from(strings),
+        }
+    }
+}
+
+/// Names of the worksheets of the `.xlsx`/`.xlsm` at `path`, in workbook
+/// order, without reading any worksheet.
+pub fn sheet_names(path: &str) -> Result<Vec<String>, String> {
+    super::foreign::require_zip_package(path)?;
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    sheet_names_from_reader(file)
+}
+
+/// [`sheet_names`] for a workbook held in memory or any other reader.
+pub fn sheet_names_from_reader<R: Read + Seek>(reader: R) -> Result<Vec<String>, String> {
+    let mut budget = ReadBudget::new(&ReadOptions::default())?;
+    budget.max_work_units = None;
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    validate_zip_archive_with_budget(&mut archive, &mut budget)?;
+    let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
+    validate_workbook_sheet_elements(&workbook)?;
+    let refs = xlsx_workbook_sheets(&workbook);
+    validate_workbook_sheets(&refs)?;
+    Ok(refs.into_iter().map(|r| r.0).collect())
+}
+
 pub(crate) enum RowEvent {
     Row(SheetRow),
     /// Undecoded rows in order, as the worker sends them;
@@ -131,8 +257,13 @@ pub struct RowReader {
     receiver: Option<Receiver<RowEvent>>,
     /// Rows received in a batch and not yet returned.
     pending: RawRows,
-    shared: Arc<[String]>,
+    shared: SharedStrings,
     max_columns: usize,
+    /// [`CellMeta`] of the row last returned.
+    meta: Vec<CellMeta>,
+    date1904: bool,
+    sheet_names: Vec<String>,
+    styles: XlsxStyles,
     /// Number of the previous row, for rows without an `r` attribute.
     previous_row: u32,
     max_rows: Option<usize>,
@@ -152,6 +283,41 @@ impl RowReader {
         options: RowReaderOptions,
     ) -> Result<Self, String> {
         options.validate()?;
+        super::foreign::require_zip_package(path)?;
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        Self::open_reader(file, sheet, options)
+    }
+
+    /// [`Self::open`] for a workbook already in memory, such as one
+    /// decrypted from a password-protected file.
+    pub fn open_bytes(
+        bytes: Vec<u8>,
+        sheet: Option<&str>,
+        options: RowReaderOptions,
+    ) -> Result<Self, String> {
+        Self::open_reader(Cursor::new(bytes), sheet, options)
+    }
+
+    /// [`Self::open`] for a workbook read from `reader` (moved to the worker
+    /// thread that streams the worksheet).
+    pub fn open_reader<R: Read + Seek + Send + 'static>(
+        mut reader: R,
+        sheet: Option<&str>,
+        options: RowReaderOptions,
+    ) -> Result<Self, String> {
+        options.validate()?;
+        let mut head = [0u8; 4];
+        let start = reader.stream_position().map_err(|e| e.to_string())?;
+        let read = reader.read(&mut head).map_err(|e| e.to_string())?;
+        reader
+            .seek(std::io::SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        if !super::foreign::ZIP_MAGIC
+            .iter()
+            .any(|magic| head[..read].starts_with(magic))
+        {
+            return Err("workbook is not an Office Open XML package (.xlsx/.xlsm)".to_string());
+        }
         let read_options = ReadOptions {
             cancellation: options.cancellation.clone(),
             limits: options.limits,
@@ -162,9 +328,7 @@ impl RowReader {
         // for whole-file reads.
         budget.max_work_units = None;
         budget.check()?;
-        super::foreign::require_zip_package(path)?;
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
         validate_zip_archive_with_budget(&mut archive, &mut budget)?;
         let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
         validate_workbook_sheet_elements(&workbook)?;
@@ -188,14 +352,18 @@ impl RowReader {
         let wanted = resolve_xlsx_target(target)?;
         let zip_path = zip_part_name(&archive, &wanted)
             .ok_or_else(|| format!("worksheet part is missing: {wanted}"))?;
-        let shared: Arc<[String]> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
+        let shared = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
             let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
-            let strings = xlsx_shared_strings(&xml);
-            validate_shared_strings_within(&strings, &budget.limits)?;
-            strings.into()
+            SharedStrings::from_xml(&xml, &budget.limits)?
         } else {
-            Arc::from(Vec::new())
+            SharedStrings::from(Vec::new())
         };
+        let styles = match zip_part_name(&archive, "xl/styles.xml") {
+            Some(name) => xlsx_styles(&zip_read_text_with_budget(&mut archive, &name, &budget)?),
+            None => XlsxStyles::default(),
+        };
+        let date1904 = xlsx_workbook_date1904(&workbook);
+        let sheet_names = refs.iter().map(|r| r.0.clone()).collect();
 
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
@@ -266,12 +434,52 @@ impl RowReader {
             pending: RawRows::default(),
             shared,
             max_columns,
+            meta: Vec::new(),
+            date1904,
+            sheet_names,
+            styles,
             previous_row: 0,
             max_rows: options.max_rows,
             rows_read: 0,
             limit_reached: false,
             stop,
         })
+    }
+
+    /// [`CellMeta`] of each cell of the row last returned by the iterator,
+    /// parallel to its `cells` (the default for an empty cell). Empty before
+    /// the first row.
+    pub fn row_meta(&self) -> &[CellMeta] {
+        &self.meta
+    }
+
+    /// Whether the workbook uses the 1904 date system (`date1904`): its date
+    /// serials count days from 1904-01-01 instead of 1900-01-01.
+    pub fn date1904(&self) -> bool {
+        self.date1904
+    }
+
+    /// Names of all worksheets of the workbook, in workbook order.
+    pub fn sheet_names(&self) -> &[String] {
+        &self.sheet_names
+    }
+
+    /// The number format of cell style `style` ([`CellMeta::style`]), or
+    /// `None` for an index past the workbook's cell formats.
+    pub fn number_format(&self, style: u32) -> Option<NumberFormat<'_>> {
+        let id = (*self.styles.cell_xfs.get(style as usize)?).unwrap_or(0);
+        Some(NumberFormat {
+            id,
+            code: self.styles.number_formats.get(&id).map(String::as_str),
+        })
+    }
+
+    /// Whether cell style `style` shows numbers as dates or times, by the
+    /// rules `read_typed_values` uses (built-in date formats, and custom
+    /// codes with date/time parts outside quotes and brackets).
+    pub fn is_date_style(&self, style: u32) -> bool {
+        self.number_format(style)
+            .is_some_and(|format| format_id_is_date(format.id, &self.styles.number_formats))
     }
 
     /// Rows returned so far.
@@ -330,6 +538,7 @@ impl RowReader {
             self.max_columns,
             wrap,
             self.previous_row,
+            &mut self.meta,
         ) {
             Ok(row) => {
                 self.previous_row = row.row;
@@ -467,29 +676,29 @@ fn is_row_close(token: &[u8]) -> bool {
 }
 
 /// Decode one `<row>` element (`row_buf` starts at `<row`). A row without an
-/// `r` attribute is the one after `previous_row`.
+/// `r` attribute is the one after `previous_row`. `meta` receives each
+/// cell's [`CellMeta`].
 pub(crate) fn parse_row(
     row_buf: &[u8],
-    shared: &[String],
+    shared: &SharedStrings,
     max_columns: usize,
     wrap_in_sheet_data: bool,
     previous_row: u32,
+    meta: &mut Vec<CellMeta>,
 ) -> Result<SheetRow, String> {
     let xml =
         std::str::from_utf8(row_buf).map_err(|_| "worksheet row is not valid UTF-8".to_string())?;
+    meta.clear();
     if let Some((number, scanned, mut owned)) = scan_row(xml, shared.len()) {
-        let max_col = scanned.iter().map(|(col, _)| *col).max().unwrap_or(0);
-        if max_col as usize > max_columns {
-            return Err(format!(
-                "worksheet row exceeds the streaming limit of {max_columns} columns"
-            ));
-        }
+        let max_col = scanned.iter().map(|c| c.col).max().unwrap_or(0);
+        check_columns(max_col, max_columns)?;
         let mut cells = vec![None; max_col as usize];
-        for (col, cell) in scanned {
-            let value = match cell {
+        meta.resize(max_col as usize, CellMeta::default());
+        for scanned in scanned {
+            let value = match scanned.cell {
                 FastCell::Int(n) => SheetCell::Integer(n),
                 FastCell::Float(f) | FastCell::Date(f) => SheetCell::Float(f),
-                FastCell::Shared(index) => SheetCell::Str(shared[index as usize].clone()),
+                FastCell::Shared(index) => SheetCell::Str(shared.get(index as usize).to_string()),
                 FastCell::Slice { start, end } => {
                     SheetCell::Str(xml[start as usize..end as usize].to_string())
                 }
@@ -499,21 +708,43 @@ pub(crate) fn parse_row(
                 FastCell::Bool(b) => SheetCell::Bool(b),
                 FastCell::Error(e) => SheetCell::Error(e),
             };
-            cells[(col - 1) as usize] = Some(value);
+            let slot = (scanned.col - 1) as usize;
+            cells[slot] = Some(value);
+            meta[slot] = CellMeta {
+                style: scanned.style,
+                iso_date: scanned.iso_date,
+            };
         }
         return Ok(SheetRow { row: number, cells });
     }
-    parse_row_full(xml, shared, max_columns, wrap_in_sheet_data, previous_row)
+    parse_row_full(
+        xml,
+        shared.list(),
+        max_columns,
+        wrap_in_sheet_data,
+        previous_row,
+        meta,
+    )
+}
+
+fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
+    if max_col as usize > max_columns {
+        return Err(format!(
+            "worksheet row exceeds the streaming limit of {max_columns} columns"
+        ));
+    }
+    Ok(())
 }
 
 /// [`parse_row`] with the full reader, for every row the byte scanner does
-/// not take.
+/// not take. `t="d"` cells are skipped here, as by the other readers.
 fn parse_row_full(
     xml: &str,
     shared: &[String],
     max_columns: usize,
     wrap_in_sheet_data: bool,
     previous_row: u32,
+    meta: &mut Vec<CellMeta>,
 ) -> Result<SheetRow, String> {
     validate_shared_string_refs(xml, shared)?;
     let parse = |xml: &str| {
@@ -540,15 +771,17 @@ fn parse_row_full(
         }
     };
     let max_col = parsed.cells.keys().map(|(_, col)| *col).max().unwrap_or(0);
-    if max_col as usize > max_columns {
-        return Err(format!(
-            "worksheet row exceeds the streaming limit of {max_columns} columns"
-        ));
-    }
+    check_columns(max_col, max_columns)?;
     let mut cells = vec![None; max_col as usize];
-    for ((_, col), cell) in parsed.cells {
+    meta.clear();
+    meta.resize(max_col as usize, CellMeta::default());
+    for ((row, col), cell) in parsed.cells {
         if col > 0 {
-            cells[(col - 1) as usize] = Some(cell);
+            let slot = (col - 1) as usize;
+            cells[slot] = Some(cell);
+            if let Some(style) = parsed.raw_style_indices.get(&(row, col)) {
+                meta[slot].style = *style;
+            }
         }
     }
     Ok(SheetRow { row: number, cells })
@@ -558,8 +791,43 @@ fn parse_row_full(
 mod tests {
     use super::*;
 
+    fn pr(
+        buf: &[u8],
+        shared: &[String],
+        max_columns: usize,
+        wrap: bool,
+        previous_row: u32,
+    ) -> Result<SheetRow, String> {
+        let shared = SharedStrings::from(shared.to_vec());
+        parse_row(
+            buf,
+            &shared,
+            max_columns,
+            wrap,
+            previous_row,
+            &mut Vec::new(),
+        )
+    }
+
+    fn full(
+        xml: &str,
+        shared: &[String],
+        max_columns: usize,
+        wrap: bool,
+        previous_row: u32,
+    ) -> Result<SheetRow, String> {
+        parse_row_full(
+            xml,
+            shared,
+            max_columns,
+            wrap,
+            previous_row,
+            &mut Vec::new(),
+        )
+    }
+
     fn row(xml: &str, shared: &[String]) -> SheetRow {
-        parse_row(xml.as_bytes(), shared, usize::MAX, true, 0).unwrap()
+        pr(xml.as_bytes(), shared, usize::MAX, true, 0).unwrap()
     }
 
     #[test]
@@ -582,7 +850,7 @@ mod tests {
 
     #[test]
     fn rows_without_references_follow_the_previous_row() {
-        let parsed = parse_row(
+        let parsed = pr(
             br#"<row><c><v>1</v></c><c t="inlineStr"><is><t>x</t></is></c></row>"#,
             &[],
             usize::MAX,
@@ -598,14 +866,14 @@ mod tests {
                 Some(SheetCell::Str("x".to_string()))
             ]
         );
-        let empty = parse_row(b"<row/>", &[], usize::MAX, false, 9).unwrap();
+        let empty = pr(b"<row/>", &[], usize::MAX, false, 9).unwrap();
         assert_eq!((empty.row, empty.cells.len()), (10, 0));
     }
 
     #[test]
     fn empty_and_spaced_rows() {
         assert_eq!(
-            parse_row(br#"<row r="9"/>"#, &[], usize::MAX, false, 0).unwrap(),
+            pr(br#"<row r="9"/>"#, &[], usize::MAX, false, 0).unwrap(),
             SheetRow {
                 row: 9,
                 cells: vec![]
@@ -635,8 +903,8 @@ mod tests {
             assert!(scan_row(xml, shared.len()).is_some(), "not scanned: {xml}");
             let wrap = !xml.trim_end().ends_with("/>");
             assert_eq!(
-                parse_row(xml.trim_start().as_bytes(), &shared, 100, wrap, 2),
-                parse_row_full(xml.trim_start(), &shared, 100, wrap, 2),
+                pr(xml.trim_start().as_bytes(), &shared, 100, wrap, 2),
+                full(xml.trim_start(), &shared, 100, wrap, 2),
                 "{xml}"
             );
         }
@@ -652,20 +920,20 @@ mod tests {
         for xml in unusual {
             assert!(scan_row(xml, shared.len()).is_none(), "scanned: {xml}");
             assert_eq!(
-                parse_row(xml.as_bytes(), &shared, 100, true, 2),
-                parse_row_full(xml, &shared, 100, true, 2),
+                pr(xml.as_bytes(), &shared, 100, true, 2),
+                full(xml, &shared, 100, true, 2),
                 "{xml}"
             );
         }
         // An out-of-range shared string is the full reader's error.
         let bad = r#"<row r="3"><c r="A3" t="s"><v>2</v></c></row>"#;
         assert!(scan_row(bad, shared.len()).is_none());
-        assert!(parse_row(bad.as_bytes(), &shared, 100, true, 2).is_err());
+        assert!(pr(bad.as_bytes(), &shared, 100, true, 2).is_err());
         // The column limit applies to scanned rows too.
         let wide = r#"<row r="3"><c r="E3"><v>1</v></c></row>"#;
         assert!(scan_row(wide, shared.len()).is_some());
         assert!(
-            parse_row(wide.as_bytes(), &shared, 4, true, 2)
+            pr(wide.as_bytes(), &shared, 4, true, 2)
                 .unwrap_err()
                 .contains("4 columns")
         );
@@ -676,7 +944,7 @@ mod tests {
         let mut buf = Vec::new();
         assert!(append_row_token(&mut buf, &[b'x'; 10], 16).is_ok());
         assert!(append_row_token(&mut buf, &[b'x'; 7], 16).is_err());
-        let error = parse_row(
+        let error = pr(
             br#"<row r="1"><c r="C1"><v>1</v></c></row>"#,
             &[],
             2,
@@ -685,7 +953,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("2 columns"), "{error}");
-        assert!(parse_row(b"<row r=\"1\">\xff</row>", &[], 2, true, 0).is_err());
+        assert!(pr(b"<row r=\"1\">\xff</row>", &[], 2, true, 0).is_err());
     }
 
     #[test]
@@ -704,7 +972,7 @@ mod tests {
             let Some(wrap) = scanner.next_row_into(&mut buf).unwrap() else {
                 break;
             };
-            let row = parse_row(&buf[start..], &[], 10, wrap, previous_row).unwrap();
+            let row = pr(&buf[start..], &[], 10, wrap, previous_row).unwrap();
             previous_row = row.row;
             numbers.push((row.row, row.cells.len()));
         }

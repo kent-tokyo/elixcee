@@ -597,7 +597,7 @@ mod tests {
         validate_max_writer_rows, validate_timeout_ms, validate_writer_row_columns,
     };
     use crate::Variant;
-    use crate::reader::rows::{append_row_token, parse_row};
+    use crate::reader::rows::{SharedStrings, append_row_token, parse_row};
 
     /// The first `<row>` of `xml`, as the Python reader returns it.
     fn row_from_xml(xml: &str, shared: &[String]) -> Option<(u32, Vec<Variant>)> {
@@ -611,7 +611,15 @@ mod tests {
     ) -> Result<(u32, Vec<Variant>), String> {
         let start = xml.find("<row").expect("a row");
         let end = xml.find("</sheetData>").unwrap_or(xml.len());
-        let row = parse_row(&xml.as_bytes()[start..end], shared, max_columns, true, 0)?;
+        let shared = SharedStrings::from(shared.to_vec());
+        let row = parse_row(
+            &xml.as_bytes()[start..end],
+            &shared,
+            max_columns,
+            true,
+            0,
+            &mut Vec::new(),
+        )?;
         Ok((
             row.row,
             row.cells
@@ -815,8 +823,15 @@ mod tests {
 
     #[test]
     fn streaming_row_parser_rejects_invalid_utf8_instead_of_dropping_the_row() {
-        let error = parse_row(b"<row r=\"1\">\xff</row>", &[], 4, true, 0)
-            .expect_err("invalid UTF-8 must be reported");
+        let error = parse_row(
+            b"<row r=\"1\">\xff</row>",
+            &SharedStrings::from(Vec::new()),
+            4,
+            true,
+            0,
+            &mut Vec::new(),
+        )
+        .expect_err("invalid UTF-8 must be reported");
         assert_eq!(error, "worksheet row is not valid UTF-8");
     }
 }

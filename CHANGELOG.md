@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Streaming row reader (`reader::rows::RowReader`), issue #151: what a
+  caller needs to replace another `.xlsx` reader with it.
+  - `row_meta()` gives each cell of the row just returned its style (the
+    `s` index) and whether it was a `t="d"` cell; `number_format(style)`
+    gives the style's `numFmtId` and custom format code, and
+    `is_date_style(style)` classifies it as `read_typed_values` does.
+  - `t="d"` cells (ISO 8601 date text) are returned as text instead of being
+    skipped.
+  - `date1904()` and `sheet_names()` on an open reader, and
+    `rows::sheet_names(path)` / `rows::sheet_names_from_reader(reader)` to
+    list sheets without reading one.
+  - `RowReader::open_bytes(Vec<u8>)` and `RowReader::open_reader(reader)`
+    open a workbook held in memory (for example one decrypted from a
+    password-protected file).
+  - The shared strings table is kept in one buffer: peak memory on a
+    300,000-row sheet with ~300,000 shared strings drops from 33 MB to 14 MB.
 - Faster reads of large worksheets: a worksheet is now scanned in chunks of
   rows while it is still being decompressed, instead of after. `read_values`
   on 1M cells (100k rows x 10 columns, 4 cores) takes about a third less

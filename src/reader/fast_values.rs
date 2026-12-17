@@ -364,7 +364,7 @@ fn builtin_format_is_date(id: u32) -> bool {
 }
 
 /// Whether the number format `id` (custom codes in `custom`) shows a date.
-fn format_id_is_date(id: u32, custom: &HashMap<u32, String>) -> bool {
+pub(super) fn format_id_is_date(id: u32, custom: &HashMap<u32, String>) -> bool {
     match custom.get(&id) {
         Some(code) => crate::formula::is_date_format(code),
         None => builtin_format_is_date(id),
@@ -1031,6 +1031,9 @@ struct Scanner<'a> {
     /// Typed reads: `date_xfs[s]` marks a cell style that shows dates, so
     /// its numbers become `FastCell::Date`. Empty otherwise.
     date_xfs: &'a [bool],
+    /// Streaming rows ([`scan_row`]): each pushed cell's `(style, iso_date)`,
+    /// parallel to `cells`; `t="d"` cells are then kept as text.
+    row_meta: Option<Vec<(u32, bool)>>,
 }
 
 /// What the full reader records from `<sheetData>` besides values, with the
@@ -1100,6 +1103,7 @@ impl<'a> Scanner<'a> {
             attributes: 0,
             full: None,
             date_xfs: &[],
+            row_meta: None,
         }
     }
 
@@ -1668,6 +1672,7 @@ impl<'a> Scanner<'a> {
                 _ => return None,
             }
         }
+        let mut iso_date = false;
         let cell = if let Some((start, end)) = inline {
             let raw = &self.s[start..end];
             if raw.is_empty() {
@@ -1708,6 +1713,27 @@ impl<'a> Scanner<'a> {
                     },
                     Err(_) => return Some(()),
                 },
+                // ISO 8601 date text, kept as text for streaming rows (the
+                // other readers skip it).
+                "d" if self.row_meta.is_some() => {
+                    if raw.is_empty() {
+                        return Some(());
+                    }
+                    iso_date = true;
+                    match &decoded {
+                        Cow::Borrowed(_) => {
+                            let offset = raw.as_ptr() as usize - self.s.as_ptr() as usize;
+                            FastCell::Slice {
+                                start: offset as u32,
+                                end: (offset + raw.len()) as u32,
+                            }
+                        }
+                        Cow::Owned(_) => {
+                            self.owned.push(raw.to_string());
+                            FastCell::Owned((self.owned.len() - 1) as u32)
+                        }
+                    }
+                }
                 _ => match xlsx_parse_cell(raw, kind, &[]) {
                     None => return Some(()),
                     Some(SheetCell::Integer(n)) => FastCell::Int(n),
@@ -1741,6 +1767,12 @@ impl<'a> Scanner<'a> {
         }
         self.last = (row, col);
         self.cells.push((row, col, cell));
+        if let Some(meta) = self.row_meta.as_mut() {
+            // Like the full reader's `raw_style_indices`: an `s` that is not
+            // a number counts as absent.
+            let style = attrs.s.and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            meta.push((style, iso_date));
+        }
         Some(())
     }
 
@@ -1979,10 +2011,21 @@ pub(super) fn sheet_cells_fast(
     Ok(Some((data, outer, list)))
 }
 
-/// A row from [`scan_row`]: its number, its `(column, value)` pairs in
-/// document order, and the decoded strings `FastCell::Owned` points into.
+/// One cell of a row from [`scan_row`].
 #[cfg(not(target_family = "wasm"))]
-pub(super) type ScannedRow = (u32, Vec<(u32, FastCell)>, Vec<String>);
+pub(super) struct ScannedCell {
+    pub(super) col: u32,
+    pub(super) cell: FastCell,
+    /// The cell's `s` (0 when absent).
+    pub(super) style: u32,
+    /// A `t="d"` cell, its ISO 8601 text kept as a string.
+    pub(super) iso_date: bool,
+}
+
+/// A row from [`scan_row`]: its number, its cells in document order, and the
+/// decoded strings `FastCell::Owned` points into.
+#[cfg(not(target_family = "wasm"))]
+pub(super) type ScannedRow = (u32, Vec<ScannedCell>, Vec<String>);
 
 /// Fast path of the streaming row reader ([`super::rows::RowReader`]): one
 /// `<row r="N">…</row>` element, decoded by the byte scanner into
@@ -2019,6 +2062,7 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
         limits: super::ReadLimits::default(),
     };
     let mut sc = Scanner::with_capacity(xml, 0, shared_len, &budget, 16);
+    sc.row_meta = Some(Vec::with_capacity(16));
     sc.skip_ws();
     if !sc.eat(b"<row") || !sc.name_ends() {
         return None;
@@ -2057,12 +2101,18 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
     if sc.pos != bytes.len() {
         return None;
     }
+    let meta = sc.row_meta.take().unwrap_or_default();
     let mut cells = Vec::with_capacity(sc.cells.len());
-    for (row, col, cell) in sc.cells {
+    for ((row, col, cell), (style, iso_date)) in sc.cells.into_iter().zip(meta) {
         if row != number {
             return None;
         }
-        cells.push((col, cell));
+        cells.push(ScannedCell {
+            col,
+            cell,
+            style,
+            iso_date,
+        });
     }
     Some((number, cells, sc.owned))
 }
