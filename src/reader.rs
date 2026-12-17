@@ -5522,7 +5522,14 @@ pub(crate) fn with_font_edit(font_span: &str, edit: &FontEdit) -> String {
 /// maps to `fgColor` alone, matching how Excel's own single-color fill picker writes this
 /// shape. `color_argb` is already-normalized 8-hex-digit ARGB, same convention as
 /// `FontEdit::color_argb`.
+/// `FillEdit::color_argb` value that removes a cell's fill
+/// (`Interior.ColorIndex = xlNone`).
+pub(crate) const NO_FILL: &str = "none";
+
 pub(crate) fn build_solid_fill(color_argb: &str) -> String {
+    if color_argb == NO_FILL {
+        return "<fill><patternFill patternType=\"none\"/></fill>".to_string();
+    }
     format!(
         "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/><bgColor indexed=\"64\"/></patternFill></fill>",
         crate::xml_escape(color_argb)

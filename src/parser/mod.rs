@@ -1962,6 +1962,20 @@ impl Parser {
     /// inside an `If`/`For`/`Do`/`Select Case` nested in a With body — the
     /// gap the old parse-time rewrite had.
     fn parse_with_dot_stmt(&mut self) -> Result<Stmt, String> {
+        // `.Borders(xlEdgeBottom).Weight = xlMedium`, `.PageSetup.Zoom =
+        // False`: a sub-object of the With target, then its member.
+        if matches!(self.peek_at(1), Tok::Ident(head) if WITH_OBJECT_HEADS.contains(&head.as_str()))
+        {
+            let start = self.pos;
+            let slots = self.range_addr_slots.len();
+            if let Ok(Some(stmt)) = self.parse_object_chain_stmt()
+                && self.is_stmt_end()
+            {
+                return Ok(stmt);
+            }
+            self.pos = start;
+            self.range_addr_slots.truncate(slots);
+        }
         self.advance(); // consume '.'
         let head = match self.peek() {
             Tok::Ident(s) => s.clone(),
@@ -2064,6 +2078,9 @@ impl Parser {
         while *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
             self.advance(); // '.'
             fields.push(self.consume_ident()?.to_lowercase());
+        }
+        if fields.len() == 1 {
+            fields[0] = canonical_member_path(&fields[0]);
         }
         // `.Delete`, `.ClearContents`: a method of the With target. Other
         // bare members stay reported as unsupported.
@@ -3921,6 +3938,17 @@ impl Parser {
             // never gets swallowed into a bogus `RecordSet`/`Unsupported`.
             self.advance(); // '.'
             self.advance(); // 'copy'
+            // `ws.Copy Before:=Worksheets(1)`: a Worksheet variable.
+            if (self.is_ident("before") || self.is_ident("after"))
+                && *self.peek_at(1) == Tok::ColonEq
+            {
+                let args = self.parse_method_call_args()?;
+                return Ok(Stmt::ObjectMethodCall {
+                    target: ObjectTarget::Variable(name),
+                    method: "copy".to_string(),
+                    args,
+                });
+            }
             let dst = if self.is_ident("destination") {
                 self.advance();
                 self.expect_tok(Tok::ColonEq)?;
@@ -4552,6 +4580,10 @@ impl Parser {
     /// `<object expression>.<path> = value` or `<object expression>.<path>
     /// args`, or `None` when the tokens don't start an object expression.
     fn parse_object_chain_stmt(&mut self) -> Result<Option<Stmt>, String> {
+        // `ActiveWindow.SelectedSheets.PrintOut`: no window object here.
+        if self.is_ident("activewindow") {
+            return Ok(None);
+        }
         let Some(object) = self.parse_object_expr()? else {
             return Ok(None);
         };
@@ -4588,12 +4620,13 @@ impl Parser {
             self.advance();
             path.push(self.consume_ident()?);
         }
-        let path = path.join(".");
+        let path = canonical_member_path(&path.join("."));
         if *self.peek() == Tok::Eq {
             self.advance();
             let value = self.parse_expr()?;
             if !CHAIN_PROPERTIES.contains(&path.as_str())
                 && !crate::vm::FORMAT_PROPERTIES.contains(&path.as_str())
+                && !crate::vm::page_setup::PAGE_SETUP_PROPERTIES.contains(&path.as_str())
             {
                 return Ok(Some(Stmt::Unsupported {
                     reason: format!("Range property/method '{}' is not implemented", path),
@@ -5347,6 +5380,15 @@ const CHAIN_PROPERTIES: &[&str] = &[
     "visible",
     "numberformat",
     "autofiltermode",
+    // Border
+    "linestyle",
+    "weight",
+    "color",
+    "colorindex",
+    "tintandshade",
+    // Tab
+    "tab.color",
+    "tab.colorindex",
 ];
 
 /// Methods a chained Range/Worksheet statement can call
@@ -5377,7 +5419,32 @@ const CHAIN_METHODS: &[&str] = &[
     "add2",
     "setrange",
     "apply",
+    "borderaround",
+    "move",
+    "calculate",
+    "printout",
+    "printpreview",
+    "autofit",
+    "replace",
+    "removeduplicates",
+    "addcomment",
+    "clearcomments",
 ];
+
+/// With-body heads (`.Borders(...)...`) parsed as an object chain on the
+/// With target rather than as a field path.
+const WITH_OBJECT_HEADS: &[&str] = &["borders", "pagesetup", "hyperlinks", "tab"];
+
+/// Members that are another name for a modeled one (`NumberFormatLocal`
+/// is `NumberFormat`: elixcee has no locale-specific format codes).
+fn canonical_member_path(path: &str) -> String {
+    match path {
+        "numberformatlocal" => "numberformat".to_string(),
+        "formulalocal" => "formula".to_string(),
+        "formular1c1local" => "formular1c1".to_string(),
+        other => other.to_string(),
+    }
+}
 
 /// `ActiveSheet` as an object expression.
 fn active_sheet_object() -> ObjectExpr {

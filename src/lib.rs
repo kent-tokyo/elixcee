@@ -8490,6 +8490,49 @@ fn binary_source_defined_names_xml(names: &[reader::XlsxDefinedName]) -> Option<
     Some(xml)
 }
 
+/// `container_xml` (a `<definedNames>` blob, if any) with each `(name,
+/// localSheetId, text)` edit applied: a source name with the same name and
+/// scope is dropped, and `Some(text)` adds the new one.
+fn merge_defined_names(
+    container_xml: Option<&str>,
+    edits: &[(String, Option<usize>, Option<String>)],
+) -> Option<String> {
+    let same = |el: &str, name: &str, local: Option<usize>| {
+        let el_name = attr_values(el, "name").first().copied().unwrap_or("");
+        let el_local = attr_values(el, "localSheetId")
+            .first()
+            .and_then(|v| v.parse::<usize>().ok());
+        reader::xml_unescape(el_name).eq_ignore_ascii_case(name) && el_local == local
+    };
+    let mut out = String::new();
+    if let Some(xml) = container_xml {
+        for (el, _) in reader::extract_defined_name_elements(xml) {
+            if !edits.iter().any(|(n, l, _)| same(&el, n, *l)) {
+                out.push_str(&el);
+            }
+        }
+    }
+    let mut written: Vec<(String, Option<usize>)> = Vec::new();
+    for (name, local, text) in edits.iter().rev() {
+        let key = (name.to_lowercase(), *local);
+        if written.contains(&key) {
+            continue;
+        }
+        written.push(key);
+        let Some(text) = text else { continue };
+        out.push_str(&format!("<definedName name=\"{}\"", xml_escape(name)));
+        if let Some(i) = local {
+            out.push_str(&format!(" localSheetId=\"{i}\""));
+        }
+        out.push_str(&format!(">{}</definedName>", xml_escape(text)));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(format!("<definedNames>{out}</definedNames>"))
+    }
+}
+
 fn rewrite_defined_names_xml(
     container_xml: &str,
     renames: &std::collections::HashMap<String, String>,
@@ -10057,6 +10100,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .as_deref()
             .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
     };
+    // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
+    // / `PrintTitleRows` replace a source name of the same name and scope.
+    let sheet_index = |key: &str| worksheet_plans.iter().position(|p| p.sheet_key == key);
+    let mut name_edits: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
+    for added in &vm.added_names {
+        let local = match &added.local_sheet {
+            Some(key) => match sheet_index(key) {
+                Some(i) => Some(i),
+                None => continue,
+            },
+            None => None,
+        };
+        name_edits.push((added.name.clone(), local, Some(added.refers_to.clone())));
+    }
+    for (key, name, text) in vm.print_defined_names() {
+        if let Some(i) = sheet_index(&key) {
+            name_edits.push((name, Some(i), text));
+        }
+    }
+    let defined_names = if name_edits.is_empty() {
+        defined_names
+    } else {
+        merge_defined_names(defined_names.as_deref(), &name_edits)
+    };
     let workbook_fragments = OpaqueWorkbookFragments {
         root_attrs: workbook_root_attrs.as_deref(),
         workbook_pr: workbook_pr.as_deref(),
@@ -10257,6 +10324,37 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let page_setup = source_xml
             .and_then(|xml| reader::extract_raw_element(xml, "pageSetup"))
             .filter(|el| !reader::root_tag_has_rid(el));
+        let print_options =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
+        let header_footer =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
+        let row_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks"));
+        let col_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks"));
+        // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
+        let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
+            .page_setup_xml(
+                &plan.sheet_key,
+                page_margins.as_deref(),
+                page_setup.as_deref(),
+                print_options.as_deref(),
+                header_footer.as_deref(),
+            ) {
+            Some(edited) => (
+                edited.page_margins,
+                edited.page_setup,
+                edited.print_options,
+                edited.header_footer,
+                edited.fit_to_page,
+            ),
+            None => (page_margins, page_setup, print_options, header_footer, None),
+        };
+        let sheet_pr = vm::page_setup::sheet_pr_with(
+            sheet_pr.as_deref(),
+            fit_to_page,
+            vm.tab_colors
+                .get(&plan.sheet_key)
+                .map(|color| color.as_deref()),
+        );
         // A relationship-backed element may only be restored when this sheet's own
         // .rels genuinely survived into THIS output -- `is_existing` alone only means
         // the sheet HAD an origin, not that its `.rels` specifically made it into
@@ -10386,6 +10484,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             hyperlinks: &hyperlinks,
             page_margins: page_margins.as_deref(),
             page_setup: page_setup.as_deref(),
+            print_options: print_options.as_deref(),
+            header_footer: header_footer.as_deref(),
+            row_breaks: row_breaks.as_deref(),
+            col_breaks: col_breaks.as_deref(),
             table_parts: table_parts.as_deref(),
             drawing: drawing.as_deref(),
             legacy_drawing: legacy_drawing.as_deref(),
@@ -11509,6 +11611,12 @@ struct OpaqueWorksheetFragments<'a> {
     /// `CT_PageSetup` genuinely can be relationship-backed, so the caller (`save_xlsx_impl`)
     /// filters those out via `reader::root_tag_has_rid` before this is ever populated.
     page_setup: Option<&'a str>,
+    /// `<printOptions>`, `<headerFooter>`, `<rowBreaks>`, `<colBreaks>`: no
+    /// relationship, restored verbatim (or as `PageSetup` edits rewrote them).
+    print_options: Option<&'a str>,
+    header_footer: Option<&'a str>,
+    row_breaks: Option<&'a str>,
+    col_breaks: Option<&'a str>,
     /// `<tableParts><tablePart r:id="..."/></tableParts>`, `<drawing r:id="..."/>`, and
     /// `<legacyDrawing r:id="..."/>` -- 0.10.0-D relationship-backed elements. Unlike every
     /// fragment above, the caller must only pass `Some` for these when the sheet's own
@@ -11951,13 +12059,18 @@ fn write_xlsx_sheet<W: XmlSink>(
         out.xml_str("</hyperlinks>\n")?;
     }
 
-    if let Some(pm) = fragments.page_margins {
-        out.xml_str(pm)?;
-        out.xml_char('\n')?;
-    }
-
-    if let Some(ps) = fragments.page_setup {
-        out.xml_str(ps)?;
+    for fragment in [
+        fragments.print_options,
+        fragments.page_margins,
+        fragments.page_setup,
+        fragments.header_footer,
+        fragments.row_breaks,
+        fragments.col_breaks,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.xml_str(fragment)?;
         out.xml_char('\n')?;
     }
 
@@ -16133,6 +16246,83 @@ mod tests {
         let mut s = String::new();
         std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn page_setup_tab_color_and_names_are_written_and_survive_a_second_save() {
+        let prog = crate::parser::parse(
+            "Sub M()\n\
+             Range(\"A1\").Value = 1\n\
+             With ActiveSheet.PageSetup\n\
+             .Orientation = xlLandscape\n\
+             .Zoom = False\n\
+             .FitToPagesWide = 1\n\
+             .FitToPagesTall = False\n\
+             .CenterHeader = \"月次 & 集計\"\n\
+             .PrintGridlines = True\n\
+             .PrintArea = \"A1:C9\"\n\
+             .PrintTitleRows = \"$1:$1\"\n\
+             End With\n\
+             ActiveSheet.Tab.Color = RGB(0, 0, 255)\n\
+             ThisWorkbook.Names.Add Name:=\"Total\", RefersTo:=\"=sheet1!$A$1\"\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "M").unwrap();
+        let path = "/tmp/elixcee_test_page_setup_save.xlsx";
+        save_workbook_impl(&vm, path).unwrap();
+        let check = |path: &str| {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+            let sheet = zip_text(&mut zip, "xl/worksheets/sheet1.xml");
+            let workbook = zip_text(&mut zip, "xl/workbook.xml");
+            assert!(
+                sheet.contains(
+                    "<sheetPr><tabColor rgb=\"FF0000FF\"/><pageSetUpPr fitToPage=\"1\"/></sheetPr>"
+                ),
+                "{sheet}"
+            );
+            let options = sheet
+                .find("<printOptions gridLines=\"1\"/>")
+                .expect("printOptions");
+            let setup = sheet
+                .find("<pageSetup orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/>")
+                .expect("pageSetup");
+            let header = sheet
+                .find("<headerFooter><oddHeader>&amp;C月次 &amp; 集計</oddHeader></headerFooter>")
+                .unwrap_or_else(|| panic!("{sheet}"));
+            assert!(options < setup && setup < header);
+            for name in [
+                "<definedName name=\"Total\">sheet1!$A$1</definedName>",
+                "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">sheet1!$A$1:$C$9</definedName>",
+                "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">sheet1!$1:$1</definedName>",
+            ] {
+                assert!(workbook.contains(name), "{workbook}");
+            }
+        };
+        check(path);
+        // Loaded again and saved untouched, every fragment passes through.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).unwrap();
+        let again = "/tmp/elixcee_test_page_setup_save_again.xlsx";
+        save_workbook_impl(&reloaded, again).unwrap();
+        check(again);
+        // A second macro run replaces the print area instead of adding one.
+        let prog =
+            crate::parser::parse("Sub M()\nActiveSheet.PageSetup.PrintArea = \"B2:D4\"\nEnd Sub\n")
+                .unwrap();
+        reloaded.run_sub(&prog, "M").unwrap();
+        save_workbook_impl(&reloaded, again).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(again).unwrap()).unwrap();
+        let workbook = zip_text(&mut zip, "xl/workbook.xml");
+        assert_eq!(
+            workbook.matches("_xlnm.Print_Area").count(),
+            1,
+            "{workbook}"
+        );
+        assert!(workbook.contains("sheet1!$B$2:$D$4"), "{workbook}");
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(again);
     }
 
     /// 0.16.0-A3: a from-scratch `Vm()` (no loaded source at all) creating a table needs

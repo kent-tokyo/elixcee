@@ -12,7 +12,7 @@ use super::*;
 
 /// Excel's last row and column.
 pub(super) const MAX_ROW: u32 = 1_048_576;
-const MAX_COL: u32 = 16_384;
+pub(super) const MAX_COL: u32 = 16_384;
 
 /// Name of the temporary local variables used to hand evaluated values to a
 /// re-parsed literal-address statement (see `exec_on_range_literal`).
@@ -88,7 +88,7 @@ impl Vm {
             .areas
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
-        if matches!(member, "validation" | "formatconditions") {
+        if matches!(member, "validation" | "formatconditions" | "borders") {
             return self.range_rule_nav(range, member, args);
         }
         let sheet = range.sheet.clone();
@@ -252,6 +252,22 @@ impl Vm {
             "sort" => {
                 no_args(args, "Worksheet.Sort")?;
                 Ok(Vm::sort_object(key, None))
+            }
+            "pagesetup" => {
+                no_args(args, "Worksheet.PageSetup")?;
+                Ok(ObjectRef::Rule(RuleRef::PageSetup(key)))
+            }
+            "hyperlinks" => {
+                no_args(args, "Worksheet.Hyperlinks")?;
+                Ok(ObjectRef::Rule(RuleRef::Hyperlinks(key)))
+            }
+            "tab" => {
+                no_args(args, "Worksheet.Tab")?;
+                Ok(ObjectRef::Rule(RuleRef::Tab(key)))
+            }
+            "names" => {
+                no_args(args, "Worksheet.Names")?;
+                Ok(ObjectRef::Rule(RuleRef::Names(Some(key))))
             }
             "cells" if args.is_empty() => Ok(whole(key)),
             "cells" => match args {
@@ -816,7 +832,7 @@ impl Vm {
         }
     }
 
-    fn range_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<String> {
+    pub(super) fn range_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<String> {
         self.pending_number_formats
             .get(sheet)
             .and_then(|formats| formats.get(&(row, col)))
@@ -913,16 +929,12 @@ impl Vm {
         let range = match object {
             ObjectRef::Range(range) => range,
             ObjectRef::Worksheet(key) => {
-                return match method {
-                    "activate" | "select" => self.exec_stmt_inner(&Stmt::SheetActivate {
+                if method == "delete" {
+                    return self.exec_stmt_inner(&Stmt::SheetsDelete {
                         sheet: Vm::sheet_key_expr(&key),
-                    }),
-                    "delete" => self.exec_stmt_inner(&Stmt::SheetsDelete {
-                        sheet: Vm::sheet_key_expr(&key),
-                    }),
-                    "showalldata" if args.is_empty() => self.worksheet_show_all_data(&key),
-                    other => Err(format!("Worksheet method '{}' is not implemented", other)),
-                };
+                    });
+                }
+                return self.worksheet_method(&key, method, args);
             }
             ObjectRef::AutoFilter(filter) => return self.autofilter_method(filter, method, args),
             ObjectRef::Table(table) => return self.table_method(table, method, args),
@@ -992,6 +1004,18 @@ impl Vm {
             "autofilter" => self.range_autofilter(range, args),
             "advancedfilter" => self.range_advanced_filter(range, args),
             "sort" => self.range_sort(range, args),
+            "borderaround" => self.border_around(&range, args),
+            "autofit" => {
+                no_args(args, "Range.AutoFit")?;
+                self.range_autofit(&range)
+            }
+            "replace" => self.range_replace(&range, args),
+            "removeduplicates" => self.range_remove_duplicates(&range, args),
+            "addcomment" => self.range_add_comment(&range, args),
+            "clearcomments" => {
+                no_args(args, "Range.ClearComments")?;
+                self.range_clear_comments(&range)
+            }
             _ => {
                 // Hand everything else (ClearFormats, Merge, AutoFit,
                 // Font.Bold, Sort, ...) to the literal-address statement.
@@ -1218,7 +1242,7 @@ fn range_address_text(range: &RangeRef) -> String {
 }
 
 /// `Range.Text`: the value as the cell's number format displays it.
-fn display_text(value: &Variant, format: Option<&str>) -> String {
+pub(super) fn display_text(value: &Variant, format: Option<&str>) -> String {
     match (value, format) {
         (Variant::Integer(n), Some(code)) => formula::numfmt_format_number(*n as f64, code),
         (Variant::Float(n), Some(code)) => formula::numfmt_format_number(*n, code),
@@ -1523,12 +1547,12 @@ mod tests {
     #[test]
     fn unsupported_chained_members_stay_reported_not_silently_run() {
         let program = parser::parse(
-            "Sub M()\n    Range(\"A1\").Offset(1, 0).Borders.LineStyle = 1\nEnd Sub\n",
+            "Sub M()\n    Range(\"A1\").Offset(1, 0).Comment.Visible = True\nEnd Sub\n",
         )
         .unwrap();
         let body = &program.subs[0].body;
         assert!(
-            matches!(&body[0].stmt, Stmt::Unsupported { reason } if reason.contains("borders.linestyle")),
+            matches!(&body[0].stmt, Stmt::Unsupported { reason } if reason.contains("comment.visible")),
             "{:?}",
             body[0].stmt
         );
