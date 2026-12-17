@@ -821,59 +821,115 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .collect()
 }
 
-/// Reorders a loaded sheet's cell list (unique keys), in place, so that
-/// inserting it front to back into a freshly sized map walks the table
-/// almost sequentially: cells are grouped by the high bits of their home
-/// bucket (an American flag sort, one pass of swaps, no second list).
+/// Reorders a loaded sheet's cell list (unique keys) so that inserting it
+/// front to back into a freshly sized map walks the table almost
+/// sequentially: cells are grouped by the high bits of their home bucket.
 /// Inserting a million cells in document order writes the table at random,
 /// and reading the list in bucket order reads it at random; both are
-/// dominated by cache misses. Only the insertion order changes, never the
-/// contents.
-fn group_by_home_bucket<V>(
-    list: &mut [((u32, u32), V)],
+/// dominated by cache misses. Only the order changes, never the contents.
+/// Large lists are hashed and moved on several threads (a counting sort
+/// into a new list: each thread fills its own part of every group).
+fn group_by_home_bucket<V: Send + Sync>(
+    mut list: Vec<((u32, u32), V)>,
     hasher: &std::collections::hash_map::RandomState,
-) {
+) -> Vec<((u32, u32), V)> {
     use std::hash::BuildHasher;
     let len = list.len();
     if len < 4096 {
-        return;
+        return list;
     }
     // hashbrown sizes the table to the next power of two above 8/7 of the
     // capacity and takes the home bucket from the hash's low bits. (Only
-    // speed depends on this matching.) 256 groups keep both the swap
+    // speed depends on this matching.) 256 groups keep both the write
     // targets and each group's slice of the table cache friendly.
     let buckets = (len * 8 / 7).next_power_of_two() as u64;
-    const GROUP_BITS: u32 = 8;
-    let shift = buckets.trailing_zeros().saturating_sub(GROUP_BITS);
-    let mut groups: Vec<u8> = list
-        .iter()
-        .map(|(key, _)| ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8)
-        .collect();
-    let mut next = [0usize; 1 << GROUP_BITS];
-    for &group in &groups {
-        next[group as usize] += 1;
+    const GROUPS: usize = 256;
+    let shift = buckets
+        .trailing_zeros()
+        .saturating_sub(GROUPS.trailing_zeros());
+    let chunk_len = len.div_ceil(crate::par::threads(len));
+    let mut chunks: Vec<(Vec<u8>, [usize; GROUPS])> =
+        crate::par::run_chunks(list.chunks(chunk_len), |chunk| {
+            let mut counts = [0usize; GROUPS];
+            let groups: Vec<u8> = chunk
+                .iter()
+                .map(|(key, _)| {
+                    let group = ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8;
+                    counts[group as usize] += 1;
+                    group
+                })
+                .collect();
+            (groups, counts)
+        });
+    // Each chunk's first position in every group.
+    let mut next = 0;
+    for group in 0..GROUPS {
+        for (_, counts) in chunks.iter_mut() {
+            let count = counts[group];
+            counts[group] = next;
+            next += count;
+        }
     }
-    let mut total = 0;
-    for slot in next.iter_mut() {
-        let count = *slot;
-        *slot = total;
-        total += count;
-    }
-    let mut ends = [0usize; 1 << GROUP_BITS];
-    ends[..(1 << GROUP_BITS) - 1].copy_from_slice(&next[1..]);
-    ends[(1 << GROUP_BITS) - 1] = len;
-    for group in 0..1usize << GROUP_BITS {
-        while next[group] < ends[group] {
-            let index = next[group];
-            let home = groups[index] as usize;
-            if home == group {
-                next[group] += 1;
-            } else {
-                let target = next[home];
-                list.swap(index, target);
-                groups.swap(index, target);
-                next[home] += 1;
+    let mut grouped: Vec<((u32, u32), V)> = Vec::with_capacity(len);
+    let source = crate::par::SendPtr(list.as_mut_ptr());
+    let target = crate::par::SendPtr(grouped.as_mut_ptr());
+    // SAFETY: the elements are moved out below, each exactly once; with the
+    // length at zero the list only frees its buffer (and a panic before the
+    // moves finish leaks the elements rather than dropping them twice).
+    unsafe { list.set_len(0) };
+    let jobs = chunks.into_iter().enumerate();
+    crate::par::run_chunks(jobs, |(index, (groups, mut starts))| {
+        let (source, target) = (&source, &target);
+        for (offset, &group) in groups.iter().enumerate() {
+            let slot = &mut starts[group as usize];
+            // SAFETY: chunk `index` owns source elements
+            // `index * chunk_len ..` (one per group entry) and target slots
+            // from its `starts`, disjoint from every other chunk's; all lie
+            // inside `0..len`.
+            unsafe {
+                let item = source.0.add(index * chunk_len + offset).read();
+                target.0.add(*slot).write(item);
             }
+            *slot += 1;
+        }
+    });
+    // SAFETY: every slot in `0..len` was written exactly once above.
+    unsafe { grouped.set_len(len) };
+    grouped
+}
+
+#[cfg(test)]
+mod group_by_home_bucket_tests {
+    use super::group_by_home_bucket;
+    use std::hash::BuildHasher;
+
+    #[test]
+    fn grouping_keeps_every_cell_and_orders_by_home_bucket() {
+        let hasher = std::collections::hash_map::RandomState::new();
+        // Below the grouping threshold, on one thread, and on several.
+        for (rows, cols) in [(10u32, 10u32), (1000, 10), (40_000, 10)] {
+            let list: Vec<((u32, u32), String)> = (1..=rows)
+                .flat_map(|r| (1..=cols).map(move |c| ((r, c), format!("{r}:{c}"))))
+                .collect();
+            let len = list.len();
+            let grouped = group_by_home_bucket(list, &hasher);
+            assert_eq!(grouped.len(), len);
+            let mut seen: Vec<(u32, u32)> = grouped
+                .iter()
+                .map(|((r, c), text)| {
+                    assert_eq!(text, &format!("{r}:{c}"));
+                    (*r, *c)
+                })
+                .collect();
+            if len >= 4096 {
+                let buckets = (len * 8 / 7).next_power_of_two() as u64;
+                let shift = buckets.trailing_zeros().saturating_sub(8);
+                let group = |key: &(u32, u32)| (hasher.hash_one(key) & (buckets - 1)) >> shift;
+                assert!(seen.windows(2).all(|w| group(&w[0]) <= group(&w[1])));
+            }
+            seen.sort_unstable();
+            assert!(seen.windows(2).all(|w| w[0] != w[1]));
+            assert_eq!(seen.len(), len);
         }
     }
 }
@@ -14202,10 +14258,7 @@ impl Vm {
                 target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
             }
             let formulas_present = !formulas.is_empty();
-            let mut cell_list = cell_list;
-            if let Some(list) = cell_list.as_mut() {
-                group_by_home_bucket(list, target_cells.hasher());
-            }
+            let cell_list = cell_list.map(|list| group_by_home_bucket(list, target_cells.hasher()));
             let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
