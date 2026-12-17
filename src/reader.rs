@@ -4928,8 +4928,14 @@ fn xlsx_worksheet_rels(xml: &str) -> Result<HashMap<String, String>, String> {
 
 /// Builds the shared-strings table.
 fn xlsx_shared_strings(xml: &str) -> Vec<String> {
-    let mut iter = XmlIter::new(xml);
     let mut strings = vec![];
+    xlsx_shared_strings_each(xml, |text| strings.push(text.into_owned()));
+    strings
+}
+
+/// Each shared string of `xl/sharedStrings.xml`, in order, decoded.
+fn xlsx_shared_strings_each(xml: &str, mut each: impl FnMut(Cow<'_, str>)) {
+    let mut iter = XmlIter::new(xml);
     let mut in_si = false;
     let mut in_t = false;
     // Phonetic (furigana) runs: `<rPh><t>トクイサキ</t></rPh>` is a reading
@@ -4958,7 +4964,7 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
                 let local = tag.split(':').next_back().unwrap_or(tag);
                 match local {
                     "si" => {
-                        strings.push(decode_xstring(&current).into_owned());
+                        each(decode_xstring(&current));
                         in_si = false;
                     }
                     "t" => {
@@ -4975,7 +4981,6 @@ fn xlsx_shared_strings(xml: &str) -> Vec<String> {
             }
         }
     }
-    strings
 }
 
 /// `xl/styles.xml` projection used by the read bridge. Number formats and cellXf indices

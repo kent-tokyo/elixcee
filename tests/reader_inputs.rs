@@ -634,3 +634,91 @@ fn a_shared_string_repeated_in_every_cell_is_bounded() {
             .contains("max_sheet_text_bytes")
     );
 }
+
+#[test]
+fn row_reader_reports_styles_dates_and_sheet_names() {
+    use elixcee::reader::SheetCell;
+    use elixcee::reader::rows::{
+        CellMeta, RowReader, RowReaderOptions, sheet_names, sheet_names_from_reader,
+    };
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="1"/><sheets><sheet name="一覧" sheetId="1" r:id="rId1"/><sheet name="Data" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let styles = r##"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="176" formatCode="[$-411]ggge&quot;年&quot;m&quot;月&quot;d&quot;日&quot;"/><numFmt numFmtId="177" formatCode="#,##0.00"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="176"/><xf numFmtId="177"/></cellXfs></styleSheet>"##;
+    let sheet1 = worksheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    // Row 2 takes the byte scanner; row 3 (a prefixed cell) the full reader.
+    let sheet2 = worksheet(
+        r#"<row r="2"><c r="A2" s="1"><v>45000</v></c><c r="B2" s="2"><v>45001.5</v></c><c r="C2" s="3"><v>2.5</v></c><c r="D2" t="d" s="1"><v>2026-12-17T09:30:00</v></c></row><row r="3"><c r="A3" s="2"><v>7</v></c><x:c r="B3" s="1" xmlns:x="urn:x"><x:v>8</x:v></x:c></row>"#,
+    );
+    let path = temp_path("row_meta.xlsx");
+    write_zip(
+        &path,
+        &[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/styles.xml", styles),
+            ("xl/worksheets/sheet1.xml", sheet1.as_str()),
+            ("xl/worksheets/sheet2.xml", sheet2.as_str()),
+        ],
+    );
+    let path = path.to_string_lossy().into_owned();
+    assert_eq!(sheet_names(&path).unwrap(), ["一覧", "Data"]);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        sheet_names_from_reader(std::io::Cursor::new(&bytes)).unwrap(),
+        ["一覧", "Data"]
+    );
+
+    let mut reader =
+        RowReader::open_bytes(bytes, Some("data"), RowReaderOptions::default()).unwrap();
+    assert!(reader.date1904());
+    assert_eq!(reader.sheet_names(), ["一覧", "Data"]);
+    assert!(reader.row_meta().is_empty());
+    let row = reader.next().unwrap().unwrap();
+    assert_eq!(row.row, 2);
+    assert_eq!(
+        row.cells[3],
+        Some(SheetCell::Str("2026-12-17T09:30:00".to_string()))
+    );
+    let styles: Vec<_> = reader.row_meta().iter().map(|m| m.style).collect();
+    assert_eq!(styles, [1, 2, 3, 1]);
+    let iso: Vec<_> = reader.row_meta().iter().map(|m| m.iso_date).collect();
+    assert_eq!(iso, [false, false, false, true]);
+    assert!(reader.is_date_style(1) && reader.is_date_style(2));
+    assert!(!reader.is_date_style(0) && !reader.is_date_style(3) && !reader.is_date_style(9));
+    let builtin = reader.number_format(1).unwrap();
+    assert_eq!((builtin.id, builtin.code), (14, None));
+    let custom = reader.number_format(2).unwrap();
+    assert_eq!(custom.id, 176);
+    assert_eq!(custom.code, Some(r#"[$-411]ggge"年"m"月"d"日""#));
+    assert!(reader.number_format(4).is_none());
+
+    let row = reader.next().unwrap().unwrap();
+    assert_eq!(row.row, 3);
+    assert_eq!(
+        row.cells,
+        vec![Some(SheetCell::Integer(7)), Some(SheetCell::Integer(8))]
+    );
+    let styles: Vec<_> = reader.row_meta().iter().map(|m| m.style).collect();
+    assert_eq!(styles, [2, 1]);
+    assert!(reader.next().is_none());
+
+    let first = RowReader::open_reader(
+        std::fs::File::open(&path).unwrap(),
+        None,
+        RowReaderOptions::default(),
+    )
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap();
+    assert_eq!(first.cells, vec![Some(SheetCell::Integer(1))]);
+    assert_eq!(CellMeta::default().style, 0);
+    assert!(
+        RowReader::open_bytes(b"not a zip".to_vec(), None, RowReaderOptions::default())
+            .err()
+            .unwrap()
+            .contains("not an Office Open XML package")
+    );
+}
