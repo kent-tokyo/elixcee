@@ -408,11 +408,20 @@ pub const NAV_MEMBERS: &[&str] = &[
     "formatconditions",
     "sort",
     "sortfields",
+    "borders",
+    "pagesetup",
+    "tab",
+    "names",
+    "hyperlinks",
 ];
 
 /// Members of [`NAV_MEMBERS`] that always start a navigation chain after an
 /// object variable (`lo.ListRows.Add`, `r.Validation.Add ...`).
 pub const TABLE_NAV_MEMBERS: &[&str] = &[
+    "borders",
+    "pagesetup",
+    "tab",
+    "hyperlinks",
     "validation",
     "formatconditions",
     "listobjects",

@@ -18,6 +18,19 @@ impl Vm {
         if !raise && func == "evaluate" {
             return self.eval_application_evaluate(args);
         }
+        // Unit conversions used with `PageSetup` margins.
+        if !raise && matches!(func, "inchestopoints" | "centimeterstopoints") {
+            let [arg] = args else {
+                return Err(format!("Application.{func} takes one argument"));
+            };
+            let n = to_f64(&self.eval_expr(arg)?)?;
+            let points = if func == "inchestopoints" {
+                n * 72.0
+            } else {
+                n * 72.0 / 2.54
+            };
+            return Ok(Variant::Float(points));
+        }
         let mut sheet: Option<String> = None;
         let mut rendered = Vec::with_capacity(args.len());
         for arg in args {

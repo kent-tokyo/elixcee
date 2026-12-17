@@ -20,6 +20,16 @@ pub enum RuleRef {
     /// `r.FormatConditions.Add(...)` / `r.FormatConditions(i)`: index into
     /// `Vm::new_conditional_formats[sheet]`.
     FormatCondition { sheet: String, index: usize },
+    /// `r.Borders` (`index` None) or `r.Borders(xlEdgeBottom)`.
+    Borders { range: RangeRef, index: Option<i64> },
+    /// `ws.PageSetup` (sheet key).
+    PageSetup(String),
+    /// `ws.Tab` (sheet key).
+    Tab(String),
+    /// `ws.Hyperlinks` (sheet key).
+    Hyperlinks(String),
+    /// `ThisWorkbook.Names` (`None`) or `ws.Names` (sheet key).
+    Names(Option<String>),
 }
 
 pub(super) fn rule_type_name(rule: &RuleRef) -> &'static str {
@@ -27,6 +37,12 @@ pub(super) fn rule_type_name(rule: &RuleRef) -> &'static str {
         RuleRef::Validation(_) => "Validation",
         RuleRef::FormatConditions(_) => "FormatConditions",
         RuleRef::FormatCondition { .. } => "FormatCondition",
+        RuleRef::Borders { index: None, .. } => "Borders",
+        RuleRef::Borders { .. } => "Border",
+        RuleRef::PageSetup(_) => "PageSetup",
+        RuleRef::Names(_) => "Names",
+        RuleRef::Tab(_) => "Tab",
+        RuleRef::Hyperlinks(_) => "Hyperlinks",
     }
 }
 
@@ -229,6 +245,16 @@ impl Vm {
                 RuleRef::FormatConditions(range),
                 "adduniquevalues" | "addtop10" | "addaboveaverage" | "adddatabar" | "addcolorscale",
             ) => self.format_conditions_add_special(&range, member, args),
+            (RuleRef::Borders { range, index: None }, "item") => {
+                let [index] = args else {
+                    return Err("Borders.Item takes one index".to_string());
+                };
+                let index = to_i64_rounded(&self.eval_expr(index)?)?;
+                Ok(ObjectRef::Rule(RuleRef::Borders {
+                    range,
+                    index: Some(index),
+                }))
+            }
             (RuleRef::FormatConditions(range), "item") => {
                 let [index] = args else {
                     return Err("FormatConditions.Item takes one index".to_string());
@@ -253,6 +279,14 @@ impl Vm {
     ) -> Result<ObjectRef, String> {
         match (member, args) {
             ("validation", []) => Ok(ObjectRef::Rule(RuleRef::Validation(range))),
+            ("borders", []) => Ok(ObjectRef::Rule(RuleRef::Borders { range, index: None })),
+            ("borders", [index]) => {
+                let index = to_i64_rounded(&self.eval_expr(index)?)?;
+                Ok(ObjectRef::Rule(RuleRef::Borders {
+                    range,
+                    index: Some(index),
+                }))
+            }
             ("formatconditions", []) => Ok(ObjectRef::Rule(RuleRef::FormatConditions(range))),
             ("formatconditions", [index]) => {
                 let index = to_f64(&self.eval_expr(index)?)? as i64;
@@ -269,6 +303,21 @@ impl Vm {
     ) -> Result<Variant, String> {
         match rule {
             RuleRef::Validation(range) => self.validation_member(&range, member),
+            RuleRef::Borders { range, index } => self.borders_read(&range, index, member),
+            RuleRef::PageSetup(sheet) => self.page_setup_read(&sheet, member),
+            RuleRef::Tab(sheet) => self.tab_read(&sheet, member),
+            RuleRef::Hyperlinks(_) => {
+                Err(format!("Hyperlinks property '{member}' is not implemented"))
+            }
+            RuleRef::Names(sheet) => match member {
+                "count" => Ok(Variant::Integer(
+                    self.added_names
+                        .iter()
+                        .filter(|n| n.local_sheet == sheet)
+                        .count() as i64,
+                )),
+                _ => Err(format!("Names property '{member}' is not implemented")),
+            },
             RuleRef::FormatConditions(range) => match member {
                 "count" => Ok(Variant::Integer(
                     self.format_condition_slots(&range).len() as i64
@@ -346,12 +395,20 @@ impl Vm {
     ) -> Result<(), String> {
         match rule {
             RuleRef::Validation(range) => self.validation_set(&range, property, value),
+            RuleRef::Borders { range, index } => self.borders_set(&range, index, property, value),
+            RuleRef::Tab(sheet) => self.tab_set(&sheet, property, value),
+            RuleRef::PageSetup(sheet) => {
+                self.check_sheet_not_protected(&sheet, &sheet)?;
+                self.page_setup_set(&sheet, property, value)
+            }
             RuleRef::FormatCondition { sheet, index } => {
                 self.format_condition_set(&sheet, index, property, value)
             }
-            RuleRef::FormatConditions(_) => self.skip_unsupported(&format!(
-                "FormatConditions property '{property}' is not implemented"
-            )),
+            RuleRef::FormatConditions(_) | RuleRef::Names(_) | RuleRef::Hyperlinks(_) => self
+                .skip_unsupported(&format!(
+                    "{} property '{property}' is not implemented",
+                    rule_type_name(&rule)
+                )),
         }
     }
 
@@ -363,6 +420,19 @@ impl Vm {
     ) -> Result<(), String> {
         match (rule, method) {
             (RuleRef::Validation(range), "add") => self.validation_add(&range, args),
+            (RuleRef::Hyperlinks(sheet), "add") => self.hyperlinks_add(&sheet, args),
+            (RuleRef::Names(sheet), "add") => {
+                let values = self.chain_args(args, &["name", "refersto"], "Names.Add")?;
+                let name = values[0]
+                    .as_ref()
+                    .map(vba_to_str)
+                    .ok_or("Names.Add requires Name")?;
+                let refers_to = values[1]
+                    .as_ref()
+                    .map(vba_to_str)
+                    .ok_or("Names.Add requires RefersTo")?;
+                self.add_defined_name(&name, sheet, &refers_to)
+            }
             (RuleRef::Validation(range), "modify") => {
                 self.validation_delete(&range);
                 self.validation_add(&range, args)
