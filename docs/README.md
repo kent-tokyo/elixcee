@@ -1,12 +1,19 @@
 # Documentation map
 
-Documentation version: **1.0.21**. API/coverage pages describe this version;
+Documentation version: **1.1.0**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.0.21
-contract ends at the `[1.0.21]` section of the changelog.
-1.0.21 lets VBA work with other workbooks the host passes in (`Workbooks("Book.xlsx")`,
+The current branch may contain unreleased changes; the published 1.1.0
+contract ends at the `[1.1.0]` section of the changelog.
+1.1.0 adds the `elixcee-mcp` MCP server for AI assistants, European-language
+number formats and decimal-comma CSV ([docs/european.md](european.md)), VBA
+merged cells, full AutoFilter/AdvancedFilter and mid-macro recalculation,
+faster loading, saving and streaming row reads (`RowReader`), and fixes found by a corpus of
+real-world workbooks. It has two small Rust API changes: `Variant::VbaArray`
+and `Variant::Record` hold boxed values, and `TextOptions` has new `decimal`
+and `thousands` fields.
+1.0.21 let VBA work with other workbooks the host passes in (`Workbooks("Book.xlsx")`,
 cross-workbook copies), adds `ListObjects`/`ListRows`/`ListColumns`,
 `Range.Validation` and `Range.FormatConditions`, and makes 3D references
 follow sheet tab order in the Rust API and WASM.
