@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster reads of large worksheets: a worksheet is now scanned in chunks of
+  rows while it is still being decompressed, instead of after. `read_values`
+  on 1M cells (100k rows x 10 columns, 4 cores) takes about a third less
+  time; `load_workbook` gains a little. Peak memory is about the same.
+
 ## [1.1.0] - 2026-12-17
 
 - `elixcee-types` 0.5.0 (the boxed `Variant::VbaArray`/`Variant::Record`

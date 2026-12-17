@@ -4180,7 +4180,17 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         let Some(zip_path) = zip_part_name(&archive, &zip_path) else {
             return Err(format!("worksheet part is missing: {zip_path}"));
         };
-        let sheet_xml = zip_read_text_unvalidated_with_budget(&mut archive, &zip_path, &budget)?;
+        // Large worksheets are scanned in chunks while they decompress.
+        let (sheet_xml, prescan) = {
+            let entry = zip_entry_by_part_name(&mut archive, &zip_path)?;
+            let size = entry.size();
+            let setup = fast_values::ScanSetup {
+                shared_len: shared.len(),
+                date_xfs: &[],
+                cell_xfs: Some(&styles.cell_xfs),
+            };
+            fast_values::read_worksheet_scanning(entry, size, &budget, setup)?
+        };
         budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
@@ -4191,6 +4201,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         let (sheet_data, sheet_xml, list) = match fast_values::sheet_cells_fast(
             &zip_path,
             &sheet_xml,
+            prescan,
             &shared,
             &styles.cell_xfs,
             &budget,
