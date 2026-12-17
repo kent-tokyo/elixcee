@@ -1580,16 +1580,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             out.push(index);
         }
         Stmt::RangeSort { .. } => {}
-        Stmt::RangeAutoFilter {
-            field, criteria1, ..
-        } => {
-            if let Some(e) = field {
-                out.push(e);
-            }
-            if let Some(e) = criteria1 {
-                out.push(e);
-            }
-        }
+        Stmt::RangeAutoFilter { args, .. } => out.extend(args),
         Stmt::RangeName { .. } => {}
         Stmt::SheetCellWrite {
             sheet,
@@ -2716,13 +2707,13 @@ mod tests {
     #[test]
     fn unrecognized_range_property_is_an_unsupported_construct_diagnostic() {
         let diags = run_check(
-            "Sub Main()\n    Range(\"A1\").Borders.LineStyle = 1\nEnd Sub\n",
+            "Sub Main()\n    Range(\"A1\").Comment.Visible = True\nEnd Sub\n",
             "f.bas",
             Some("Main"),
         );
         assert_eq!(codes(&diags), vec!["I1002"]);
         assert!(
-            diags[0].message.contains("borders"),
+            diags[0].message.contains("comment"),
             "{:?}",
             diags[0].message
         );

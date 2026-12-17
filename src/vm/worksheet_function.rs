@@ -18,6 +18,19 @@ impl Vm {
         if !raise && func == "evaluate" {
             return self.eval_application_evaluate(args);
         }
+        // Unit conversions used with `PageSetup` margins.
+        if !raise && matches!(func, "inchestopoints" | "centimeterstopoints") {
+            let [arg] = args else {
+                return Err(format!("Application.{func} takes one argument"));
+            };
+            let n = to_f64(&self.eval_expr(arg)?)?;
+            let points = if func == "inchestopoints" {
+                n * 72.0
+            } else {
+                n * 72.0 / 2.54
+            };
+            return Ok(Variant::Float(points));
+        }
         let mut sheet: Option<String> = None;
         let mut rendered = Vec::with_capacity(args.len());
         for arg in args {
@@ -26,6 +39,7 @@ impl Vm {
                 continue;
             }
             if let Some(range) = self.arg_range(arg)? {
+                self.settle_formulas_in_range(&range)?;
                 // A single cell on another sheet (a SUMIFS criterion read
                 // from a master sheet) is passed as its value.
                 if sheet
@@ -129,6 +143,7 @@ impl Vm {
             .map_or(1, |index| index + 1);
         let empty = HashMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let _hidden = self.hidden_rows_guard(sheet);
         formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
             formula::evaluate_formula(&expr, cells)
         })

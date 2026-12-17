@@ -1011,8 +1011,8 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
             out,
         );
         let mut table_rects: Vec<(String, Rect)> = Vec::new();
-        // In relationship-id order (`rId2` before `rId10`), so which of two
-        // clashing tables is reported does not depend on hash-map order.
+        // rId order (rId2 before rId10), so the same table is reported every
+        // run when two of them clash.
         let mut table_rels: Vec<(&String, &String)> = sheet_rels
             .iter()
             .filter(|(_, (ty, _))| ty == "table")

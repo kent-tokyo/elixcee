@@ -77,6 +77,49 @@ Public Sub DepartmentRollup()
     End If
 End Sub
 
+Public Sub PrepareBudgetReport()
+    Dim ws As Worksheet, lastRow As Long
+
+    Worksheets("予算").Copy After:=Worksheets(Worksheets.Count)
+    Set ws = ActiveSheet
+    ws.Name = "予算_報告"
+    ws.Tab.Color = RGB(0, 112, 192)
+    lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+
+    ws.Range("E1").Value = "部門一覧"
+    ws.Range("E2:E" & lastRow).Value = ws.Range("A2:A" & lastRow).Value
+    ws.Range("E1:E" & lastRow).RemoveDuplicates Columns:=1, Header:=xlYes
+    ws.Columns("A").Replace What:="営業部", Replacement:="営業本部", LookAt:=xlWhole
+
+    With ws.Range("A1:C1")
+        .Font.Bold = True
+        .Interior.ColorIndex = 15
+    End With
+    ws.Range("A1:C" & lastRow).Borders.LineStyle = xlContinuous
+    ws.Range("A1:C1").Borders(xlEdgeBottom).Weight = xlMedium
+    ws.Range("C2:C" & lastRow).NumberFormatLocal = "#,##0"
+    ws.Columns("A:E").AutoFit
+
+    With ws.PageSetup
+        .Orientation = xlPortrait
+        .PaperSize = xlPaperA4
+        .Zoom = False
+        .FitToPagesWide = 1
+        .FitToPagesTall = False
+        .PrintArea = "A1:C" & lastRow
+        .PrintTitleRows = "$1:$1"
+        .CenterFooter = "&P / &N"
+    End With
+
+    ws.Range("A1").AddComment "1月予算（部門別）"
+    Worksheets("集計").Hyperlinks.Add Anchor:=Worksheets("集計").Range("A1"), _
+        Address:="", SubAddress:="'予算_報告'!A1", TextToDisplay:="予算報告へ"
+    ThisWorkbook.Names.Add Name:="予算範囲", RefersTo:="='予算_報告'!$A$1:$C$" & lastRow
+
+    ws.Range("G1").Value = Worksheets.Count
+    ws.Range("G2").Value = ws.PageSetup.PrintArea
+End Sub
+
 Private Function Nz(ByVal v As Variant) As Double
     If IsEmpty(v) Then Nz = 0 Else Nz = CDbl(v)
 End Function

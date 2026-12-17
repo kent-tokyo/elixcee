@@ -22,6 +22,94 @@ thread_local! {
     /// Workbook recalculation stacks sheets at row offsets; INDIRECT needs
     /// them to resolve a reference built from text (`"Sheet2!A1"`).
     static SHEET_OFFSETS: RefCell<Option<IndirectSheets>> = const { RefCell::new(None) };
+    /// Hidden and filtered rows of every sheet, for SUBTOTAL and AGGREGATE.
+    static HIDDEN_ROWS: RefCell<Option<Rc<HiddenRows>>> = const { RefCell::new(None) };
+}
+
+/// Rows a host has hidden, so SUBTOTAL can skip rows a filter hides and
+/// SUBTOTAL 101-111 / AGGREGATE options 1, 3, 5 and 7 can skip every hidden
+/// row. Sheet names are lower case; row spans are 1-based and inclusive.
+#[derive(Debug, Default)]
+pub(crate) struct HiddenRows {
+    /// The sheet whose cells a non-workbook evaluation reads.
+    pub host: String,
+    pub sheets: HashMap<String, SheetHiddenRows>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SheetHiddenRows {
+    /// Hidden rows, for any reason.
+    pub hidden: Vec<(u32, u32)>,
+    /// Data rows under an active filter: a hidden row inside one of these
+    /// spans was hidden by the filter.
+    pub filter_spans: Vec<(u32, u32)>,
+}
+
+/// Which hidden rows an aggregate skips.
+#[derive(Clone, Copy, PartialEq)]
+enum RowSkip {
+    None,
+    /// Rows hidden by a filter (SUBTOTAL 1-11).
+    Filtered,
+    /// Every hidden row (SUBTOTAL 101-111, AGGREGATE options 1/3/5/7).
+    Hidden,
+}
+
+/// Keeps `rows` as the hidden-row context until dropped.
+pub(crate) struct HiddenRowsGuard {
+    previous: Option<Rc<HiddenRows>>,
+}
+
+impl HiddenRowsGuard {
+    pub(crate) fn set(rows: Option<Rc<HiddenRows>>) -> Self {
+        let previous = HIDDEN_ROWS.with(|context| context.replace(rows));
+        Self { previous }
+    }
+}
+
+impl Drop for HiddenRowsGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        HIDDEN_ROWS.with(|context| *context.borrow_mut() = previous);
+    }
+}
+
+fn in_spans(spans: &[(u32, u32)], row: u32) -> bool {
+    spans.iter().any(|&(start, end)| start <= row && row <= end)
+}
+
+/// A predicate telling whether an evaluator row is skipped under `skip`, or
+/// `None` when no row can be (no context, or nothing hidden).
+fn hidden_row_filter(skip: RowSkip) -> Option<impl Fn(u32) -> bool> {
+    if skip == RowSkip::None {
+        return None;
+    }
+    let rows = HIDDEN_ROWS.with(|context| context.borrow().clone())?;
+    if rows.sheets.values().all(|sheet| sheet.hidden.is_empty()) {
+        return None;
+    }
+    let offsets =
+        SHEET_OFFSETS.with(|context| context.borrow().as_ref().map(|s| Rc::clone(&s.offsets)));
+    Some(move |row: u32| {
+        let (sheet, local) = match &offsets {
+            Some(offsets) => {
+                let stride = crate::formula::workbook::SHEET_ROW_STRIDE;
+                let base = row - row % stride;
+                match offsets.iter().find(|(_, offset)| **offset == base) {
+                    Some((name, _)) => (name.as_str(), row - base),
+                    None => return false,
+                }
+            }
+            None => (rows.host.as_str(), row),
+        };
+        let Some(state) = rows.sheets.get(sheet) else {
+            return false;
+        };
+        if !in_spans(&state.hidden, local) {
+            return false;
+        }
+        skip == RowSkip::Hidden || in_spans(&state.filter_spans, local)
+    })
 }
 
 #[derive(Clone)]
@@ -2956,6 +3044,12 @@ fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {
     matches_parsed(val, &parse_db_criteria(criteria))
 }
 
+/// Database (DSUM / Advanced Filter) criteria matching: plain text means
+/// "begins with", everything else follows the COUNTIF rules.
+pub(crate) fn database_criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_criteria(val, criteria)
+}
+
 /// A database criteria cell: plain text means "begins with" ("a" matches
 /// "apple"); anything else follows the COUNTIF rules.
 fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
@@ -4154,7 +4248,9 @@ fn collect_aggregate_values(
     args: &[FormulaExpr],
     cells: &HashMap<(u32, u32), CellContent>,
     ignore_nested: bool,
+    skip: RowSkip,
 ) -> Result<Vec<Variant>, String> {
+    let skip_row = hidden_row_filter(skip);
     let mut values = Vec::new();
     for expr in args {
         match expr {
@@ -4170,6 +4266,9 @@ fn collect_aggregate_values(
                     ));
                 }
                 for row in *rmin..=*rmax {
+                    if skip_row.as_ref().is_some_and(|skipped| skipped(row)) {
+                        continue;
+                    }
                     for col in *cmin..=*cmax {
                         if ignore_nested
                             && cells
@@ -4213,7 +4312,14 @@ fn func_subtotal(
     }
     let fn_num = to_float(&evaluate(&args[0], cells)?)? as u32;
     let rest = &args[1..];
-    let values = collect_aggregate_values(rest, cells, true)?;
+    // SUBTOTAL always leaves out rows a filter hides; 101-111 also leave out
+    // rows hidden by hand.
+    let skip = if fn_num > 100 {
+        RowSkip::Hidden
+    } else {
+        RowSkip::Filtered
+    };
+    let values = collect_aggregate_values(rest, cells, true, skip)?;
     if let Some(error) = values.iter().find_map(|value| match value {
         Variant::Error(error) => Some(error.clone()),
         _ => None,
@@ -4221,7 +4327,6 @@ fn func_subtotal(
         return Ok(Variant::Error(error));
     }
     let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
-    // 101-111 = ignore hidden rows (same behavior here since no hidden rows)
     match fn_num % 100 {
         1 => {
             if nums.is_empty() {
@@ -4949,12 +5054,16 @@ fn func_aggregate(
     };
     let rest = &args[2..];
     // Options 0-3 ignore nested SUBTOTAL/AGGREGATE; options 2, 3, 6, 7
-    // ignore worksheet errors. Hidden-row options are accepted, but the core
-    // cell model has no hidden-row metadata, so they currently behave like
-    // their visible-row counterparts.
+    // ignore worksheet errors; options 1, 3, 5, 7 ignore hidden rows (when
+    // the host supplies them, see `HiddenRows`).
     let ignore_nested = options < 4;
     let ignore_errors = matches!(options, 2 | 3 | 6 | 7);
-    let mut values = collect_aggregate_values(rest, cells, ignore_nested)?;
+    let skip = if options % 2 == 1 {
+        RowSkip::Hidden
+    } else {
+        RowSkip::None
+    };
+    let mut values = collect_aggregate_values(rest, cells, ignore_nested, skip)?;
     if !ignore_errors
         && let Some(error) = values.iter().find_map(|value| match value {
             Variant::Error(error) => Some(error.clone()),
@@ -4969,7 +5078,7 @@ fn func_aggregate(
     let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
     let aggregate_nums = |expr: &FormulaExpr| -> Result<Vec<f64>, String> {
         Ok(
-            collect_aggregate_values(std::slice::from_ref(expr), cells, ignore_nested)?
+            collect_aggregate_values(std::slice::from_ref(expr), cells, ignore_nested, skip)?
                 .into_iter()
                 .filter_map(|value| match value {
                     Variant::Error(_) if ignore_errors => None,

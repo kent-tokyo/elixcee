@@ -501,7 +501,7 @@ fn range_formatting_reads_writes_and_limits() {
         "Invalid color value",
     );
     fails(
-        "x = Range(\"A1\").Interior.ColorIndex",
+        "x = Range(\"A1\").Interior.Pattern",
         "",
         "is not implemented",
     );

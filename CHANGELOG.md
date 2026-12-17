@@ -12,6 +12,32 @@ All notable changes to this project are documented in this file, following the [
 - VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
   `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
   Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
+- VBA filtering: `Range.AutoFilter` now understands comparison criteria
+  (`">5"`, `"<>x"`), wildcards, blanks/non-blanks, `Criteria2` with
+  `Operator:=xlAnd`/`xlOr`, value lists (`Array(...)` with
+  `xlFilterValues`), date groups and the top/bottom-N operators. Before, any
+  criteria was compared as plain text, so `">5"` hid every row. It works on
+  `ws.Range(...)`, Range variables, `With` blocks and tables
+  (`lo.Range.AutoFilter`), and a filter on another sheet reads that sheet's
+  cells (it read the active sheet). Also new: `ws.ShowAllData`,
+  `ws.AutoFilterMode`, `ws.FilterMode`, the `AutoFilter` object
+  (`ws.AutoFilter.Range`, `.ShowAllData`), `Range.AdvancedFilter` (in place
+  or copied, with `Unique:=True`), and copying `SpecialCells(xlCellTypeVisible)`
+  of a filtered list as one block. A bare `.AutoFilter` on a filtered sheet
+  now turns the filter off, as in Excel.
+- VBA: a macro that writes cells and then reads a formula cell now gets the
+  recalculated result, as in Excel's automatic calculation (it got the value
+  from before the write until the macro ended). Applies to `Range`/`Cells`
+  reads on any sheet, cross-sheet formulas, filters and `WorksheetFunction`
+  range arguments. Reads of plain values never trigger a recalculation;
+  under `Application.Calculation = xlCalculationManual` values stay as they
+  were until it is switched back.
+- Formulas: `SUBTOTAL` leaves out rows a filter hides (101–111 also rows
+  hidden by hand), and `AGGREGATE` options 1, 3, 5 and 7 leave out hidden
+  rows. Before, hidden rows were always counted.
+- Filters compare text without regard to case, as Excel does (`"apple"`
+  matched only `apple`, not `Apple`); this also applies to filters set from
+  Python.
 - VBA (accounting and month-end macros): `v = ws.Range("A1:G100").Value`
   is now a 2-D array `v(1 To rows, 1 To columns)` as in Excel. It was a flat
   0-based list, so `v(i, 3)` and `UBound(v, 2)` were wrong. Writing an array
@@ -32,6 +58,24 @@ All notable changes to this project are documented in this file, following the [
   is passed as its value instead of failing.
 - Compatibility corpus: three month-end workflow cases on a Japanese journal
   workbook (totals per account, budget vs actual, department rollup).
+- VBA (report formatting and printing): `Borders` (`LineStyle`, `Weight`,
+  `Color`, `ColorIndex`, each edge, `BorderAround`), `Interior.ColorIndex` /
+  `Font.ColorIndex`, `IndentLevel` and `NumberFormatLocal` run and are saved
+  (they were skipped). `ws.PageSetup` (orientation, paper size, zoom or fit to
+  pages, margins, centring, gridlines, headers and footers, `PrintArea`,
+  `PrintTitleRows`/`Columns`) is kept and written to the saved file;
+  `Application.InchesToPoints` / `CentimetersToPoints` work. Saving a loaded
+  workbook now keeps its headers, footers, print options and page breaks
+  (they were dropped).
+- VBA: `Names.Add` defines a name that is saved and usable as
+  `Range("Name")`; `ws.Copy`/`ws.Move` with `Before:=`/`After:=`,
+  `ws.Tab.Color`, `ws.Calculate`, `ws.Columns(...)`/`ws.Rows(...)` on a sheet
+  variable, `AutoFit`, `Range.Replace`, `RemoveDuplicates`, `AddComment`,
+  `ClearComments` and `Hyperlinks.Add` run (they were skipped or failed), and
+  `SpecialCells(...).Value = x` writes every area. `PrintOut` and
+  `PrintPreview` are reported as skipped with a clearer reason.
+- Compatibility corpus: a fourth month-end case formats and print-sets a
+  budget report (sheet copy, borders, AutoFit, page setup, names, links).
 - New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
   output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
   new file and lists every change. It recovers files whose ZIP directory is
