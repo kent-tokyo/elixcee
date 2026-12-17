@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- VBA: merged cells. `Range.Merge` (also `Across:=True`), `Range.UnMerge`,
+  `Range.MergeCells` (read and write) and `Range.MergeArea` now run on any
+  Range, Range variable, `Selection` or `With` block, and the merges are saved
+  with the workbook. They used to be skipped (I1002). As in Excel, merging keeps
+  only the upper-left value and absorbs any merge the range touches.
+- VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
+  `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
+  Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
 - Faster writing (1M cells, 100k rows x 10 columns, 4 cores): the stream
   writer (`XlsxStreamWriter`, Python `create_stream`) takes about 40% less
   time, saving a workbook about 14% less and load + one-cell edit + save

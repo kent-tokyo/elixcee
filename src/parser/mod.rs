@@ -429,7 +429,7 @@ impl Parser {
     /// caller, like `consume_str`.
     fn consume_range_addr(&mut self) -> Result<String, String> {
         if matches!(self.peek(), Tok::Str(_)) && *self.peek_at(1) == Tok::RParen {
-            return self.consume_str();
+            return self.consume_str().map(|addr| normalize_range_span(&addr));
         }
         let first = range_addr_part(self.parse_expr()?);
         let addr = if *self.peek() == Tok::Comma {
@@ -2095,6 +2095,18 @@ impl Parser {
                 target: ObjectTarget::CurrentWith,
                 method: fields.pop().expect("one field"),
                 args: Vec::new(),
+            });
+        }
+        // `.Merge`, `.Merge True`, `.Merge Across:=True`, `.UnMerge`.
+        if fields.len() == 1
+            && matches!(fields[0].as_str(), "merge" | "unmerge")
+            && *self.peek() != Tok::Eq
+        {
+            let args = self.parse_bare_call_args()?;
+            return Ok(Stmt::ObjectMethodCall {
+                target: ObjectTarget::CurrentWith,
+                method: fields.pop().expect("one field"),
+                args,
             });
         }
         let described = fields.join(".");
@@ -5379,6 +5391,7 @@ const CHAIN_PROPERTIES: &[&str] = &[
     "displayname",
     "visible",
     "numberformat",
+    "mergecells",
     "autofiltermode",
     // Border
     "linestyle",
@@ -5413,6 +5426,8 @@ const CHAIN_METHODS: &[&str] = &[
     "pastespecial",
     "sort",
     "autofilter",
+    "merge",
+    "unmerge",
     "advancedfilter",
     "showalldata",
     "applyfilter",
@@ -7895,5 +7910,98 @@ mod tests {
             program.properties[1].param_types,
             vec![Some("child".to_string())]
         );
+    }
+}
+
+/// Puts each area of a `Range(...)` address in top-left to bottom-right
+/// order, as Excel does: `D2:B1` is `B1:D2`, `3:1` is `1:3`, `C:A` is `A:C`.
+/// Anything that isn't a reversed two-corner span is returned unchanged.
+pub(crate) fn normalize_range_span(addr: &str) -> String {
+    if !addr.contains(':') {
+        return addr.to_string();
+    }
+    let normalize_piece = |piece: &str| -> String {
+        let (prefix, cells) = match piece.rsplit_once('!') {
+            Some((sheet, cells)) => (format!("{sheet}!"), cells),
+            None => (String::new(), piece),
+        };
+        let Some((a, b)) = cells.split_once(':') else {
+            return piece.to_string();
+        };
+        let (sa, sb) = (a.trim().replace('$', ""), b.trim().replace('$', ""));
+        let rebuilt = if let (Some((r1, c1)), Some((r2, c2))) = (
+            crate::types::parse_cell_addr(&sa),
+            crate::types::parse_cell_addr(&sb),
+        ) {
+            if r1 <= r2 && c1 <= c2 {
+                return piece.to_string();
+            }
+            format!(
+                "{}{}:{}{}",
+                col_letters(c1.min(c2)),
+                r1.min(r2),
+                col_letters(c1.max(c2)),
+                r1.max(r2)
+            )
+        } else if let (Ok(r1), Ok(r2)) = (sa.parse::<u32>(), sb.parse::<u32>()) {
+            if r1 <= r2 {
+                return piece.to_string();
+            }
+            format!("{r2}:{r1}")
+        } else if !sa.is_empty()
+            && !sb.is_empty()
+            && sa.len() <= 3
+            && sb.len() <= 3
+            && sa
+                .bytes()
+                .chain(sb.bytes())
+                .all(|c| c.is_ascii_alphabetic())
+        {
+            let (ua, ub) = (sa.to_ascii_uppercase(), sb.to_ascii_uppercase());
+            let key = |s: &str| (s.len(), s.to_string());
+            if key(&ua) <= key(&ub) {
+                return piece.to_string();
+            }
+            format!("{ub}:{ua}")
+        } else {
+            return piece.to_string();
+        };
+        format!("{prefix}{rebuilt}")
+    };
+    addr.split(',')
+        .map(normalize_piece)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(test)]
+mod normalize_range_span_tests {
+    use super::normalize_range_span;
+
+    #[test]
+    fn reversed_spans_are_put_in_order() {
+        assert_eq!(normalize_range_span("D2:B1"), "B1:D2");
+        assert_eq!(normalize_range_span("B2:D1"), "B1:D2");
+        assert_eq!(normalize_range_span("$D$2:$B$1"), "B1:D2");
+        assert_eq!(normalize_range_span("3:1"), "1:3");
+        assert_eq!(normalize_range_span("C:A"), "A:C");
+        assert_eq!(normalize_range_span("AA:Z"), "Z:AA");
+        assert_eq!(normalize_range_span("Data!C3:A1,E2:E1"), "Data!A1:C3,E1:E2");
+    }
+
+    #[test]
+    fn ordered_or_unparsed_addresses_are_unchanged() {
+        for addr in [
+            "A1",
+            "A1:B2",
+            "$A$1:$B$2",
+            "1:3",
+            "A:C",
+            "Z:AA",
+            "Sales[Amount]",
+            "x:1",
+        ] {
+            assert_eq!(normalize_range_span(addr), addr);
+        }
     }
 }
