@@ -581,3 +581,94 @@ fn large_sheets_are_written_through_the_pipelined_writer() {
     assert_eq!(back.get_cell(2, 1), Variant::Boolean(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Rewrites `source` into `dest` with `edit` applied to the first worksheet.
+fn copy_with_sheet_edit(source: &str, dest: &str, edit: impl Fn(&str) -> String) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(source).unwrap()).unwrap();
+    let mut parts = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            bytes = edit(std::str::from_utf8(&bytes).unwrap()).into_bytes();
+        }
+        parts.push((name, bytes));
+    }
+    drop(archive);
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
+    for (name, bytes) in parts {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn a_large_sheet_saves_the_same_with_or_without_the_shell_kept_at_load() {
+    let dir = std::env::temp_dir().join(format!("elixcee-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let mut vm = Vm::new();
+    for r in 1..=300u32 {
+        for c in 1..=200u32 {
+            vm.set_cell_value(r, c, Variant::Str(format!("r{r}c{c}")))
+                .unwrap();
+        }
+    }
+    save_workbook(&vm, &path("plain.xlsx")).unwrap();
+    // Elements on both sides of <sheetData>, and attributes on it.
+    let with_protection = |xml: &str| {
+        xml.replacen("<sheetData>", "<sheetData x=\"1\">", 1)
+            .replacen(
+                "</sheetData>",
+                "</sheetData><printOptions gridLines=\"1\"/>",
+                1,
+            )
+    };
+    copy_with_sheet_edit(&path("plain.xlsx"), &path("source.xlsx"), with_protection);
+
+    let save_edited = |keep_shell: bool, out: &str| {
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&path("source.xlsx")).unwrap();
+        assert!(
+            vm.loaded_sheet_shells
+                .contains_key("xl/worksheets/sheet1.xml"),
+            "a sheet over 1 MiB keeps its shell"
+        );
+        if !keep_shell {
+            vm.loaded_sheet_shells.clear();
+        }
+        vm.set_cell_value(1, 1, Variant::Str("edited".into()))
+            .unwrap();
+        save_workbook(&vm, out).unwrap();
+        read_part(out, "xl/worksheets/sheet1.xml")
+    };
+    let kept = save_edited(true, &path("kept.xlsx"));
+    let reread = save_edited(false, &path("reread.xlsx"));
+    assert_eq!(kept, reread);
+    assert!(
+        kept.contains("<printOptions gridLines=\"1\"/>"),
+        "{}",
+        &kept[..400]
+    );
+
+    // The source changing after load: the shell no longer matches the
+    // entry, and the save reads the part as it is now.
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&path("source.xlsx")).unwrap();
+    copy_with_sheet_edit(&path("plain.xlsx"), &path("source.xlsx"), |xml| {
+        xml.replacen(
+            "</sheetData>",
+            "</sheetData><printOptions headings=\"1\"/>",
+            1,
+        )
+    });
+    save_workbook(&vm, &path("changed.xlsx")).unwrap();
+    let changed = read_part(&path("changed.xlsx"), "xl/worksheets/sheet1.xml");
+    assert!(changed.contains("<printOptions headings=\"1\"/>"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

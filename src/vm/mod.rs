@@ -2423,6 +2423,9 @@ pub struct Vm {
     /// original ZIP for unknown-part passthrough at save time — internal
     /// plumbing between `vm` and `lib.rs`, not a public API.
     pub(crate) loaded_workbook_path: Option<String>,
+    /// Large worksheets of the loaded file without their cells, so saving
+    /// does not decompress them again (see `reader::SheetShell`).
+    pub(crate) loaded_sheet_shells: reader::SheetShells,
     /// Workbook-level Excel date system detected at load time. This is
     /// exposed for callers and diagnostics; serial conversion remains an
     /// explicit follow-up because it affects formula caches and save output.
@@ -2943,6 +2946,7 @@ impl Vm {
             last_resolution_failure: None,
             loaded_workbook_name: None,
             loaded_workbook_path: None,
+            loaded_sheet_shells: reader::SheetShells::new(),
             workbook_date1904: false,
             external_links_policy: ExternalLinksPolicy::Preserve,
             clipboard: None,
@@ -14027,6 +14031,7 @@ impl Vm {
             .file_name()
             .map(|n| n.to_string_lossy().to_string());
         self.loaded_workbook_path = Some(path.to_string());
+        self.loaded_sheet_shells.clear();
         self.sheet_code_names_loaded = false;
         self.external_links_policy = options.external_links;
         let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
@@ -14038,6 +14043,7 @@ impl Vm {
         })?;
         let (sheets, date1904, defined_names) =
             (workbook.sheets, workbook.date1904, workbook.defined_names);
+        self.loaded_sheet_shells = workbook.sheet_shells;
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
