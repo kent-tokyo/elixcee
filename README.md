@@ -96,12 +96,16 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
 `validate` finds the structural problems that make Excel offer to repair a
-file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for automation. The stable output contract is documented in
+file, whichever library wrote it ([docs](docs/validate.md)). `repair` fixes
+them, and recovers files that do not open at all (a truncated download, a
+broken ZIP, malformed XML), into a new file with a list of every change
+([docs](docs/repair.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
 
 ## MCP server
@@ -138,9 +142,10 @@ links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
-formats, merges, sheet visibility) and saved as `.xlsx`. `.xlsb` works in every
-build; `.xls` is in the Python wheel and the CLI, and Rust users enable the
-`legacy-formats` feature for it. CSV and TSV import and export is in
+formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust
+users reading Shift_JIS/GBK/Big5/EUC-KR text files or Excel 5.0/95 workbooks in
+those code pages enable the `legacy-formats` feature (the Python wheel and the
+CLI include it). CSV and TSV import and export is in
 `elixcee.csv` (`read_csv`, `write_csv`, `csv_to_xlsx`, `xlsx_to_csv`, and the
 tab-separated `read_tsv`, `write_tsv`, `tsv_to_xlsx`, `xlsx_to_tsv`; a `.tsv`
 path is tab-separated in the CSV functions too). From the command line,

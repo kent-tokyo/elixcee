@@ -67,11 +67,12 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
+`repair` 可修复损坏的文件（下载中断、ZIP 或 XML 损坏、引用丢失等），保存为新文件并列出所有改动（见 [docs/repair.md](docs/repair.md)）。自动化场景请使用 `--json`。输出契约见 [docs/agent-contract.md](docs/agent-contract.md)。
 
 ## MCP 服务器
 

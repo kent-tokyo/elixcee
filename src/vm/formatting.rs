@@ -15,7 +15,10 @@ pub(crate) const FORMAT_PROPERTIES: &[&str] = &[
     "font.size",
     "font.name",
     "font.color",
+    "font.colorindex",
     "interior.color",
+    "interior.colorindex",
+    "indentlevel",
     "horizontalalignment",
     "verticalalignment",
     "wraptext",
@@ -25,6 +28,45 @@ pub(crate) const FORMAT_PROPERTIES: &[&str] = &[
 ];
 
 const XL_NONE: i64 = -4142;
+const XL_AUTOMATIC: i64 = -4105;
+
+/// Excel's default 56-color palette (`ColorIndex` 1..=56), as `0xRRGGBB`.
+const PALETTE: [u32; 56] = [
+    0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF, 0x800000,
+    0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xC0C0C0, 0x808080, 0x9999FF, 0x993366,
+    0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF, 0x000080, 0xFF00FF, 0xFFFF00,
+    0x00FFFF, 0x800080, 0x800000, 0x008080, 0x0000FF, 0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99,
+    0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99, 0x3366FF, 0x33CCCC, 0x99CC00, 0xFFCC00, 0xFF9900,
+    0xFF6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366,
+    0x333399, 0x333333,
+];
+
+/// `ColorIndex` -> `FFRRGGBB`.
+pub(super) fn color_index_argb(index: i64) -> Result<String, String> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| PALETTE.get(i))
+        .map(|rgb| format!("FF{rgb:06X}"))
+        .ok_or_else(|| format!("Unable to set the ColorIndex property: {index}"))
+}
+
+/// The palette entry closest to `rgb`, as Excel reports `ColorIndex` for a
+/// color that isn't in the palette.
+pub(super) fn nearest_color_index(rgb: u32) -> i64 {
+    let channel = |c: u32, shift: u32| ((c >> shift) & 0xFF) as i64;
+    let distance = |p: u32| {
+        (0..3)
+            .map(|i| channel(p, i * 8) - channel(rgb, i * 8))
+            .map(|d| d * d)
+            .sum::<i64>()
+    };
+    PALETTE
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, p)| distance(**p))
+        .map_or(1, |(i, _)| i as i64 + 1)
+}
 const XL_UNDERLINE_SINGLE: i64 = 2;
 const DEFAULT_COLUMN_WIDTH: f64 = 8.43;
 const DEFAULT_ROW_HEIGHT: f64 = 15.0;
@@ -49,6 +91,7 @@ pub(crate) struct CellFormat {
     horizontal: String,
     vertical: String,
     wrap: bool,
+    indent: u32,
 }
 
 /// The loaded workbook's `cellXfs`, resolved to formats.
@@ -358,6 +401,13 @@ fn format_property_value(format: &CellFormat, property: &str) -> Result<Variant,
         "font.name" => Variant::Str(format.name.clone()),
         "font.color" => Variant::Integer(rgb_to_vba(format.font_rgb.unwrap_or(0))),
         "interior.color" => Variant::Integer(rgb_to_vba(format.fill_rgb.unwrap_or(0xFFFFFF))),
+        "interior.colorindex" => {
+            Variant::Integer(format.fill_rgb.map_or(XL_NONE, nearest_color_index))
+        }
+        "font.colorindex" => {
+            Variant::Integer(format.font_rgb.map_or(XL_AUTOMATIC, nearest_color_index))
+        }
+        "indentlevel" => Variant::Integer(format.indent as i64),
         "horizontalalignment" => Variant::Integer(horizontal_constant(&format.horizontal)),
         "verticalalignment" => Variant::Integer(vertical_constant(&format.vertical)),
         "wraptext" => Variant::Boolean(format.wrap),
@@ -400,10 +450,36 @@ fn style_edit_for(property: &str, value: &Variant) -> Result<StyleAttrEdit, Stri
         }
         "font.name" => font.name = Some(vba_to_str(value)),
         "font.color" => font.color_argb = Some(vba_to_argb(value)?),
+        "font.colorindex" => {
+            let index = to_i64_rounded(value)?;
+            font.color_argb = Some(if index == XL_AUTOMATIC || index == XL_NONE {
+                "FF000000".to_string()
+            } else {
+                color_index_argb(index)?
+            });
+        }
         "interior.color" => {
             edit.fill = Some(FillEdit {
                 color_argb: vba_to_argb(value)?,
             });
+        }
+        // `xlNone` / `xlColorIndexNone` removes the fill.
+        "interior.colorindex" => {
+            let index = to_i64_rounded(value)?;
+            edit.fill = Some(FillEdit {
+                color_argb: if index == XL_NONE || index == XL_AUTOMATIC {
+                    reader::NO_FILL.to_string()
+                } else {
+                    color_index_argb(index)?
+                },
+            });
+        }
+        "indentlevel" => {
+            let level = to_i64_rounded(value)?;
+            if !(0..=250).contains(&level) {
+                return Err(format!("Unable to set the IndentLevel property: {level}"));
+            }
+            alignment.indent = Some(level as u32);
         }
         "horizontalalignment" => {
             alignment.horizontal = Some(horizontal_name(to_i64_rounded(value)?)?.to_string())
@@ -419,7 +495,7 @@ fn style_edit_for(property: &str, value: &Variant) -> Result<StyleAttrEdit, Stri
     }
     if matches!(
         property,
-        "horizontalalignment" | "verticalalignment" | "wraptext"
+        "horizontalalignment" | "verticalalignment" | "wraptext" | "indentlevel"
     ) {
         edit.alignment = Some(alignment);
     }
@@ -462,6 +538,9 @@ fn apply_edit(format: &mut CellFormat, edit: &StyleAttrEdit) {
         }
         if let Some(w) = alignment.wrap_text {
             format.wrap = w;
+        }
+        if let Some(indent) = alignment.indent {
+            format.indent = indent;
         }
     }
 }
@@ -637,6 +716,9 @@ fn parse_loaded_formats(xml: &str) -> LoadedFormats {
                     format.vertical = v;
                 }
                 format.wrap = attr(alignment, "wrapText").is_some_and(|v| v == "1" || v == "true");
+                format.indent = attr(alignment, "indent")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
             }
             format
         })

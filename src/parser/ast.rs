@@ -406,11 +406,23 @@ pub const NAV_MEMBERS: &[&str] = &[
     "totalsrowrange",
     "validation",
     "formatconditions",
+    "autofilter",
+    "sort",
+    "sortfields",
+    "borders",
+    "pagesetup",
+    "tab",
+    "names",
+    "hyperlinks",
 ];
 
 /// Members of [`NAV_MEMBERS`] that always start a navigation chain after an
 /// object variable (`lo.ListRows.Add`, `r.Validation.Add ...`).
 pub const TABLE_NAV_MEMBERS: &[&str] = &[
+    "borders",
+    "pagesetup",
+    "tab",
+    "hyperlinks",
     "validation",
     "formatconditions",
     "listobjects",
@@ -640,27 +652,19 @@ pub enum Stmt {
         index: Expr,
         delete: bool,
     },
+    /// `Range(addr).Sort Key1:=..., Order1:=..., Key2:=..., Header:=...`:
+    /// the arguments are evaluated at run time (see `vm/range_sort.rs`).
     RangeSort {
         addr: String,
-        key_col: u32,
-        descending: bool,
-        /// `Header:=xlYes` -- excludes `addr`'s first row from the sort (it stays in
-        /// place). `Header:=xlNo` or omitted (VBA's real default is `xlGuess`, not
-        /// modeled -- no fixture/report evidence either way) both mean `false`.
-        header: bool,
+        args: Vec<Expr>,
     },
-    /// `Range(addr).AutoFilter [Field:=n, Criteria1:=v]` (GitHub #5). VM-side only:
-    /// `addr`'s first row is always the header (never hidden); when `field`/`criteria1`
-    /// are given, a data row is hidden (via the same `Vm.sheet_visibility` a loaded
-    /// file's own hidden rows already round-trip through) when its `field`'th column
-    /// (1-based, relative to `addr`'s own left edge -- real VBA's own convention)
-    /// doesn't match `criteria1`'s string form. The VM records the standalone
-    /// `autoFilter` state and composes successive field criteria over the same range;
-    /// a bare `.AutoFilter` creates the state without hiding rows.
+    /// `Range(addr).AutoFilter [Field], [Criteria1], [Operator], [Criteria2],
+    /// ...` (GitHub #5), positional or `Name:=`. The VM (`vm/filters.rs`)
+    /// turns the criteria into the same `FilterCriteria` model the Python
+    /// filter API uses; a bare `.AutoFilter` toggles the sheet's filter.
     RangeAutoFilter {
         addr: String,
-        field: Option<Expr>,
-        criteria1: Option<Expr>,
+        args: Vec<Expr>,
     },
     RangeName {
         addr: String,
