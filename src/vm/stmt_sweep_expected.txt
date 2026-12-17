@@ -93,7 +93,7 @@
 92: OK b | z
 93: OK  | 3q
 94: ERR Subscript out of range [4]
-95: ERR SECURITY: blocked external VBA effect: 'Set d = createobject ...' targets an unmodeled object expression and was skipped []
+95: OK 272 | False | 0
 96: ERR Cannot change CompareMode after items have been added [True]
 97: ERR Invalid CompareMode []
 98: ERR Key already exists []
