@@ -53,7 +53,7 @@ impl Vm {
                     };
                     let format = self.range_number_format(&range.sheet, row, col);
                     let text = display_text(&content.value, format.as_deref());
-                    widest = widest.max(crate::stream_writer::display_width(&text));
+                    widest = widest.max(display_width(&text));
                 }
                 if widest > 0 {
                     let width = (widest as f64 * 1.1 + 1.0).min(MAX_COLUMN_WIDTH);
@@ -363,6 +363,34 @@ impl Vm {
         );
         Ok(())
     }
+}
+
+/// Display width of `text`: East Asian wide and fullwidth characters count 2
+/// (same ranges as `stream_writer::display_width`, which is feature-gated).
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            let c = c as u32;
+            let wide = matches!(c,
+                0x1100..=0x115F
+                | 0x2E80..=0x303E
+                | 0x3041..=0x33FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xA000..=0xA4CF
+                | 0xA960..=0xA97F
+                | 0xAC00..=0xD7A3
+                | 0xF900..=0xFAFF
+                | 0xFE10..=0xFE19
+                | 0xFE30..=0xFE6F
+                | 0xFF00..=0xFF60
+                | 0xFFE0..=0xFFE6
+                | 0x1F300..=0x1F64F
+                | 0x1F900..=0x1F9FF
+                | 0x20000..=0x3FFFD);
+            if wide { 2 } else { 1 }
+        })
+        .sum()
 }
 
 /// A 1-based `Columns:=` entry as an offset into the range.
