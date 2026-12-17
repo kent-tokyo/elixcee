@@ -1,5 +1,5 @@
-//! Forward-only XLSX writer: rows go straight to the worksheet XML, which a
-//! helper thread compresses while the caller produces the next rows.
+//! Forward-only XLSX writer: rows go straight to the worksheet XML, which
+//! helper threads compress while the caller produces the next rows.
 //!
 //! This is the engine behind Python's `elixcee.create_stream`, and the
 //! fastest way to write a large single-sheet workbook from Rust. Nothing is
@@ -48,21 +48,21 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 
 use crate::types::Variant;
+use crate::zip_out::{Method, ParallelEntry, ZipOut};
 
-/// Uncompressed bytes handed to the compression thread at a time.
-const CHUNK_BYTES: usize = 256 * 1024;
-/// Chunks that may wait for the compression thread before `append_row` blocks.
-const QUEUED_CHUNKS: usize = 4;
+/// Uncompressed worksheet bytes compressed as one piece.
+const CHUNK_BYTES: usize = crate::zip_out::SHEET_CHUNK_BYTES;
 /// Deflate level of the worksheet. Compression runs beside XML generation, so
 /// level 3 (about half the bytes of level 1 with zlib-rs) costs no wall time
-/// on a machine with a spare core.
-const SHEET_LEVEL: i64 = 3;
+/// on a machine with spare cores.
+const SHEET_LEVEL: u32 = 3;
+/// Deflate level of the small parts (the `zip` crate's default).
+const PART_LEVEL: u32 = 6;
 
-type Zip = zip::write::ZipWriter<BufWriter<File>>;
+type Zip = ZipOut<BufWriter<File>>;
+type Sheet = ParallelEntry<BufWriter<File>>;
 
 /// Excel's row limit.
 const MAX_ROWS: usize = 1_048_576;
@@ -567,23 +567,12 @@ fn absolute_range(range: &str) -> String {
         .join(":")
 }
 
-/// Where the worksheet bytes go: a helper thread that owns the ZIP, or the
-/// ZIP itself where threads are unavailable.
-enum Sink {
-    Threaded {
-        full: mpsc::SyncSender<Vec<u8>>,
-        // Mutex only to make the writer `Sync` (Python objects must be).
-        empty: std::sync::Mutex<mpsc::Receiver<Vec<u8>>>,
-        worker: JoinHandle<std::io::Result<Zip>>,
-    },
-    Inline(Box<Zip>),
-}
-
 /// A single-sheet XLSX writer that appends whole rows. See the module docs.
 pub struct XlsxStreamWriter {
     path: String,
     temporary: PathBuf,
-    sink: Option<Sink>,
+    /// The worksheet entry, compressed by helper threads that hold the ZIP.
+    sink: Option<Sheet>,
     buf: Vec<u8>,
     rows: usize,
     sheet_name: String,
@@ -634,8 +623,8 @@ impl XlsxStreamWriter {
         let styles_xml = styles.xml(options.font.as_ref());
         let head = sheet_head(&options, &layout);
         let (temporary, file) = crate::create_atomic_output_temp(path)?;
-        let zip = match open_zip(file) {
-            Ok(zip) => zip,
+        let sheet = match open_zip(file) {
+            Ok(sheet) => sheet,
             Err(error) => {
                 let _ = std::fs::remove_file(&temporary);
                 return Err(error);
@@ -644,7 +633,7 @@ impl XlsxStreamWriter {
         let mut writer = Self {
             path: path.to_string(),
             temporary,
-            sink: Some(spawn_sink(zip)),
+            sink: Some(sheet),
             buf: Vec::with_capacity(CHUNK_BYTES + 4096),
             rows: 0,
             sheet_name: options.sheet_name,
@@ -735,19 +724,15 @@ impl XlsxStreamWriter {
         }
         self.buf.extend_from_slice(SHEET_TAIL);
         self.send()?;
-        let mut zip = match self.sink.take() {
-            Some(Sink::Threaded { full, worker, .. }) => {
-                drop(full);
-                join(worker)?
-            }
-            Some(Sink::Inline(zip)) => *zip,
-            None => return Err("stream writer is closed".to_string()),
-        };
-        let options = deflated(None);
+        let sheet = self
+            .sink
+            .take()
+            .ok_or_else(|| "stream writer is closed".to_string())?;
         (|| -> std::io::Result<()> {
-            zip.start_file("xl/workbook.xml", options)?;
+            let mut zip = sheet.finish()?;
+            zip.start_file("xl/workbook.xml", Method::Deflated(PART_LEVEL))?;
             zip.write_all(workbook_xml(&self.sheet_name, filter.as_deref()).as_bytes())?;
-            zip.start_file("xl/styles.xml", options)?;
+            zip.start_file("xl/styles.xml", Method::Deflated(PART_LEVEL))?;
             zip.write_all(self.styles_xml.as_bytes())?;
             let mut file = zip.finish()?;
             file.flush()?;
@@ -763,44 +748,26 @@ impl XlsxStreamWriter {
         if self.buf.is_empty() {
             return Ok(());
         }
-        let failed = match self.sink.as_mut() {
-            Some(Sink::Threaded { full, empty, .. }) => {
-                let next = empty
-                    .get_mut()
-                    .ok()
-                    .and_then(|empty| empty.try_recv().ok())
-                    .unwrap_or_else(|| Vec::with_capacity(CHUNK_BYTES + 4096));
-                let chunk = std::mem::replace(&mut self.buf, next);
-                full.send(chunk).is_err()
-            }
-            Some(Sink::Inline(zip)) => {
-                let result = zip.write_all(&self.buf);
-                self.buf.clear();
-                result.is_err()
-            }
-            None => return Err("stream writer is closed".to_string()),
-        };
-        if !failed {
-            return Ok(());
+        let sheet = self
+            .sink
+            .as_mut()
+            .ok_or_else(|| "stream writer is closed".to_string())?;
+        if let Err(error) = sheet.submit(&mut self.buf) {
+            // The threads' own error explains a stopped pipeline.
+            let sheet = self.sink.take().expect("checked above");
+            return Err(match sheet.finish() {
+                Err(cause) => cause.to_string(),
+                Ok(_) => error.to_string(),
+            });
         }
-        // Report the compression thread's own error.
-        let error = match self.sink.take() {
-            Some(Sink::Threaded { full, worker, .. }) => {
-                drop(full);
-                join(worker).err()
-            }
-            _ => None,
-        };
-        Err(error.unwrap_or_else(|| "stream writer failed to write the worksheet".to_string()))
+        Ok(())
     }
 }
 
 impl Drop for XlsxStreamWriter {
     fn drop(&mut self) {
-        if let Some(Sink::Threaded { full, worker, .. }) = self.sink.take() {
-            drop(full);
-            let _ = worker.join();
-        }
+        // Stops the compression threads.
+        drop(self.sink.take());
         if !self.temporary.as_os_str().is_empty() {
             let _ = std::fs::remove_file(&self.temporary);
         }
@@ -817,75 +784,22 @@ impl std::fmt::Write for FmtBytes<'_> {
     }
 }
 
-fn deflated(level: Option<i64>) -> zip::write::SimpleFileOptions {
-    zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(level)
-}
-
-fn open_zip(file: File) -> Result<Zip, String> {
-    let mut zip = zip::write::ZipWriter::new(BufWriter::with_capacity(64 * 1024, file));
-    (|| -> std::io::Result<()> {
+/// Write the fixed parts and start the worksheet entry.
+fn open_zip(file: File) -> Result<Sheet, String> {
+    let mut zip = Zip::new(BufWriter::with_capacity(64 * 1024, file));
+    (|| -> std::io::Result<Sheet> {
         for (part, content) in STATIC_PARTS {
-            zip.start_file(part, deflated(None))?;
+            zip.start_file(part, Method::Deflated(PART_LEVEL))?;
             zip.write_all(content.as_bytes())?;
         }
-        zip.start_file("xl/worksheets/sheet1.xml", deflated(Some(SHEET_LEVEL)))?;
-        Ok(())
+        zip.start_parallel(
+            "xl/worksheets/sheet1.xml",
+            SHEET_LEVEL,
+            crate::zip_out::deflate_threads(),
+            CHUNK_BYTES,
+        )
     })()
-    .map_err(|error| error.to_string())?;
-    Ok(zip)
-}
-
-fn spawn_sink(zip: Zip) -> Sink {
-    #[cfg(target_family = "wasm")]
-    {
-        Sink::Inline(Box::new(zip))
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let (full_tx, full_rx) = mpsc::sync_channel::<Vec<u8>>(QUEUED_CHUNKS);
-        let (empty_tx, empty_rx) = mpsc::channel::<Vec<u8>>();
-        // The ZIP moves into the thread; if spawning fails it is lost with
-        // the closure, so open the inline sink from a fresh handle instead.
-        let zip = std::sync::Arc::new(std::sync::Mutex::new(Some(zip)));
-        let shared = std::sync::Arc::clone(&zip);
-        let spawned = std::thread::Builder::new()
-            .name("elixcee-stream-deflate".into())
-            .spawn(move || -> std::io::Result<Zip> {
-                let mut zip = shared
-                    .lock()
-                    .map_err(|_| std::io::Error::other("stream writer state poisoned"))?
-                    .take()
-                    .ok_or_else(|| std::io::Error::other("stream writer ZIP missing"))?;
-                for mut chunk in full_rx {
-                    zip.write_all(&chunk)?;
-                    chunk.clear();
-                    let _ = empty_tx.send(chunk);
-                }
-                Ok(zip)
-            });
-        match spawned {
-            Ok(worker) => Sink::Threaded {
-                full: full_tx,
-                empty: std::sync::Mutex::new(empty_rx),
-                worker,
-            },
-            Err(_) => Sink::Inline(Box::new(
-                zip.lock()
-                    .ok()
-                    .and_then(|mut slot| slot.take())
-                    .expect("thread never started, so the ZIP is still here"),
-            )),
-        }
-    }
-}
-
-fn join(worker: JoinHandle<std::io::Result<Zip>>) -> Result<Zip, String> {
-    worker
-        .join()
-        .map_err(|_| "stream writer compression thread panicked".to_string())?
-        .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())
 }
 
 fn push_u64(out: &mut Vec<u8>, mut n: u64) {

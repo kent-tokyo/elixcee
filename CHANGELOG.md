@@ -12,6 +12,20 @@ All notable changes to this project are documented in this file, following the [
 - VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
   `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
   Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
+- Faster writing (1M cells, 100k rows x 10 columns, 4 cores): the stream
+  writer (`XlsxStreamWriter`, Python `create_stream`) takes about 40% less
+  time, saving a workbook about 14% less and load + one-cell edit + save
+  about 9% less. Large worksheets are now compressed on up to four threads
+  in independent pieces joined into one Deflate stream (files grow under
+  1%), and a save gives each shared string its index while the worksheets
+  are written instead of in a separate pass over every cell. The ZIP
+  container is written by elixcee itself (`src/zip_out.rs`), without ZIP64:
+  each part already had to stay under 4 GiB, and now the whole file does too.
+- Faster loading (same workbook): `load_workbook` takes about 23% less
+  time and load + one-cell edit + save about 17% less (including the
+  writing gains above). Loading now scans a large worksheet on several
+  threads, as `read_values` already did, also collecting formulas, styles
+  and row heights/hidden rows from each piece.
 - VBA filtering: `Range.AutoFilter` now understands comparison criteria
   (`">5"`, `"<>x"`), wildcards, blanks/non-blanks, `Criteria2` with
   `Operator:=xlAnd`/`xlOr`, value lists (`Array(...)` with
