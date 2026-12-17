@@ -156,6 +156,91 @@ impl Vm {
         }))
     }
 
+    /// The cells a structured reference names inside `Range(...)` on `sheet`:
+    /// `Sales` (its data rows), `Sales[Amount]`, `Sales[#All]`,
+    /// `Sales[[#Headers],[Amount]]`, `Sales[[Qty]:[Amount]]`, ... — the
+    /// forms the macro recorder writes. `None` when `text` names no table
+    /// on that sheet or a column it doesn't have.
+    pub(super) fn structured_ref_rect(&self, sheet: &str, text: &str) -> Option<Rect> {
+        let text = text.trim();
+        let (name, spec) = match text.find('[') {
+            Some(i) if text.ends_with(']') => (&text[..i], &text[i + 1..text.len() - 1]),
+            Some(_) => return None,
+            None => (text, ""),
+        };
+        let tables = self.tables.get(sheet)?;
+        let table = tables
+            .iter()
+            .find(|t| t.display_name.eq_ignore_ascii_case(name))
+            .or_else(|| tables.iter().find(|t| t.name.eq_ignore_ascii_case(name)))?;
+        let ((top, left), (bottom, right)) = table.ref_range;
+        let first_data = top + table.header_row_count;
+        let last_data = bottom - table.totals_row_count;
+        // Split `[#All],[Qty]:[Amount]` (or a bare `Amount` / `#All`) into
+        // its parts.
+        let parts: Vec<&str> = if spec.starts_with('[') {
+            spec.split(',').map(str::trim).collect()
+        } else if spec.is_empty() {
+            Vec::new()
+        } else {
+            vec![spec]
+        };
+        let (mut row1, mut row2) = (first_data, last_data);
+        let (mut col1, mut col2) = (left, right);
+        let column = |label: &str| {
+            let label = label.trim().trim_start_matches('[').trim_end_matches(']');
+            table
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(label))
+                .map(|i| left + i as u32)
+        };
+        for part in parts {
+            let inner = part.trim_start_matches('[').trim_end_matches(']');
+            match inner.to_ascii_lowercase().as_str() {
+                "#all" => (row1, row2) = (top, bottom),
+                "#data" => (row1, row2) = (first_data, last_data),
+                "#headers" if table.header_row_count > 0 => (row1, row2) = (top, top),
+                "#totals" if table.totals_row_count > 0 => (row1, row2) = (bottom, bottom),
+                "#this row" | "@" | "#headers" | "#totals" => return None,
+                _ => {
+                    let (a, b) = match part.split_once("]:[") {
+                        Some((a, b)) => (column(a)?, column(b)?),
+                        None => {
+                            let c = column(part)?;
+                            (c, c)
+                        }
+                    };
+                    (col1, col2) = (a.min(b), a.max(b));
+                }
+            }
+        }
+        if row1 > row2 {
+            return None;
+        }
+        Some(Rect {
+            start_row: row1,
+            start_col: col1,
+            end_row: row2,
+            end_col: col2,
+        })
+    }
+
+    /// What `lo.Sort.Apply` sorts: the header row (if any) and the data
+    /// rows, never the totals row; and whether there is a header row.
+    pub(super) fn table_sort_block(&self, sheet: &str, name: &str) -> Result<(Rect, bool), String> {
+        let layout = self.table_layout(sheet, name)?;
+        Ok((
+            Rect {
+                start_row: layout.top,
+                start_col: layout.left,
+                end_row: layout.last_data_row(),
+                end_col: layout.right,
+            },
+            layout.header_rows > 0,
+        ))
+    }
+
     /// One navigation step from a table object.
     pub(super) fn table_nav(
         &mut self,
@@ -164,6 +249,9 @@ impl Vm {
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
         match (table, member) {
+            (TableRef::ListObject { sheet, name }, "autofilter") if args.is_empty() => {
+                Ok(self.autofilter_object(&sheet, Some(name)))
+            }
             (TableRef::ListObjects(sheet), "item") => {
                 let [item] = args else {
                     return Err("ListObjects.Item takes one name or index".to_string());
@@ -172,6 +260,9 @@ impl Vm {
                 self.list_object_item(sheet, &item)
             }
             (TableRef::ListObjects(sheet), "add") => self.list_objects_add(&sheet, args),
+            (TableRef::ListObject { sheet, name }, "sort") if args.is_empty() => {
+                Ok(Vm::sort_object(sheet, Some(name)))
+            }
             (TableRef::ListObject { sheet, name }, member) => {
                 self.list_object_nav(sheet, name, member, args)
             }

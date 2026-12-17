@@ -7,7 +7,7 @@ SRC = """Sub Main()
     For i = 1 To 3
         Beep
     Next
-    Range("A1:B2").Borders.LineStyle = 1
+    Range("A1:B2").Comment.Visible = True
     Range("A2").Value = 2
 End Sub
 """
