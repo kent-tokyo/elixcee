@@ -5351,9 +5351,9 @@ fn load_workbook(
         options
             .validate()
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let sheets = reader::read_workbook_for_vm(path, &options)
-            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?
-            .sheets;
+        let workbook = reader::read_workbook_for_vm(path, &options)
+            .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
+        let sheets = workbook.sheets;
 
         if sheets.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -5373,6 +5373,7 @@ fn load_workbook(
             vm.queue_loaded_number_formats_for_save();
         }
         vm.loaded_workbook_path = Some(path.to_string());
+        vm.loaded_sheet_shells = workbook.sheet_shells;
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
         vm.load_simple_defined_names(path)
@@ -8695,7 +8696,8 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let source_file = std::fs::File::open(source_path).map_err(|e| e.to_string())?;
         let mut source_archive = zip::ZipArchive::new(source_file).map_err(|e| e.to_string())?;
         reader::validate_raw_zip_archive(&mut source_archive)?;
-        let mut raw_entries = reader::read_raw_zip_entries_from_archive(&mut source_archive)?;
+        let mut raw_entries =
+            reader::read_raw_zip_entries_with_shells(&mut source_archive, &vm.loaded_sheet_shells)?;
         source_archive_for_save = Some(source_archive);
         for chart_part in vm.chart_series_edits.keys() {
             if !raw_entries.contains_key(chart_part) {

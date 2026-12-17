@@ -2457,15 +2457,20 @@ pub(crate) fn read_raw_zip_entries(path: &str) -> Result<HashMap<String, Vec<u8>
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
     validate_zip_archive(&mut archive)?;
-    read_raw_zip_entries_from_archive(&mut archive)
+    read_raw_zip_entries_with_shells(&mut archive, &SheetShells::new())
 }
 
 /// Read save-path entries from an already validated source archive. Keeping the
 /// archive open lets the writer reuse the same file handle for raw passthrough,
 /// avoiding a second open and full validation while preserving the validated
 /// source snapshot used by the save.
-pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
+///
+/// A worksheet's XML without its cells comes from `shells` (kept when it
+/// was loaded) where the entry is still the same one, instead of being
+/// decompressed again.
+pub(crate) fn read_raw_zip_entries_with_shells<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
+    shells: &SheetShells,
 ) -> Result<HashMap<String, Vec<u8>>, String> {
     let mut out = HashMap::new();
     for i in 0..archive.len() {
@@ -2484,7 +2489,14 @@ pub(crate) fn read_raw_zip_entries_from_archive<R: Read + Seek>(
             || name == "xl/styles.xml"
             || name.starts_with("xl/worksheets/");
         let is_worksheet = name.starts_with("xl/worksheets/") && name.ends_with(".xml");
-        if is_worksheet {
+        let shell = shells.get(&name).filter(|shell| {
+            shell.crc32 == entry.crc32()
+                && shell.size == entry.size()
+                && shell.compressed_size == entry.compressed_size()
+        });
+        if is_worksheet && let Some(shell) = shell {
+            buf = shell.xml.clone();
+        } else if is_worksheet {
             // The writer regenerates every cell, so only the elements around
             // `<sheetData>` are needed. Skipping the cells keeps a large
             // sheet's XML out of memory during save.
@@ -4074,6 +4086,37 @@ pub(crate) struct VmWorkbook {
     pub(crate) sheets: Vec<(WorkbookSheet, Option<CellList>)>,
     pub(crate) date1904: bool,
     pub(crate) defined_names: Vec<XlsxDefinedName>,
+    /// Large worksheets' XML without their cells, for a later save.
+    pub(crate) sheet_shells: SheetShells,
+}
+
+/// A large worksheet's XML with its `<sheetData>` body dropped, exactly as
+/// [`read_xml_without_sheet_data`] returns it, kept from loading so that a
+/// save from the same, unchanged part need not decompress every cell again.
+/// The entry's CRC-32 and sizes identify the part it was taken from.
+#[derive(Clone, Debug)]
+pub(crate) struct SheetShell {
+    crc32: u32,
+    size: u64,
+    compressed_size: u64,
+    xml: Vec<u8>,
+}
+
+/// Sheet shells by ZIP part name.
+pub(crate) type SheetShells = HashMap<String, SheetShell>;
+
+/// Worksheets smaller than this are cheap to decompress again at save.
+const SHEET_SHELL_MIN_BYTES: u64 = 1 << 20;
+
+/// Whether the first `<sheetData` tag of `xml` closes itself (or is cut
+/// off). [`read_xml_without_sheet_data`] returns such a worksheet whole.
+fn sheet_data_tag_self_closes(xml: &str) -> bool {
+    let Some(open) = xml.find("<sheetData") else {
+        return true;
+    };
+    xml[open..]
+        .find('>')
+        .is_none_or(|gt| xml.as_bytes()[open + gt - 1] == b'/')
 }
 
 /// Read a workbook for `Vm` loading. The VM copies every cell into its own
@@ -4106,11 +4149,12 @@ pub(crate) fn read_workbook_for_vm(
             sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
             date1904: legacy && xlsx_date1904_for_path(path)?,
             defined_names,
+            sheet_shells: SheetShells::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists) = read_workbook_from_archive_impl(archive, options, true)?;
+    let (workbook, lists, sheet_shells) = read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
             .sheets
@@ -4120,6 +4164,7 @@ pub(crate) fn read_workbook_for_vm(
             .collect(),
         date1904: workbook.date1904,
         defined_names: workbook.defined_names,
+        sheet_shells,
     })
 }
 
@@ -4129,8 +4174,9 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     mut archive: ZipArchive<R>,
     options: &ReadOptions,
     list_cells: bool,
-) -> Result<(BufferWorkbook, Vec<Option<CellList>>), String> {
+) -> Result<(BufferWorkbook, Vec<Option<CellList>>, SheetShells), String> {
     let mut lists = Vec::new();
+    let mut sheet_shells = SheetShells::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -4181,16 +4227,21 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             return Err(format!("worksheet part is missing: {zip_path}"));
         };
         // Large worksheets are scanned in chunks while they decompress.
-        let (sheet_xml, prescan) = {
+        let (sheet_xml, prescan, entry_id) = {
             let entry = zip_entry_by_part_name(&mut archive, &zip_path)?;
             let size = entry.size();
+            let entry_id = (entry.crc32(), size, entry.compressed_size());
             let setup = fast_values::ScanSetup {
                 shared_len: shared.len(),
                 date_xfs: &[],
                 cell_xfs: Some(&styles.cell_xfs),
             };
-            fast_values::read_worksheet_scanning(entry, size, &budget, setup)?
+            let (xml, prescan) = fast_values::read_worksheet_scanning(entry, size, &budget, setup)?;
+            (xml, prescan, entry_id)
         };
+        let keep_shell = list_cells
+            && entry_id.1 >= SHEET_SHELL_MIN_BYTES
+            && !sheet_data_tag_self_closes(&sheet_xml);
         budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
@@ -4207,7 +4258,24 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             &budget,
             list_cells,
         )? {
-            Some((data, outer, list)) => (data, outer, list),
+            Some((data, outer, list)) => {
+                // The scanner's outer XML is the same bytes the save path
+                // reads back (one `<sheetData>`, its body and attributes
+                // dropped); a self-closing tag is the one difference.
+                if keep_shell {
+                    let (crc32, size, compressed_size) = entry_id;
+                    sheet_shells.insert(
+                        zip_path.clone(),
+                        SheetShell {
+                            crc32,
+                            size,
+                            compressed_size,
+                            xml: outer.as_bytes().to_vec(),
+                        },
+                    );
+                }
+                (data, outer, list)
+            }
             None => (
                 xlsx_sheet_cells_validated(
                     &zip_path,
@@ -4417,7 +4485,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             Vec::new()
         },
     };
-    Ok((workbook, lists))
+    Ok((workbook, lists, sheet_shells))
 }
 
 /// Whether `xl/workbook.xml` declares `<workbookPr date1904="1"/>` (the 1904 date
