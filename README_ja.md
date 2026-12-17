@@ -77,6 +77,17 @@ elixcee test-workbook fixture.toml [--json]
 
 `repair`は壊れたファイル（途中で切れたダウンロード、壊れたZIPやXML、参照切れなど）を修復して別ファイルに保存し、変更点をすべて一覧にします（[docs/repair.md](docs/repair.md)）。自動処理には`--json`を使います。仕様は[docs/agent-contract.md](docs/agent-contract.md)にあります。
 
+## MCPサーバー
+
+`elixcee-mcp` を使うと、ClaudeなどのAIアシスタントが[Model Context Protocol](https://modelcontextprotocol.io)経由でブックを開き、セルや数式の読み書き、再計算、VBAの実行・チェック、保存を行えます。ファイルは許可したフォルダの中だけ、VBAはelixceeのサンドボックスVMで動きます。
+
+```bash
+cargo install elixcee-mcp
+claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+ツール一覧や他のクライアントの設定は[crates/elixcee-mcp](crates/elixcee-mcp/README.md)を参照してください。
+
 ## 対応範囲
 
 一般的なデータ処理VBA（`If`、`For`、`Do`、配列、複数シート、`Range`／`Cells`など）と、

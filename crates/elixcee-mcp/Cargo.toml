@@ -1,0 +1,26 @@
+[package]
+name = "elixcee-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/kent-tokyo/elixcee"
+homepage = "https://github.com/kent-tokyo/elixcee"
+description = "Model Context Protocol (MCP) server for elixcee: let AI assistants open, read, edit, recalculate and save Excel workbooks and run VBA headlessly"
+keywords = ["mcp", "excel", "xlsx", "vba", "ai"]
+categories = ["command-line-utilities", "parser-implementations"]
+readme = "README.md"
+
+[[bin]]
+name = "elixcee-mcp"
+path = "src/main.rs"
+
+[features]
+# Also open legacy .xls workbooks (through calamine). .xlsb needs no feature.
+legacy-formats = ["elixcee/legacy-formats"]
+
+[dependencies]
+elixcee = { path = "../..", version = "1.0.21" }
+# JSON-RPC framing for the MCP stdio transport. Only this binary depends on it;
+# the core `elixcee` crate keeps its hand-rolled JSON writer and no serde.
+serde_json = "1"
