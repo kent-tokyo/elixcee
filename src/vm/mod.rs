@@ -12,8 +12,8 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
-mod filters;
 mod borders;
+mod filters;
 mod formatting;
 mod host_io;
 pub(crate) mod page_setup;
