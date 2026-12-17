@@ -24,14 +24,14 @@
 //! with the full reader.
 
 use super::{
-    CellList, ExcelError, ReadBudget, ReadLimits, ReadOptions, SheetCell,
-    XML_MAX_ATTRIBUTE_VALUE_BYTES, XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles,
-    XmlBudgetValidator, XmlIter, num_to_cell, parse_cell_ref, resolve_xlsx_target,
-    validate_shared_strings_within, validate_sheet_model_within, validate_workbook_model_count,
-    validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
-    validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
-    xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
-    xlsx_worksheet_rels, xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
+    CellList, ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
+    XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell,
+    parse_cell_ref, resolve_xlsx_target, validate_shared_strings_within,
+    validate_sheet_model_within, validate_workbook_model_count, validate_workbook_sheet_elements,
+    validate_workbook_sheets, validate_xml_preamble, validate_zip_archive_with_budget,
+    xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl, xlsx_sheet_cells_validated,
+    xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels,
+    xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
     zip_read_text_with_budget,
 };
 use std::borrow::Cow;
@@ -1510,6 +1510,7 @@ pub(super) fn sheet_cells_fast(
 
 /// A row from [`scan_row`]: its number, its `(column, value)` pairs in
 /// document order, and the decoded strings `FastCell::Owned` points into.
+#[cfg(not(target_family = "wasm"))]
 pub(super) type ScannedRow = (u32, Vec<(u32, FastCell)>, Vec<String>);
 
 /// Fast path of the streaming row reader ([`super::rows::RowReader`]): one
@@ -1522,6 +1523,7 @@ pub(super) type ScannedRow = (u32, Vec<(u32, FastCell)>, Vec<String>);
 /// range. The caller then parses the row with the full reader, which gives
 /// the same values for every row accepted here and its own errors for the
 /// rest.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
     fn suspicious(b: u8) -> bool {
         (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')
@@ -1543,7 +1545,7 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
         deadline: None,
         cancellation: None,
         consumed: 0,
-        limits: ReadLimits::default(),
+        limits: super::ReadLimits::default(),
     };
     let mut sc = Scanner::with_capacity(xml, 0, shared_len, &budget, 16);
     sc.skip_ws();
