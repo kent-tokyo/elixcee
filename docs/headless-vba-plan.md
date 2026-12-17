@@ -140,7 +140,7 @@ CLI設定、Excel oracle校正は未完であり、診断機能全体の完了�
 - 進捗: DictionaryのCompareMode、キー大小文字、数値／文字列キーの分離、Add／Exists／Keys／Items、Itemの既存更新・新規追加、Range.Value2のscalar／2D配列／Excel error保持、Collection／Dictionaryの列挙開始時スナップショットを実装・回帰化。標準moduleのCollection／Dictionaryは手続き間identityを保持し、`With`内のCount・method dispatch・GC rootも同じVM-local objectへ解決する。標準module object aliasの`Set`も共通解決へ接続した。Pythonには値gridと分離した`get_range_formulas`を追加し、式保持／置換を観測可能にした。Collection／Dictionary aliasのVM identityは回帰済みだが、Excel oracle照合は未完。
 - [ ] **V4a Range**: Value／Value2のscalarと2D配列、形状不一致、空値・error、式の保持／置換をfixture化する。Value2の基本読書きとerror保持、Cells／RangeのValue2書き込み、VBAのrow-major配列転記、空値／Error保持、式の計算結果転記、形状不一致の事前拒否、転記先の`<f>`消去と転記元の`<f>`保持確認を実装・回帰化した。一括読み書きのfixture拡充、式の保持／置換全域、Excel oracle照合は未完。
 - [ ] **V4b Dictionary／Collection**: Dictionaryのキー型・比較mode・数値／文字列キー分離・既存項目更新・Keys／Items、列挙開始時スナップショット、module変数を別Subからalias経由で更新するfixtureは実装済み。既存class objectのidentityとaliasのExcel oracle校正は未完。
-- [ ] `CreateObject("Scripting.Dictionary")`が対象fixtureに必要な場合に限りVM-local factoryへの厳密なallowlistを検討する。他のProgIDやホストCOMを許可しない。
+- [x] `CreateObject("Scripting.Dictionary")`（文字列リテラルのProgIDのみ）をVM-local Dictionaryに対応させた。他のProgIDやホストCOMは引き続き許可しない。
 - [ ] **V4c 実務不足分**: `Cells.Find` の基本検索と `MatchCase`（既定false、明示true）、Sort／Filterの基本経路を実装・回帰化し、V0に表処理fixtureを追加した。次は既存SpecialCells／Paste／非表示／保護を回帰する。Pythonやbrowserの機能がそのままVBA object modelにあるとは扱わない。
 
 完了条件: VBAと直接APIの同じ編集で同じcell／formula state、保存再読込でも一致。

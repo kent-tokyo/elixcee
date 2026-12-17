@@ -234,17 +234,21 @@ def main() -> int:
                     f"{case['id']}: expected local termination 'success', "
                     f"got {result.get('termination_class')!r}"
                 )
+            # The CLI JSON lists the active sheet only; other sheets are
+            # checked through the saved workbook below.
             cells = {
-                cell["address"]: cell.get("value")
+                (cell.get("sheet", "").lower(), cell["address"]): cell.get("value")
                 for cell in result.get("cells", [])
-                if cell.get("sheet") == "sheet1"
             }
+            listed_sheets = {sheet for sheet, _ in cells}
             for qualified_address, expected_value in expected.get("cells", {}).items():
-                _, address = qualified_address.split("!", 1)
-                if cells.get(address) != expected_value:
+                sheet_name, address = qualified_address.split("!", 1)
+                if sheet_name.lower() not in listed_sheets:
+                    continue
+                if cells.get((sheet_name.lower(), address)) != expected_value:
                     failures.append(
                         f"{case['id']}: {qualified_address} expected {expected_value!r}, "
-                        f"got {cells.get(address)!r}"
+                        f"got {cells.get((sheet_name.lower(), address))!r}"
                     )
             if not output_path.is_file():
                 failures.append(f"{case['id']}: CLI did not create output workbook")
