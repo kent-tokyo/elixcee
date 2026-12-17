@@ -16,6 +16,7 @@ pub mod stream_writer;
 pub mod testworkbook;
 pub mod validate;
 pub mod vm;
+mod zip_out;
 
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
 /// math), physically defined in the `elixcee-types` crate — aliased here so
@@ -8566,8 +8567,6 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     use std::collections::HashMap;
     use std::io::Read;
     use std::io::Write;
-    use zip::CompressionMethod;
-    use zip::write::ZipWriter;
 
     if vm.cancellation_requested() {
         return Err("CANCELED: workbook save was canceled".to_string());
@@ -8581,41 +8580,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // list; see its doc comment for how it's kept in sync with `sheets`.
     let sheet_names = vm.sheet_order.clone();
 
-    // Collect shared strings (insertion-ordered, deduplicated): sheet by
-    // sheet, each sheet's new strings in the row-major order of their first
-    // cell. The index borrows the cells' own strings.
-    let mut str_index: HashMap<&str, usize> = HashMap::new();
-    for sheet_name in &sheet_names {
-        if let Some(cells) = vm.get_sheet_cells(sheet_name) {
-            // First cell of each string not yet indexed, found in one pass
-            // over the (unordered) cells instead of sorting every string cell.
-            // Variant::Error is deliberately excluded: a real error cell is written as
-            // t="e" with its literal error text in <v> (see xlsx_cell_xml below), never
-            // shared-string indexed -- confirmed against real Excel-authored output,
-            // which never puts e.g. "#VALUE!" in xl/sharedStrings.xml either.
-            let mut first_cell: HashMap<&str, u64> = HashMap::new();
-            for (&(row, col), cell) in cells {
-                if let Variant::Str(value) = &cell.value
-                    && !str_index.contains_key(value.as_str())
-                {
-                    let position = (u64::from(row) << 32) | u64::from(col);
-                    first_cell
-                        .entry(value.as_str())
-                        .and_modify(|first| *first = (*first).min(position))
-                        .or_insert(position);
-                }
-            }
-            let mut ordered: Vec<(u64, &str)> = first_cell
-                .into_iter()
-                .map(|(value, position)| (position, value))
-                .collect();
-            ordered.sort_unstable();
-            for (_, value) in ordered {
-                let next_index = str_index.len();
-                str_index.insert(value, next_index);
-            }
-        }
-    }
+    // Shared strings get their indices as the worksheets are written (sheet
+    // by sheet, row-major), so each string cell is looked up once. The
+    // index borrows the cells' own strings.
+    let mut str_index = StrIndex::default();
+    let mut source_shared_strings_xml: Option<String> = None;
 
     let passthrough_source = vm.loaded_workbook_path.as_deref().filter(|p| {
         let l = p.to_lowercase();
@@ -8913,14 +8882,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         if let Some(source_archive) = source_archive_for_save.as_mut()
             && let Ok(mut entry) = source_archive.by_name("xl/sharedStrings.xml")
         {
+            // Compared with the new index once the worksheets are written.
             let mut xml = String::new();
             entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
-            let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
-            defer_source_shared_strings =
-                shared_string_table_matches_index(&source_strings, &str_index);
-            if !defer_source_shared_strings {
-                source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
-            }
+            source_shared_strings_xml = Some(xml);
         }
         if vm.ooxml_structural_edit_dirty
             && has_unrewritable_structural_ooxml_refs(&raw_entries, allow_sheet_rename)
@@ -9983,13 +9948,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // independently of workbook size and flush it before syncing/publishing.
     // Data descriptors avoid seeking back to patch each local header, which
     // would otherwise flush BufWriter before the buffer is full.
-    let mut zip = ZipWriter::new_stream(std::io::BufWriter::with_capacity(64 * 1024, file));
+    let mut zip = zip_out::ZipOut::new(std::io::BufWriter::with_capacity(64 * 1024, file));
     // Level 2: with zlib-rs, level 1 (its "quick" strategy) costs nearly the
     // same CPU but writes about 50% more bytes. Large worksheets use level 3
-    // on a helper thread (below).
-    let deflated = zip::write::SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(2));
+    // on helper threads (below).
+    let deflated = zip_out::Method::Deflated(2);
 
     if !defer_source_static_parts {
         zip.start_file("[Content_Types].xml", deflated)
@@ -10493,23 +10456,14 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             legacy_drawing: legacy_drawing.as_deref(),
         };
 
-        // Large worksheets are compressed on a helper thread while their XML
-        // is generated (see `write_pipelined`), so they can afford a stronger
-        // level: level 3 roughly halves the output of level 1 and still keeps
-        // up with XML generation.
-        let large = vm
-            .get_sheet_cells(sheet_name)
-            .is_some_and(|cells| cells.len() >= PIPELINED_SHEET_MIN_CELLS);
-        let worksheet_options = if large {
-            zip::write::SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
-                .compression_level(Some(3))
-        } else {
-            deflated
-        };
-        zip.start_file(plan.output_part_name.as_str(), worksheet_options)
-            .map_err(|e| e.to_string())?;
-        let write_sheet = |sink: &mut dyn std::io::Write| -> std::io::Result<()> {
+        // Large worksheets are compressed on helper threads while their XML
+        // is generated (see `zip_out::ParallelEntry`), so they can afford a
+        // stronger level: level 3 roughly halves the output of level 1.
+        let large = !cfg!(target_family = "wasm")
+            && vm
+                .get_sheet_cells(sheet_name)
+                .is_some_and(|cells| cells.len() >= PIPELINED_SHEET_MIN_CELLS);
+        let mut write_sheet = |sink: &mut dyn std::io::Write| -> std::io::Result<()> {
             // Batch XML fragments before compression as well as compressed
             // bytes before filesystem writes. Memory remains bounded.
             let sheet_writer = CancellableWriter {
@@ -10520,7 +10474,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             write_xlsx_sheet(
                 vm,
                 sheet_name,
-                &str_index,
+                &mut str_index,
                 &fragments,
                 style_override,
                 row_style_override,
@@ -10537,12 +10491,31 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             Ok(())
         };
         if large {
-            write_pipelined(&mut zip, write_sheet).map_err(|e| e.to_string())?;
+            let mut entry = zip
+                .start_parallel(
+                    plan.output_part_name.as_str(),
+                    3,
+                    zip_out::deflate_threads(),
+                    zip_out::SHEET_CHUNK_BYTES,
+                )
+                .map_err(|e| e.to_string())?;
+            write_sheet(&mut entry).map_err(|e| e.to_string())?;
+            zip = entry.finish().map_err(|e| e.to_string())?;
         } else {
+            zip.start_file(plan.output_part_name.as_str(), deflated)
+                .map_err(|e| e.to_string())?;
             write_sheet(&mut zip).map_err(|e| e.to_string())?;
         }
     }
 
+    if let Some(xml) = source_shared_strings_xml.take() {
+        let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
+        defer_source_shared_strings =
+            shared_string_table_matches_index(&source_strings, &str_index);
+        if !defer_source_shared_strings {
+            source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
+        }
+    }
     if !defer_source_shared_strings {
         zip.start_file("xl/sharedStrings.xml", deflated)
             .map_err(|e| e.to_string())?;
@@ -10594,28 +10567,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     {
         if defer_source_static_parts {
             let source_entry = source_archive
-                .by_name("[Content_Types].xml")
+                .by_name_raw(b"[Content_Types].xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
             let source_entry = source_archive
-                .by_name("_rels/.rels")
+                .by_name_raw(b"_rels/.rels")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         if defer_source_shared_strings {
             let source_entry = source_archive
-                .by_name("xl/sharedStrings.xml")
+                .by_name_raw(b"xl/sharedStrings.xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         if defer_source_styles {
             let source_entry = source_archive
-                .by_name("xl/styles.xml")
+                .by_name_raw(b"xl/styles.xml")
                 .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
         for name in &passthrough_source_names {
-            let source_entry = source_archive.by_name(name).map_err(|e| e.to_string())?;
+            let source_entry = source_archive
+                .by_name_raw(name.as_bytes())
+                .map_err(|e| e.to_string())?;
             zip.raw_copy_file(source_entry).map_err(|e| e.to_string())?;
         }
     }
@@ -10624,7 +10599,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     // required for in-place saves on platforms that do not allow renaming over
     // an open source file (notably Windows).
     drop(source_archive_for_save);
-    let mut file = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    let mut file = zip.finish().map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
     if sync {
         file.get_ref().sync_all().map_err(|e| e.to_string())?;
@@ -11737,10 +11712,10 @@ impl Drop for TemporaryOutputGuard {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_xlsx_sheet<W: XmlSink>(
-    vm: &Vm,
+fn write_xlsx_sheet<'a, W: XmlSink>(
+    vm: &'a Vm,
     sheet_name: &str,
-    str_index: &std::collections::HashMap<&str, usize>,
+    str_index: &mut StrIndex<'a>,
     fragments: &OpaqueWorksheetFragments,
     style_override: Option<&std::collections::HashMap<(u32, u32), u32>>,
     row_style_override: Option<&std::collections::HashMap<u32, u32>>,
@@ -12103,100 +12078,19 @@ fn write_xlsx_sheet<W: XmlSink>(
 // source (see `Vm::cell_style_indices`), `None` for a cell built purely in-VBA.
 // Always safe to re-emit unchanged: no VBA statement in this VM ever mutates a
 // cell's style (see `Vm::cell_style_indices`'s own doc comment).
-/// Worksheets with at least this many cells are compressed on a second
-/// thread while the XML is generated.
-const PIPELINED_SHEET_MIN_CELLS: usize = 10_000;
+/// Shared-string index of a save: each distinct cell string and its
+/// position in `sharedStrings.xml`, in order of first use.
+type StrIndex<'a> = std::collections::HashMap<&'a str, usize>;
 
-/// Run `produce` (which writes one zip entry's uncompressed bytes) on this
-/// thread while a helper thread feeds those bytes to `zip`'s compressor, so
-/// XML generation and Deflate overlap. The bytes reach `zip` in the same
-/// order and chunking does not affect the output stream. Falls back to a
-/// plain sequential write where threads are unavailable.
-fn write_pipelined<Z, F>(zip: &mut Z, produce: F) -> std::io::Result<()>
-where
-    Z: std::io::Write + Send,
-    F: FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
-{
-    #[cfg(target_family = "wasm")]
-    {
-        produce(zip)
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        use std::sync::mpsc;
-        const CHUNK: usize = 256 * 1024;
-        struct ChunkSender {
-            buf: Vec<u8>,
-            full: mpsc::SyncSender<Vec<u8>>,
-            empty: mpsc::Receiver<Vec<u8>>,
-        }
-        impl ChunkSender {
-            fn send(&mut self) -> std::io::Result<()> {
-                if self.buf.is_empty() {
-                    return Ok(());
-                }
-                let next = self
-                    .empty
-                    .try_recv()
-                    .unwrap_or_else(|_| Vec::with_capacity(CHUNK));
-                let chunk = std::mem::replace(&mut self.buf, next);
-                self.full
-                    .send(chunk)
-                    .map_err(|_| std::io::Error::other("compression thread stopped"))
-            }
-        }
-        impl std::io::Write for ChunkSender {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if self.buf.len() + bytes.len() > CHUNK && !self.buf.is_empty() {
-                    self.send()?;
-                }
-                self.buf.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut produce = Some(produce);
-        let outcome = std::thread::scope(|scope| {
-            let zip = &mut *zip;
-            let (full_tx, full_rx) = mpsc::sync_channel::<Vec<u8>>(4);
-            let (empty_tx, empty_rx) = mpsc::channel::<Vec<u8>>();
-            let consumer = std::thread::Builder::new()
-                .name("elixcee-deflate".into())
-                .spawn_scoped(scope, move || -> std::io::Result<()> {
-                    for mut chunk in full_rx {
-                        zip.write_all(&chunk)?;
-                        chunk.clear();
-                        let _ = empty_tx.send(chunk);
-                    }
-                    Ok(())
-                });
-            let Ok(consumer) = consumer else {
-                // No thread available: write sequentially below.
-                return None;
-            };
-            let produce = produce.take().expect("producer runs once");
-            let mut sender = ChunkSender {
-                buf: Vec::with_capacity(CHUNK),
-                full: full_tx,
-                empty: empty_rx,
-            };
-            let produced = produce(&mut sender).and_then(|()| sender.send());
-            drop(sender);
-            let consumed = consumer
-                .join()
-                .unwrap_or_else(|_| Err(std::io::Error::other("compression thread panicked")));
-            // A consumer error explains a producer "thread stopped" error.
-            Some(consumed.and(produced))
-        });
-        match outcome {
-            Some(result) => result,
-            None => (produce.take().expect("producer not run yet"))(zip),
-        }
-    }
+/// `text`'s shared-string index, given the next free one if it is new.
+fn shared_string_index<'a>(index: &mut StrIndex<'a>, text: &'a str) -> usize {
+    let next = index.len();
+    *index.entry(text).or_insert(next)
 }
+
+/// Worksheets with at least this many cells are compressed on helper
+/// threads while the XML is generated.
+const PIPELINED_SHEET_MIN_CELLS: usize = 10_000;
 
 /// Size of the in-memory batches `write_xlsx_sheet` hands to its sink.
 const SHEET_XML_BATCH_BYTES: usize = 64 * 1024;
@@ -12262,11 +12156,11 @@ impl<'a> PlainValue<'a> {
 
 /// Fast path of [`xlsx_cell_xml`] for a [`PlainValue`]: the same XML,
 /// appended without the formatting machinery.
-fn push_plain_cell_xml(
+fn push_plain_cell_xml<'a>(
     out: &mut String,
     cell_ref: &str,
-    v: PlainValue<'_>,
-    str_index: &std::collections::HashMap<&str, usize>,
+    v: PlainValue<'a>,
+    str_index: &mut StrIndex<'a>,
     style_idx: Option<u32>,
 ) {
     let (type_attr, write_value): (&str, &dyn Fn(&mut String)) = match v {
@@ -12276,7 +12170,7 @@ fn push_plain_cell_xml(
             let _ = write!(out, "{f}");
         }),
         PlainValue::Str(text) => {
-            let idx = str_index[text.as_str()];
+            let idx = shared_string_index(str_index, text);
             (" t=\"s\"", &move |out: &mut String| {
                 push_u64(out, idx as u64)
             })
@@ -12334,11 +12228,11 @@ fn sort_packed_cells<T: Copy>(cells: &mut Vec<(u64, T)>) {
     *cells = sorted;
 }
 
-fn xlsx_cell_xml<W: XmlSink>(
+fn xlsx_cell_xml<'a, W: XmlSink>(
     out: &mut W,
     cell_ref: &str,
-    v: &Variant,
-    str_index: &std::collections::HashMap<&str, usize>,
+    v: &'a Variant,
+    str_index: &mut StrIndex<'a>,
     style_idx: Option<u32>,
     formula: Option<&str>,
 ) -> std::io::Result<bool> {
@@ -12366,7 +12260,7 @@ fn xlsx_cell_xml<W: XmlSink>(
             Ok(true)
         }
         Variant::Str(s) => {
-            let idx = str_index[s.as_str()];
+            let idx = shared_string_index(str_index, s);
             out.xml_fmt(format_args!(
                 "<c r=\"{}\"{} t=\"s\">",
                 cell_ref,
@@ -12438,7 +12332,15 @@ fn xlsx_cell_xml<W: XmlSink>(
                 ) => v.clone(),
                 _ => Variant::Empty,
             };
-            xlsx_cell_xml(out, cell_ref, &first, str_index, style_idx, formula)
+            // Never a string, so it needs no shared-string index.
+            xlsx_cell_xml(
+                out,
+                cell_ref,
+                &first,
+                &mut StrIndex::default(),
+                style_idx,
+                formula,
+            )
         }
         Variant::Null | Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => Ok(false),
     }
@@ -12478,7 +12380,7 @@ fn write_cell_value<W: XmlSink, T: std::fmt::Display>(
 /// without cloning every string into a second long-lived `Vec<String>`.
 fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     out: &mut W,
-    index: &std::collections::HashMap<&str, usize>,
+    index: &StrIndex<'_>,
     phonetic: &std::collections::HashMap<String, String>,
 ) -> std::io::Result<()> {
     let count = index.len();
@@ -12514,10 +12416,7 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
 /// Check whether the source shared-string table can be copied without creating
 /// a second owned table. The index stores the source-compatible output order,
 /// so compare by index directly instead of materializing a temporary Vec.
-fn shared_string_table_matches_index(
-    source: &[String],
-    index: &std::collections::HashMap<&str, usize>,
-) -> bool {
+fn shared_string_table_matches_index(source: &[String], index: &StrIndex<'_>) -> bool {
     source.len() == index.len()
         && index.iter().all(|(value, position)| {
             source
@@ -13525,7 +13424,7 @@ mod cell_ref_tests {
         write_xlsx_sheet(
             &vm,
             &name,
-            &HashMap::new(),
+            &mut HashMap::new(),
             &OpaqueWorksheetFragments::default(),
             None,
             None,

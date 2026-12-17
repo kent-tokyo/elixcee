@@ -288,6 +288,7 @@ name = "elixcee"
 version = "1.0.21"
 dependencies = [
  "calamine",
+ "crc32fast",
  "criterion",
  "elixcee-types",
  "encoding_rs",
