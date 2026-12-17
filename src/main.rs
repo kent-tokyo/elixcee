@@ -11,7 +11,7 @@ use std::{
 use elixcee::{
     check, diagnose, diagnoseworkbook,
     diagnostics::{self, ElixceeError},
-    parser, reader, save_workbook_verified, snapshot, testworkbook, validate,
+    parser, reader, repair, save_workbook_verified, snapshot, testworkbook, validate,
     vm::{DebugAssertPolicy, Variant, Vm, serial_to_display},
 };
 
@@ -127,6 +127,11 @@ fn usage() -> ! {
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
          \x20   row/cell order, style and shared-string indexes, merges, tables).\n\
          \x20   Exits 0 when no errors are found (warnings allowed), 1 with errors.\n\
+           elixcee repair <file> [-o <output>] [--force] [--json]\n\
+         \x20   Rebuilds a damaged .xlsx/.xlsm (broken ZIP, malformed XML, dangling\n\
+         \x20   relationships, bad content types, sheet/row/cell problems) into a new\n\
+         \x20   file (default <name>.repaired.xlsx; the input is never changed) and\n\
+         \x20   lists every change. Exits 0 when the result validates without errors.\n\
            elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom] [--encoding <name>]\n\
          \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
          \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
@@ -608,6 +613,118 @@ fn run_validate_command(args: &[String]) -> ! {
             );
         }
         println!("{path}: {errors} error(s), {warnings} warning(s)");
+    }
+    process::exit(if errors == 0 { 0 } else { 1 });
+}
+
+/// `elixcee repair <file> [-o <output>] [--force] [--json]`: rebuilds a
+/// damaged package into a new file. Exit status 0 when the result validates
+/// without errors, 1 when errors remain (the output is still written), 2 when
+/// nothing could be recovered or the output could not be written.
+fn run_repair_command(args: &[String]) -> ! {
+    let mut json = false;
+    let mut force = false;
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--force" => force = true,
+            "-o" | "--output" => {
+                output = Some(
+                    iter.next()
+                        .cloned()
+                        .unwrap_or_else(|| die("--output requires a path")),
+                )
+            }
+            a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
+            _ if input.is_none() => input = Some(arg.clone()),
+            _ => die("repair takes exactly one input file"),
+        }
+    }
+    let input = input.unwrap_or_else(|| die("repair requires a file"));
+    let output = output.unwrap_or_else(|| repair::default_output_path(&input));
+    let outcome = match repair::repair_path(&input, &output, force) {
+        Ok(outcome) => outcome,
+        Err(message) => {
+            if json {
+                println!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    elixcee::diagnostics::json_string(&message)
+                );
+            } else {
+                eprintln!("error: {message}");
+            }
+            process::exit(2);
+        }
+    };
+    let errors = outcome.remaining_errors();
+    let before_errors = outcome.before.as_ref().map(|f| {
+        f.iter()
+            .filter(|f| f.severity == validate::Severity::Error)
+            .count()
+    });
+    let finding_json = |f: &validate::Finding| {
+        format!(
+            "{{\"severity\":\"{}\",\"part\":{},\"code\":\"{}\",\"message\":{}}}",
+            f.severity.as_str(),
+            elixcee::diagnostics::json_string(&f.part),
+            f.code,
+            elixcee::diagnostics::json_string(&f.message)
+        )
+    };
+    if json {
+        let actions: Vec<String> = outcome
+            .actions
+            .iter()
+            .map(|a| {
+                format!(
+                    "{{\"part\":{},\"code\":\"{}\",\"message\":{}}}",
+                    elixcee::diagnostics::json_string(&a.part),
+                    a.code,
+                    elixcee::diagnostics::json_string(&a.message)
+                )
+            })
+            .collect();
+        let remaining: Vec<String> = outcome.remaining.iter().map(finding_json).collect();
+        println!(
+            "{{\"ok\":{},\"output\":{},\"errors_before\":{},\"errors\":{errors},\"actions\":[{}],\"remaining\":[{}]}}",
+            errors == 0,
+            elixcee::diagnostics::json_string(&output),
+            before_errors.map_or("null".to_string(), |n| n.to_string()),
+            actions.join(","),
+            remaining.join(",")
+        );
+    } else {
+        if outcome.actions.is_empty() {
+            println!("nothing needed repairing");
+        }
+        for a in &outcome.actions {
+            let part = if a.part.is_empty() {
+                "(package)"
+            } else {
+                &a.part
+            };
+            println!("fixed   {part}  [{}] {}", a.code, a.message);
+        }
+        for f in &outcome.remaining {
+            println!(
+                "{:<7} {}  [{}] {}",
+                f.severity.as_str(),
+                f.part,
+                f.code,
+                f.message
+            );
+        }
+        let before = match before_errors {
+            Some(n) => format!("{n} error(s) before"),
+            None => "not readable as a ZIP before".to_string(),
+        };
+        println!(
+            "{output}: {} change(s); {before}, {errors} after",
+            outcome.actions.len()
+        );
     }
     process::exit(if errors == 0 { 0 } else { 1 });
 }
@@ -1303,6 +1420,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("repair") {
+        run_repair_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("convert") {
         run_convert_command(&args[2..]);

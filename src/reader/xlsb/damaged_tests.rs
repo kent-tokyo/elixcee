@@ -59,8 +59,12 @@ fn binary_parts_never_panic_when_damaged() {
             .and_then(|(_, bytes)| parse_shared_strings(bytes).ok())
             .unwrap_or_default();
         let context = FormulaContext {
+            dialect: Dialect::Xlsb,
             sheets: &workbook.extern_sheets,
             names: &workbook.names,
+            extern_names: &[],
+            biff5_sheets: &[],
+            codepage: 0,
         };
         for (name, bytes) in &parts {
             let parsed = name == "xl/workbook.bin"
@@ -102,34 +106,40 @@ fn every_formula_token_decodes_or_is_refused() {
         Some("My Sheet".to_string()),
     ];
     let names = ["Rate".to_string()];
-    let context = FormulaContext {
-        sheets: &sheets,
-        names: &names,
-    };
-    // two plain numbers first, so binary operators and calls have operands
-    let operands = [0x1E, 1, 0, 0x1E, 2, 0];
-    let tails: [&[u8]; 4] = [
-        &[0; 16],
-        &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0xC0, 4, 0, 0xC0, 0, 0],
-        &[0xFF; 16],
-        &[2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ];
-    let mut decoded = 0usize;
-    for ptg in 0..=255u8 {
-        for tail in tails {
-            for prefix in [&operands[..], &[]] {
-                let mut rgce = prefix.to_vec();
-                rgce.push(ptg);
-                rgce.extend_from_slice(tail);
-                for len in [prefix.len() + 1, rgce.len()] {
-                    for cell in [(0, 0), (5, 3)] {
-                        if decode_formula(&rgce[..len], cell, &context).is_some() {
-                            decoded += 1;
+    for dialect in [Dialect::Xlsb, Dialect::Biff8] {
+        let context = FormulaContext {
+            dialect,
+            sheets: &sheets,
+            names: &names,
+            extern_names: &[],
+            biff5_sheets: &[],
+            codepage: 0,
+        };
+        // two plain numbers first, so binary operators and calls have operands
+        let operands = [0x1E, 1, 0, 0x1E, 2, 0];
+        let tails: [&[u8]; 4] = [
+            &[0; 16],
+            &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0xC0, 4, 0, 0xC0, 0, 0],
+            &[0xFF; 16],
+            &[2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        let mut decoded = 0usize;
+        for ptg in 0..=255u8 {
+            for tail in tails {
+                for prefix in [&operands[..], &[]] {
+                    let mut rgce = prefix.to_vec();
+                    rgce.push(ptg);
+                    rgce.extend_from_slice(tail);
+                    for len in [prefix.len() + 1, rgce.len()] {
+                        for cell in [(0, 0), (5, 3)] {
+                            if ptg::decode(&rgce[..len], cell, &context).is_some() {
+                                decoded += 1;
+                            }
                         }
                     }
                 }
             }
         }
+        assert!(decoded > 50, "decoded {decoded}");
     }
-    assert!(decoded > 50, "decoded {decoded}");
 }

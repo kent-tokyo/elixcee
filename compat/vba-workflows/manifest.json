@@ -139,6 +139,82 @@
       "allowed_effects": ["temporary_output"],
       "limits": {"timeout_ms": 10000, "max_cells": 10000},
       "provenance": {"kind": "synthetic", "source": "elixcee V5b failure boundary seed"}
+    },
+    {
+      "id": "accounting-journal-totals-by-account",
+      "class": "workbook_edit",
+      "workbook": "compat/vba-workflows/workbooks/accounting_journal.xlsx",
+      "workbook_sha256": "8ab424309555ca7536f272ddec6bb38769a40a48f793f4ed9ada8765357b5aaa",
+      "vba_source": "compat/vba-workflows/fixtures/AccountingClose.bas",
+      "vba_source_sha256": "d27d678363f2cffef4af0f4fd4b4d0237fa0d8ba65219b4a1270f3250707e027",
+      "entrypoint": "AggregateJournalByAccount",
+      "arguments": [],
+      "operation_boundary": ["read", "vba", "calculate", "save", "reload"],
+      "expected": {
+        "result_class": "not_measured",
+        "cells": {"集計!A2": "売上高", "集計!B2": -1150000, "集計!A3": "旅費交通費", "集計!B3": 21000, "集計!B5": 1160000, "集計!A6": "消耗品費", "集計!B6": 18000},
+        "source_unchanged": true
+      },
+      "allowed_effects": ["temporary_output"],
+      "limits": {"timeout_ms": 10000, "max_cells": 10000},
+      "provenance": {"kind": "synthetic", "source": "elixcee accounting month-end seed"}
+    },
+    {
+      "id": "accounting-budget-vs-actual",
+      "class": "workbook_edit",
+      "workbook": "compat/vba-workflows/workbooks/accounting_journal.xlsx",
+      "workbook_sha256": "8ab424309555ca7536f272ddec6bb38769a40a48f793f4ed9ada8765357b5aaa",
+      "vba_source": "compat/vba-workflows/fixtures/AccountingClose.bas",
+      "vba_source_sha256": "d27d678363f2cffef4af0f4fd4b4d0237fa0d8ba65219b4a1270f3250707e027",
+      "entrypoint": "BudgetVsActual",
+      "arguments": [],
+      "operation_boundary": ["read", "vba", "calculate", "save", "reload"],
+      "expected": {
+        "result_class": "not_measured",
+        "cells": {"予算!D2": 12000, "予算!E2": 2000, "予算!F2": 1.2, "予算!D4": 8000, "予算!E4": -2000, "予算!F6": 0.75},
+        "source_unchanged": true
+      },
+      "allowed_effects": ["temporary_output"],
+      "limits": {"timeout_ms": 10000, "max_cells": 10000},
+      "provenance": {"kind": "synthetic", "source": "elixcee accounting month-end seed"}
+    },
+    {
+      "id": "accounting-department-rollup",
+      "class": "workbook_edit",
+      "workbook": "compat/vba-workflows/workbooks/accounting_journal.xlsx",
+      "workbook_sha256": "8ab424309555ca7536f272ddec6bb38769a40a48f793f4ed9ada8765357b5aaa",
+      "vba_source": "compat/vba-workflows/fixtures/AccountingClose.bas",
+      "vba_source_sha256": "d27d678363f2cffef4af0f4fd4b4d0237fa0d8ba65219b4a1270f3250707e027",
+      "entrypoint": "DepartmentRollup",
+      "arguments": [],
+      "operation_boundary": ["read", "vba", "calculate", "save", "reload"],
+      "expected": {
+        "result_class": "not_measured",
+        "cells": {"集計!D1": "部門", "集計!E1": "経費計", "集計!D2": "営業部", "集計!E2": 572000, "集計!E3": 616000, "集計!D5": "(未設定)", "集計!E5": 3000, "集計!D7": "確認済"},
+        "source_unchanged": true
+      },
+      "allowed_effects": ["temporary_output"],
+      "limits": {"timeout_ms": 10000, "max_cells": 10000},
+      "provenance": {"kind": "synthetic", "source": "elixcee accounting month-end seed"}
+    },
+    {
+      "id": "accounting-budget-report-print-setup",
+      "class": "workbook_edit",
+      "workbook": "compat/vba-workflows/workbooks/accounting_journal.xlsx",
+      "workbook_sha256": "8ab424309555ca7536f272ddec6bb38769a40a48f793f4ed9ada8765357b5aaa",
+      "vba_source": "compat/vba-workflows/fixtures/AccountingClose.bas",
+      "vba_source_sha256": "d27d678363f2cffef4af0f4fd4b4d0237fa0d8ba65219b4a1270f3250707e027",
+      "entrypoint": "PrepareBudgetReport",
+      "arguments": [],
+      "operation_boundary": ["read", "vba", "calculate", "save", "reload"],
+      "expected": {
+        "result_class": "not_measured",
+        "cells": {"予算_報告!A1": "部門", "予算_報告!A2": "営業本部", "予算_報告!A4": "管理部", "予算_報告!C5": 300000, "予算_報告!E1": "部門一覧", "予算_報告!E2": "営業部", "予算_報告!E3": "管理部", "予算_報告!E4": "開発部", "予算_報告!G1": 4, "予算_報告!G2": "$A$1:$C$6", "集計!A1": "予算報告へ"},
+        "source_unchanged": true
+      },
+      "allowed_effects": ["temporary_output"],
+      "limits": {"timeout_ms": 10000, "max_cells": 10000},
+      "provenance": {"kind": "synthetic", "source": "elixcee accounting month-end seed"}
     }
   ]
 }

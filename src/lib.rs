@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod formula;
 pub mod parser;
 pub mod reader;
+pub mod repair;
 pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
@@ -4946,55 +4947,125 @@ impl PyVm {
             .collect()
     }
 
-    /// Python-native, single-key sort of a rectangular range, in place. Not
-    /// from openpyxl (which has no sort primitive of its own) — this exposes
-    /// the existing VBA ``Range(addr).Sort key:=, order:=, header:=``
-    /// statement's exact behavior to Python.
+    /// Sort a rectangular range in place, like Excel's Sort dialog. Not
+    /// from openpyxl (which has no sort primitive of its own).
     ///
-    /// ``header=True`` excludes *addr*'s first row from the sort; it stays
-    /// exactly where it is. Unlike the VBA statement (which silently clamps
-    /// an out-of-range ``key_col``), this raises ``ValueError`` if *key_col*
-    /// falls outside *addr*'s own column span.
+    /// One key: ``sort_range("A1:C10", 2, descending=True, header=True)``
+    /// (``key_col`` is the sheet's absolute column number). Several keys,
+    /// most significant first: ``keys=[2, (3, True)]`` — each an absolute
+    /// column number, or a ``(column, descending)`` pair. With
+    /// ``left_to_right=True`` the columns are reordered instead and each key
+    /// is an absolute *row* number; ``header=True`` then keeps the first
+    /// column in place. ``match_case=True`` sorts lower case before upper
+    /// case; otherwise text compares without case.
+    ///
+    /// Order follows Excel: numbers and dates, then text, then logicals,
+    /// then errors; blank cells always last; equal keys keep their order.
+    /// Formulas move with their rows, relative references adjusted as in
+    /// Excel; cell formatting stays in place.
     ///
     /// Does **not** check sheet protection — matches ``set_range``'s bulk
     /// cell-value-write precedent.
     ///
-    /// Raises ``ValueError`` on a bad address, an out-of-bounds *key_col*, or
-    /// an unknown *sheet* name.
-    #[pyo3(signature = (addr, key_col, descending = false, header = false, sheet = None))]
+    /// Raises ``ValueError`` on a bad address, a key outside *addr*, both or
+    /// neither of *key_col* and *keys*, or an unknown *sheet* name.
+    #[pyo3(signature = (
+        addr,
+        key_col = None,
+        descending = false,
+        header = false,
+        sheet = None,
+        *,
+        keys = None,
+        match_case = false,
+        left_to_right = false
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn sort_range(
         &mut self,
         addr: &str,
-        key_col: u32,
+        key_col: Option<u32>,
         descending: bool,
         header: bool,
         sheet: Option<&str>,
+        keys: Option<Vec<Bound<'_, PyAny>>>,
+        match_case: bool,
+        left_to_right: bool,
     ) -> PyResult<()> {
         const MAX_ROW: u32 = 1_048_576;
         const MAX_COL: u32 = 16_384;
-        let ((r1, c1), (r2, c2)) =
-            validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let ((r1, c1), (r2, c2)) = validate_range_addr(addr).map_err(value_error)?;
         // Same ceiling as insert_rows/delete_rows -- validate_range_addr only
         // rejects 0 and reversed spans, not an absurdly large upper bound.
         // Unlike get_range/iter_rows (a large-but-harmless allocation), an
         // unbounded address here feeds a real write into the saved file.
         if r2 > MAX_ROW || c2 > MAX_COL {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(value_error(format!(
                 "range exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL}), got row {r2}, col {c2}"
             )));
         }
-        if key_col < c1 || key_col > c2 {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "key_col {key_col} is outside the range's column span {c1}..={c2}"
-            )));
+        let mut sort_keys: Vec<vm::SortKey> = Vec::new();
+        match (key_col, keys) {
+            (Some(index), None) => sort_keys.push(vm::SortKey {
+                index,
+                descending,
+                ..vm::SortKey::default()
+            }),
+            (None, Some(keys)) if !keys.is_empty() => {
+                for key in keys {
+                    let (index, key_descending) = if let Ok(index) = key.extract::<u32>() {
+                        (index, descending)
+                    } else if let Ok(pair) = key.extract::<(u32, bool)>() {
+                        pair
+                    } else {
+                        return Err(value_error(
+                            "each key must be a column number or a (column, descending) pair"
+                                .to_string(),
+                        ));
+                    };
+                    sort_keys.push(vm::SortKey {
+                        index,
+                        descending: key_descending,
+                        ..vm::SortKey::default()
+                    });
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(value_error(
+                    "give either key_col or keys, not both".to_string(),
+                ));
+            }
+            (None, _) => return Err(value_error("key_col or keys is required".to_string())),
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        self.inner
-            .sort_range_on_sheet(&key, r1, c1, r2, c2, key_col, descending, header);
+        let (low, high, what) = if left_to_right {
+            (r1, r2, "row")
+        } else {
+            (c1, c2, "column")
+        };
+        for key in &sort_keys {
+            if key.index < low || key.index > high {
+                return Err(value_error(format!(
+                    "sort key {what} {} is outside the range's {what} span {low}..={high}",
+                    key.index
+                )));
+            }
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let rect = vm::Rect {
+            start_row: r1,
+            start_col: c1,
+            end_row: r2,
+            end_col: c2,
+        };
+        self.inner.sort_block_on_sheet(
+            &key,
+            rect,
+            &sort_keys,
+            Some(header),
+            left_to_right,
+            match_case,
+        );
         Ok(())
     }
 }
@@ -5381,6 +5452,78 @@ fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py
             Ok(d)
         })
         .collect()
+}
+
+/// Repairs a damaged ``.xlsx``/``.xlsm`` package and writes the result to
+/// ``output`` (default: ``<name>.repaired.<ext>`` next to the input). The
+/// input is never changed; an existing ``output`` is replaced only with
+/// ``overwrite=True``.
+///
+/// Returns a dict: ``output`` (the path written), ``ok`` (no ``validate``
+/// errors remain), ``errors_before`` (``None`` when the input was not even a
+/// readable ZIP), ``errors``, ``actions`` (dicts with ``part``, ``code`` and
+/// ``message`` for every change made) and ``remaining`` (``validate``
+/// findings on the result). Raises ``ValueError`` when nothing could be
+/// recovered or the output is the input, and ``OSError`` when a file cannot
+/// be read or written.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "repair", signature = (path, output = None, overwrite = false))]
+fn repair_workbook<'py>(
+    py: Python<'py>,
+    path: &str,
+    output: Option<&str>,
+    overwrite: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let output = output
+        .map(str::to_string)
+        .unwrap_or_else(|| repair::default_output_path(path));
+    let outcome = py
+        .detach(|| repair::repair_path(path, &output, overwrite))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    let finding = |f: &validate::Finding| -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("severity", f.severity.as_str())?;
+        d.set_item("part", &f.part)?;
+        d.set_item("code", f.code)?;
+        d.set_item("message", &f.message)?;
+        Ok(d)
+    };
+    let actions = outcome
+        .actions
+        .iter()
+        .map(|a| {
+            let d = PyDict::new(py);
+            d.set_item("part", &a.part)?;
+            d.set_item("code", a.code)?;
+            d.set_item("message", &a.message)?;
+            Ok(d)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let remaining = outcome
+        .remaining
+        .iter()
+        .map(finding)
+        .collect::<PyResult<Vec<_>>>()?;
+    let errors = outcome.remaining_errors();
+    let before = outcome.before.as_ref().map(|f| {
+        f.iter()
+            .filter(|f| f.severity == validate::Severity::Error)
+            .count()
+    });
+    let result = PyDict::new(py);
+    result.set_item("output", output)?;
+    result.set_item("ok", errors == 0)?;
+    result.set_item("errors_before", before)?;
+    result.set_item("errors", errors)?;
+    result.set_item("actions", actions)?;
+    result.set_item("remaining", remaining)?;
+    Ok(result)
 }
 
 #[cfg(feature = "python")]
@@ -8327,6 +8470,70 @@ fn relationship_owner_graph_is_connected(
 /// unchanged value is spliced back RAW (not round-tripped through unescape+escape), so a
 /// source file's own escaping style (e.g. `&#38;` vs `&amp;`, both valid XML for the same
 /// character) survives byte-for-byte when nothing about it needed to change.
+/// `<definedNames>` for names read from an `.xls` (no workbook.xml to copy).
+fn binary_source_defined_names_xml(names: &[reader::XlsxDefinedName]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let mut xml = String::from("<definedNames>");
+    for name in names {
+        xml.push_str("<definedName name=\"");
+        xml.push_str(&xml_escape(&name.name));
+        xml.push('"');
+        if let Some(sheet) = name.local_sheet_id {
+            xml.push_str(&format!(" localSheetId=\"{sheet}\""));
+        }
+        xml.push('>');
+        xml.push_str(&xml_escape(&name.raw_text));
+        xml.push_str("</definedName>");
+    }
+    xml.push_str("</definedNames>");
+    Some(xml)
+}
+
+/// `container_xml` (a `<definedNames>` blob, if any) with each `(name,
+/// localSheetId, text)` edit applied: a source name with the same name and
+/// scope is dropped, and `Some(text)` adds the new one.
+fn merge_defined_names(
+    container_xml: Option<&str>,
+    edits: &[(String, Option<usize>, Option<String>)],
+) -> Option<String> {
+    let same = |el: &str, name: &str, local: Option<usize>| {
+        let el_name = attr_values(el, "name").first().copied().unwrap_or("");
+        let el_local = attr_values(el, "localSheetId")
+            .first()
+            .and_then(|v| v.parse::<usize>().ok());
+        reader::xml_unescape(el_name).eq_ignore_ascii_case(name) && el_local == local
+    };
+    let mut out = String::new();
+    if let Some(xml) = container_xml {
+        for (el, _) in reader::extract_defined_name_elements(xml) {
+            if !edits.iter().any(|(n, l, _)| same(&el, n, *l)) {
+                out.push_str(&el);
+            }
+        }
+    }
+    let mut written: Vec<(String, Option<usize>)> = Vec::new();
+    for (name, local, text) in edits.iter().rev() {
+        let key = (name.to_lowercase(), *local);
+        if written.contains(&key) {
+            continue;
+        }
+        written.push(key);
+        let Some(text) = text else { continue };
+        out.push_str(&format!("<definedName name=\"{}\"", xml_escape(name)));
+        if let Some(i) = local {
+            out.push_str(&format!(" localSheetId=\"{i}\""));
+        }
+        out.push_str(&format!(">{}</definedName>", xml_escape(text)));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(format!("<definedNames>{out}</definedNames>"))
+    }
+}
+
 fn rewrite_defined_names_xml(
     container_xml: &str,
     renames: &std::collections::HashMap<String, String>,
@@ -9841,10 +10048,11 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .keys()
         .all(|original_key| vm.sheet_order.contains(original_key));
     let defined_names_raw = if no_sheet_was_deleted && !vm.defined_names_may_be_stale {
-        workbook_source_xml
-            .as_deref()
-            .and_then(|xml| reader::extract_raw_element(xml, "definedNames"))
-            .map(|xml| xml.to_owned())
+        match workbook_source_xml.as_deref() {
+            Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
+            // An .xls source: write the names it was loaded with.
+            None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
+        }
     } else {
         None
     };
@@ -9854,6 +10062,30 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         defined_names_raw
             .as_deref()
             .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
+    };
+    // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
+    // / `PrintTitleRows` replace a source name of the same name and scope.
+    let sheet_index = |key: &str| worksheet_plans.iter().position(|p| p.sheet_key == key);
+    let mut name_edits: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
+    for added in &vm.added_names {
+        let local = match &added.local_sheet {
+            Some(key) => match sheet_index(key) {
+                Some(i) => Some(i),
+                None => continue,
+            },
+            None => None,
+        };
+        name_edits.push((added.name.clone(), local, Some(added.refers_to.clone())));
+    }
+    for (key, name, text) in vm.print_defined_names() {
+        if let Some(i) = sheet_index(&key) {
+            name_edits.push((name, Some(i), text));
+        }
+    }
+    let defined_names = if name_edits.is_empty() {
+        defined_names
+    } else {
+        merge_defined_names(defined_names.as_deref(), &name_edits)
     };
     let workbook_fragments = OpaqueWorkbookFragments {
         root_attrs: workbook_root_attrs.as_deref(),
@@ -10055,6 +10287,37 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let page_setup = source_xml
             .and_then(|xml| reader::extract_raw_element(xml, "pageSetup"))
             .filter(|el| !reader::root_tag_has_rid(el));
+        let print_options =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
+        let header_footer =
+            source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
+        let row_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks"));
+        let col_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks"));
+        // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
+        let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
+            .page_setup_xml(
+                &plan.sheet_key,
+                page_margins.as_deref(),
+                page_setup.as_deref(),
+                print_options.as_deref(),
+                header_footer.as_deref(),
+            ) {
+            Some(edited) => (
+                edited.page_margins,
+                edited.page_setup,
+                edited.print_options,
+                edited.header_footer,
+                edited.fit_to_page,
+            ),
+            None => (page_margins, page_setup, print_options, header_footer, None),
+        };
+        let sheet_pr = vm::page_setup::sheet_pr_with(
+            sheet_pr.as_deref(),
+            fit_to_page,
+            vm.tab_colors
+                .get(&plan.sheet_key)
+                .map(|color| color.as_deref()),
+        );
         // A relationship-backed element may only be restored when this sheet's own
         // .rels genuinely survived into THIS output -- `is_existing` alone only means
         // the sheet HAD an origin, not that its `.rels` specifically made it into
@@ -10184,6 +10447,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             hyperlinks: &hyperlinks,
             page_margins: page_margins.as_deref(),
             page_setup: page_setup.as_deref(),
+            print_options: print_options.as_deref(),
+            header_footer: header_footer.as_deref(),
+            row_breaks: row_breaks.as_deref(),
+            col_breaks: col_breaks.as_deref(),
             table_parts: table_parts.as_deref(),
             drawing: drawing.as_deref(),
             legacy_drawing: legacy_drawing.as_deref(),
@@ -11319,6 +11586,12 @@ struct OpaqueWorksheetFragments<'a> {
     /// `CT_PageSetup` genuinely can be relationship-backed, so the caller (`save_xlsx_impl`)
     /// filters those out via `reader::root_tag_has_rid` before this is ever populated.
     page_setup: Option<&'a str>,
+    /// `<printOptions>`, `<headerFooter>`, `<rowBreaks>`, `<colBreaks>`: no
+    /// relationship, restored verbatim (or as `PageSetup` edits rewrote them).
+    print_options: Option<&'a str>,
+    header_footer: Option<&'a str>,
+    row_breaks: Option<&'a str>,
+    col_breaks: Option<&'a str>,
     /// `<tableParts><tablePart r:id="..."/></tableParts>`, `<drawing r:id="..."/>`, and
     /// `<legacyDrawing r:id="..."/>` -- 0.10.0-D relationship-backed elements. Unlike every
     /// fragment above, the caller must only pass `Some` for these when the sheet's own
@@ -11761,13 +12034,18 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
         out.xml_str("</hyperlinks>\n")?;
     }
 
-    if let Some(pm) = fragments.page_margins {
-        out.xml_str(pm)?;
-        out.xml_char('\n')?;
-    }
-
-    if let Some(ps) = fragments.page_setup {
-        out.xml_str(ps)?;
+    for fragment in [
+        fragments.print_options,
+        fragments.page_margins,
+        fragments.page_setup,
+        fragments.header_footer,
+        fragments.row_breaks,
+        fragments.col_breaks,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.xml_str(fragment)?;
         out.xml_char('\n')?;
     }
 
@@ -13733,7 +14011,7 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, read_values, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, read_values, repair_workbook, run_macro,
         validate_workbook,
     };
 
@@ -15867,6 +16145,83 @@ mod tests {
         let mut s = String::new();
         std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn page_setup_tab_color_and_names_are_written_and_survive_a_second_save() {
+        let prog = crate::parser::parse(
+            "Sub M()\n\
+             Range(\"A1\").Value = 1\n\
+             With ActiveSheet.PageSetup\n\
+             .Orientation = xlLandscape\n\
+             .Zoom = False\n\
+             .FitToPagesWide = 1\n\
+             .FitToPagesTall = False\n\
+             .CenterHeader = \"月次 & 集計\"\n\
+             .PrintGridlines = True\n\
+             .PrintArea = \"A1:C9\"\n\
+             .PrintTitleRows = \"$1:$1\"\n\
+             End With\n\
+             ActiveSheet.Tab.Color = RGB(0, 0, 255)\n\
+             ThisWorkbook.Names.Add Name:=\"Total\", RefersTo:=\"=sheet1!$A$1\"\n\
+             End Sub\n",
+        )
+        .unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&prog, "M").unwrap();
+        let path = "/tmp/elixcee_test_page_setup_save.xlsx";
+        save_workbook_impl(&vm, path).unwrap();
+        let check = |path: &str| {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+            let sheet = zip_text(&mut zip, "xl/worksheets/sheet1.xml");
+            let workbook = zip_text(&mut zip, "xl/workbook.xml");
+            assert!(
+                sheet.contains(
+                    "<sheetPr><tabColor rgb=\"FF0000FF\"/><pageSetUpPr fitToPage=\"1\"/></sheetPr>"
+                ),
+                "{sheet}"
+            );
+            let options = sheet
+                .find("<printOptions gridLines=\"1\"/>")
+                .expect("printOptions");
+            let setup = sheet
+                .find("<pageSetup orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/>")
+                .expect("pageSetup");
+            let header = sheet
+                .find("<headerFooter><oddHeader>&amp;C月次 &amp; 集計</oddHeader></headerFooter>")
+                .unwrap_or_else(|| panic!("{sheet}"));
+            assert!(options < setup && setup < header);
+            for name in [
+                "<definedName name=\"Total\">sheet1!$A$1</definedName>",
+                "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">sheet1!$A$1:$C$9</definedName>",
+                "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">sheet1!$1:$1</definedName>",
+            ] {
+                assert!(workbook.contains(name), "{workbook}");
+            }
+        };
+        check(path);
+        // Loaded again and saved untouched, every fragment passes through.
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path).unwrap();
+        let again = "/tmp/elixcee_test_page_setup_save_again.xlsx";
+        save_workbook_impl(&reloaded, again).unwrap();
+        check(again);
+        // A second macro run replaces the print area instead of adding one.
+        let prog =
+            crate::parser::parse("Sub M()\nActiveSheet.PageSetup.PrintArea = \"B2:D4\"\nEnd Sub\n")
+                .unwrap();
+        reloaded.run_sub(&prog, "M").unwrap();
+        save_workbook_impl(&reloaded, again).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(again).unwrap()).unwrap();
+        let workbook = zip_text(&mut zip, "xl/workbook.xml");
+        assert_eq!(
+            workbook.matches("_xlnm.Print_Area").count(),
+            1,
+            "{workbook}"
+        );
+        assert!(workbook.contains("sheet1!$B$2:$D$4"), "{workbook}");
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(again);
     }
 
     /// 0.16.0-A3: a from-scratch `Vm()` (no loaded source at all) creating a table needs
