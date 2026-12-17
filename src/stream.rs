@@ -312,7 +312,7 @@ impl PyStreamReader {
                 self.terminate("internal_error");
                 Err(crate::InternalError::new_err(err))
             }
-            Ok(Some(RowEvent::Done)) => {
+            Ok(Some(RowEvent::Done | RowEvent::Rows(_))) => {
                 self.terminate("eof");
                 Ok(None)
             }

@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster streaming row reader (`reader::rows::RowReader`, Python
+  `open_stream`), issue #147: reading 300,000 rows x 8 columns takes about
+  0.4 s instead of 6.6-6.9 s (about as fast as `read_values`), still in a
+  few MB plus the shared strings. Plain rows are decoded by the byte scanner
+  `read_values` uses (anything unusual still goes to the full parser, with
+  the same values and errors), shared-string indices are checked as each
+  cell is read, the worker thread hands rows over 128 at a time, and rows
+  are decoded on the caller's thread so cell strings are not freed across
+  threads.
 - European languages ([docs/european.md](docs/european.md)): number-format
   locale tags for 23 European languages (`[$-40E]`/`[$-hu-HU]` Hungarian,
   `[$-407]` German, `[$-40C]` French, Spanish, Italian, Portuguese, Dutch,

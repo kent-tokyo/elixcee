@@ -352,6 +352,67 @@ fn row_reader_streams_rows() {
     );
 }
 
+#[test]
+fn row_reader_streams_many_rows_in_batches() {
+    use elixcee::reader::SheetCell;
+    use elixcee::reader::rows::{RowReader, RowReaderOptions};
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>a</t></si><si><t>b</t></si></sst>"#;
+    let body: String = (1..=1000)
+        .map(|r| {
+            if r == 700 {
+                // Shared-string index out of range: an error after 699 rows.
+                format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>9</v></c></row>"#)
+            } else {
+                format!(
+                    r#"<row r="{r}" spans="1:3"><c r="A{r}"><v>{r}</v></c><c r="C{r}" t="s"><v>{}</v></c></row>"#,
+                    r % 2
+                )
+            }
+        })
+        .collect();
+    let path = xlsx(
+        "many_rows.xlsx",
+        "xl/worksheets/Sheet1.xml",
+        &body,
+        &[("xl/sharedStrings.xml", sst)],
+    );
+    let mut reader = RowReader::open(&path, None, RowReaderOptions::default()).unwrap();
+    for r in 1..700u32 {
+        let row = reader.next().unwrap().unwrap();
+        assert_eq!(row.row, r);
+        assert_eq!(
+            row.cells,
+            vec![
+                Some(SheetCell::Integer(r as i64)),
+                None,
+                Some(SheetCell::Str(
+                    if r % 2 == 0 { "a" } else { "b" }.to_string()
+                )),
+            ]
+        );
+    }
+    assert!(
+        reader
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .contains("shared string")
+    );
+    assert!(reader.next().is_none());
+
+    let mut limited = RowReader::open(
+        &path,
+        None,
+        RowReaderOptions {
+            max_rows: Some(300),
+            ..RowReaderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(limited.by_ref().map(Result::unwrap).count(), 300);
+    assert!(limited.limit_reached());
+}
+
 fn write_bytes(name: &str, bytes: &[u8]) -> String {
     let path = temp_path(name);
     std::fs::write(&path, bytes).unwrap();
