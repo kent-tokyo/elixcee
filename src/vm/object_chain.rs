@@ -216,6 +216,10 @@ impl Vm {
                 }
             }
             "worksheet" | "parent" => Ok(ObjectRef::Worksheet(sheet)),
+            "mergearea" => {
+                no_args(args, "Range.MergeArea")?;
+                self.range_merge_area(&range).map(ObjectRef::Range)
+            }
             "usedrange" => self.worksheet_nav(sheet, member, args),
             other => Err(format!("Range member '{}' is not implemented", other)),
         }
@@ -815,6 +819,10 @@ impl Vm {
                 Ok(Variant::Integer(first.start_col as i64))
             }
             "areas.count" => Ok(Variant::Integer(range.areas.len() as i64)),
+            "mergecells" => {
+                no_args(args, "Range.MergeCells")?;
+                Ok(self.range_merge_cells(&range))
+            }
             _ if FORMAT_PROPERTIES.contains(&member) => {
                 no_args(args, "Range format property")?;
                 self.range_format_read(&range, member)
@@ -883,6 +891,10 @@ impl Vm {
                 _ if FORMAT_PROPERTIES.contains(&property) => {
                     let value = self.eval_expr(value)?;
                     self.range_format_write(&range, property, &value)
+                }
+                "mergecells" => {
+                    let value = self.eval_expr(value)?;
+                    self.range_merge_cells_write(&range, &value)
                 }
                 "name" => {
                     let name = vba_to_str(&self.eval_expr(value)?);
@@ -1001,6 +1013,7 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            "merge" | "unmerge" => self.range_merge_method(&range, method, args),
             "autofilter" => self.range_autofilter(range, args),
             "advancedfilter" => self.range_advanced_filter(range, args),
             "sort" => self.range_sort(range, args),
