@@ -24,14 +24,14 @@
 //! with the full reader.
 
 use super::{
-    CellList, ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
-    XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter, num_to_cell,
-    parse_cell_ref, resolve_xlsx_target, validate_shared_strings_within,
-    validate_sheet_model_within, validate_workbook_model_count, validate_workbook_sheet_elements,
-    validate_workbook_sheets, validate_xml_preamble, validate_zip_archive_with_budget,
-    xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl, xlsx_sheet_cells_validated,
-    xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels,
-    xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
+    CellList, ExcelError, ReadBudget, ReadLimits, ReadOptions, SheetCell,
+    XML_MAX_ATTRIBUTE_VALUE_BYTES, XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles,
+    XmlBudgetValidator, XmlIter, num_to_cell, parse_cell_ref, resolve_xlsx_target,
+    validate_shared_strings_within, validate_sheet_model_within, validate_workbook_model_count,
+    validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
+    validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
+    xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
+    xlsx_worksheet_rels, xml_unescape_cow, zip_part_name, zip_read_text_unvalidated_with_budget,
     zip_read_text_with_budget,
 };
 use std::borrow::Cow;
@@ -1506,6 +1506,92 @@ pub(super) fn sheet_cells_fast(
         raw_style_indices: full.raw_style_indices,
     };
     Ok(Some((data, outer, list)))
+}
+
+/// A row from [`scan_row`]: its number, its `(column, value)` pairs in
+/// document order, and the decoded strings `FastCell::Owned` points into.
+pub(super) type ScannedRow = (u32, Vec<(u32, FastCell)>, Vec<String>);
+
+/// Fast path of the streaming row reader ([`super::rows::RowReader`]): one
+/// `<row r="N">…</row>` element, decoded by the byte scanner into
+/// `(column, value)` pairs in document order.
+///
+/// Returns `None` whenever the row is anything but the plain shape the
+/// scanner handles: no or non-numeric `r`, a cell of another row, any
+/// unusual markup, control characters or `<!`, a shared-string index out of
+/// range. The caller then parses the row with the full reader, which gives
+/// the same values for every row accepted here and its own errors for the
+/// rest.
+pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
+    fn suspicious(b: u8) -> bool {
+        (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')
+            | (b == 0x7F)
+            | (b == 0xC2)
+            | (b == b'!')
+    }
+    let bytes = xml.as_bytes();
+    let (blocks, remainder) = bytes.as_chunks::<64>();
+    if blocks
+        .iter()
+        .any(|block| block.iter().fold(false, |acc, &b| acc | suspicious(b)))
+        || remainder.iter().any(|&b| suspicious(b))
+    {
+        return None;
+    }
+    let budget = ReadBudget {
+        max_work_units: None,
+        deadline: None,
+        cancellation: None,
+        consumed: 0,
+        limits: ReadLimits::default(),
+    };
+    let mut sc = Scanner::with_capacity(xml, 0, shared_len, &budget, 16);
+    sc.skip_ws();
+    if !sc.eat(b"<row") || !sc.name_ends() {
+        return None;
+    }
+    let (self_close, attrs, _) = sc.cell_attrs()?;
+    let r = attrs.r?;
+    if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number: u32 = r.parse().ok()?;
+    if number == 0 {
+        return None;
+    }
+    if !self_close {
+        loop {
+            sc.skip_to_tag()?;
+            sc.pos += 1;
+            match sc.b.get(sc.pos) {
+                Some(b'c') => {
+                    sc.pos += 1;
+                    if !sc.name_ends() {
+                        return None;
+                    }
+                    sc.cell()?;
+                }
+                Some(b'/') => {
+                    sc.pos -= 1;
+                    sc.close_tag(b"row")?;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    sc.skip_ws();
+    if sc.pos != bytes.len() {
+        return None;
+    }
+    let mut cells = Vec::with_capacity(sc.cells.len());
+    for (row, col, cell) in sc.cells {
+        if row != number {
+            return None;
+        }
+        cells.push((col, cell));
+    }
+    Some((number, cells, sc.owned))
 }
 
 #[cfg(test)]
