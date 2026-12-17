@@ -13,6 +13,25 @@ All notable changes to this project are documented in this file, following the [
   cell is read, the worker thread hands rows over 128 at a time, and rows
   are decoded on the caller's thread so cell strings are not freed across
   threads.
+- European languages ([docs/european.md](docs/european.md)): number-format
+  locale tags for 23 European languages (`[$-40E]`/`[$-hu-HU]` Hungarian,
+  `[$-407]` German, `[$-40C]` French, Spanish, Italian, Portuguese, Dutch,
+  Polish, Czech, Slovak, Russian, Ukrainian, Swedish, Danish, Norwegian,
+  Finnish, Greek, Turkish, Romanian, Croatian, Slovenian, Bulgarian) show
+  Excel's month, weekday and AM/PM names in `TEXT`, VBA `Format` and cell
+  text; they showed English names. Every name was measured in Excel for Mac.
+  Under such a tag `A/P` shows the full marker and `mmmmm` the first letter of
+  the localized month, as in Excel.
+- CSV/TSV: `elixcee convert --decimal , --thousands space|.|'` and Python
+  `read_csv(..., decimal=",", thousands=" ")` / `write_csv(..., decimal=",")`
+  read and write the decimal comma and grouped numbers of European Excel
+  exports (the delimiter defaults to `;` with a decimal comma). `cp1250`–
+  `cp1257` are accepted as names for the Windows code pages. **Rust API:**
+  `TextOptions` has two new fields, `decimal` and `thousands`; code that
+  builds it without `..TextOptions::default()` must add them.
+- `UPPER`, `LOWER` and VBA `UCase`, `LCase`, `StrConv` change one letter at a
+  time as Excel does: `UPPER("straße")` is `STRAßE` (it was `STRASSE`).
+
 - New `elixcee-mcp` crate: an MCP (Model Context Protocol) server over
   stdio, so AI assistants such as Claude can open workbooks, read and write
   cells and formulas, recalculate, run or check VBA in the sandboxed VM, and
