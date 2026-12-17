@@ -10564,7 +10564,7 @@ fn func_floor(
     Ok(as_integer_if_whole((num / sig).floor() * sig))
 }
 
-/// FLOOR.MATH / CEILING.MATH (number, [significance], [mode]). The sign of
+/// `FLOOR.MATH(number, [significance], [mode])` and `CEILING.MATH`. The sign of
 /// the significance is ignored; for a negative number a nonzero mode rounds
 /// toward zero (FLOOR.MATH) or away from zero (CEILING.MATH).
 fn func_round_math(
