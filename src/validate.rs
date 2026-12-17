@@ -1011,8 +1011,15 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
             out,
         );
         let mut table_rects: Vec<(String, Rect)> = Vec::new();
-        for (_, (ty, target)) in sheet_rels.iter().filter(|(_, (ty, _))| ty == "table") {
-            let _ = ty;
+        // In relationship-id order (`rId2` before `rId10`), so which of two
+        // clashing tables is reported does not depend on hash-map order.
+        let mut table_rels: Vec<(&String, &String)> = sheet_rels
+            .iter()
+            .filter(|(_, (ty, _))| ty == "table")
+            .map(|(id, (_, target))| (id, target))
+            .collect();
+        table_rels.sort_by(|a, b| (a.0.len(), a.0).cmp(&(b.0.len(), b.0)));
+        for (_, target) in table_rels {
             let Some(table) = package.doc(target) else {
                 continue;
             };
