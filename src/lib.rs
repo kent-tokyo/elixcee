@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod formula;
 pub mod parser;
 pub mod reader;
+pub mod repair;
 pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;
@@ -5450,6 +5451,78 @@ fn validate_workbook<'py>(py: Python<'py>, path: &str) -> PyResult<Vec<Bound<'py
             Ok(d)
         })
         .collect()
+}
+
+/// Repairs a damaged ``.xlsx``/``.xlsm`` package and writes the result to
+/// ``output`` (default: ``<name>.repaired.<ext>`` next to the input). The
+/// input is never changed; an existing ``output`` is replaced only with
+/// ``overwrite=True``.
+///
+/// Returns a dict: ``output`` (the path written), ``ok`` (no ``validate``
+/// errors remain), ``errors_before`` (``None`` when the input was not even a
+/// readable ZIP), ``errors``, ``actions`` (dicts with ``part``, ``code`` and
+/// ``message`` for every change made) and ``remaining`` (``validate``
+/// findings on the result). Raises ``ValueError`` when nothing could be
+/// recovered or the output is the input, and ``OSError`` when a file cannot
+/// be read or written.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "repair", signature = (path, output = None, overwrite = false))]
+fn repair_workbook<'py>(
+    py: Python<'py>,
+    path: &str,
+    output: Option<&str>,
+    overwrite: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if let Err(e) = std::fs::metadata(path) {
+        return Err(PyErr::new::<pyo3::exceptions::PyOSError, _>(format!(
+            "{path}: {e}"
+        )));
+    }
+    let output = output
+        .map(str::to_string)
+        .unwrap_or_else(|| repair::default_output_path(path));
+    let outcome = py
+        .detach(|| repair::repair_path(path, &output, overwrite))
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+    let finding = |f: &validate::Finding| -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("severity", f.severity.as_str())?;
+        d.set_item("part", &f.part)?;
+        d.set_item("code", f.code)?;
+        d.set_item("message", &f.message)?;
+        Ok(d)
+    };
+    let actions = outcome
+        .actions
+        .iter()
+        .map(|a| {
+            let d = PyDict::new(py);
+            d.set_item("part", &a.part)?;
+            d.set_item("code", a.code)?;
+            d.set_item("message", &a.message)?;
+            Ok(d)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let remaining = outcome
+        .remaining
+        .iter()
+        .map(finding)
+        .collect::<PyResult<Vec<_>>>()?;
+    let errors = outcome.remaining_errors();
+    let before = outcome.before.as_ref().map(|f| {
+        f.iter()
+            .filter(|f| f.severity == validate::Severity::Error)
+            .count()
+    });
+    let result = PyDict::new(py);
+    result.set_item("output", output)?;
+    result.set_item("ok", errors == 0)?;
+    result.set_item("errors_before", before)?;
+    result.set_item("errors", errors)?;
+    result.set_item("actions", actions)?;
+    result.set_item("remaining", remaining)?;
+    Ok(result)
 }
 
 #[cfg(feature = "python")]
@@ -13926,7 +13999,7 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, read_values, run_macro,
+        diagnose_macro, hello, load_workbook, open_stream, read_values, repair_workbook, run_macro,
         validate_workbook,
     };
 

@@ -291,6 +291,7 @@ dependencies = [
  "criterion",
  "elixcee-types",
  "encoding_rs",
+ "flate2",
  "libc",
  "memchr",
  "proptest",

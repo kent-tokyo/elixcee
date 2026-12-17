@@ -45,9 +45,11 @@ pub struct Finding {
 const MAX_PER_CODE_AND_PART: usize = 20;
 /// Parts larger than this (uncompressed) are not read.
 const MAX_PART_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_ROWS: u32 = 1_048_576;
-const MAX_COLS: u32 = 16_384;
+pub(crate) const MAX_ROWS: u32 = 1_048_576;
+pub(crate) const MAX_COLS: u32 = 16_384;
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// The relationships namespace in Strict OOXML.
+const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const REL_TYPE_PREFIXES: [&str; 2] = [
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
     "http://purl.oclc.org/ooxml/officeDocument/relationships/",
@@ -162,12 +164,12 @@ fn validate_reader<R: Read + Seek>(reader: R) -> Result<Vec<Finding>, String> {
     Ok(out.finish())
 }
 
-fn is_xml_part(name: &str) -> bool {
+pub(crate) fn is_xml_part(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".xml") || lower.ends_with(".rels")
 }
 
-fn decode_xml_bytes(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn decode_xml_bytes(bytes: &[u8]) -> Result<String, String> {
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if body.starts_with(&[0xFF, 0xFE]) || body.starts_with(&[0xFE, 0xFF]) {
         let little = body[0] == 0xFF;
@@ -308,7 +310,7 @@ impl Doc {
         let mut out = HashSet::new();
         for el in &self.nodes {
             for (name, value) in &el.attrs {
-                if value == REL_NS
+                if (value == REL_NS || value == STRICT_REL_NS)
                     && let Some(prefix) = name.strip_prefix("xmlns:")
                 {
                     out.insert(prefix.to_string());
@@ -319,8 +321,13 @@ impl Doc {
     }
 }
 
-fn local_name(name: &str) -> &str {
+pub(crate) fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
+}
+
+/// Whether `text` is a well-formed XML document by this module's checks.
+pub(crate) fn check_well_formed(text: &str) -> Result<(), String> {
+    parse(text).map(|_| ())
 }
 
 fn parse(text: &str) -> Result<Doc, String> {
@@ -447,7 +454,7 @@ fn memchr(needle: u8, haystack: &[u8], from: usize) -> Option<usize> {
         .map(|p| p + from)
 }
 
-fn is_name_char(c: char) -> bool {
+pub(crate) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':') || (c as u32) >= 0xB7
 }
 
@@ -668,7 +675,7 @@ fn check_content_types(package: &Package, out: &mut Findings) {
     }
 }
 
-fn expected_content_type(part: &str) -> Option<&'static str> {
+pub(crate) fn expected_content_type(part: &str) -> Option<&'static str> {
     let file = part.rsplit('/').next().unwrap_or(part);
     let dir = part.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     match dir {
@@ -686,7 +693,7 @@ fn expected_content_type(part: &str) -> Option<&'static str> {
 /// empty for an external target).
 type Rels = HashMap<String, HashMap<String, (String, String)>>;
 
-fn rels_source(rels_part: &str) -> Option<String> {
+pub(crate) fn rels_source(rels_part: &str) -> Option<String> {
     let (dir, file) = rels_part.rsplit_once('/').unwrap_or(("", rels_part));
     let source_file = file.strip_suffix(".rels")?;
     let base = dir.strip_suffix("_rels")?.trim_end_matches('/');
@@ -697,7 +704,7 @@ fn rels_source(rels_part: &str) -> Option<String> {
     })
 }
 
-fn rel_type_suffix(ty: &str) -> String {
+pub(crate) fn rel_type_suffix(ty: &str) -> String {
     for prefix in REL_TYPE_PREFIXES {
         if let Some(rest) = ty.strip_prefix(prefix) {
             return rest.to_string();
@@ -737,7 +744,9 @@ fn check_relationships(package: &Package, out: &mut Findings) -> Rels {
             .map(|(d, _)| format!("{d}/"))
             .unwrap_or_default();
         let mut ids: HashSet<String> = HashSet::new();
-        let entry = rels.entry(source.clone()).or_default();
+        // Part names are case-insensitive, so relationships are keyed in
+        // lower case.
+        let entry = rels.entry(source.to_ascii_lowercase()).or_default();
         for el in doc.children(doc.root()) {
             if el.local() != "Relationship" {
                 continue;
@@ -798,7 +807,7 @@ fn check_relationships(package: &Package, out: &mut Findings) -> Rels {
     rels
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
     }
@@ -834,7 +843,9 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
         return;
     };
     let empty = HashMap::new();
-    let workbook_rels = rels.get(&workbook_part).unwrap_or(&empty);
+    let workbook_rels = rels
+        .get(&workbook_part.to_ascii_lowercase())
+        .unwrap_or(&empty);
     let rel_prefixes = doc.rel_prefixes();
     let root = doc.root();
 
@@ -857,6 +868,16 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
                 .child(styles.root(), "cellXfs")
                 .map(|xfs| styles.children(xfs).filter(|c| c.local() == "xf").count())
         });
+    let dxf_count = workbook_rels
+        .values()
+        .find(|(ty, _)| ty == "styles")
+        .and_then(|(_, target)| package.doc(target))
+        .map(|styles| {
+            styles.child(styles.root(), "dxfs").map_or(0, |dxfs| {
+                styles.children(dxfs).filter(|c| c.local() == "dxf").count()
+            })
+        })
+        .unwrap_or(0);
 
     let mut sheet_names: HashSet<String> = HashSet::new();
     let mut sheet_ids: HashSet<String> = HashSet::new();
@@ -978,7 +999,7 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
         if sheet_doc.root().local() != "worksheet" {
             continue; // chartsheets and dialog sheets
         }
-        let sheet_rels = rels.get(part).unwrap_or(&empty);
+        let sheet_rels = rels.get(&part.to_ascii_lowercase()).unwrap_or(&empty);
         check_worksheet(
             name,
             part,
@@ -986,6 +1007,7 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
             sheet_rels,
             shared_count,
             xf_count,
+            dxf_count,
             out,
         );
         let mut table_rects: Vec<(String, Rect)> = Vec::new();
@@ -1059,7 +1081,7 @@ fn check_workbook(package: &Package, rels: &Rels, out: &mut Findings) {
 }
 
 /// Excel's rules for table (and defined) names.
-fn table_name_problem(name: &str) -> Option<&'static str> {
+pub(crate) fn table_name_problem(name: &str) -> Option<&'static str> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return Some("empty");
@@ -1103,7 +1125,7 @@ fn table_name_problem(name: &str) -> Option<&'static str> {
     None
 }
 
-fn sheet_name_problem(name: &str) -> Option<&'static str> {
+pub(crate) fn sheet_name_problem(name: &str) -> Option<&'static str> {
     if name.is_empty() {
         return Some("empty");
     }
@@ -1134,20 +1156,20 @@ fn rel_attr<'a>(el: &'a Element, prefixes: &HashSet<String>, local: &str) -> Opt
 }
 
 #[derive(Clone, Copy)]
-struct Rect {
-    r1: u32,
-    c1: u32,
-    r2: u32,
-    c2: u32,
+pub(crate) struct Rect {
+    pub(crate) r1: u32,
+    pub(crate) c1: u32,
+    pub(crate) r2: u32,
+    pub(crate) c2: u32,
 }
 
 impl Rect {
-    fn overlaps(&self, other: &Rect) -> bool {
+    pub(crate) fn overlaps(&self, other: &Rect) -> bool {
         self.r1 <= other.r2 && other.r1 <= self.r2 && self.c1 <= other.c2 && other.c1 <= self.c2
     }
 }
 
-fn parse_cell(s: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_cell(s: &str) -> Option<(u32, u32)> {
     let s = s.trim().trim_start_matches('$');
     let split = s.find(|c: char| !c.is_ascii_alphabetic())?;
     let (letters, digits) = s.split_at(split);
@@ -1166,7 +1188,7 @@ fn parse_cell(s: &str) -> Option<(u32, u32)> {
     Some((row, col))
 }
 
-fn parse_rect(s: &str) -> Option<Rect> {
+pub(crate) fn parse_rect(s: &str) -> Option<Rect> {
     let (a, b) = s.split_once(':').unwrap_or((s, s));
     let (r1, c1) = parse_cell(a)?;
     let (r2, c2) = parse_cell(b)?;
@@ -1180,7 +1202,7 @@ fn parse_rect(s: &str) -> Option<Rect> {
 
 /// `CT_Worksheet`'s child order (ECMA-376 Part 1, 18.3.1.99). Excel repairs a
 /// worksheet whose children are out of this order.
-const WORKSHEET_ORDER: [&str; 39] = [
+pub(crate) const WORKSHEET_ORDER: [&str; 39] = [
     "sheetPr",
     "dimension",
     "sheetViews",
@@ -1230,6 +1252,7 @@ fn check_worksheet(
     sheet_rels: &HashMap<String, (String, String)>,
     shared_count: Option<usize>,
     xf_count: Option<usize>,
+    dxf_count: usize,
     out: &mut Findings,
 ) {
     let root = doc.root();
@@ -1407,6 +1430,27 @@ fn check_worksheet(
                         format!("{label} has unknown type t={other:?}"),
                     ),
                 }
+            }
+        }
+    }
+
+    // Conditional-format rules point into styles.xml's <dxfs>.
+    for cf in doc
+        .children(root)
+        .filter(|c| c.local() == "conditionalFormatting")
+    {
+        for rule in doc.children(cf).filter(|c| c.local() == "cfRule") {
+            if let Some(id) = rule.attr("dxfId")
+                && id.parse::<usize>().map_or(true, |i| i >= dxf_count)
+            {
+                out.push(
+                    Severity::Error,
+                    part,
+                    "dxf-index",
+                    format!(
+                        "a conditional format uses differential format {id}, but styles.xml has only {dxf_count}"
+                    ),
+                );
             }
         }
     }
