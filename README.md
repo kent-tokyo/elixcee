@@ -96,12 +96,16 @@ elixcee <file.bas>... <MacroName> --file input.xlsx --output result.xlsx
 elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
+elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
 `validate` finds the structural problems that make Excel offer to repair a
-file, whichever library wrote it ([docs](docs/validate.md)). Use `--json` for automation. The stable output contract is documented in
+file, whichever library wrote it ([docs](docs/validate.md)). `repair` fixes
+them, and recovers files that do not open at all (a truncated download, a
+broken ZIP, malformed XML), into a new file with a list of every change
+([docs](docs/repair.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
 
 ## Supported scope

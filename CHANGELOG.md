@@ -12,6 +12,20 @@ All notable changes to this project are documented in this file, following the [
 - VBA: a reversed address such as `Range("D2:B1")` (also `Range("3:1")`,
   `Range("C:A")` and computed addresses) means the same cells as `B1:D2`, as in
   Excel. `.Address` returned `$D$2:$B$1` and writes went to the wrong cells.
+- New `elixcee repair <file> [-o out] [--json]` and `elixcee.repair(path,
+  output=None, overwrite=False)`: rebuilds a damaged `.xlsx`/`.xlsm` into a
+  new file and lists every change. It recovers files whose ZIP directory is
+  gone or truncated, re-reads malformed XML, drops dangling relationships,
+  rebuilds missing package, workbook and content-type parts, and fixes the
+  sheet, row, cell, merge and table problems `validate` reports. The input is
+  never changed. See [docs/repair.md](docs/repair.md).
+- `validate`: new `dxf-index` error for a conditional format whose `dxfId`
+  is past styles.xml's `<dxfs>`. Strict OOXML workbooks (the
+  `purl.oclc.org` relationships namespace) and parts whose names differ
+  from their relationship targets only in letter case are no longer
+  reported as broken.
+- Reader: a UTF-8 byte-order mark before a part's XML declaration no longer
+  fails the load with "non-whitespace text outside the root element".
 - VBA sorting: `Range.Sort` takes up to three keys (`Key2`, `Order2`, `Key3`,
   `Order3`, also by position), `Header:=xlGuess`, `MatchCase`,
   `Orientation:=xlLeftToRight` and `DataOption:=xlSortTextAsNumbers`, works on
