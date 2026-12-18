@@ -4,9 +4,6 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
-Reader fixes found by checking calamine's issue tracker for bugs elixcee
-shares:
-
 - `.xlsb` cells stored as short records (`BrtShortRk`, `BrtShortSt`,
   `BrtShortBool` and the rest, which leave out the column) were read as
   empty. SheetJS writes most cells this way (calamine #832).
@@ -25,6 +22,13 @@ shares:
   8 seconds to open. Each record is now parsed once (0.3 s), and very long
   values from a shared record are dropped instead of being copied into
   every format (the same shape as calamine #782).
+- Streaming row reader, issue #166: `RowReader::open` and
+  `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
+  and open files whose path is not UTF-8, such as Japanese or Chinese names
+  left in CP932/GBK by a Windows ZIP. Workbooks with sheets whose names
+  differ only in case (`Data` and `data`) now open there; a sheet name picks
+  the exact match first, then the first sheet equal ignoring case. The other
+  readers still reject such workbooks.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
