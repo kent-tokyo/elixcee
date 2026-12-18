@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- NaN and infinity no longer produce a file Excel has to repair. They used
+  to be written as `<v>NaN</v>`/`<v>inf</v>`, which XLSX can't hold; every
+  writer (`save_workbook`, `save_workbook_fast`, the stream writer, pandas
+  `to_excel`) now stores `#NUM!` for NaN and `#DIV/0!` for ±infinity, the
+  same mapping as XlsxWriter's `nan_inf_to_errors`. pandas `to_excel` still
+  writes a missing value (NaN) as an empty cell (`na_rep`). Found through the
+  xlwings issue tracker (xlwings #32, #17).
+
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells

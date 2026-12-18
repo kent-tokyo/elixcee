@@ -12194,7 +12194,8 @@ impl<'a> PlainValue<'a> {
         }
         Some(match &cell.value {
             Variant::Integer(n) => Self::Integer(*n),
-            Variant::Float(f) => Self::Float(*f),
+            // NaN/infinity take the slow path, which writes an error cell.
+            Variant::Float(f) if f.is_finite() => Self::Float(*f),
             Variant::Str(text) => Self::Str(text),
             Variant::Boolean(b) => Self::Boolean(*b),
             _ => return None,
@@ -12350,6 +12351,21 @@ fn xlsx_cell_xml<'a, W: XmlSink>(
         Variant::Integer(n) => {
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), n)?;
             Ok(true)
+        }
+        // `<v>NaN</v>`/`<v>inf</v>` is not a valid number: Excel repairs the
+        // file. Write the error a spreadsheet shows instead.
+        Variant::Float(f) if !f.is_finite() => {
+            let error = Variant::Error(
+                float_text::nonfinite_cell_error(*f).expect("a non-finite value maps to an error"),
+            );
+            xlsx_cell_xml(
+                out,
+                cell_ref,
+                &error,
+                &mut StrIndex::default(),
+                style_idx,
+                formula,
+            )
         }
         Variant::Float(f) => {
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), f)?;

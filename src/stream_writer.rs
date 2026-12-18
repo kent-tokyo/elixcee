@@ -906,6 +906,12 @@ fn push_cell(out: &mut Vec<u8>, reference: &[u8], style: u32, value: &Variant) {
             push_u64(out, n.unsigned_abs());
             out.extend_from_slice(b"</v></c>");
         }
+        Variant::Float(f) if !f.is_finite() => {
+            // XLSX has no NaN/infinity number; see `nonfinite_cell_error`.
+            let error = crate::float_text::nonfinite_cell_error(*f)
+                .expect("a non-finite value maps to an error");
+            push_cell(out, reference, style, &Variant::Error(error));
+        }
         Variant::Float(f) => {
             open(out, b"");
             match crate::float_text::FloatText::default().display(*f) {
@@ -947,6 +953,20 @@ mod tests {
         let mut out = Vec::new();
         push_cell(&mut out, b"B7", 0, value);
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn nan_and_infinity_are_written_as_error_cells() {
+        assert_eq!(
+            cell_xml(&Variant::Float(f64::NAN)),
+            "<c r=\"B7\" t=\"e\"><v>#NUM!</v></c>"
+        );
+        for value in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                cell_xml(&Variant::Float(value)),
+                "<c r=\"B7\" t=\"e\"><v>#DIV/0!</v></c>"
+            );
+        }
     }
 
     #[test]

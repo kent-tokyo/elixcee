@@ -141,6 +141,7 @@ jobs:
           python -I tests/python/test_repair.py
           python -I tests/python/test_legacy_formats.py
           python -I tests/python/test_csv.py
+          python -I tests/python/test_nonfinite_numbers.py
           python -I tests/python/test_skipped.py
           python -I tests/python/test_workbooks.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee

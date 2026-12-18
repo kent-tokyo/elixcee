@@ -42,6 +42,21 @@ impl FloatText {
     }
 }
 
+/// The error a cell shows for a value Excel's file format can't hold: XLSX
+/// has no text for NaN or infinity (`<v>inf</v>` makes Excel repair the
+/// file), so writers store `#NUM!` for NaN and `#DIV/0!` for ±infinity, the
+/// same mapping XlsxWriter's `nan_inf_to_errors` uses. `None` for a finite
+/// value.
+pub(crate) fn nonfinite_cell_error(value: f64) -> Option<crate::types::ExcelError> {
+    if value.is_nan() {
+        Some(crate::types::ExcelError::Num)
+    } else if value.is_infinite() {
+        Some(crate::types::ExcelError::DivZero)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::FloatText;
