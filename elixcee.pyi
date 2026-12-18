@@ -6,6 +6,7 @@ Row and column numbers are always 1-based (VBA / Excel convention).
 
 from __future__ import annotations
 
+import datetime
 import os
 from collections.abc import Sequence
 from typing import Any, Optional, TypedDict
@@ -1572,6 +1573,34 @@ class Vm:
 
     def column_outline_level(self, col: int | str, sheet: str | None = None) -> int:
         """The column's outline level (0-7), including a loaded file's."""
+        ...
+
+    def set_properties(
+        self,
+        *,
+        title: str | None = None,
+        subject: str | None = None,
+        creator: str | None = None,
+        keywords: str | None = None,
+        description: str | None = None,
+        last_modified_by: str | None = None,
+        revision: str | None = None,
+        category: str | None = None,
+        content_status: str | None = None,
+        identifier: str | None = None,
+        language: str | None = None,
+        version: str | None = None,
+        created: "datetime.datetime | datetime.date | str | None" = None,
+        modified: "datetime.datetime | datetime.date | str | None" = None,
+        last_printed: "datetime.datetime | datetime.date | str | None" = None,
+    ) -> None:
+        """Set document properties (``docProps/core.xml``, openpyxl's
+        ``wb.properties``). ``None`` keeps, ``""`` removes. Dates: datetime
+        (naive = UTC), date, or W3CDTF text. *modified* is not auto-stamped."""
+        ...
+
+    def properties(self) -> dict[str, str]:
+        """The document properties the saved file will have; dates as W3CDTF text."""
         ...
 
     def sort_range(

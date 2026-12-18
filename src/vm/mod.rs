@@ -14,6 +14,7 @@ use crate::parser::ast::{
 use crate::parser::{self, EntrypointResolution};
 
 mod borders;
+pub mod doc_props;
 mod filters;
 mod formatting;
 mod host_io;
@@ -2490,6 +2491,9 @@ pub struct Vm {
     /// present once the levels are authoritative; absent means "whatever the
     /// loaded sheet's XML has", which the writer reads at save.
     pub(crate) outlines: HashMap<String, outline::SheetOutline>,
+    /// Core document properties set through the API (`None` removes one);
+    /// the writer regenerates `docProps/core.xml` when this is non-empty.
+    pub(crate) document_property_edits: BTreeMap<String, Option<String>>,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -2878,6 +2882,7 @@ impl Vm {
             removed_names: Vec::new(),
             sheet_protections: HashMap::new(),
             outlines: HashMap::new(),
+            document_property_edits: BTreeMap::new(),
             workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),

@@ -19,7 +19,7 @@ worksheets, cells, values, formulas, number formats, merges, freeze panes,
 row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
 insertion, page setup / margins / print options / headers and footers, print
 area and titles, tab colour, sheet visibility, defined names, and sheet /
-workbook protection, and row/column grouping. Anything else is
+workbook protection, row/column grouping and document properties. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -260,6 +260,57 @@ class DefinedNameDict(dict):
         if default:
             return default[0]
         raise KeyError(key)
+
+
+_DOC_PROPERTIES = {
+    "title": "title", "subject": "subject", "creator": "creator", "keywords": "keywords",
+    "description": "description", "lastModifiedBy": "last_modified_by", "revision": "revision",
+    "category": "category", "contentStatus": "content_status", "identifier": "identifier",
+    "language": "language", "version": "version", "created": "created",
+    "modified": "modified", "lastPrinted": "last_printed",
+}
+_DOC_DATES = ("created", "modified", "last_printed")
+
+
+def _parse_w3cdtf(text: str) -> Any:
+    try:
+        if len(text) == 10:
+            return _dt.datetime.fromisoformat(text)
+        value = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if value.tzinfo is not None:
+            value = value.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+        return value
+    except ValueError:
+        return text
+
+
+class DocumentProperties:
+    """``wb.properties``: creator, title, subject, description, keywords,
+    category, lastModifiedBy, created, modified, lastPrinted, ... Reading and
+    assigning go straight to the workbook. Dates read back as naive UTC
+    ``datetime`` like openpyxl. ``modified`` is not stamped on save."""
+
+    def __init__(self, wb: "Workbook") -> None:
+        object.__setattr__(self, "_wb", wb)
+
+    def __getattr__(self, name: str) -> Any:
+        key = _DOC_PROPERTIES.get(name)
+        if key is None:
+            raise AttributeError(name)
+        value = self._wb.vm.properties().get(key)
+        if value is not None and key in _DOC_DATES:
+            return _parse_w3cdtf(value)
+        return value
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        key = _DOC_PROPERTIES.get(name)
+        if key is None:
+            raise AttributeError(f"DocumentProperties has no attribute {name!r}")
+        if value is None:
+            value = ""
+        elif key not in _DOC_DATES:
+            value = str(value)
+        self._wb.vm.set_properties(**{key: value})
 
 
 class _DefinedNameModule:
@@ -1294,6 +1345,10 @@ class Workbook:
         DefinedName("Rate", attr_text="Sheet1!$B$1")``, ``.add(...)`` and
         ``del`` change the workbook."""
         return DefinedNameDict(self.vm, None, dict(self.vm.defined_names()))
+
+    @property
+    def properties(self) -> DocumentProperties:
+        return DocumentProperties(self)
 
     @property
     def security(self) -> WorkbookProtection | None:

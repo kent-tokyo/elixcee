@@ -553,6 +553,35 @@ fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
     out
 }
 
+/// A document-property date from Python: W3CDTF text as given, or a
+/// `datetime` / `date` (`isoformat()`; a naive datetime is taken as UTC).
+#[cfg(feature = "python")]
+fn w3cdtf_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = value.extract::<String>() {
+        return Ok(text);
+    }
+    if !value.hasattr("isoformat")? {
+        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "dates must be a datetime, a date or W3CDTF text",
+        ));
+    }
+    let is_datetime = value.hasattr("hour")?;
+    let mut text: String = if is_datetime {
+        value
+            .call_method1("isoformat", ("T", "seconds"))?
+            .extract()?
+    } else {
+        value.call_method0("isoformat")?.extract()?
+    };
+    if is_datetime && value.getattr("tzinfo")?.is_none() {
+        text.push('Z');
+    } else if text.ends_with("+00:00") {
+        text.truncate(text.len() - 6);
+        text.push('Z');
+    }
+    Ok(text)
+}
+
 /// `"1:2"` / `"$1:$3"` (rows) or `"A:B"` / `"$A:$C"` (columns), as print titles take.
 #[cfg(feature = "python")]
 fn is_whole_axis_span(text: &str, rows: bool) -> bool {
@@ -5289,6 +5318,86 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
         self.inner
             .outline_level(&key, true, first)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Sets document properties (openpyxl's ``wb.properties``), saved in
+    /// ``docProps/core.xml``. ``None`` keeps a property, ``""`` removes it.
+    /// *created*, *modified* and *last_printed* take a ``datetime`` (naive
+    /// means UTC), a ``date`` or W3CDTF text (``"2024-03-15T09:30:00Z"``).
+    /// Unlike openpyxl, *modified* is not stamped automatically on save.
+    ///
+    /// Raises ``ValueError`` on an invalid date.
+    #[pyo3(signature = (*, title = None, subject = None, creator = None, keywords = None, description = None, last_modified_by = None, revision = None, category = None, content_status = None, identifier = None, language = None, version = None, created = None, modified = None, last_printed = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_properties(
+        &mut self,
+        title: Option<&str>,
+        subject: Option<&str>,
+        creator: Option<&str>,
+        keywords: Option<&str>,
+        description: Option<&str>,
+        last_modified_by: Option<&str>,
+        revision: Option<&str>,
+        category: Option<&str>,
+        content_status: Option<&str>,
+        identifier: Option<&str>,
+        language: Option<&str>,
+        version: Option<&str>,
+        created: Option<&Bound<'_, PyAny>>,
+        modified: Option<&Bound<'_, PyAny>>,
+        last_printed: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let mut edits: Vec<(&str, String)> = [
+            ("title", title),
+            ("subject", subject),
+            ("creator", creator),
+            ("keywords", keywords),
+            ("description", description),
+            ("last_modified_by", last_modified_by),
+            ("revision", revision),
+            ("category", category),
+            ("content_status", content_status),
+            ("identifier", identifier),
+            ("language", language),
+            ("version", version),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v.to_string())))
+        .collect();
+        for (name, value) in [
+            ("created", created),
+            ("modified", modified),
+            ("last_printed", last_printed),
+        ] {
+            if let Some(value) = value {
+                edits.push((name, w3cdtf_from_py(value)?));
+            }
+        }
+        // Validate everything before storing anything.
+        let mut trial = vm::Vm::new();
+        for (name, value) in &edits {
+            let value = (!value.is_empty()).then_some(value.as_str());
+            trial
+                .set_document_property(name, value)
+                .map_err(value_err)?;
+        }
+        for (name, value) in &edits {
+            let value = (!value.is_empty()).then_some(value.as_str());
+            self.inner
+                .set_document_property(name, value)
+                .map_err(value_err)?;
+        }
+        Ok(())
+    }
+
+    /// The document properties the saved file will have (the loaded file's
+    /// plus :meth:`set_properties` edits), by the same names; dates as
+    /// W3CDTF text. Absent properties are left out.
+    fn properties(&self) -> PyResult<std::collections::BTreeMap<String, String>> {
+        self.inner
+            .document_properties()
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
     }
 
@@ -10288,6 +10397,51 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         carried_overrides.sort_by(|a, b| a.0.cmp(&b.0));
         carried_rels.sort_by(|a, b| a.1.cmp(&b.1));
         carried_root_rels.sort_by(|a, b| a.1.cmp(&b.1));
+    }
+
+    // Document properties set through the API: regenerate docProps/core.xml
+    // from the source's values plus the edits, and make sure the package
+    // declares it.
+    if !vm.document_property_edits.is_empty() {
+        const CORE: &str = "docProps/core.xml";
+        let source_core = match passthrough.iter().position(|(name, _)| name == CORE) {
+            Some(i) => Some(passthrough.remove(i).1),
+            None => match passthrough_source {
+                Some(source) if passthrough_source_names.iter().any(|name| name == CORE) => {
+                    passthrough_source_names.retain(|name| name != CORE);
+                    reader::read_raw_zip_entry_if_present(source, CORE)?
+                }
+                _ => None,
+            },
+        };
+        let mut props = source_core
+            .map(|bytes| vm::doc_props::parse_core_properties(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default();
+        vm::doc_props::apply_edits(&mut props, &vm.document_property_edits);
+        passthrough.push((
+            CORE.to_string(),
+            vm::doc_props::core_properties_xml(&props).into_bytes(),
+        ));
+        passthrough.sort_by(|a, b| a.0.cmp(&b.0));
+        if !carried_overrides
+            .iter()
+            .any(|(part, _)| part == "/docProps/core.xml")
+        {
+            carried_overrides.push((
+                "/docProps/core.xml".to_string(),
+                vm::doc_props::CORE_PROPERTIES_CONTENT_TYPE.to_string(),
+            ));
+            carried_overrides.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        if !carried_root_rels
+            .iter()
+            .any(|(ty, _)| ty == vm::doc_props::CORE_PROPERTIES_REL_TYPE)
+        {
+            carried_root_rels.push((
+                vm::doc_props::CORE_PROPERTIES_REL_TYPE.to_string(),
+                CORE.to_string(),
+            ));
+        }
     }
 
     let worksheet_plans = plan_worksheet_output(

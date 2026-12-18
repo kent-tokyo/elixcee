@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Python: document properties. `set_properties` (title, subject, creator,
+  keywords, description, last_modified_by, revision, category,
+  content_status, identifier, language, version, created, modified,
+  last_printed; dates as `datetime` or W3CDTF text) and `properties()`.
+  The writer regenerates `docProps/core.xml` only when a property was set,
+  keeping the loaded file's other values, and adds the part to a workbook
+  that had none. `elixcee.openpyxl` maps them to `wb.properties`.
+
 - Row and column grouping (outline levels) is kept on save. The writer
   dropped `outlineLevel` / `collapsed` from every `<row>` and `<col>`, so
   grouped rows and columns lost their outline after any edit. Levels now
