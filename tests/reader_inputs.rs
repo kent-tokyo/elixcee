@@ -722,3 +722,56 @@ fn row_reader_reports_styles_dates_and_sheet_names() {
             .contains("not an Office Open XML package")
     );
 }
+
+#[test]
+fn row_reader_keeps_text_formula_spaces_odd_numbers_and_flags_errors() {
+    use elixcee::reader::SheetCell;
+    use elixcee::reader::rows::{RowReader, RowReaderOptions};
+    use elixcee_types::ExcelError;
+    // Row 1 takes the byte scanner; row 2 (a prefixed element) the full reader.
+    let path = xlsx(
+        "row_edge_values.xlsx",
+        "xl/worksheets/sheet1.xml",
+        r#"<row r="1"><c r="A1" t="str"><f>1</f><v> padded </v></c><c r="B1"><v>abc</v></c><c r="C1" t="e"><v>#SPILL!</v></c><c r="D1" t="e"><v>#N/A</v></c><c r="E1"><v>12</v></c></row><row r="2"><c r="A2" t="str"><v> padded </v></c><c r="B2"><v>abc</v></c><x:c r="C2" xmlns:x="urn:x"><x:v>1</x:v></x:c></row>"#,
+        &[],
+    );
+    let mut reader = RowReader::open(&path, None, RowReaderOptions::default()).unwrap();
+    let row = reader.next().unwrap().unwrap();
+    assert_eq!(
+        row.cells,
+        vec![
+            Some(SheetCell::Str(" padded ".to_string())),
+            Some(SheetCell::Str("abc".to_string())),
+            Some(SheetCell::Str("#SPILL!".to_string())),
+            Some(SheetCell::Error(ExcelError::NA)),
+            Some(SheetCell::Integer(12)),
+        ]
+    );
+    let errors: Vec<_> = reader.row_meta().iter().map(|m| m.error).collect();
+    assert_eq!(errors, [false, false, true, true, false]);
+    let row = reader.next().unwrap().unwrap();
+    assert_eq!(
+        row.cells,
+        vec![
+            Some(SheetCell::Str(" padded ".to_string())),
+            Some(SheetCell::Str("abc".to_string())),
+            Some(SheetCell::Integer(1)),
+        ]
+    );
+    // The whole-sheet readers agree.
+    let values: Vec<_> = read_values(&path, None)
+        .unwrap()
+        .iter()
+        .map(|(row, col, value)| (row, col, format!("{value:?}")))
+        .filter(|(_, col, _)| *col <= 2)
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (1, 1, r#"Str(" padded ")"#.to_string()),
+            (1, 2, r#"Str("abc")"#.to_string()),
+            (2, 1, r#"Str(" padded ")"#.to_string()),
+            (2, 2, r#"Str("abc")"#.to_string()),
+        ]
+    );
+}

@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Reader fixes found by comparing the streaming row reader with Calamine
+  (issue #157):
+  - A text formula's cached value (`t="str"`) keeps its leading and
+    trailing spaces, as in Excel (`=" padded "`); it was trimmed unless the
+    `<v>` had `xml:space="preserve"`. Applies to every `.xlsx` reader.
+  - Text in a number cell (`<c><v>abc</v></c>`, no `t` or `t="n"`), invalid
+    but written by some tools, is read as text instead of the cell being
+    dropped. Applies to every `.xlsx` reader.
+  - `RowReader::row_meta()` gains `CellMeta::error`: set for `t="e"` cells,
+    so newer error codes without an `ExcelError` value (`#SPILL!`, `#CALC!`,
+    `#BUSY!`, ...), which come back as text, can be told from text.
 - **Breaking (Rust API, next release is 1.2.0):** a sheet's cells are now an
   `elixcee::CellMap` instead of a `HashMap<(u32, u32), CellContent>`. It
   affects `Vm::get_sheet_cells`, `formula::evaluate` and the
