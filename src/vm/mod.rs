@@ -2079,6 +2079,9 @@ pub struct Vm {
     /// Defined names read from a source with no `xl/workbook.xml` (`.xls`),
     /// which the `.xlsx` writer emits in its place.
     pub(crate) binary_source_defined_names: Vec<reader::XlsxDefinedName>,
+    /// Lowercased sheet keys of an `.xls`/`.xlsb` source in load order: the
+    /// positions its defined names' `localSheetId` count.
+    pub(crate) binary_source_sheet_order: Vec<String>,
     /// Sheet-local named ranges: lowercase sheet key -> lowercase name -> A1 range.
     pub(crate) scoped_named_ranges: HashMap<String, HashMap<String, String>>,
     /// User-defined types: lowercase type name → vec of (field_name, vba_type).
@@ -2193,22 +2196,13 @@ pub struct Vm {
     edit_undo: Vec<EditHistoryEntry>,
     edit_redo: Vec<EditHistoryEntry>,
     edit_transaction: Option<EditTransaction>,
-    /// Set to true by `move_sheet` only; once true, `save_xlsx_impl` drops any
-    /// `<definedNames>` passthrough even if no sheet was deleted. A
-    /// `<definedName localSheetId="N">` is positional, so reordering
-    /// `sheet_order` can silently invalidate it -- rewriting `localSheetId`s
-    /// against the original load-time position order isn't done (no state
-    /// tracks that order today; see
-    /// `internal_docs/defined-names-rename-preservation-scoping.md`'s case 2),
-    /// so dropped wholesale instead, matching the same choice already made
-    /// for a deleted sheet. Never reset -- once a session has reordered a
-    /// sheet, that workbook's original `<definedNames>` can no longer be
-    /// trusted for its remaining lifetime. `rename_sheet` used to also set
-    /// this (a `<definedName>`'s TEXT can reference a sheet by name and go
-    /// stale on rename even without a position change) -- it now instead
-    /// tracks the rename in `sheet_renames_since_load` so `save_xlsx_impl` can
-    /// rewrite that text surgically rather than dropping the whole block.
-    pub(crate) defined_names_may_be_stale: bool,
+    /// Row/column inserts and deletes since load, in order, as
+    /// `(sheet key, axis, edit)`. `save_xlsx_impl` replays them over the
+    /// source file's `<definedNames>` text (print areas, print titles, named
+    /// ranges), which is re-read raw at every save rather than mirrored into
+    /// `Vm` state. Re-keyed by `rename_sheet`.
+    pub(crate) defined_name_structural_edits:
+        Vec<(String, formula::RefAxis, formula::StructuralEdit)>,
     /// Sheet renames since load, keyed by each renamed sheet's ORIGINAL
     /// lowercased name (as it appears in `<definedName>` text inside the
     /// source file's raw, unmutated `xl/workbook.xml`, re-read fresh at every
@@ -2216,7 +2210,7 @@ pub struct Vm {
     /// `save_xlsx_impl`), valued by that sheet's CURRENT display name. Lets
     /// `save_xlsx_impl` rewrite a `<definedName>`'s stale sheet-qualifier text
     /// in place instead of dropping the whole `<definedNames>` passthrough on
-    /// any rename (unlike `defined_names_may_be_stale` above, which still
+    /// any rename (unlike the old wholesale drop, which still
     /// covers `move_sheet`'s different, position-based staleness). A sheet
     /// renamed more than once in one session collapses to a single entry
     /// mapping its original name straight to its final name -- see
@@ -2763,6 +2757,7 @@ impl Vm {
             named_ranges: HashMap::new(),
             loaded_named_ranges: HashMap::new(),
             binary_source_defined_names: Vec::new(),
+            binary_source_sheet_order: Vec::new(),
             scoped_named_ranges: HashMap::new(),
             type_defs: HashMap::new(),
             col_rows: HashMap::new(),
@@ -2808,7 +2803,7 @@ impl Vm {
             edit_undo: Vec::new(),
             edit_redo: Vec::new(),
             edit_transaction: None,
-            defined_names_may_be_stale: false,
+            defined_name_structural_edits: Vec::new(),
             sheet_renames_since_load: HashMap::new(),
             deadline: None,
             cancellation: None,
@@ -3234,6 +3229,8 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
+        self.defined_name_structural_edits
+            .push((edited_key.to_string(), axis, edit));
         for address in self.loaded_named_ranges.values_mut() {
             if !address.contains('!') {
                 continue;
@@ -10650,6 +10647,11 @@ impl Vm {
         // 11. `worksheet_origins` -- re-key AND update `original_display_name` to the
         //    NEW name; `save_xlsx_impl` reads this field (not the lowercased key) to
         //    write `<sheet name="...">` on save.
+        for (key, _, _) in &mut self.defined_name_structural_edits {
+            if *key == old_key {
+                *key = new_key.clone();
+            }
+        }
         let mut origin = self.worksheet_origins.remove(&old_key).unwrap_or_default();
         origin.original_display_name = Some(new_name.to_string());
         self.worksheet_origins.insert(new_key, origin);
@@ -12525,9 +12527,8 @@ impl Vm {
     /// unimplemented "Protect Workbook" structure flag) -- no precedent in this
     /// codebase to check anything here.
     ///
-    /// Sets `defined_names_may_be_stale`, which gates `<definedNames>` passthrough
-    /// on save (see `save_xlsx_impl`) -- a `<definedName localSheetId="N">` is
-    /// positional, and reordering can silently invalidate it otherwise.
+    /// A `<definedName localSheetId="N">` is positional; `save_xlsx_impl`
+    /// recomputes it from each sheet's new position.
     pub fn move_sheet(&mut self, name: &str, new_index: usize) -> Result<(), String> {
         let key = name.to_lowercase();
         if !self.sheets.contains_key(&key) {
@@ -12538,7 +12539,6 @@ impl Vm {
         self.sheet_order.retain(|k| k != &key);
         let idx = new_index.min(self.sheet_order.len());
         self.sheet_order.insert(idx, key);
-        self.defined_names_may_be_stale = true;
         // Tab order decides which sheets a 3D span (`SUM(Jan:Mar!A1)`) covers.
         self.workbook_formula_structure_dirty = true;
         Ok(())
@@ -13946,6 +13946,7 @@ impl Vm {
         }
         if reader::is_legacy_path(path) {
             self.binary_source_defined_names = defined_names.clone();
+            self.binary_source_sheet_order = self.sheet_order.clone();
         }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
@@ -13973,6 +13974,7 @@ impl Vm {
         if reader::is_legacy_path(path) {
             let declarations = reader::binary_defined_names(path)?;
             self.binary_source_defined_names = declarations.clone();
+            self.binary_source_sheet_order = self.sheet_order.clone();
             return self.load_simple_defined_names_from_decls(&declarations);
         }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
@@ -14048,9 +14050,8 @@ impl Vm {
     /// `loaded_workbook_path` is set once, at load time, and never updated
     /// by a save -- so after `save_workbook(new_path)`, this still reads
     /// the original source file, not `new_path`, and will not reflect
-    /// edits made since loading (including a `move_sheet` that set
-    /// `defined_names_may_be_stale` and caused a later save to drop
-    /// `<definedNames>` entirely, or a `rename_sheet` that caused a later
+    /// edits made since loading (including a `move_sheet` or row insert that
+    /// changed a later save's `<definedNames>`, or a `rename_sheet` that caused a later
     /// save to rewrite some names' sheet-qualifiers and drop others -- this
     /// method has no way to know any of that happened and keeps reporting
     /// the original, pre-edit names from the source).
@@ -30203,30 +30204,15 @@ mod tests {
     }
 
     #[test]
-    fn move_sheet_flags_defined_names_as_possibly_stale() {
-        // A reorder can invalidate a positional localSheetId -- no state tracks the
-        // original load-time sheet order to recompute it against, so the whole
-        // <definedNames> passthrough is dropped instead (see the field's own doc
-        // comment for why this differs from rename_sheet below).
-        let mut vm = Vm::new();
-        vm.ensure_sheet("B");
-        assert!(!vm.defined_names_may_be_stale);
-        vm.move_sheet("B", 0).unwrap();
-        assert!(vm.defined_names_may_be_stale);
-    }
-
-    #[test]
     fn rename_sheet_no_longer_flags_defined_names_as_stale_but_tracks_the_rename() {
-        // Superseded behavior: rename_sheet used to set `defined_names_may_be_stale`
+        // Superseded behavior: rename_sheet used to drop <definedNames> wholesale
         // too (dropping <definedNames> wholesale on any rename), since a
         // <definedName>'s TEXT can dangle after a rename. It now instead tracks the
         // rename so `save_xlsx_impl` can rewrite that text surgically -- see
         // `internal_docs/defined-names-rename-preservation-scoping.md`.
         let mut vm = Vm::new();
-        assert!(!vm.defined_names_may_be_stale);
         assert!(vm.sheet_renames_since_load.is_empty());
         vm.rename_sheet("Sheet1", "Renamed").unwrap();
-        assert!(!vm.defined_names_may_be_stale);
         assert_eq!(
             vm.sheet_renames_since_load.get("sheet1"),
             Some(&"Renamed".to_string())
@@ -30493,17 +30479,6 @@ mod tests {
         vm.copy_sheet("Sheet1", "Copy").unwrap(); // source is NOT the last sheet
         assert_eq!(vm.sheet_order, vec!["sheet1", "b", "copy"]);
         assert_eq!(vm.active_sheet, "sheet1");
-    }
-
-    #[test]
-    fn copy_sheet_does_not_flag_defined_names_as_stale() {
-        // Appending never changes any EXISTING sheet's sheet_order index, so
-        // unlike move_sheet/rename_sheet there's nothing for a positional
-        // <definedName localSheetId="N"> to become stale against.
-        let mut vm = Vm::new();
-        assert!(!vm.defined_names_may_be_stale);
-        vm.copy_sheet("Sheet1", "Copy").unwrap();
-        assert!(!vm.defined_names_may_be_stale);
     }
 
     #[test]
