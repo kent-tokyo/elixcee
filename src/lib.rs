@@ -592,9 +592,42 @@ fn clone_pending_cell_style_sheets(
 }
 
 /// `<cols>` emission's merge-by-exact-range accumulator (`write_xlsx_sheet`) --
-/// `(hidden, width, style)`, one entry per exact `(min,max)` range.
-type ColAttrs = (bool, Option<f64>, Option<u32>);
+/// `(hidden, width, style, outline)`, one entry per exact `(min,max)` range.
+type ColAttrs = (
+    bool,
+    Option<f64>,
+    Option<u32>,
+    Option<vm::outline::OutlineEntry>,
+);
 type ColAttrsMap = std::collections::BTreeMap<(u32, u32), ColAttrs>;
+
+/// ` outlineLevel="n"` / ` collapsed="1"` for a `<row>` or `<col>`.
+fn outline_attrs(entry: Option<vm::outline::OutlineEntry>) -> String {
+    let Some(entry) = entry else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if entry.level > 0 {
+        out.push_str(&format!(" outlineLevel=\"{}\"", entry.level));
+    }
+    if entry.collapsed {
+        out.push_str(" collapsed=\"1\"");
+    }
+    out
+}
+
+/// Removes attribute `attr` from an element's opening tag.
+fn remove_xml_attr(xml: &str, attr: &str) -> String {
+    let needle = format!(" {attr}=\"");
+    let Some(start) = xml.find(&needle) else {
+        return xml.to_string();
+    };
+    let value_start = start + needle.len();
+    let Some(len) = xml[value_start..].find('"') else {
+        return xml.to_string();
+    };
+    format!("{}{}", &xml[..start], &xml[value_start + len + 1..])
+}
 
 /// Turns `ColAttrsMap`'s possibly-overlapping exact ranges into disjoint
 /// `<col>` ranges. Excel rejects a worksheet whose `<col>` elements overlap
@@ -617,13 +650,14 @@ fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
     for pair in points.windows(2) {
         let (start, end) = (pair[0], pair[1] - 1);
         let mut covered = false;
-        let mut attrs: ColAttrs = (false, None, None);
-        for &((min, max), (hidden, width, style)) in &entries {
+        let mut attrs: ColAttrs = (false, None, None, None);
+        for &((min, max), (hidden, width, style, outline)) in &entries {
             if min <= start && end <= max {
                 covered = true;
                 attrs.0 |= hidden;
                 attrs.1 = width.or(attrs.1);
                 attrs.2 = style.or(attrs.2);
+                attrs.3 = outline.or(attrs.3);
             }
         }
         if !covered {
@@ -637,6 +671,107 @@ fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
         }
     }
     out
+}
+
+/// A document-property date from Python: W3CDTF text as given, or a
+/// `datetime` / `date` (`isoformat()`; a naive datetime is taken as UTC).
+#[cfg(feature = "python")]
+fn w3cdtf_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(text) = value.extract::<String>() {
+        return Ok(text);
+    }
+    if !value.hasattr("isoformat")? {
+        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "dates must be a datetime, a date or W3CDTF text",
+        ));
+    }
+    let is_datetime = value.hasattr("hour")?;
+    let mut text: String = if is_datetime {
+        value
+            .call_method1("isoformat", ("T", "seconds"))?
+            .extract()?
+    } else {
+        value.call_method0("isoformat")?.extract()?
+    };
+    if is_datetime && value.getattr("tzinfo")?.is_none() {
+        text.push('Z');
+    } else if text.ends_with("+00:00") {
+        text.truncate(text.len() - 6);
+        text.push('Z');
+    }
+    Ok(text)
+}
+
+/// `"1:2"` / `"$1:$3"` (rows) or `"A:B"` / `"$A:$C"` (columns), as print titles take.
+#[cfg(feature = "python")]
+fn is_whole_axis_span(text: &str, rows: bool) -> bool {
+    let Some((a, b)) = text.split_once(':') else {
+        return false;
+    };
+    let part_ok = |p: &str| {
+        let p = p.trim_start_matches('$');
+        !p.is_empty()
+            && if rows {
+                p.chars().all(|c| c.is_ascii_digit())
+                    && p.parse::<u32>().is_ok_and(|n| (1..=1_048_576).contains(&n))
+            } else {
+                p.len() <= 3 && p.chars().all(|c| c.is_ascii_alphabetic())
+            }
+    };
+    part_ok(a) && part_ok(b)
+}
+
+#[cfg(feature = "python")]
+impl PyVm {
+    fn edit_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+        add: bool,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        if row.is_none() && col.is_none() {
+            return Err(value_err("give row and/or col".to_string()));
+        }
+        let col = match col {
+            Some(col) => Some(parse_column_span(col)?.0),
+            None => None,
+        };
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        // Validate both before changing either.
+        for (columns, index) in [(false, row), (true, col)] {
+            if let Some(index) = index {
+                let limit = if columns { 16_383 } else { 1_048_575 };
+                if index == 0 || index > limit {
+                    return Err(value_err(format!(
+                        "page break index {index} is out of range"
+                    )));
+                }
+            }
+        }
+        for (columns, index) in [(false, row), (true, col)] {
+            if let Some(index) = index {
+                self.inner
+                    .set_page_break(&key, columns, index, add)
+                    .map_err(value_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies `PageSetup` property edits to sheet `key` (all validated
+    /// before any is stored, so a bad value changes nothing).
+    fn apply_page_setup_edits(&mut self, key: &str, edits: Vec<(&str, Variant)>) -> PyResult<()> {
+        let mut trial = self.inner.page_setup_snapshot(key);
+        for (prop, value) in &edits {
+            if let Err(e) = self.inner.set_page_setup_property(key, prop, value) {
+                self.inner.restore_page_setup_snapshot(key, trial.take());
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(e));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Parses a single A1 cell address (`"B2"`, `"$B$2"`) for the Python API.
@@ -4714,6 +4849,872 @@ impl PyVm {
         }))
     }
 
+    /// Sets page-setup options of *sheet* (openpyxl's ``ws.page_setup`` and
+    /// ``ws.sheet_properties.pageSetUpPr.fitToPage``). Every argument left as
+    /// ``None`` keeps its current value.
+    ///
+    /// - *orientation*: ``"portrait"`` or ``"landscape"``.
+    /// - *paper_size*: Excel's paper-size number (1 = Letter, 9 = A4, 8 = A3).
+    /// - *scale*: print scale in percent (10-400); turns fit-to-page off.
+    /// - *fit_to_width* / *fit_to_height*: fit the print onto this many pages
+    ///   wide / tall (0 = automatic); turns fit-to-page on.
+    /// - *first_page_number*: number printed on the first page.
+    /// - *page_order*: ``"downThenOver"`` or ``"overThenDown"``.
+    /// - *black_and_white*, *draft*: print options of the same names.
+    ///
+    /// Raises ``ValueError`` on an invalid value or an unknown *sheet*.
+    #[pyo3(signature = (*, orientation = None, paper_size = None, scale = None, fit_to_width = None, fit_to_height = None, first_page_number = None, page_order = None, black_and_white = None, draft = None, sheet = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_page_setup(
+        &mut self,
+        orientation: Option<&str>,
+        paper_size: Option<i64>,
+        scale: Option<i64>,
+        fit_to_width: Option<i64>,
+        fit_to_height: Option<i64>,
+        first_page_number: Option<i64>,
+        page_order: Option<&str>,
+        black_and_white: Option<bool>,
+        draft: Option<bool>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        if scale.is_some() && (fit_to_width.is_some() || fit_to_height.is_some()) {
+            return Err(value_err(
+                "give either scale or fit_to_width/fit_to_height, not both".to_string(),
+            ));
+        }
+        let mut edits: Vec<(&str, Variant)> = Vec::new();
+        if let Some(text) = orientation {
+            let n = match text.to_ascii_lowercase().as_str() {
+                "portrait" => 1,
+                "landscape" => 2,
+                _ => {
+                    return Err(value_err(format!(
+                        "orientation must be 'portrait' or 'landscape', got {text:?}"
+                    )));
+                }
+            };
+            edits.push(("orientation", Variant::Integer(n)));
+        }
+        if let Some(n) = paper_size {
+            if !(1..=118).contains(&n) {
+                return Err(value_err(format!("paper_size must be 1 to 118, got {n}")));
+            }
+            edits.push(("papersize", Variant::Integer(n)));
+        }
+        if let Some(n) = scale {
+            edits.push(("zoom", Variant::Integer(n)));
+        }
+        for (prop, value) in [
+            ("fittopageswide", fit_to_width),
+            ("fittopagestall", fit_to_height),
+        ] {
+            if let Some(n) = value {
+                if !(0..=32767).contains(&n) {
+                    return Err(value_err(format!("fit_to_* must be 0 to 32767, got {n}")));
+                }
+                edits.push(("zoom", Variant::Boolean(false)));
+                edits.push((prop, Variant::Integer(n)));
+            }
+        }
+        if let Some(n) = first_page_number {
+            edits.push(("firstpagenumber", Variant::Integer(n)));
+        }
+        if let Some(text) = page_order {
+            let n = match text {
+                "downThenOver" => 1,
+                "overThenDown" => 2,
+                _ => {
+                    return Err(value_err(format!(
+                        "page_order must be 'downThenOver' or 'overThenDown', got {text:?}"
+                    )));
+                }
+            };
+            edits.push(("order", Variant::Integer(n)));
+        }
+        if let Some(b) = black_and_white {
+            edits.push(("blackandwhite", Variant::Boolean(b)));
+        }
+        if let Some(b) = draft {
+            edits.push(("draft", Variant::Boolean(b)));
+        }
+        self.apply_page_setup_edits(&key, edits)
+    }
+
+    /// Sets the page margins of *sheet* in inches (openpyxl's
+    /// ``ws.page_margins``). ``None`` keeps a margin as it is.
+    ///
+    /// Raises ``ValueError`` on a negative margin or an unknown *sheet*.
+    #[pyo3(signature = (*, left = None, right = None, top = None, bottom = None, header = None, footer = None, sheet = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_page_margins(
+        &mut self,
+        left: Option<f64>,
+        right: Option<f64>,
+        top: Option<f64>,
+        bottom: Option<f64>,
+        header: Option<f64>,
+        footer: Option<f64>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        let mut edits: Vec<(&str, Variant)> = Vec::new();
+        for (prop, value) in [
+            ("leftmargin", left),
+            ("rightmargin", right),
+            ("topmargin", top),
+            ("bottommargin", bottom),
+            ("headermargin", header),
+            ("footermargin", footer),
+        ] {
+            if let Some(inches) = value {
+                if !inches.is_finite() || !(0.0..=49.0).contains(&inches) {
+                    return Err(value_err(format!(
+                        "margins must be 0 to 49 inches, got {inches}"
+                    )));
+                }
+                edits.push((prop, Variant::Float(inches * 72.0)));
+            }
+        }
+        self.apply_page_setup_edits(&key, edits)
+    }
+
+    /// Sets the print options of *sheet* (openpyxl's ``ws.print_options``):
+    /// print gridlines, print row/column headings, centre on the page.
+    /// ``None`` keeps an option as it is.
+    #[pyo3(signature = (*, grid_lines = None, headings = None, horizontal_centered = None, vertical_centered = None, sheet = None))]
+    fn set_print_options(
+        &mut self,
+        grid_lines: Option<bool>,
+        headings: Option<bool>,
+        horizontal_centered: Option<bool>,
+        vertical_centered: Option<bool>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let edits: Vec<(&str, Variant)> = [
+            ("printgridlines", grid_lines),
+            ("printheadings", headings),
+            ("centerhorizontally", horizontal_centered),
+            ("centervertically", vertical_centered),
+        ]
+        .into_iter()
+        .filter_map(|(p, v)| v.map(|b| (p, Variant::Boolean(b))))
+        .collect();
+        self.apply_page_setup_edits(&key, edits)
+    }
+
+    /// Sets the page header and footer of *sheet* (openpyxl's
+    /// ``ws.oddHeader.left.text`` and so on). Each section takes Excel's
+    /// header text, codes included (``"&P / &N"`` for page numbers,
+    /// ``"&D"`` for the date, ``"&A"`` for the sheet name). ``""`` clears a
+    /// section, ``None`` keeps it.
+    #[pyo3(signature = (*, left_header = None, center_header = None, right_header = None, left_footer = None, center_footer = None, right_footer = None, sheet = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_header_footer(
+        &mut self,
+        left_header: Option<&str>,
+        center_header: Option<&str>,
+        right_header: Option<&str>,
+        left_footer: Option<&str>,
+        center_footer: Option<&str>,
+        right_footer: Option<&str>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let edits: Vec<(&str, Variant)> = [
+            ("leftheader", left_header),
+            ("centerheader", center_header),
+            ("rightheader", right_header),
+            ("leftfooter", left_footer),
+            ("centerfooter", center_footer),
+            ("rightfooter", right_footer),
+        ]
+        .into_iter()
+        .filter_map(|(p, v)| v.map(|t| (p, Variant::Str(t.into()))))
+        .collect();
+        self.apply_page_setup_edits(&key, edits)
+    }
+
+    /// Sets the print area of *sheet* (openpyxl's ``ws.print_area``), e.g.
+    /// ``"A1:F40"`` or ``"A1:B5,D1:E5"``. ``None`` removes it. Saved as the
+    /// sheet's ``_xlnm.Print_Area`` defined name.
+    ///
+    /// Raises ``ValueError`` on an invalid range or an unknown *sheet*.
+    #[pyo3(signature = (area, sheet = None))]
+    fn set_print_area(&mut self, area: Option<&str>, sheet: Option<&str>) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.apply_page_setup_edits(
+            &key,
+            vec![("printarea", Variant::Str(area.unwrap_or("").into()))],
+        )
+    }
+
+    /// Sets the rows and/or columns repeated on every printed page (openpyxl's
+    /// ``ws.print_title_rows = "1:2"`` / ``ws.print_title_cols = "A:B"``).
+    /// ``""`` removes them, ``None`` keeps them.
+    ///
+    /// Raises ``ValueError`` on an invalid range or an unknown *sheet*.
+    #[pyo3(signature = (rows = None, cols = None, sheet = None))]
+    fn set_print_titles(
+        &mut self,
+        rows: Option<&str>,
+        cols: Option<&str>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let mut edits: Vec<(&str, Variant)> = Vec::new();
+        if let Some(text) = rows {
+            let text = text.trim();
+            if !text.is_empty() && !is_whole_axis_span(text, true) {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "rows must be a row span such as '1:2', got {text:?}"
+                )));
+            }
+            edits.push(("printtitlerows", Variant::Str(text.into())));
+        }
+        if let Some(text) = cols {
+            let text = text.trim();
+            if !text.is_empty() && !is_whole_axis_span(text, false) {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "cols must be a column span such as 'A:B', got {text:?}"
+                )));
+            }
+            edits.push(("printtitlecolumns", Variant::Str(text.into())));
+        }
+        self.apply_page_setup_edits(&key, edits)
+    }
+
+    /// The page setup of *sheet* as set with :meth:`set_page_setup`,
+    /// :meth:`set_page_margins`, :meth:`set_print_options`,
+    /// :meth:`set_header_footer`, :meth:`set_print_area` and
+    /// :meth:`set_print_titles` (or a macro's ``PageSetup``), else Excel's
+    /// defaults. Margins are in inches; ``print_area`` / ``print_title_rows`` /
+    /// ``print_title_cols`` are ``None`` when unset. A loaded file's own page
+    /// setup is kept on save but not read back here.
+    #[pyo3(signature = (sheet = None))]
+    fn page_setup(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let get = |p: &str| {
+            self.inner
+                .page_setup_property(&key, p)
+                .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+        };
+        let int = |v: Variant| match v {
+            Variant::Integer(n) => Some(n),
+            Variant::Float(f) => Some(f as i64),
+            _ => None,
+        };
+        let float = |v: Variant| match v {
+            Variant::Float(f) => f,
+            Variant::Integer(n) => n as f64,
+            _ => 0.0,
+        };
+        let text = |v: Variant| match v {
+            Variant::Str(s) if !s.is_empty() => Some(s.to_string()),
+            _ => None,
+        };
+        let truthy = |v: Variant| matches!(v, Variant::Boolean(true));
+        let out = PyDict::new(py);
+        let zoom = get("zoom")?;
+        let fit = matches!(zoom, Variant::Boolean(false));
+        out.set_item(
+            "orientation",
+            if int(get("orientation")?) == Some(2) {
+                "landscape"
+            } else {
+                "portrait"
+            },
+        )?;
+        out.set_item("paper_size", int(get("papersize")?))?;
+        out.set_item("fit_to_page", fit)?;
+        out.set_item("scale", if fit { None } else { int(zoom) })?;
+        out.set_item("fit_to_width", int(get("fittopageswide")?).unwrap_or(0))?;
+        out.set_item("fit_to_height", int(get("fittopagestall")?).unwrap_or(0))?;
+        let first = int(get("firstpagenumber")?).filter(|&n| n != -4105);
+        out.set_item("first_page_number", first)?;
+        out.set_item(
+            "page_order",
+            if int(get("order")?) == Some(2) {
+                "overThenDown"
+            } else {
+                "downThenOver"
+            },
+        )?;
+        out.set_item("black_and_white", truthy(get("blackandwhite")?))?;
+        out.set_item("draft", truthy(get("draft")?))?;
+        for (name, prop) in [
+            ("left", "leftmargin"),
+            ("right", "rightmargin"),
+            ("top", "topmargin"),
+            ("bottom", "bottommargin"),
+            ("header", "headermargin"),
+            ("footer", "footermargin"),
+        ] {
+            out.set_item(format!("margin_{name}"), float(get(prop)?) / 72.0)?;
+        }
+        out.set_item("grid_lines", truthy(get("printgridlines")?))?;
+        out.set_item("headings", truthy(get("printheadings")?))?;
+        out.set_item("horizontal_centered", truthy(get("centerhorizontally")?))?;
+        out.set_item("vertical_centered", truthy(get("centervertically")?))?;
+        for prop in [
+            "leftheader",
+            "centerheader",
+            "rightheader",
+            "leftfooter",
+            "centerfooter",
+            "rightfooter",
+        ] {
+            let name = prop
+                .replacen("header", "_header", 1)
+                .replacen("footer", "_footer", 1);
+            out.set_item(name, text(get(prop)?).unwrap_or_default())?;
+        }
+        out.set_item("print_area", text(get("printarea")?))?;
+        out.set_item("print_title_rows", text(get("printtitlerows")?))?;
+        out.set_item("print_title_cols", text(get("printtitlecolumns")?))?;
+        Ok(out.into_any().unbind())
+    }
+
+    /// Sets the colour of *sheet*'s tab (openpyxl's
+    /// ``ws.sheet_properties.tabColor``) as ``"RRGGBB"`` or ``"AARRGGBB"``
+    /// hex. ``None`` removes it.
+    ///
+    /// Raises ``ValueError`` on an invalid colour or an unknown *sheet*.
+    #[pyo3(signature = (color, sheet = None))]
+    fn set_tab_color(&mut self, color: Option<&str>, sheet: Option<&str>) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_tab_color_on_sheet(&key, color)
+            .map_err(value_err)?;
+        Ok(())
+    }
+
+    /// The tab colour of *sheet* as ``"AARRGGBB"``, or ``None``. Reflects
+    /// :meth:`set_tab_color`, otherwise the loaded file's own colour (an
+    /// ``rgb`` colour only; theme and indexed tab colours read as ``None``).
+    #[pyo3(signature = (sheet = None))]
+    fn tab_color(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .tab_color_on_sheet(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Shows or hides sheet *name* (openpyxl's ``ws.sheet_state = ...``):
+    /// *state* is ``"visible"``, ``"hidden"`` or ``"veryHidden"``.
+    ///
+    /// Raises ``ValueError`` on an unknown state or sheet, when hiding the
+    /// last visible sheet, or when hiding the active sheet (activate another
+    /// one with :meth:`set_sheet` first, as in Excel).
+    fn set_sheet_state(&mut self, name: &str, state: &str) -> PyResult<()> {
+        let state = match state {
+            "visible" => vm::SheetState::Visible,
+            "hidden" => vm::SheetState::Hidden,
+            "veryHidden" => vm::SheetState::VeryHidden,
+            other => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "state must be 'visible', 'hidden' or 'veryHidden', got {other:?}"
+                )));
+            }
+        };
+        self.inner
+            .set_sheet_state(name, state)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// Adds or replaces the defined name *name* (openpyxl's
+    /// ``wb.defined_names[name] = DefinedName(name, attr_text=...)``).
+    /// *refers_to* is a formula with or without ``=``: ``"Sheet1!$A$1:$B$5"``,
+    /// ``"0.08"``, ``"Sheet1!$A$1*2"``. With *sheet* the name is local to that
+    /// sheet (openpyxl's ``ws.defined_names``).
+    ///
+    /// Raises ``ValueError`` on an invalid name, an empty formula, a built-in
+    /// ``_xlnm.`` name or an unknown *sheet*.
+    #[pyo3(signature = (name, refers_to, sheet = None))]
+    fn set_defined_name(
+        &mut self,
+        name: &str,
+        refers_to: &str,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_defined_name(name, sheet, refers_to)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// Removes the defined name *name* (workbook scope, or local to *sheet*).
+    /// Returns ``False`` when there was no such name.
+    ///
+    /// Raises ``ValueError`` if *sheet* is unknown, ``OSError`` if the loaded
+    /// file can no longer be read.
+    #[pyo3(signature = (name, sheet = None))]
+    fn remove_defined_name(&mut self, name: &str, sheet: Option<&str>) -> PyResult<bool> {
+        if let Some(sheet) = sheet {
+            self.inner
+                .resolve_sheet_key(Some(sheet))
+                .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        }
+        self.inner
+            .remove_defined_name(name, sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Protects *sheet* in the saved file (openpyxl's
+    /// ``ws.protection.sheet = True``), as Excel's "Protect Sheet" does: locked
+    /// cells can't be edited in Excel until it is unprotected. *password*
+    /// (optional) is stored as Excel's legacy hash; *password_hash* passes an
+    /// existing hash instead (as :meth:`sheet_protection` returns it).
+    /// *allow* lists what users may still do, from ``"select_locked_cells"``,
+    /// ``"select_unlocked_cells"``, ``"format_cells"``, ``"format_columns"``,
+    /// ``"format_rows"``, ``"insert_columns"``, ``"insert_rows"``,
+    /// ``"insert_hyperlinks"``, ``"delete_columns"``, ``"delete_rows"``,
+    /// ``"sort"``, ``"auto_filter"``, ``"pivot_tables"``, ``"edit_objects"``,
+    /// ``"edit_scenarios"``; the default is Excel's (selecting cells only).
+    /// Which cells are locked is the cell style's ``protection`` (see
+    /// :meth:`set_style`); every cell is locked by default.
+    ///
+    /// The legacy hash is what openpyxl writes; it hides the password but is
+    /// not strong security. Macros run by this ``Vm`` are not blocked.
+    ///
+    /// Raises ``ValueError`` on an unknown action or sheet, or both
+    /// *password* and *password_hash*.
+    #[pyo3(signature = (password = None, *, allow = None, password_hash = None, sheet = None))]
+    fn protect_sheet(
+        &mut self,
+        password: Option<&str>,
+        allow: Option<Vec<String>>,
+        password_hash: Option<&str>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        let allow: Vec<String> = allow.unwrap_or_else(|| {
+            vm::protection::DEFAULT_SHEET_ALLOW
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        });
+        let allow: Vec<&str> = allow.iter().map(String::as_str).collect();
+        let spec = vm::protection::SheetProtectionSpec::new(password, password_hash, &allow)
+            .map_err(value_err)?;
+        self.inner
+            .set_sheet_protection(&key, Some(spec))
+            .map_err(value_err)
+    }
+
+    /// Removes *sheet*'s protection in the saved file (also one the loaded
+    /// file had; no password is needed).
+    #[pyo3(signature = (sheet = None))]
+    fn unprotect_sheet(&mut self, sheet: Option<&str>) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_sheet_protection(&key, None)
+            .map_err(value_err)
+    }
+
+    /// *sheet*'s protection as it will be saved, or ``None`` when it is not
+    /// protected: ``{"password_hash": "CC1A" | None, "allow": [...]}``.
+    /// Reflects :meth:`protect_sheet`, otherwise the loaded file.
+    #[pyo3(signature = (sheet = None))]
+    fn sheet_protection(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Option<Py<PyAny>>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let Some(spec) = self
+            .inner
+            .sheet_protection(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?
+        else {
+            return Ok(None);
+        };
+        let out = PyDict::new(py);
+        out.set_item("password_hash", spec.password_hash)?;
+        out.set_item("allow", spec.allow)?;
+        Ok(Some(out.into_any().unbind()))
+    }
+
+    /// Protects the workbook structure in the saved file (openpyxl's
+    /// ``wb.security = WorkbookProtection(lockStructure=True, ...)``): with
+    /// *structure*, sheets can't be added, deleted, moved, renamed, hidden or
+    /// unhidden in Excel; with *windows*, the window layout is locked.
+    /// *password* / *password_hash* as in :meth:`protect_sheet`.
+    #[pyo3(signature = (password = None, *, structure = true, windows = false, password_hash = None))]
+    fn protect_workbook(
+        &mut self,
+        password: Option<&str>,
+        structure: bool,
+        windows: bool,
+        password_hash: Option<&str>,
+    ) -> PyResult<()> {
+        let spec = vm::protection::WorkbookProtectionSpec::new(
+            password,
+            password_hash,
+            structure,
+            windows,
+        )
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_workbook_protection(Some(spec));
+        Ok(())
+    }
+
+    /// Removes the workbook protection in the saved file.
+    fn unprotect_workbook(&mut self) {
+        self.inner.set_workbook_protection(None);
+    }
+
+    /// The workbook protection as it will be saved, or ``None``:
+    /// ``{"password_hash": ..., "structure": bool, "windows": bool}``.
+    fn workbook_protection(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(spec) = self
+            .inner
+            .workbook_protection()
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?
+        else {
+            return Ok(None);
+        };
+        let out = PyDict::new(py);
+        out.set_item("password_hash", spec.password_hash)?;
+        out.set_item("structure", spec.lock_structure)?;
+        out.set_item("windows", spec.lock_windows)?;
+        Ok(Some(out.into_any().unbind()))
+    }
+
+    /// Groups rows *start* to *end* (openpyxl's
+    /// ``ws.row_dimensions.group(start, end, outline_level, hidden)``):
+    /// they get outline level *outline_level* (1-7; 0 removes them from the
+    /// outline). With *hidden*, the rows are hidden and the group shows as
+    /// collapsed. *end* defaults to *start*.
+    ///
+    /// Raises ``ValueError`` on an invalid row, level or sheet.
+    #[pyo3(signature = (start, end = None, outline_level = 1, hidden = false, sheet = None))]
+    fn group_rows(
+        &mut self,
+        start: u32,
+        end: Option<u32>,
+        outline_level: u8,
+        hidden: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(
+                &key,
+                false,
+                start,
+                end.unwrap_or(start),
+                outline_level,
+                hidden.then_some(true),
+            )
+            .map_err(value_err)
+    }
+
+    /// Groups columns *start* to *end* (openpyxl's
+    /// ``ws.column_dimensions.group("B", "D", ...)``). Columns are 1-based
+    /// ints or letters; *start* may also be a span such as ``"B:D"``.
+    #[pyo3(signature = (start, end = None, outline_level = 1, hidden = false, sheet = None))]
+    fn group_columns(
+        &mut self,
+        start: &Bound<'_, PyAny>,
+        end: Option<&Bound<'_, PyAny>>,
+        outline_level: u8,
+        hidden: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let (first, mut last) = parse_column_span(start)?;
+        if let Some(end) = end {
+            last = parse_column_span(end)?.1;
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(
+                &key,
+                true,
+                first,
+                last,
+                outline_level,
+                hidden.then_some(true),
+            )
+            .map_err(value_err)
+    }
+
+    /// Removes rows *start* to *end* from the outline and shows them.
+    #[pyo3(signature = (start, end = None, sheet = None))]
+    fn ungroup_rows(&mut self, start: u32, end: Option<u32>, sheet: Option<&str>) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(&key, false, start, end.unwrap_or(start), 0, Some(false))
+            .map_err(value_err)
+    }
+
+    /// Removes columns *start* to *end* from the outline and shows them.
+    #[pyo3(signature = (start, end = None, sheet = None))]
+    fn ungroup_columns(
+        &mut self,
+        start: &Bound<'_, PyAny>,
+        end: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let (first, mut last) = parse_column_span(start)?;
+        if let Some(end) = end {
+            last = parse_column_span(end)?.1;
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(&key, true, first, last, 0, Some(false))
+            .map_err(value_err)
+    }
+
+    /// The outline level (0-7) of *row* (openpyxl's
+    /// ``ws.row_dimensions[row].outline_level``), including a loaded file's.
+    #[pyo3(signature = (row, sheet = None))]
+    fn row_outline_level(&mut self, row: u32, sheet: Option<&str>) -> PyResult<u8> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .outline_level(&key, false, row)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// The outline level (0-7) of column *col* (int or letter).
+    #[pyo3(signature = (col, sheet = None))]
+    fn column_outline_level(
+        &mut self,
+        col: &Bound<'_, PyAny>,
+        sheet: Option<&str>,
+    ) -> PyResult<u8> {
+        let (first, _) = parse_column_span(col)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .outline_level(&key, true, first)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Sets document properties (openpyxl's ``wb.properties``), saved in
+    /// ``docProps/core.xml``. ``None`` keeps a property, ``""`` removes it.
+    /// *created*, *modified* and *last_printed* take a ``datetime`` (naive
+    /// means UTC), a ``date`` or W3CDTF text (``"2024-03-15T09:30:00Z"``).
+    /// Unlike openpyxl, *modified* is not stamped automatically on save.
+    ///
+    /// Raises ``ValueError`` on an invalid date.
+    #[pyo3(signature = (*, title = None, subject = None, creator = None, keywords = None, description = None, last_modified_by = None, revision = None, category = None, content_status = None, identifier = None, language = None, version = None, created = None, modified = None, last_printed = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_properties(
+        &mut self,
+        title: Option<&str>,
+        subject: Option<&str>,
+        creator: Option<&str>,
+        keywords: Option<&str>,
+        description: Option<&str>,
+        last_modified_by: Option<&str>,
+        revision: Option<&str>,
+        category: Option<&str>,
+        content_status: Option<&str>,
+        identifier: Option<&str>,
+        language: Option<&str>,
+        version: Option<&str>,
+        created: Option<&Bound<'_, PyAny>>,
+        modified: Option<&Bound<'_, PyAny>>,
+        last_printed: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let mut edits: Vec<(&str, String)> = [
+            ("title", title),
+            ("subject", subject),
+            ("creator", creator),
+            ("keywords", keywords),
+            ("description", description),
+            ("last_modified_by", last_modified_by),
+            ("revision", revision),
+            ("category", category),
+            ("content_status", content_status),
+            ("identifier", identifier),
+            ("language", language),
+            ("version", version),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v.to_string())))
+        .collect();
+        for (name, value) in [
+            ("created", created),
+            ("modified", modified),
+            ("last_printed", last_printed),
+        ] {
+            if let Some(value) = value {
+                edits.push((name, w3cdtf_from_py(value)?));
+            }
+        }
+        // Validate everything before storing anything.
+        let mut trial = vm::Vm::new();
+        for (name, value) in &edits {
+            let value = (!value.is_empty()).then_some(value.as_str());
+            trial
+                .set_document_property(name, value)
+                .map_err(value_err)?;
+        }
+        for (name, value) in &edits {
+            let value = (!value.is_empty()).then_some(value.as_str());
+            self.inner
+                .set_document_property(name, value)
+                .map_err(value_err)?;
+        }
+        Ok(())
+    }
+
+    /// The document properties the saved file will have (the loaded file's
+    /// plus :meth:`set_properties` edits), by the same names; dates as
+    /// W3CDTF text. Absent properties are left out.
+    fn properties(&self) -> PyResult<std::collections::BTreeMap<String, String>> {
+        self.inner
+            .document_properties()
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Sets view options of *sheet* (openpyxl's ``ws.sheet_view``): *zoom*
+    /// (10-400 %), *show_grid_lines*, *show_headers* (row and column
+    /// headings), *show_zeros*, *right_to_left*. ``None`` keeps an option.
+    ///
+    /// Raises ``ValueError`` on an invalid zoom or an unknown *sheet*.
+    #[pyo3(signature = (*, zoom = None, show_grid_lines = None, show_headers = None, show_zeros = None, right_to_left = None, sheet = None))]
+    fn set_sheet_view(
+        &mut self,
+        zoom: Option<i64>,
+        show_grid_lines: Option<bool>,
+        show_headers: Option<bool>,
+        show_zeros: Option<bool>,
+        right_to_left: Option<bool>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        if let Some(n) = zoom
+            && !(10..=400).contains(&n)
+        {
+            return Err(value_err(format!("zoom must be 10 to 400, got {n}")));
+        }
+        let mut edits: Vec<(&str, Variant)> = Vec::new();
+        if let Some(n) = zoom {
+            edits.push(("zoom", Variant::Integer(n)));
+        }
+        for (name, value) in [
+            ("show_grid_lines", show_grid_lines),
+            ("show_headers", show_headers),
+            ("show_zeros", show_zeros),
+            ("right_to_left", right_to_left),
+        ] {
+            if let Some(b) = value {
+                edits.push((name, Variant::Boolean(b)));
+            }
+        }
+        for (name, value) in edits {
+            self.inner
+                .set_sheet_view_option(&key, name, &value)
+                .map_err(value_err)?;
+        }
+        Ok(())
+    }
+
+    /// The view options of *sheet*: ``zoom`` (int), ``show_grid_lines``,
+    /// ``show_headers``, ``show_zeros``, ``right_to_left`` (bool). Reflects
+    /// :meth:`set_sheet_view`, else the loaded file, else Excel's defaults.
+    #[pyo3(signature = (sheet = None))]
+    fn sheet_view(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let options = self
+            .inner
+            .sheet_view_options(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        let out = PyDict::new(py);
+        for (name, value) in options {
+            if name == "zoom" {
+                out.set_item(name, value.parse::<i64>().unwrap_or(100))?;
+            } else {
+                out.set_item(name, value == "1")?;
+            }
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// Adds a manual page break after *row* and/or after column *col* (int
+    /// or letter) — openpyxl's ``ws.row_breaks.append(Break(id=row))``.
+    ///
+    /// Raises ``ValueError`` when neither is given, on an out-of-range
+    /// index, or an unknown *sheet*.
+    #[pyo3(signature = (row = None, col = None, sheet = None))]
+    fn add_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        self.edit_page_break(row, col, sheet, true)
+    }
+
+    /// Removes a manual page break after *row* and/or column *col*.
+    #[pyo3(signature = (row = None, col = None, sheet = None))]
+    fn remove_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        self.edit_page_break(row, col, sheet, false)
+    }
+
+    /// The manual page breaks of *sheet*: ``{"rows": [...], "cols": [...]}``
+    /// (a break follows each listed row / column), including a loaded file's.
+    #[pyo3(signature = (sheet = None))]
+    fn page_breaks(&mut self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let breaks = self
+            .inner
+            .page_breaks_on_sheet(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        let out = PyDict::new(py);
+        out.set_item("rows", breaks.rows.into_iter().collect::<Vec<_>>())?;
+        out.set_item("cols", breaks.cols.into_iter().collect::<Vec<_>>())?;
+        Ok(out.into_any().unbind())
+    }
+
     /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
     /// link already covering it. Give exactly one of *url* (an external address
     /// such as ``"https://example.com"`` or ``"mailto:a@example.com"``, saved as
@@ -5542,6 +6543,7 @@ fn load_workbook(
         }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.loaded_sheet_shells = workbook.sheet_shells;
+        vm.set_loaded_outlines(workbook.sheet_outlines);
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
         vm.load_simple_defined_names(path)
@@ -9805,6 +10807,51 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         carried_root_rels.sort_by(|a, b| a.1.cmp(&b.1));
     }
 
+    // Document properties set through the API: regenerate docProps/core.xml
+    // from the source's values plus the edits, and make sure the package
+    // declares it.
+    if !vm.document_property_edits.is_empty() {
+        const CORE: &str = "docProps/core.xml";
+        let source_core = match passthrough.iter().position(|(name, _)| name == CORE) {
+            Some(i) => Some(passthrough.remove(i).1),
+            None => match passthrough_source {
+                Some(source) if passthrough_source_names.iter().any(|name| name == CORE) => {
+                    passthrough_source_names.retain(|name| name != CORE);
+                    reader::read_raw_zip_entry_if_present(source, CORE)?
+                }
+                _ => None,
+            },
+        };
+        let mut props = source_core
+            .map(|bytes| vm::doc_props::parse_core_properties(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default();
+        vm::doc_props::apply_edits(&mut props, &vm.document_property_edits);
+        passthrough.push((
+            CORE.to_string(),
+            vm::doc_props::core_properties_xml(&props).into_bytes(),
+        ));
+        passthrough.sort_by(|a, b| a.0.cmp(&b.0));
+        if !carried_overrides
+            .iter()
+            .any(|(part, _)| part == "/docProps/core.xml")
+        {
+            carried_overrides.push((
+                "/docProps/core.xml".to_string(),
+                vm::doc_props::CORE_PROPERTIES_CONTENT_TYPE.to_string(),
+            ));
+            carried_overrides.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        if !carried_root_rels
+            .iter()
+            .any(|(ty, _)| ty == vm::doc_props::CORE_PROPERTIES_REL_TYPE)
+        {
+            carried_root_rels.push((
+                vm::doc_props::CORE_PROPERTIES_REL_TYPE.to_string(),
+                CORE.to_string(),
+            ));
+        }
+    }
+
     let worksheet_plans = plan_worksheet_output(
         &sheet_names,
         &vm.worksheet_origins,
@@ -10297,6 +11344,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
+    let workbook_protection = match &vm.workbook_protection {
+        Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
+        None => workbook_source_xml
+            .as_deref()
+            .and_then(|xml| reader::extract_raw_element(xml, "workbookProtection")),
+    };
     let calc_pr = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "calcPr"));
@@ -10427,6 +11480,16 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         };
         name_edits.push((added.name.clone(), local, Some(added.refers_to.clone())));
     }
+    for removed in &vm.removed_names {
+        let local = match &removed.local_sheet {
+            Some(key) => match sheet_index(key) {
+                Some(i) => Some(i),
+                None => continue,
+            },
+            None => None,
+        };
+        name_edits.push((removed.name.clone(), local, None));
+    }
     for (key, name, text) in vm.print_defined_names() {
         if let Some(i) = sheet_index(&key) {
             name_edits.push((name, Some(i), text));
@@ -10439,7 +11502,9 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     };
     let workbook_fragments = OpaqueWorkbookFragments {
         root_attrs: workbook_root_attrs.as_deref(),
+        sheet_states: Some(&vm.sheet_states),
         workbook_pr: workbook_pr.as_deref(),
+        workbook_protection: workbook_protection.as_deref(),
         book_views: book_views.as_deref(),
         pivot_caches: pivot_caches.as_deref(),
         external_references: external_references.as_deref(),
@@ -10602,9 +11667,49 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
             None => sheet_views,
         };
-        let sheet_format_pr =
+        let sheet_views = match vm.sheet_view_edits.get(&plan.sheet_key) {
+            Some(edits) if !edits.is_empty() => Some(vm::sheet_view::sheet_views_with(
+                sheet_views.as_deref(),
+                edits,
+            )),
+            _ => sheet_views,
+        };
+        let mut sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
+        // Outline levels: the Vm's when it holds them (it read or edited them),
+        // else the source's own, re-read from its XML.
+        let source_outline;
+        let outline: Option<&vm::outline::SheetOutline> = match vm.outlines.get(&plan.sheet_key) {
+            Some(outline) => {
+                // `outlineLevelRow/Col` size Excel's outline bar; keep them in step.
+                if !outline.is_empty() || sheet_format_pr.is_some() {
+                    let mut xml = sheet_format_pr
+                        .take()
+                        .unwrap_or_else(|| "<sheetFormatPr defaultRowHeight=\"15\"/>".to_string());
+                    for (attr, level) in [
+                        ("outlineLevelRow", outline.max_row_level()),
+                        ("outlineLevelCol", outline.max_col_level()),
+                    ] {
+                        xml = if level > 0 {
+                            vm::page_setup::set_attr(&xml, attr, &level.to_string())
+                        } else {
+                            remove_xml_attr(&xml, attr)
+                        };
+                    }
+                    sheet_format_pr = Some(xml);
+                }
+                Some(outline)
+            }
+            None => {
+                source_outline = source_xml.and_then(vm::outline::SheetOutline::from_sheet_xml);
+                source_outline.as_ref()
+            }
+        };
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
+        let sheet_protection = match vm.sheet_protections.get(&plan.sheet_key) {
+            Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
+            None => source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetProtection")),
+        };
         let phonetic_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "phoneticPr"));
         let mut conditional_formatting = if vm.conditional_formats_cleared.contains(&plan.sheet_key)
         {
@@ -10646,8 +11751,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
         let header_footer =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
-        let row_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks"));
-        let col_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks"));
+        let (row_breaks, col_breaks) = match vm.page_breaks.get(&plan.sheet_key) {
+            Some(breaks) => (breaks.to_xml(false), breaks.to_xml(true)),
+            None => (
+                source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks")),
+                source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks")),
+            ),
+        };
         // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
         let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
             .page_setup_xml(
@@ -10795,6 +11905,8 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             sheet_pr: sheet_pr.as_deref(),
             sheet_views: sheet_views.as_deref(),
             sheet_format_pr: sheet_format_pr.as_deref(),
+            outline,
+            sheet_protection: sheet_protection.as_deref(),
             auto_filter: auto_filter.as_deref(),
             phonetic_pr: phonetic_pr.as_deref(),
             conditional_formatting: &conditional_formatting,
@@ -11747,7 +12859,10 @@ struct OpaqueWorkbookFragments<'a> {
     /// guarantee that; see that function's own doc comment for the real report this
     /// fixed.
     root_attrs: Option<&'a str>,
+    /// Hidden / very hidden sheets by sheet key, written as `<sheet state>`.
+    sheet_states: Option<&'a std::collections::HashMap<String, vm::SheetState>>,
     workbook_pr: Option<&'a str>,
+    workbook_protection: Option<&'a str>,
     book_views: Option<&'a str>,
     pivot_caches: Option<&'a str>,
     external_references: Option<&'a str>,
@@ -11905,9 +13020,13 @@ fn build_xlsx_workbook(
     }
     // CT_Workbook order (§8): fileVersion, fileSharing, workbookPr, workbookProtection,
     // bookViews, sheets, functionGroups, externalReferences, definedNames, calcPr, ...
-    for fragment in [fragments.workbook_pr, fragments.book_views]
-        .into_iter()
-        .flatten()
+    for fragment in [
+        fragments.workbook_pr,
+        fragments.workbook_protection,
+        fragments.book_views,
+    ]
+    .into_iter()
+    .flatten()
     {
         out.push_str(fragment);
         out.push('\n');
@@ -11917,10 +13036,17 @@ fn build_xlsx_workbook(
         match slot {
             SheetsEntry::Worksheet(i) => {
                 let plan = &worksheet_plans[i];
+                let state = fragments
+                    .sheet_states
+                    .and_then(|states| states.get(&plan.sheet_key))
+                    .and_then(|state| state.as_xml_attr())
+                    .map(|state| format!(" state=\"{state}\""))
+                    .unwrap_or_default();
                 out.push_str(&format!(
-                    "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"{}\"/>\n",
+                    "<sheet name=\"{}\" sheetId=\"{}\"{} r:id=\"{}\"/>\n",
                     xml_escape(&plan.display_name),
                     plan.sheet_id,
+                    state,
                     plan.workbook_rel_id
                 ));
             }
@@ -12047,6 +13173,10 @@ struct OpaqueWorksheetFragments<'a> {
     /// `<sheetViews>` (freeze panes via `<pane>`, active-cell `<selection>`).
     sheet_views: Option<&'a str>,
     sheet_format_pr: Option<&'a str>,
+    /// Row/column outline levels to write on `<row>` / `<col>`.
+    outline: Option<&'a vm::outline::SheetOutline>,
+    /// `<sheetProtection>`: the source's own, or the one set through the API.
+    sheet_protection: Option<&'a str>,
     /// `<autoFilter ref="..."><filterColumn .../>...</autoFilter>` -- unlike
     /// `table_parts`/`drawing`/`legacy_drawing` below, `CT_AutoFilter` has no `r:id` at
     /// all (confirmed against openpyxl's own writer, `worksheet/_writer.py`'s
@@ -12294,16 +13424,22 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
             col_attrs.entry((min, max)).or_default().2 = Some(style);
         }
     }
+    if let Some(outline) = fragments.outline {
+        for (&col, &entry) in &outline.cols {
+            col_attrs.entry((col, col)).or_default().3 = Some(entry);
+        }
+    }
     if !col_attrs.is_empty() {
         out.xml_str("<cols>\n")?;
-        for ((min, max), (hidden, width, style)) in disjoint_col_attrs(col_attrs) {
+        for ((min, max), (hidden, width, style, outline)) in disjoint_col_attrs(col_attrs) {
             let width_attr = width
                 .map(|w| format!(" customWidth=\"1\" width=\"{w}\""))
                 .unwrap_or_default();
             let style_attr = style.map(|s| format!(" style=\"{s}\"")).unwrap_or_default();
             let hidden_attr = if hidden { " hidden=\"1\"" } else { "" };
+            let outline_attr = outline_attrs(outline);
             out.xml_fmt(format_args!(
-                "<col min=\"{min}\" max=\"{max}\"{width_attr}{style_attr}{hidden_attr}/>\n"
+                "<col min=\"{min}\" max=\"{max}\"{width_attr}{style_attr}{hidden_attr}{outline_attr}/>\n"
             ))?;
         }
         out.xml_str("</cols>\n")?;
@@ -12368,6 +13504,12 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
                 ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
+        let row_outline = fragments.outline.map(|o| &o.rows);
+        if let Some(rows) = row_outline {
+            for &r in rows.keys() {
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
+            }
+        }
         if ordered_cells.len() > from_map {
             sort_packed_cells(&mut ordered_cells);
         }
@@ -12403,6 +13545,9 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
             out.push_str(&height_attr);
             out.push_str(&style_attr);
             out.push_str(hidden_attr);
+            if let Some(entry) = row_outline.and_then(|rows| rows.get(&row)) {
+                out.push_str(&outline_attrs(Some(*entry)));
+            }
             out.push_str(">\n");
             for &(position, content) in row_cells {
                 let c = position as u32;
@@ -12443,6 +13588,13 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
     }
 
     out.xml_str("</sheetData>\n")?;
+
+    // <sheetProtection> -- CT_Worksheet: sheetData, sheetCalcPr, sheetProtection,
+    // protectedRanges, scenarios, autoFilter, ...
+    if let Some(protection) = fragments.sheet_protection {
+        out.xml_str(protection)?;
+        out.xml_char('\n')?;
+    }
 
     // <autoFilter> — schema-ordered after <sheetData>/before <mergeCells> (CT_Worksheet's
     // real sequence has sheetCalcPr/sheetProtection/protectedRanges/scenarios/autoFilter
@@ -16778,19 +17930,19 @@ mod tests {
     #[test]
     fn disjoint_col_attrs_splits_overlapping_ranges() {
         let mut map: ColAttrsMap = std::collections::BTreeMap::new();
-        map.insert((1, 5), (false, Some(10.0), None));
-        map.insert((3, 3), (true, None, None));
+        map.insert((1, 5), (false, Some(10.0), None, None));
+        map.insert((3, 3), (true, None, None, None));
         assert_eq!(
             disjoint_col_attrs(map),
             vec![
-                ((1, 2), (false, Some(10.0), None)),
-                ((3, 3), (true, Some(10.0), None)),
-                ((4, 5), (false, Some(10.0), None)),
+                ((1, 2), (false, Some(10.0), None, None)),
+                ((3, 3), (true, Some(10.0), None, None)),
+                ((4, 5), (false, Some(10.0), None, None)),
             ]
         );
         let mut plain: ColAttrsMap = std::collections::BTreeMap::new();
-        plain.insert((1, 1), (false, Some(5.0), None));
-        plain.insert((2, 2), (false, Some(5.0), None));
+        plain.insert((1, 1), (false, Some(5.0), None, None));
+        plain.insert((2, 2), (false, Some(5.0), None, None));
         assert_eq!(disjoint_col_attrs(plain).len(), 2);
     }
 

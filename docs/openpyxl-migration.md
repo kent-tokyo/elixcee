@@ -34,7 +34,7 @@ What you gain over openpyxl:
 | `Workbook()`, `load_workbook(path, data_only=, keep_links=)` | Yes. `read_only`/`keep_vba`/`rich_text` are accepted; the VBA project of an `.xlsm` is always kept |
 | `wb.sheetnames`, `wb.active`, `wb["Name"]`, `in`, `len`, iteration | Yes |
 | `wb.create_sheet(title, index)`, `wb.remove(ws)`, `del wb[name]`, `wb.copy_worksheet(ws)`, `wb.move_sheet` | Yes |
-| `ws.title` (rename), `ws.sheet_state` | Yes (state is read-only) |
+| `ws.title` (rename), `ws.sheet_state` | Yes. Setting `"hidden"`/`"veryHidden"` on `wb.active` raises `ValueError`, as Excel refuses it |
 | `ws["A1"]`, `ws["A1:C3"]`, `ws["A"]`, `ws[1]`, `ws.cell(row, column, value)` | Yes |
 | `cell.value`, `.row`, `.column`, `.column_letter`, `.coordinate`, `.offset()` | Yes |
 | `cell.number_format`, `cell.is_date`, dates/times as values | Yes |
@@ -45,6 +45,18 @@ What you gain over openpyxl:
 | `ws.insert_rows/delete_rows/insert_cols/delete_cols` | Yes, with formula references updated |
 | `ws.merge_cells/unmerge_cells`, `ws.merged_cells` | Yes |
 | `ws.freeze_panes`, `column_dimensions[..].width/hidden`, `row_dimensions[..].height/hidden` | Yes |
+| `ws.row_dimensions.group(2, 5, outline_level=1, hidden=True)`, `ws.column_dimensions.group("B", "D")`, `.outline_level` | Yes. A hidden group also marks the next row/column collapsed, as Excel does |
+| `ws.page_setup.orientation/paperSize/scale/fitToWidth/fitToHeight/firstPageNumber/pageOrder`, `ws.sheet_properties.pageSetUpPr.fitToPage` | Yes. Setting `fitToWidth`/`fitToHeight` also turns fit-to-page on |
+| `ws.page_margins` (attributes, or `= PageMargins(...)`), `ws.print_options` | Yes |
+| `ws.oddHeader/oddFooter.left/center/right.text`, `ws.header_footer.oddHeader...` | Yes (text with Excel codes; `size`/`font`/`color` are ignored, put `&"Arial,Bold"&14` in the text). Even/first-page headers of a loaded file are kept |
+| `ws.print_area`, `ws.print_title_rows`, `ws.print_title_cols` | Yes |
+| `ws.sheet_properties.tabColor` | Yes (hex string; read back as `"AARRGGBB"`) |
+| `wb.defined_names[name] = DefinedName(name, attr_text=...)`, `.add()`, `del`, `ws.defined_names` | Yes (`elixcee.openpyxl.DefinedName`, also `workbook.defined_name.DefinedName`). `ws.defined_names` lists only names added in this session |
+| `ws.protection.sheet/password/formatCells/...`, `ws.protection = SheetProtection(...)`, `enable()`/`disable()` | Yes. Set `sheet = True` before the other flags: while the sheet is unprotected the flags are not kept |
+| `wb.security = WorkbookProtection(workbookPassword=, lockStructure=, lockWindows=)` | Yes (`elixcee.openpyxl.WorkbookProtection`, also `workbook.protection.WorkbookProtection`) |
+| `wb.properties.creator/title/subject/keywords/created/modified/...` | Yes. `modified` is not stamped automatically on save |
+| `ws.sheet_view.zoomScale/showGridLines/showRowColHeaders/showZeros/rightToLeft` | Yes |
+| `ws.row_breaks.append(Break(id=10))`, `ws.col_breaks`, `ws.page_breaks` | Yes (`elixcee.openpyxl.Break`, also `worksheet.pagebreak.Break`) |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
 | `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
 | `ws.conditional_formatting.add(...)` | Use `wb.vm.add_conditional_format("A1:A10", "cellIs", operator=">", formula="50", fill_color="FFC7CE")`; also expression, text, top/bottom, average, duplicates, color scales and data bars |

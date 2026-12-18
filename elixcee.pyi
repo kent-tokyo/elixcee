@@ -6,6 +6,7 @@ Row and column numbers are always 1-based (VBA / Excel convention).
 
 from __future__ import annotations
 
+import datetime
 import os
 from collections.abc import Sequence
 from typing import Any, Optional, TypedDict
@@ -1383,6 +1384,258 @@ class Vm:
     def freeze_panes(self, sheet: str | None = None) -> str | None:
         """The first scrollable cell of the frozen panes (e.g. ``"B2"``), or
         ``None``. Reflects :meth:`set_freeze_panes`, else the loaded file."""
+        ...
+
+    def set_page_setup(
+        self,
+        *,
+        orientation: str | None = None,
+        paper_size: int | None = None,
+        scale: int | None = None,
+        fit_to_width: int | None = None,
+        fit_to_height: int | None = None,
+        first_page_number: int | None = None,
+        page_order: str | None = None,
+        black_and_white: bool | None = None,
+        draft: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set page-setup options (openpyxl's ``ws.page_setup``). ``None`` keeps
+        a value. *orientation* is ``"portrait"``/``"landscape"``; *paper_size*
+        is Excel's number (9 = A4, 1 = Letter); *scale* (10-400 %) turns
+        fit-to-page off; *fit_to_width*/*fit_to_height* (pages, 0 = automatic)
+        turn it on; *page_order* is ``"downThenOver"``/``"overThenDown"``.
+        Raises ``ValueError`` on an invalid value or unknown *sheet*."""
+        ...
+
+    def set_page_margins(
+        self,
+        *,
+        left: float | None = None,
+        right: float | None = None,
+        top: float | None = None,
+        bottom: float | None = None,
+        header: float | None = None,
+        footer: float | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set page margins in inches (openpyxl's ``ws.page_margins``)."""
+        ...
+
+    def set_print_options(
+        self,
+        *,
+        grid_lines: bool | None = None,
+        headings: bool | None = None,
+        horizontal_centered: bool | None = None,
+        vertical_centered: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set print options (openpyxl's ``ws.print_options``)."""
+        ...
+
+    def set_header_footer(
+        self,
+        *,
+        left_header: str | None = None,
+        center_header: str | None = None,
+        right_header: str | None = None,
+        left_footer: str | None = None,
+        center_footer: str | None = None,
+        right_footer: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set header/footer sections (openpyxl's ``ws.oddHeader.left.text``),
+        Excel codes included (``"&P / &N"``). ``""`` clears, ``None`` keeps."""
+        ...
+
+    def set_print_area(self, area: str | None, sheet: str | None = None) -> None:
+        """Set the print area (``"A1:F40"``, ``"A1:B5,D1:E5"``); ``None`` removes it."""
+        ...
+
+    def set_print_titles(
+        self, rows: str | None = None, cols: str | None = None, sheet: str | None = None
+    ) -> None:
+        """Set rows (``"1:2"``) / columns (``"A:B"``) printed on every page.
+        ``""`` removes, ``None`` keeps."""
+        ...
+
+    def page_setup(self, sheet: str | None = None) -> dict[str, Any]:
+        """The page setup set in this session (or by a macro), else Excel's
+        defaults: orientation, paper_size, fit_to_page, scale, fit_to_width,
+        fit_to_height, first_page_number, page_order, black_and_white, draft,
+        margin_left/right/top/bottom/header/footer (inches), grid_lines,
+        headings, horizontal_centered, vertical_centered, left/center/right
+        _header/_footer, print_area, print_title_rows, print_title_cols."""
+        ...
+
+    def set_tab_color(self, color: str | None, sheet: str | None = None) -> None:
+        """Set the sheet tab colour as ``"RRGGBB"``/``"AARRGGBB"``; ``None`` removes it."""
+        ...
+
+    def tab_color(self, sheet: str | None = None) -> str | None:
+        """The tab colour as ``"AARRGGBB"`` (set here, else the loaded file's), or ``None``."""
+        ...
+
+    def set_sheet_state(self, name: str, state: str) -> None:
+        """Show or hide a sheet: ``"visible"``, ``"hidden"`` or ``"veryHidden"``.
+        Raises ``ValueError`` when hiding the active or last visible sheet."""
+        ...
+
+    def set_defined_name(self, name: str, refers_to: str, sheet: str | None = None) -> None:
+        """Add or replace a defined name (``"Sheet1!$A$1:$B$5"``, ``"0.08"``);
+        with *sheet*, local to that sheet."""
+        ...
+
+    def remove_defined_name(self, name: str, sheet: str | None = None) -> bool:
+        """Remove a defined name; ``False`` when there was none."""
+        ...
+
+    def protect_sheet(
+        self,
+        password: str | None = None,
+        *,
+        allow: list[str] | None = None,
+        password_hash: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Protect the sheet in the saved file (openpyxl's ``ws.protection``).
+        *allow* lists permitted actions (``"select_locked_cells"``,
+        ``"select_unlocked_cells"``, ``"format_cells"``, ``"format_columns"``,
+        ``"format_rows"``, ``"insert_columns"``, ``"insert_rows"``,
+        ``"insert_hyperlinks"``, ``"delete_columns"``, ``"delete_rows"``,
+        ``"sort"``, ``"auto_filter"``, ``"pivot_tables"``, ``"edit_objects"``,
+        ``"edit_scenarios"``); default: selecting cells only. *password* is
+        stored as Excel's legacy hash (not strong security)."""
+        ...
+
+    def unprotect_sheet(self, sheet: str | None = None) -> None:
+        """Remove the sheet's protection (also a loaded file's) in the saved file."""
+        ...
+
+    def sheet_protection(self, sheet: str | None = None) -> dict[str, Any] | None:
+        """``{"password_hash": ..., "allow": [...]}`` or ``None`` when unprotected."""
+        ...
+
+    def protect_workbook(
+        self,
+        password: str | None = None,
+        *,
+        structure: bool = True,
+        windows: bool = False,
+        password_hash: str | None = None,
+    ) -> None:
+        """Protect the workbook structure / windows in the saved file (``wb.security``)."""
+        ...
+
+    def unprotect_workbook(self) -> None:
+        """Remove the workbook protection in the saved file."""
+        ...
+
+    def workbook_protection(self) -> dict[str, Any] | None:
+        """``{"password_hash": ..., "structure": bool, "windows": bool}`` or ``None``."""
+        ...
+
+    def group_rows(
+        self,
+        start: int,
+        end: int | None = None,
+        outline_level: int = 1,
+        hidden: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Group rows *start*..*end* at *outline_level* (1-7, 0 ungroups);
+        *hidden* collapses the group (openpyxl's ``row_dimensions.group``)."""
+        ...
+
+    def group_columns(
+        self,
+        start: int | str,
+        end: int | str | None = None,
+        outline_level: int = 1,
+        hidden: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Group columns (ints, letters, or a ``"B:D"`` span)."""
+        ...
+
+    def ungroup_rows(self, start: int, end: int | None = None, sheet: str | None = None) -> None:
+        """Remove rows from the outline and show them."""
+        ...
+
+    def ungroup_columns(
+        self, start: int | str, end: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Remove columns from the outline and show them."""
+        ...
+
+    def row_outline_level(self, row: int, sheet: str | None = None) -> int:
+        """The row's outline level (0-7), including a loaded file's."""
+        ...
+
+    def column_outline_level(self, col: int | str, sheet: str | None = None) -> int:
+        """The column's outline level (0-7), including a loaded file's."""
+        ...
+
+    def set_properties(
+        self,
+        *,
+        title: str | None = None,
+        subject: str | None = None,
+        creator: str | None = None,
+        keywords: str | None = None,
+        description: str | None = None,
+        last_modified_by: str | None = None,
+        revision: str | None = None,
+        category: str | None = None,
+        content_status: str | None = None,
+        identifier: str | None = None,
+        language: str | None = None,
+        version: str | None = None,
+        created: "datetime.datetime | datetime.date | str | None" = None,
+        modified: "datetime.datetime | datetime.date | str | None" = None,
+        last_printed: "datetime.datetime | datetime.date | str | None" = None,
+    ) -> None:
+        """Set document properties (``docProps/core.xml``, openpyxl's
+        ``wb.properties``). ``None`` keeps, ``""`` removes. Dates: datetime
+        (naive = UTC), date, or W3CDTF text. *modified* is not auto-stamped."""
+        ...
+
+    def properties(self) -> dict[str, str]:
+        """The document properties the saved file will have; dates as W3CDTF text."""
+        ...
+
+    def set_sheet_view(
+        self,
+        *,
+        zoom: int | None = None,
+        show_grid_lines: bool | None = None,
+        show_headers: bool | None = None,
+        show_zeros: bool | None = None,
+        right_to_left: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set view options (openpyxl's ``ws.sheet_view``); zoom is 10-400 %."""
+        ...
+
+    def sheet_view(self, sheet: str | None = None) -> dict[str, Any]:
+        """``zoom``, ``show_grid_lines``, ``show_headers``, ``show_zeros``, ``right_to_left``."""
+        ...
+
+    def add_page_break(
+        self, row: int | None = None, col: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Add a manual page break after *row* and/or column *col*."""
+        ...
+
+    def remove_page_break(
+        self, row: int | None = None, col: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Remove a manual page break after *row* and/or column *col*."""
+        ...
+
+    def page_breaks(self, sheet: str | None = None) -> dict[str, list[int]]:
+        """``{"rows": [...], "cols": [...]}``: a break follows each listed row/column."""
         ...
 
     def sort_range(

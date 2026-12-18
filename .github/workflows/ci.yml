@@ -144,6 +144,11 @@ jobs:
           python -I tests/python/test_nonfinite_numbers.py
           python -I tests/python/test_skipped.py
           python -I tests/python/test_workbooks.py
+          python -I tests/python/test_print_settings.py
+          python -I tests/python/test_protection.py
+          python -I tests/python/test_outline.py
+          python -I tests/python/test_doc_properties.py
+          python -I tests/python/test_sheet_view.py
           python -I tests/python/test_python_dates.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 

@@ -16,8 +16,11 @@ Change one import to move an openpyxl script onto elixcee::
 
 Only the commonly used part of openpyxl's surface is provided: workbooks,
 worksheets, cells, values, formulas, number formats, merges, freeze panes,
-row/column dimensions, hyperlinks, notes (``cell.comment``) and row/column
-insertion. Anything else is
+row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
+insertion, page setup / margins / print options / headers and footers, print
+area and titles, tab colour, sheet visibility, defined names, and sheet /
+workbook protection, row/column grouping, document properties, sheet view
+options and manual page breaks. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -43,6 +46,12 @@ __all__ = [
     "Cell",
     "Comment",
     "Image",
+    "DefinedName",
+    "DefinedNameDict",
+    "PageMargins",
+    "SheetProtection",
+    "Break",
+    "WorkbookProtection",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -191,6 +200,579 @@ class _DrawingModule:
 drawing = _DrawingModule()
 
 
+class DefinedName:
+    """A defined name, like ``openpyxl.workbook.defined_name.DefinedName``.
+    *attr_text* is the formula without ``=`` (``"Sheet1!$A$1:$B$5"``).
+    Compares equal to its *attr_text* string."""
+
+    def __init__(self, name: str, attr_text: str | None = None, localSheetId: int | None = None,
+                 value: str | None = None, **kwargs: Any) -> None:
+        self.name = name
+        self.attr_text = attr_text if attr_text is not None else (value or "")
+        self.localSheetId = localSheetId
+
+    @property
+    def value(self) -> str:
+        return self.attr_text
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, DefinedName):
+            return (self.name, self.attr_text) == (other.name, other.attr_text)
+        if isinstance(other, str):
+            return self.attr_text == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.attr_text))
+
+    def __str__(self) -> str:
+        return self.attr_text
+
+    def __repr__(self) -> str:
+        return f"DefinedName(name={self.name!r}, attr_text={self.attr_text!r})"
+
+
+class DefinedNameDict(dict):
+    """``wb.defined_names`` / ``ws.defined_names``: name → :class:`DefinedName`.
+    Assigning, :meth:`add` and ``del`` change the workbook."""
+
+    def __init__(self, vm: Any, sheet: str | None, items: dict[str, str]) -> None:
+        super().__init__({k: DefinedName(k, attr_text=v) for k, v in items.items()})
+        self._vm = vm
+        self._sheet = sheet
+
+    def __setitem__(self, key: str, value: "DefinedName | str") -> None:
+        text = value.attr_text if isinstance(value, DefinedName) else str(value)
+        self._vm.set_defined_name(key, text, sheet=self._sheet)
+        super().__setitem__(key, DefinedName(key, attr_text=text.lstrip("=")))
+
+    def add(self, value: DefinedName) -> None:
+        self[value.name] = value
+
+    def __delitem__(self, key: str) -> None:
+        if not self._vm.remove_defined_name(key, sheet=self._sheet):
+            raise KeyError(key)
+        super().pop(key, None)
+
+    def pop(self, key: str, *default: Any) -> Any:  # type: ignore[override]
+        if key in self:
+            value = self[key]
+            del self[key]
+            return value
+        if default:
+            return default[0]
+        raise KeyError(key)
+
+
+_DOC_PROPERTIES = {
+    "title": "title", "subject": "subject", "creator": "creator", "keywords": "keywords",
+    "description": "description", "lastModifiedBy": "last_modified_by", "revision": "revision",
+    "category": "category", "contentStatus": "content_status", "identifier": "identifier",
+    "language": "language", "version": "version", "created": "created",
+    "modified": "modified", "lastPrinted": "last_printed",
+}
+_DOC_DATES = ("created", "modified", "last_printed")
+
+
+def _parse_w3cdtf(text: str) -> Any:
+    try:
+        if len(text) == 10:
+            return _dt.datetime.fromisoformat(text)
+        value = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if value.tzinfo is not None:
+            value = value.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+        return value
+    except ValueError:
+        return text
+
+
+class DocumentProperties:
+    """``wb.properties``: creator, title, subject, description, keywords,
+    category, lastModifiedBy, created, modified, lastPrinted, ... Reading and
+    assigning go straight to the workbook. Dates read back as naive UTC
+    ``datetime`` like openpyxl. ``modified`` is not stamped on save."""
+
+    def __init__(self, wb: "Workbook") -> None:
+        object.__setattr__(self, "_wb", wb)
+
+    def __getattr__(self, name: str) -> Any:
+        key = _DOC_PROPERTIES.get(name)
+        if key is None:
+            raise AttributeError(name)
+        value = self._wb.vm.properties().get(key)
+        if value is not None and key in _DOC_DATES:
+            return _parse_w3cdtf(value)
+        return value
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        key = _DOC_PROPERTIES.get(name)
+        if key is None:
+            raise AttributeError(f"DocumentProperties has no attribute {name!r}")
+        if value is None:
+            value = ""
+        elif key not in _DOC_DATES:
+            value = str(value)
+        self._wb.vm.set_properties(**{key: value})
+
+
+class _DefinedNameModule:
+    """Stands in for ``openpyxl.workbook.defined_name``."""
+
+    DefinedName = DefinedName
+    DefinedNameDict = DefinedNameDict
+
+
+_PROTECTION_FLAGS = {
+    # openpyxl attribute: (Vm allow-name, openpyxl default). True = locked.
+    "objects": ("edit_objects", False),
+    "scenarios": ("edit_scenarios", False),
+    "formatCells": ("format_cells", True),
+    "formatColumns": ("format_columns", True),
+    "formatRows": ("format_rows", True),
+    "insertColumns": ("insert_columns", True),
+    "insertRows": ("insert_rows", True),
+    "insertHyperlinks": ("insert_hyperlinks", True),
+    "deleteColumns": ("delete_columns", True),
+    "deleteRows": ("delete_rows", True),
+    "selectLockedCells": ("select_locked_cells", False),
+    "selectUnlockedCells": ("select_unlocked_cells", False),
+    "sort": ("sort", True),
+    "autoFilter": ("auto_filter", True),
+    "pivotTables": ("pivot_tables", True),
+}
+
+
+def hash_password(plaintext_password: str = "") -> str:
+    """Excel's legacy password hash, like ``openpyxl.utils.protection.hash_password``."""
+    password = 0
+    for idx, char in enumerate(plaintext_password, 1):
+        value = ord(char) << idx
+        password ^= (value & 0x7FFF) | (value >> 15)
+    password ^= len(plaintext_password)
+    password ^= 0xCE4B
+    return format(password & 0xFFFF, "X")
+
+
+class SheetProtection:
+    """``ws.protection``. As in openpyxl, ``sheet=True`` protects the sheet and
+    each other flag set to ``True`` locks that action. ``password`` takes
+    plain text and stores Excel's hash."""
+
+    def __init__(self, ws: "Worksheet | None" = None, sheet: bool = False,
+                 password: str | None = None, **flags: bool) -> None:
+        state: dict[str, Any] = {k: d for k, (_, d) in _PROTECTION_FLAGS.items()}
+        state["sheet"] = False
+        state["password"] = None
+        if ws is not None:
+            current = ws._vm.sheet_protection(sheet=ws.title)
+            if current is not None:
+                allowed = set(current["allow"])
+                for attr, (name, _) in _PROTECTION_FLAGS.items():
+                    state[attr] = name not in allowed
+                state["sheet"] = True
+                state["password"] = current["password_hash"]
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_state", state)
+        for key, value in flags.items():
+            self._check(key)
+            state[key] = bool(value)
+        if sheet:
+            state["sheet"] = True
+        if password:
+            state["password"] = hash_password(password)
+
+    @staticmethod
+    def _check(name: str) -> None:
+        if name not in _PROTECTION_FLAGS and name not in ("sheet", "password"):
+            raise AttributeError(f"SheetProtection has no attribute {name!r}")
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        self._check(name)
+        return self._state[name]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        self._check(name)
+        if name == "password":
+            value = hash_password(value) if value else None
+        elif value is not None:
+            value = bool(value)
+        self._state[name] = value
+        self._apply()
+
+    def set_password(self, value: str = "", already_hashed: bool = False) -> None:
+        self._state["password"] = (value if already_hashed else hash_password(value)) if value else None
+        self._apply()
+
+    def enable(self) -> None:
+        self.sheet = True
+
+    def disable(self) -> None:
+        self.sheet = False
+
+    def _apply(self) -> None:
+        ws = self._ws
+        if ws is None:
+            return
+        ws._apply_protection(self._state)
+
+    def __bool__(self) -> bool:
+        return bool(self._state["sheet"])
+
+
+class WorkbookProtection:
+    """``wb.security``, like ``openpyxl.workbook.protection.WorkbookProtection``.
+    ``workbookPassword`` takes plain text and stores Excel's hash."""
+
+    def __init__(self, workbookPassword: str | None = None, lockStructure: bool = False,
+                 lockWindows: bool = False, **kwargs: Any) -> None:
+        self._wb: "Workbook | None" = None
+        self._hash = hash_password(workbookPassword) if workbookPassword else None
+        self._structure = bool(lockStructure)
+        self._windows = bool(lockWindows)
+
+    @property
+    def workbookPassword(self) -> str | None:
+        return self._hash
+
+    @workbookPassword.setter
+    def workbookPassword(self, value: str | None) -> None:
+        self._hash = hash_password(value) if value else None
+        self._apply()
+
+    def set_workbook_password(self, value: str = "", already_hashed: bool = False) -> None:
+        self._hash = (value if already_hashed else hash_password(value)) if value else None
+        self._apply()
+
+    @property
+    def lockStructure(self) -> bool:
+        return self._structure
+
+    @lockStructure.setter
+    def lockStructure(self, value: bool) -> None:
+        self._structure = bool(value)
+        self._apply()
+
+    @property
+    def lockWindows(self) -> bool:
+        return self._windows
+
+    @lockWindows.setter
+    def lockWindows(self, value: bool) -> None:
+        self._windows = bool(value)
+        self._apply()
+
+    def _apply(self) -> None:
+        if self._wb is not None:
+            self._wb.vm.protect_workbook(structure=self._structure, windows=self._windows,
+                                         password_hash=self._hash)
+
+
+class _ProtectionModule:
+    WorkbookProtection = WorkbookProtection
+
+
+class _WorksheetProtectionModule:
+    SheetProtection = SheetProtection
+
+
+class _WorkbookModule:
+    defined_name = _DefinedNameModule()
+    protection = _ProtectionModule()
+
+
+workbook = _WorkbookModule()
+
+
+_SHEET_VIEW_FIELDS = {
+    "zoomScale": "zoom",
+    "showGridLines": "show_grid_lines",
+    "showRowColHeaders": "show_headers",
+    "showZeros": "show_zeros",
+    "rightToLeft": "right_to_left",
+}
+
+
+class _SheetView:
+    """``ws.sheet_view``: zoomScale, showGridLines, showRowColHeaders,
+    showZeros, rightToLeft."""
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    def __getattr__(self, name: str) -> Any:
+        key = _SHEET_VIEW_FIELDS.get(name)
+        if key is None:
+            raise AttributeError(name)
+        return self._ws._vm.sheet_view(sheet=self._ws.title)[key]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        key = _SHEET_VIEW_FIELDS.get(name)
+        if key is None:
+            raise AttributeError(f"sheet_view.{name} is not supported")
+        if value is None:
+            return
+        value = int(value) if key == "zoom" else bool(value)
+        self._ws._vm.set_sheet_view(**{key: value}, sheet=self._ws.title)
+
+
+class Break:
+    """A manual page break after row / column *id*, like
+    ``openpyxl.worksheet.pagebreak.Break``."""
+
+    def __init__(self, id: int = 0, min: int | None = None, max: int | None = None,
+                 man: bool = True, pt: bool | None = None) -> None:
+        self.id = id
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Break) and other.id == self.id
+
+    def __repr__(self) -> str:
+        return f"Break(id={self.id})"
+
+
+class _PageBreakList:
+    """``ws.row_breaks`` / ``ws.col_breaks``: ``append(Break(id=n))``,
+    ``remove(Break(id=n))``, iteration, ``len()``, ``count``, ``brk``."""
+
+    def __init__(self, ws: "Worksheet", axis: str) -> None:
+        self._ws, self._axis = ws, axis
+
+    def _ids(self) -> list[int]:
+        return list(self._ws._vm.page_breaks(sheet=self._ws.title)[self._axis])
+
+    def _arg(self, brk: "Break | int") -> dict[str, int]:
+        index = brk.id if isinstance(brk, Break) else int(brk)
+        return {"row" if self._axis == "rows" else "col": index}
+
+    def append(self, brk: "Break | int | None" = None) -> None:
+        if brk is None:
+            ids = self._ids()
+            brk = Break(id=(max(ids) + 1) if ids else 1)
+        self._ws._vm.add_page_break(**self._arg(brk), sheet=self._ws.title)
+
+    def remove(self, brk: "Break | int") -> None:
+        self._ws._vm.remove_page_break(**self._arg(brk), sheet=self._ws.title)
+
+    @property
+    def brk(self) -> tuple[Break, ...]:
+        return tuple(Break(id=i) for i in self._ids())
+
+    @property
+    def count(self) -> int:
+        return len(self._ids())
+
+    def __iter__(self) -> Iterator[Break]:
+        return iter(self.brk)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __bool__(self) -> bool:
+        return self.count > 0
+
+
+class _PageBreakModule:
+    """Stands in for ``openpyxl.worksheet.pagebreak``."""
+
+    Break = Break
+    RowBreak = _PageBreakList
+    ColBreak = _PageBreakList
+
+
+class _WorksheetModule:
+    protection = _WorksheetProtectionModule()
+    pagebreak = _PageBreakModule()
+
+
+worksheet = _WorksheetModule()
+
+
+class _PageSettings:
+    """Base for the page-setup views: attribute writes go to one Vm setter."""
+
+    _fields: dict[str, str] = {}
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    def _current(self) -> dict[str, Any]:
+        return self._ws._vm.page_setup(sheet=self._ws.title)
+
+    def __getattr__(self, name: str) -> Any:
+        fields = type(self)._fields
+        if name in fields:
+            return self._current()[fields[name]]
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name not in type(self)._fields:
+            raise AttributeError(f"{type(self).__name__} has no setting {name!r}")
+        self._set(name, value)
+
+    def _set(self, name: str, value: Any) -> None:
+        raise NotImplementedError
+
+
+class PrintPageSetup(_PageSettings):
+    """``ws.page_setup``: orientation, paperSize, scale, fitToWidth,
+    fitToHeight, firstPageNumber, pageOrder, blackAndWhite, draft. Setting
+    fitToWidth/fitToHeight also turns fit-to-page on, and setting scale turns
+    it off (openpyxl leaves that to ``sheet_properties.pageSetUpPr.fitToPage``,
+    which works here too)."""
+
+    _fields = {
+        "orientation": "orientation",
+        "paperSize": "paper_size",
+        "scale": "scale",
+        "fitToWidth": "fit_to_width",
+        "fitToHeight": "fit_to_height",
+        "firstPageNumber": "first_page_number",
+        "pageOrder": "page_order",
+        "blackAndWhite": "black_and_white",
+        "draft": "draft",
+    }
+
+    def _set(self, name: str, value: Any) -> None:
+        if value is None:
+            return
+        arg = PrintPageSetup._fields[name]
+        if arg in ("paper_size", "scale", "fit_to_width", "fit_to_height", "first_page_number"):
+            value = int(value)
+        self._ws._vm.set_page_setup(**{arg: value}, sheet=self._ws.title)
+
+
+class PageMargins(_PageSettings):
+    """``ws.page_margins`` (inches). ``PageMargins(left=..., ...)`` also builds
+    a value to assign with ``ws.page_margins = PageMargins(...)``."""
+
+    _fields = {k: "margin_" + k for k in ("left", "right", "top", "bottom", "header", "footer")}
+
+    def __init__(self, ws: "Worksheet | None" = None, left: float = 0.7, right: float = 0.7,
+                 top: float = 0.75, bottom: float = 0.75, header: float = 0.3,
+                 footer: float = 0.3) -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_values", dict(left=left, right=right, top=top,
+                                                 bottom=bottom, header=header, footer=footer))
+
+    def __getattr__(self, name: str) -> Any:
+        if self._ws is None and name in PageMargins._fields:
+            return self._values[name]
+        return super().__getattr__(name)
+
+    def _set(self, name: str, value: Any) -> None:
+        if self._ws is None:
+            self._values[name] = value
+        elif value is not None:
+            self._ws._vm.set_page_margins(**{name: float(value)}, sheet=self._ws.title)
+
+
+class PrintOptions(_PageSettings):
+    """``ws.print_options``: gridLines, headings, horizontalCentered,
+    verticalCentered."""
+
+    _fields = {
+        "gridLines": "grid_lines",
+        "headings": "headings",
+        "horizontalCentered": "horizontal_centered",
+        "verticalCentered": "vertical_centered",
+    }
+
+    def _set(self, name: str, value: Any) -> None:
+        if value is not None:
+            self._ws._vm.set_print_options(**{PrintOptions._fields[name]: bool(value)},
+                                           sheet=self._ws.title)
+
+
+class _HeaderFooterPart:
+    """One section (``.left`` / ``.center`` / ``.right``) of a header or footer."""
+
+    def __init__(self, ws: "Worksheet", key: str) -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_key", key)
+
+    @property
+    def text(self) -> str | None:
+        return self._ws._vm.page_setup(sheet=self._ws.title)[self._key] or None
+
+    @text.setter
+    def text(self, value: str | None) -> None:
+        self._ws._vm.set_header_footer(**{self._key: value or ""}, sheet=self._ws.title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "text":
+            object.__setattr__(self, name, value)
+        # size / font / color are accepted and ignored: put Excel codes
+        # (``&"Arial,Bold"&14``) in the text instead.
+
+
+class _HeaderFooterItem:
+    def __init__(self, ws: "Worksheet", kind: str) -> None:
+        self.left = _HeaderFooterPart(ws, "left_" + kind)
+        self.center = _HeaderFooterPart(ws, "center_" + kind)
+        self.right = _HeaderFooterPart(ws, "right_" + kind)
+
+
+class _HeaderFooter:
+    def __init__(self, ws: "Worksheet") -> None:
+        self.oddHeader = _HeaderFooterItem(ws, "header")
+        self.oddFooter = _HeaderFooterItem(ws, "footer")
+
+
+class _PageSetupProperties:
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    @property
+    def fitToPage(self) -> bool:
+        return bool(self._ws._vm.page_setup(sheet=self._ws.title)["fit_to_page"])
+
+    @fitToPage.setter
+    def fitToPage(self, value: bool) -> None:
+        vm, title = self._ws._vm, self._ws.title
+        current = vm.page_setup(sheet=title)
+        if value and not current["fit_to_page"]:
+            vm.set_page_setup(fit_to_width=current["fit_to_width"],
+                              fit_to_height=current["fit_to_height"], sheet=title)
+        elif not value and current["fit_to_page"]:
+            vm.set_page_setup(scale=100, sheet=title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name != "fitToPage":
+            raise AttributeError(name)
+        object.__setattr__(self, name, value)
+
+
+class _SheetProperties:
+    """``ws.sheet_properties``: tabColor and pageSetUpPr.fitToPage."""
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "pageSetUpPr", _PageSetupProperties(ws))
+
+    @property
+    def tabColor(self) -> str | None:
+        return self._ws._vm.tab_color(sheet=self._ws.title)
+
+    @tabColor.setter
+    def tabColor(self, value: Any) -> None:
+        if value is not None and not isinstance(value, str):
+            value = getattr(value, "rgb", value)
+        self._ws._vm.set_tab_color(value, sheet=self._ws.title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name != "tabColor":
+            raise AttributeError(f"sheet_properties.{name} is not supported")
+        object.__setattr__(self, name, value)
+
+
+def _quote_title(title: str) -> str:
+    if _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", title) and not _CELL_RE.match(title):
+        return title
+    return "'" + title.replace("'", "''") + "'"
+
+
 def _as_formula(text: str) -> str:
     return text if text.startswith("=") else "=" + text
 
@@ -293,6 +875,19 @@ class _Dimension:
         self._ws._vm.set_row_height(self._key, value, sheet=self._ws.title)
 
     @property
+    def outline_level(self) -> int:
+        if self._axis == "row":
+            return self._ws._vm.row_outline_level(self._key, sheet=self._ws.title)
+        return self._ws._vm.column_outline_level(self._key, sheet=self._ws.title)
+
+    @outline_level.setter
+    def outline_level(self, level: int) -> None:
+        if self._axis == "row":
+            self._ws._vm.group_rows(self._key, outline_level=int(level), sheet=self._ws.title)
+        else:
+            self._ws._vm.group_columns(self._key, outline_level=int(level), sheet=self._ws.title)
+
+    @property
     def hidden(self) -> bool:
         if self._axis == "row":
             return self._key in self._ws._vm.hidden_rows(sheet=self._ws.title)
@@ -311,6 +906,17 @@ class _Dimension:
 class _Dimensions:
     def __init__(self, ws: "Worksheet", axis: str) -> None:
         self._ws, self._axis = ws, axis
+
+    def group(self, start: Any, end: Any = None, outline_level: int = 1, hidden: bool = False) -> None:
+        """Group rows / columns *start* to *end* (openpyxl's
+        ``ws.row_dimensions.group(2, 5, hidden=True)`` /
+        ``ws.column_dimensions.group("B", "D")``)."""
+        if self._axis == "row":
+            self._ws._vm.group_rows(start, end, outline_level=outline_level, hidden=hidden,
+                                    sheet=self._ws.title)
+        else:
+            self._ws._vm.group_columns(start, end, outline_level=outline_level, hidden=hidden,
+                                       sheet=self._ws.title)
 
     def __getitem__(self, key: Any) -> _Dimension:
         if self._axis == "column":
@@ -377,6 +983,15 @@ class Worksheet:
     @property
     def sheet_state(self) -> str:
         return self._vm.sheet_state(self._title)
+
+    @sheet_state.setter
+    def sheet_state(self, state: str) -> None:
+        if state != "visible" and self.parent._active_title == self._title:
+            raise ValueError(f"cannot hide the active sheet {self._title!r}; set wb.active first")
+        vm = self._vm
+        if state != "visible" and vm.active_sheet() == self._title.lower():
+            vm.set_sheet(self.parent._active_title)
+        vm.set_sheet_state(self._title, state)
 
     # ── cell access ────────────────────────────────────────────────────────
     def _activate(self) -> None:
@@ -618,6 +1233,106 @@ class Worksheet:
             cell = cell.coordinate
         self._vm.set_freeze_panes(cell, sheet=self._title)
 
+    # ── printing and sheet settings ────────────────────────────────────────
+    @property
+    def page_setup(self) -> PrintPageSetup:
+        return PrintPageSetup(self)
+
+    @property
+    def page_margins(self) -> PageMargins:
+        return PageMargins(self)
+
+    @page_margins.setter
+    def page_margins(self, value: PageMargins) -> None:
+        self._vm.set_page_margins(**{k: getattr(value, k) for k in PageMargins._fields},
+                                  sheet=self._title)
+
+    @property
+    def print_options(self) -> PrintOptions:
+        return PrintOptions(self)
+
+    @property
+    def header_footer(self) -> _HeaderFooter:
+        return _HeaderFooter(self)
+
+    @property
+    def oddHeader(self) -> _HeaderFooterItem:
+        return _HeaderFooterItem(self, "header")
+
+    @property
+    def oddFooter(self) -> _HeaderFooterItem:
+        return _HeaderFooterItem(self, "footer")
+
+    @property
+    def sheet_view(self) -> _SheetView:
+        return _SheetView(self)
+
+    @property
+    def row_breaks(self) -> _PageBreakList:
+        return _PageBreakList(self, "rows")
+
+    @property
+    def col_breaks(self) -> _PageBreakList:
+        return _PageBreakList(self, "cols")
+
+    @property
+    def page_breaks(self) -> tuple[_PageBreakList, _PageBreakList]:
+        return (self.row_breaks, self.col_breaks)
+
+    @property
+    def protection(self) -> SheetProtection:
+        return SheetProtection(self)
+
+    @protection.setter
+    def protection(self, value: SheetProtection) -> None:
+        self._apply_protection(value._state)
+
+    def _apply_protection(self, state: dict[str, Any]) -> None:
+        if not state["sheet"]:
+            self._vm.unprotect_sheet(sheet=self._title)
+            return
+        allow = [name for attr, (name, _) in _PROTECTION_FLAGS.items() if not state[attr]]
+        self._vm.protect_sheet(allow=allow, password_hash=state["password"], sheet=self._title)
+
+    @property
+    def sheet_properties(self) -> _SheetProperties:
+        return _SheetProperties(self)
+
+    @property
+    def print_area(self) -> str | None:
+        area = self._vm.page_setup(sheet=self._title)["print_area"]
+        return f"{_quote_title(self._title)}!{area}" if area else None
+
+    @print_area.setter
+    def print_area(self, value: "str | list[str] | None") -> None:
+        if isinstance(value, (list, tuple)):
+            value = ",".join(value)
+        self._vm.set_print_area(value, sheet=self._title)
+
+    @property
+    def print_title_rows(self) -> str | None:
+        rows = self._vm.page_setup(sheet=self._title)["print_title_rows"]
+        return rows.replace("$", "") if rows else None
+
+    @print_title_rows.setter
+    def print_title_rows(self, value: str | None) -> None:
+        self._vm.set_print_titles(rows=value or "", sheet=self._title)
+
+    @property
+    def print_title_cols(self) -> str | None:
+        cols = self._vm.page_setup(sheet=self._title)["print_title_cols"]
+        return cols.replace("$", "") if cols else None
+
+    @print_title_cols.setter
+    def print_title_cols(self, value: str | None) -> None:
+        self._vm.set_print_titles(cols=value or "", sheet=self._title)
+
+    @property
+    def defined_names(self) -> DefinedNameDict:
+        """Names local to this sheet. Assigning and ``del`` work; existing
+        sheet-local names of a loaded file are kept on save but not listed."""
+        return DefinedNameDict(self._vm, self._title, {})
+
     @property
     def column_dimensions(self) -> _Dimensions:
         return _Dimensions(self, "column")
@@ -740,8 +1455,33 @@ class Workbook:
         return self[title]
 
     @property
-    def defined_names(self) -> dict[str, str]:
-        return dict(self.vm.defined_names())
+    def defined_names(self) -> DefinedNameDict:
+        """Name → :class:`DefinedName`. ``wb.defined_names["Rate"] =
+        DefinedName("Rate", attr_text="Sheet1!$B$1")``, ``.add(...)`` and
+        ``del`` change the workbook."""
+        return DefinedNameDict(self.vm, None, dict(self.vm.defined_names()))
+
+    @property
+    def properties(self) -> DocumentProperties:
+        return DocumentProperties(self)
+
+    @property
+    def security(self) -> WorkbookProtection | None:
+        current = self.vm.workbook_protection()
+        if current is None:
+            return None
+        sec = WorkbookProtection(lockStructure=current["structure"], lockWindows=current["windows"])
+        sec._hash = current["password_hash"]
+        sec._wb = self
+        return sec
+
+    @security.setter
+    def security(self, value: WorkbookProtection | None) -> None:
+        if value is None:
+            self.vm.unprotect_workbook()
+            return
+        value._wb = self
+        value._apply()
 
     def calculate(self) -> None:
         """Recalculate every supported formula (not available in openpyxl)."""
