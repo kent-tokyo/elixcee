@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Text that XML cannot carry as is now round-trips through other readers
+  (found while checking openpyxl's open issues against elixcee). A carriage
+  return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
+  readers no longer turn it into a line feed. U+FFFE and U+FFFF are written
+  as `_xFFFE_`/`_xFFFF_` instead of making the part invalid XML. Line breaks
+  and tabs in data-validation messages and hyperlink tooltips are written as
+  character references, so they are no longer flattened to spaces. The
+  stream writer (`create_stream`) now escapes control characters and protects
+  a literal `_xHHHH_` the same way `save_workbook` does, and comment text is
+  read with `_xHHHH_` escapes decoded.
 - Rich text in cells keeps its formatting when a workbook is saved after an
   edit (found while checking openpyxl's open issues, e.g. #2243 and #2298,
   against elixcee). When the shared-string table had to be rebuilt, a cell

@@ -990,7 +990,7 @@ pub(crate) fn xlsx_comment_notes(comments_xml: &str) -> Vec<CommentNote> {
                     author_text.push_str(&text);
                 }
                 if in_text && let Some((_, _, current_text)) = current.as_mut() {
-                    current_text.push_str(&text);
+                    current_text.push_str(&decode_xstring(&text));
                 }
             }
         }
@@ -7222,6 +7222,12 @@ mod data_validation_parsing_tests {
                 text: "hello world".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn xlsx_comment_notes_decode_excel_escapes() {
+        let xml = r#"<comments><authors><author>A</author></authors><commentList><comment ref="A1" authorId="0"><text><t>a_x0001_b&#13;c_x005F_x0041_</t></text></comment></commentList></comments>"#;
+        assert_eq!(xlsx_comment_notes(xml)[0].text, "a\u{1}b\rc_x0041_");
     }
 
     #[test]

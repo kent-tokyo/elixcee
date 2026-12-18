@@ -9650,10 +9650,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 }
             }
             if let Some(tooltip) = &link.tooltip {
-                element.push_str(&format!(" tooltip=\"{}\"", xml_escape(tooltip)));
+                element.push_str(&format!(" tooltip=\"{}\"", xml_attr_text_escape(tooltip)));
             }
             if let Some(display) = &link.display {
-                element.push_str(&format!(" display=\"{}\"", xml_escape(display)));
+                element.push_str(&format!(" display=\"{}\"", xml_attr_text_escape(display)));
             }
             element.push_str("/>");
             new_hyperlinks_by_sheet
@@ -13663,16 +13663,16 @@ pub(crate) fn build_data_validation_span(
         attrs.push_str(&format!(" errorStyle=\"{}\"", xml_escape(es)));
     }
     if let Some(t) = &spec.error_title {
-        attrs.push_str(&format!(" errorTitle=\"{}\"", xml_escape(t)));
+        attrs.push_str(&format!(" errorTitle=\"{}\"", xml_attr_text_escape(t)));
     }
     if let Some(e) = &spec.error {
-        attrs.push_str(&format!(" error=\"{}\"", xml_escape(e)));
+        attrs.push_str(&format!(" error=\"{}\"", xml_attr_text_escape(e)));
     }
     if let Some(t) = &spec.prompt_title {
-        attrs.push_str(&format!(" promptTitle=\"{}\"", xml_escape(t)));
+        attrs.push_str(&format!(" promptTitle=\"{}\"", xml_attr_text_escape(t)));
     }
     if let Some(p) = &spec.prompt {
-        attrs.push_str(&format!(" prompt=\"{}\"", xml_escape(p)));
+        attrs.push_str(&format!(" prompt=\"{}\"", xml_attr_text_escape(p)));
     }
     attrs.push_str(&format!(" sqref=\"{}\"", xml_escape(&format_sqref(sqref))));
 
@@ -14126,21 +14126,43 @@ pub(crate) fn xml_escape(s: &str) -> String {
     encode_xstring(&escaped)
 }
 
+/// `xml_escape` for a free-text attribute value (tooltips, data-validation
+/// messages): also writes tab and line feed as character references, because
+/// an XML parser turns a raw tab or line break inside an attribute into a
+/// space (attribute-value normalization), and Excel would show one line.
+pub(crate) fn xml_attr_text_escape(s: &str) -> String {
+    let escaped = xml_escape(s);
+    if !escaped.contains(['\n', '\t']) {
+        return escaped;
+    }
+    escaped.replace('\n', "&#10;").replace('\t', "&#9;")
+}
+
+/// Whether `ch` has to be written as an `_xHHHH_` escape: control characters
+/// other than tab, line feed and carriage return, and the two noncharacters
+/// U+FFFE and U+FFFF, none of which XML 1.0 allows in a document.
+fn needs_xstring_escape(ch: char) -> bool {
+    ((ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r'))
+        || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
+}
+
 /// Writes characters XML 1.0 cannot carry (control characters other than
-/// tab, line feed and carriage return) as OOXML `_xHHHH_` escapes, as Excel
-/// does, and protects a literal `_xHHHH_` in the text as `_x005F_xHHHH_` so a
-/// reader does not decode it.
+/// tab, line feed and carriage return, U+FFFE and U+FFFF) as OOXML `_xHHHH_`
+/// escapes, as Excel does, and protects a literal `_xHHHH_` in the text as
+/// `_x005F_xHHHH_` so a reader does not decode it. A carriage return is
+/// written as `&#13;`: XML parsers turn a raw one into a line feed (line-end
+/// normalization), so another reader would see `\n` instead of `\r`.
 fn encode_xstring(s: &str) -> String {
-    let needs_control = s
-        .chars()
-        .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'));
-    if !needs_control && !s.contains("_x") {
+    let needs_escape = s.chars().any(|c| c == '\r' || needs_xstring_escape(c));
+    if !needs_escape && !s.contains("_x") {
         return s.to_string();
     }
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 8);
     for (i, ch) in s.char_indices() {
-        if (ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
+        if ch == '\r' {
+            out.push_str("&#13;");
+        } else if needs_xstring_escape(ch) {
             out.push_str(&format!("_x{:04X}_", ch as u32));
         } else if ch == '_'
             && i + 7 <= s.len()
@@ -14496,6 +14518,29 @@ mod tests {
         assert!(actual.contains("<a:t>New &amp; title</a:t>"));
         assert!(actual.contains("<a:t>second run</a:t>"));
         assert!(actual.contains("<c:plotArea><c:layout/></c:plotArea>"));
+    }
+
+    #[test]
+    fn xml_escape_keeps_carriage_returns_and_noncharacters_readable() {
+        // A raw CR would come back as LF from any XML parser; U+FFFE/U+FFFF
+        // are not allowed in XML at all.
+        assert_eq!(xml_escape("a\rb"), "a&#13;b");
+        assert_eq!(xml_escape("a\u{FFFE}b\u{FFFF}"), "a_xFFFE_b_xFFFF_");
+        assert_eq!(xml_escape("\u{1}_x0041_\t\n"), "_x0001__x005F_x0041_\t\n");
+        assert_eq!(xml_escape("plain"), "plain");
+        assert_eq!(
+            reader::decode_xstring(&reader::xml_unescape(&xml_escape("x\ry\u{FFFF}_x0041_"))),
+            "x\ry\u{FFFF}_x0041_"
+        );
+    }
+
+    #[test]
+    fn attribute_text_keeps_line_breaks_and_tabs() {
+        assert_eq!(
+            xml_attr_text_escape("line1\nline2\tx\r\"q\""),
+            "line1&#10;line2&#9;x&#13;&quot;q&quot;"
+        );
+        assert_eq!(xml_attr_text_escape("plain"), "plain");
     }
 
     #[test]
