@@ -28,6 +28,17 @@ All notable changes to this project are documented in this file, following the [
   differ only in case (`Data` and `data`) now open there; a sheet name picks
   the exact match first, then the first sheet equal ignoring case. The other
   readers still reject such workbooks.
+- Python: `Vm.set_cell`, `set_range`, `append_row` and `StreamWriter.append`
+  (and `create_stream` writers) accept `datetime`, `date`, `time` and
+  `timedelta`, including pandas `Timestamp`/`Timedelta`/`NaT` and numpy
+  `datetime64`/`timedelta64`. They used to raise `TypeError: Unsupported cell
+  value type`; only the openpyxl and pandas layers converted them. Values are
+  written as Excel serials (in the workbook's 1900 or 1904 date system) with
+  a `yyyy-mm-dd h:mm:ss`, `yyyy-mm-dd`, `h:mm:ss` or `[h]:mm:ss` number
+  format; a cell that already shows dates keeps its format, and a stream
+  column's own number format wins. A timezone-aware datetime is written as
+  its wall-clock time, and `NaT` as an empty cell. Found while checking the
+  xlwings issue tracker for date conversion bugs.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells

@@ -567,6 +567,8 @@ impl PyStreamWriter {
             ))
         };
         let mut row = Vec::new();
+        // A date/time cell's number format (see `py_to_cell`).
+        let mut formats: Vec<Option<&'static str>> = Vec::new();
         let mut accepted_bytes = self.pending_bytes;
         for item in values.try_iter()? {
             let item = item?;
@@ -597,7 +599,12 @@ impl PyStreamWriter {
             {
                 return Err(budget_error());
             }
-            let value = crate::py_to_variant(&item)?;
+            // A new workbook uses the 1900 date system.
+            let (value, date_format) = crate::py_to_cell(&item, false)?;
+            if date_format.is_some() {
+                formats.resize(row.len(), None);
+                formats.push(date_format);
+            }
             accepted_bytes = accepted_bytes
                 .checked_add(estimated_variant_bytes(&value))
                 .filter(|bytes| *bytes <= self.max_pending_bytes)
@@ -615,7 +622,7 @@ impl PyStreamWriter {
             .writer
             .as_mut()
             .expect("active stream writer has a writer")
-            .append_row(&row);
+            .append_row_with_formats(&row, &formats);
         if let Err(error) = write_result {
             self.abort();
             return Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(error));
