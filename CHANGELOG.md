@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Rich text in cells keeps its formatting when a workbook is saved after an
+  edit (found while checking openpyxl's open issues, e.g. #2243 and #2298,
+  against elixcee). When the shared-string table had to be rebuilt, a cell
+  with several runs (bold words, colors, a whitespace-only run between bold
+  runs) was written back as plain text; the source `<si>` element with its
+  runs is now reused, the same way furigana readings already were. A cell
+  given a new value is written as plain text as before.
+
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
