@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Python: sheet view options and manual page breaks. `set_sheet_view`
+  (zoom, gridlines, row/column headings, zero values, right-to-left) and
+  `sheet_view()`; `add_page_break` / `remove_page_break` / `page_breaks()`.
+  Page breaks set here move with inserted and deleted rows and columns.
+  `elixcee.openpyxl` maps them to `ws.sheet_view.zoomScale` / `.showGridLines`
+  / ..., `ws.row_breaks` / `ws.col_breaks` (`.append(Break(id=n))`) and
+  `ws.page_breaks`.
+
 - Python: document properties. `set_properties` (title, subject, creator,
   keywords, description, last_modified_by, revision, category,
   content_status, identifier, language, version, created, modified,

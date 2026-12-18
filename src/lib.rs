@@ -603,6 +603,43 @@ fn is_whole_axis_span(text: &str, rows: bool) -> bool {
 
 #[cfg(feature = "python")]
 impl PyVm {
+    fn edit_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+        add: bool,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        if row.is_none() && col.is_none() {
+            return Err(value_err("give row and/or col".to_string()));
+        }
+        let col = match col {
+            Some(col) => Some(parse_column_span(col)?.0),
+            None => None,
+        };
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        // Validate both before changing either.
+        for (columns, index) in [(false, row), (true, col)] {
+            if let Some(index) = index {
+                let limit = if columns { 16_383 } else { 1_048_575 };
+                if index == 0 || index > limit {
+                    return Err(value_err(format!(
+                        "page break index {index} is out of range"
+                    )));
+                }
+            }
+        }
+        for (columns, index) in [(false, row), (true, col)] {
+            if let Some(index) = index {
+                self.inner
+                    .set_page_break(&key, columns, index, add)
+                    .map_err(value_err)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Applies `PageSetup` property edits to sheet `key` (all validated
     /// before any is stored, so a bad value changes nothing).
     fn apply_page_setup_edits(&mut self, key: &str, edits: Vec<(&str, Variant)>) -> PyResult<()> {
@@ -5399,6 +5436,118 @@ impl PyVm {
         self.inner
             .document_properties()
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// Sets view options of *sheet* (openpyxl's ``ws.sheet_view``): *zoom*
+    /// (10-400 %), *show_grid_lines*, *show_headers* (row and column
+    /// headings), *show_zeros*, *right_to_left*. ``None`` keeps an option.
+    ///
+    /// Raises ``ValueError`` on an invalid zoom or an unknown *sheet*.
+    #[pyo3(signature = (*, zoom = None, show_grid_lines = None, show_headers = None, show_zeros = None, right_to_left = None, sheet = None))]
+    fn set_sheet_view(
+        &mut self,
+        zoom: Option<i64>,
+        show_grid_lines: Option<bool>,
+        show_headers: Option<bool>,
+        show_zeros: Option<bool>,
+        right_to_left: Option<bool>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        if let Some(n) = zoom
+            && !(10..=400).contains(&n)
+        {
+            return Err(value_err(format!("zoom must be 10 to 400, got {n}")));
+        }
+        let mut edits: Vec<(&str, Variant)> = Vec::new();
+        if let Some(n) = zoom {
+            edits.push(("zoom", Variant::Integer(n)));
+        }
+        for (name, value) in [
+            ("show_grid_lines", show_grid_lines),
+            ("show_headers", show_headers),
+            ("show_zeros", show_zeros),
+            ("right_to_left", right_to_left),
+        ] {
+            if let Some(b) = value {
+                edits.push((name, Variant::Boolean(b)));
+            }
+        }
+        for (name, value) in edits {
+            self.inner
+                .set_sheet_view_option(&key, name, &value)
+                .map_err(value_err)?;
+        }
+        Ok(())
+    }
+
+    /// The view options of *sheet*: ``zoom`` (int), ``show_grid_lines``,
+    /// ``show_headers``, ``show_zeros``, ``right_to_left`` (bool). Reflects
+    /// :meth:`set_sheet_view`, else the loaded file, else Excel's defaults.
+    #[pyo3(signature = (sheet = None))]
+    fn sheet_view(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let options = self
+            .inner
+            .sheet_view_options(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        let out = PyDict::new(py);
+        for (name, value) in options {
+            if name == "zoom" {
+                out.set_item(name, value.parse::<i64>().unwrap_or(100))?;
+            } else {
+                out.set_item(name, value == "1")?;
+            }
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// Adds a manual page break after *row* and/or after column *col* (int
+    /// or letter) — openpyxl's ``ws.row_breaks.append(Break(id=row))``.
+    ///
+    /// Raises ``ValueError`` when neither is given, on an out-of-range
+    /// index, or an unknown *sheet*.
+    #[pyo3(signature = (row = None, col = None, sheet = None))]
+    fn add_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        self.edit_page_break(row, col, sheet, true)
+    }
+
+    /// Removes a manual page break after *row* and/or column *col*.
+    #[pyo3(signature = (row = None, col = None, sheet = None))]
+    fn remove_page_break(
+        &mut self,
+        row: Option<u32>,
+        col: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        self.edit_page_break(row, col, sheet, false)
+    }
+
+    /// The manual page breaks of *sheet*: ``{"rows": [...], "cols": [...]}``
+    /// (a break follows each listed row / column), including a loaded file's.
+    #[pyo3(signature = (sheet = None))]
+    fn page_breaks(&mut self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let breaks = self
+            .inner
+            .page_breaks_on_sheet(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?;
+        let out = PyDict::new(py);
+        out.set_item("rows", breaks.rows.into_iter().collect::<Vec<_>>())?;
+        out.set_item("cols", breaks.cols.into_iter().collect::<Vec<_>>())?;
+        Ok(out.into_any().unbind())
     }
 
     /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
@@ -11212,6 +11361,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
             None => sheet_views,
         };
+        let sheet_views = match vm.sheet_view_edits.get(&plan.sheet_key) {
+            Some(edits) if !edits.is_empty() => Some(vm::sheet_view::sheet_views_with(
+                sheet_views.as_deref(),
+                edits,
+            )),
+            _ => sheet_views,
+        };
         let mut sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
         // Outline levels: the Vm's when it holds them (it read or edited them),
@@ -11289,8 +11445,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
         let header_footer =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
-        let row_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks"));
-        let col_breaks = source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks"));
+        let (row_breaks, col_breaks) = match vm.page_breaks.get(&plan.sheet_key) {
+            Some(breaks) => (breaks.to_xml(false), breaks.to_xml(true)),
+            None => (
+                source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks")),
+                source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks")),
+            ),
+        };
         // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
         let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
             .page_setup_xml(

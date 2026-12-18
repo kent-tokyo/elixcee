@@ -19,7 +19,8 @@ worksheets, cells, values, formulas, number formats, merges, freeze panes,
 row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
 insertion, page setup / margins / print options / headers and footers, print
 area and titles, tab colour, sheet visibility, defined names, and sheet /
-workbook protection, row/column grouping and document properties. Anything else is
+workbook protection, row/column grouping, document properties, sheet view
+options and manual page breaks. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -49,6 +50,7 @@ __all__ = [
     "DefinedNameDict",
     "PageMargins",
     "SheetProtection",
+    "Break",
     "WorkbookProtection",
     "load_workbook",
     "get_column_letter",
@@ -483,8 +485,105 @@ class _WorkbookModule:
 workbook = _WorkbookModule()
 
 
+_SHEET_VIEW_FIELDS = {
+    "zoomScale": "zoom",
+    "showGridLines": "show_grid_lines",
+    "showRowColHeaders": "show_headers",
+    "showZeros": "show_zeros",
+    "rightToLeft": "right_to_left",
+}
+
+
+class _SheetView:
+    """``ws.sheet_view``: zoomScale, showGridLines, showRowColHeaders,
+    showZeros, rightToLeft."""
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    def __getattr__(self, name: str) -> Any:
+        key = _SHEET_VIEW_FIELDS.get(name)
+        if key is None:
+            raise AttributeError(name)
+        return self._ws._vm.sheet_view(sheet=self._ws.title)[key]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        key = _SHEET_VIEW_FIELDS.get(name)
+        if key is None:
+            raise AttributeError(f"sheet_view.{name} is not supported")
+        if value is None:
+            return
+        value = int(value) if key == "zoom" else bool(value)
+        self._ws._vm.set_sheet_view(**{key: value}, sheet=self._ws.title)
+
+
+class Break:
+    """A manual page break after row / column *id*, like
+    ``openpyxl.worksheet.pagebreak.Break``."""
+
+    def __init__(self, id: int = 0, min: int | None = None, max: int | None = None,
+                 man: bool = True, pt: bool | None = None) -> None:
+        self.id = id
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Break) and other.id == self.id
+
+    def __repr__(self) -> str:
+        return f"Break(id={self.id})"
+
+
+class _PageBreakList:
+    """``ws.row_breaks`` / ``ws.col_breaks``: ``append(Break(id=n))``,
+    ``remove(Break(id=n))``, iteration, ``len()``, ``count``, ``brk``."""
+
+    def __init__(self, ws: "Worksheet", axis: str) -> None:
+        self._ws, self._axis = ws, axis
+
+    def _ids(self) -> list[int]:
+        return list(self._ws._vm.page_breaks(sheet=self._ws.title)[self._axis])
+
+    def _arg(self, brk: "Break | int") -> dict[str, int]:
+        index = brk.id if isinstance(brk, Break) else int(brk)
+        return {"row" if self._axis == "rows" else "col": index}
+
+    def append(self, brk: "Break | int | None" = None) -> None:
+        if brk is None:
+            ids = self._ids()
+            brk = Break(id=(max(ids) + 1) if ids else 1)
+        self._ws._vm.add_page_break(**self._arg(brk), sheet=self._ws.title)
+
+    def remove(self, brk: "Break | int") -> None:
+        self._ws._vm.remove_page_break(**self._arg(brk), sheet=self._ws.title)
+
+    @property
+    def brk(self) -> tuple[Break, ...]:
+        return tuple(Break(id=i) for i in self._ids())
+
+    @property
+    def count(self) -> int:
+        return len(self._ids())
+
+    def __iter__(self) -> Iterator[Break]:
+        return iter(self.brk)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __bool__(self) -> bool:
+        return self.count > 0
+
+
+class _PageBreakModule:
+    """Stands in for ``openpyxl.worksheet.pagebreak``."""
+
+    Break = Break
+    RowBreak = _PageBreakList
+    ColBreak = _PageBreakList
+
+
 class _WorksheetModule:
     protection = _WorksheetProtectionModule()
+    pagebreak = _PageBreakModule()
 
 
 worksheet = _WorksheetModule()
@@ -1163,6 +1262,22 @@ class Worksheet:
     @property
     def oddFooter(self) -> _HeaderFooterItem:
         return _HeaderFooterItem(self, "footer")
+
+    @property
+    def sheet_view(self) -> _SheetView:
+        return _SheetView(self)
+
+    @property
+    def row_breaks(self) -> _PageBreakList:
+        return _PageBreakList(self, "rows")
+
+    @property
+    def col_breaks(self) -> _PageBreakList:
+        return _PageBreakList(self, "cols")
+
+    @property
+    def page_breaks(self) -> tuple[_PageBreakList, _PageBreakList]:
+        return (self.row_breaks, self.col_breaks)
 
     @property
     def protection(self) -> SheetProtection:

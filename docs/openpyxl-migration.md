@@ -55,6 +55,8 @@ What you gain over openpyxl:
 | `ws.protection.sheet/password/formatCells/...`, `ws.protection = SheetProtection(...)`, `enable()`/`disable()` | Yes. Set `sheet = True` before the other flags: while the sheet is unprotected the flags are not kept |
 | `wb.security = WorkbookProtection(workbookPassword=, lockStructure=, lockWindows=)` | Yes (`elixcee.openpyxl.WorkbookProtection`, also `workbook.protection.WorkbookProtection`) |
 | `wb.properties.creator/title/subject/keywords/created/modified/...` | Yes. `modified` is not stamped automatically on save |
+| `ws.sheet_view.zoomScale/showGridLines/showRowColHeaders/showZeros/rightToLeft` | Yes |
+| `ws.row_breaks.append(Break(id=10))`, `ws.col_breaks`, `ws.page_breaks` | Yes (`elixcee.openpyxl.Break`, also `worksheet.pagebreak.Break`) |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
 | `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
 | `ws.conditional_formatting.add(...)` | Use `wb.vm.add_conditional_format("A1:A10", "cellIs", operator=">", formula="50", fill_color="FFC7CE")`; also expression, text, top/bottom, average, duplicates, color scales and data bars |

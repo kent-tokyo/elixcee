@@ -1603,6 +1603,39 @@ class Vm:
         """The document properties the saved file will have; dates as W3CDTF text."""
         ...
 
+    def set_sheet_view(
+        self,
+        *,
+        zoom: int | None = None,
+        show_grid_lines: bool | None = None,
+        show_headers: bool | None = None,
+        show_zeros: bool | None = None,
+        right_to_left: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set view options (openpyxl's ``ws.sheet_view``); zoom is 10-400 %."""
+        ...
+
+    def sheet_view(self, sheet: str | None = None) -> dict[str, Any]:
+        """``zoom``, ``show_grid_lines``, ``show_headers``, ``show_zeros``, ``right_to_left``."""
+        ...
+
+    def add_page_break(
+        self, row: int | None = None, col: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Add a manual page break after *row* and/or column *col*."""
+        ...
+
+    def remove_page_break(
+        self, row: int | None = None, col: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Remove a manual page break after *row* and/or column *col*."""
+        ...
+
+    def page_breaks(self, sheet: str | None = None) -> dict[str, list[int]]:
+        """``{"rows": [...], "cols": [...]}``: a break follows each listed row/column."""
+        ...
+
     def sort_range(
         self,
         addr: str,
