@@ -154,6 +154,76 @@ class StreamWriterLimits(unittest.TestCase):
             writer.append(["x" * 200])
         self.assertEqual(writer.row_count, 1)
 
+    def test_bounded_writer_formats_the_sheet(self):
+        writer = elixcee.create_stream_bounded(
+            str(self.path),
+            max_rows=10,
+            max_columns=4,
+            sheet_name="化合物 Report",
+            column_widths=[60, None, 12.5],
+            number_formats=[None, "0.0000", "0.000000"],
+            header_bold=True,
+            freeze_header=True,
+            autofilter=True,
+        )
+        writer.append(["SMILES", "MW", "QED"])
+        writer.append(["c1ccccc1O", 94.11134, 0.4691234])
+        writer.close()
+
+        with zipfile.ZipFile(self.path) as archive:
+            workbook = archive.read("xl/workbook.xml").decode("utf-8")
+            sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            styles = archive.read("xl/styles.xml").decode("utf-8")
+        self.assertIn('name="化合物 Report"', workbook)
+        self.assertIn('width="60"', sheet)
+        self.assertIn('width="12.5"', sheet)
+        self.assertIn("<pane", sheet)
+        self.assertIn("<autoFilter", sheet)
+        self.assertIn('formatCode="0.0000"', styles)
+        self.assertIn('formatCode="0.000000"', styles)
+        self.assertIn("<b/>", styles)
+
+        workbook = elixcee.load_workbook(str(self.path))
+        self.assertEqual(workbook.sheet_titles(), ["化合物 Report"])
+        self.assertEqual(workbook.get_cell(1, 1), "SMILES")
+        self.assertEqual(workbook.get_cell(2, 1), "c1ccccc1O")
+        self.assertAlmostEqual(workbook.get_cell(2, 2), 94.11134)
+        self.assertAlmostEqual(workbook.get_cell(2, 3), 0.4691234)
+        self.assertEqual(workbook.get_cell_number_format(2, 2), "0.0000")
+
+    def test_writer_defaults_are_unchanged_and_bad_options_fail_before_writing(self):
+        writer = elixcee.create_stream_bounded(str(self.path))
+        writer.append([1.5])
+        writer.close()
+        with zipfile.ZipFile(self.path) as archive:
+            self.assertIn('name="Sheet1"', archive.read("xl/workbook.xml").decode("utf-8"))
+            sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertNotIn("<cols>", sheet)
+        self.assertNotIn("<pane", sheet)
+
+        target = pathlib.Path(self.directory.name) / "rejected.xlsx"
+        target.write_bytes(b"keep me")
+        bad = [
+            {"sheet_name": ""},
+            {"sheet_name": "a/b"},
+            {"sheet_name": "x" * 32},
+            {"column_widths": [300]},
+            {"column_widths": [-1]},
+            {"column_widths": [float("nan")]},
+            {"number_formats": [""]},
+        ]
+        for options in bad:
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError):
+                    elixcee.create_stream_bounded(str(target), **options)
+                with self.assertRaises(ValueError):
+                    elixcee.create_stream(str(target), **options)
+        self.assertEqual(target.read_bytes(), b"keep me")
+        self.assertEqual(
+            sorted(p.name for p in pathlib.Path(self.directory.name).iterdir()),
+            sorted(["output.xlsx", "rejected.xlsx"]),
+        )
+
     def test_load_workbook_exposes_and_preserves_date1904_metadata(self):
         source = self.directory.name + "/date1904-source.xlsx"
         patched = self.directory.name + "/date1904-patched.xlsx"

@@ -7,6 +7,7 @@ Row and column numbers are always 1-based (VBA / Excel convention).
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any, Optional, TypedDict
 
 class TableColumnInfo(TypedDict):
@@ -84,7 +85,29 @@ def repair(path: str, output: str | None = None, overwrite: bool = False) -> Rep
     be recovered and OSError on I/O errors. See docs/repair.md."""
     ...
 
-def create_stream(path: str, max_pending_bytes: int | None = None, max_rows: int | None = None, max_columns: int | None = None) -> StreamWriter: ...
+def create_stream(
+    path: str,
+    max_pending_bytes: int | None = None,
+    max_rows: int | None = None,
+    max_columns: int | None = None,
+    *,
+    sheet_name: str | None = None,
+    column_widths: Sequence[float | None] | None = None,
+    number_formats: Sequence[str | None] | None = None,
+    header_bold: bool = False,
+    freeze_header: bool = False,
+    autofilter: bool = False,
+) -> StreamWriter:
+    """Append-only XLSX writer. Formatting is fixed when the writer is created:
+    `sheet_name` (default "Sheet1", any language, at most 31 characters),
+    `column_widths` and `number_formats` for columns A, B, C, ... in order
+    (None keeps a column's default; widths are in characters, 0 to 255;
+    formats such as "0.0000" keep cells numeric), and the first appended
+    row's style: `header_bold`, `freeze_header` (freeze the pane below it)
+    and `autofilter` (over it and the rows under it). Invalid options raise
+    ValueError before the file is touched."""
+    ...
+
 def create_stream_bounded(
     path: str,
     *,
@@ -92,7 +115,16 @@ def create_stream_bounded(
     max_work_bytes: int = 1_073_741_824,
     max_rows: int = 1_048_576,
     max_columns: int = 16_384,
-) -> StreamWriter: ...
+    sheet_name: str | None = None,
+    column_widths: Sequence[float | None] | None = None,
+    number_formats: Sequence[str | None] | None = None,
+    header_bold: bool = False,
+    freeze_header: bool = False,
+    autofilter: bool = False,
+) -> StreamWriter:
+    """create_stream with separate per-row and cumulative work limits; the
+    formatting options are the same as create_stream's."""
+    ...
 
 class ReadCancellation:
     """Cooperative cancellation handle for a workbook read."""
