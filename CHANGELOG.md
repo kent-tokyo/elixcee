@@ -36,6 +36,22 @@ All notable changes to this project are documented in this file, following the [
   doubling. On 1M cells, open-edit-save peaks at about 119 MiB instead of
   155 MiB (single run), `load_workbook` at 131 instead of 168 MiB, and
   building a sheet in a `Vm` and saving it at 166 instead of 190 MiB.
+- **Breaking (Rust API, also `elixcee-types`):** cell text and arrays
+  take less memory. `Variant::Str` holds an `elixcee_types::Text` instead of
+  a `String`, and `Variant::Array` a `thin_vec::ThinVec<Variant>` (re-exported
+  as `elixcee_types::ThinVec`) instead of a `Vec<Variant>`, so a `Variant`
+  is 24 bytes instead of 32 and a `CellContent` 48 instead of 56.
+  `reader::SheetCell::Str` holds a `Text` too. `Text` keeps strings of up to
+  15 bytes inline (no heap allocation) and shares longer ones on clone, so
+  every cell that shows the same shared string points at one copy. It derefs
+  to `&str`, compares with `str`/`String`, and converts from and to `String`
+  (`.into()`, `String::from`); `ThinVec` derefs to a slice and converts from
+  and to `Vec`. Code that builds `Variant::Str(s)` from a `String` adds
+  `.into()`; the Python and JavaScript APIs are unchanged. On 1M cells
+  (4 cores, median of 3), open-edit-save drops from about 340 ms to 280 ms
+  (peak 175 -> 158 MiB), `load_workbook` from about 290 ms to 240 ms
+  (150 -> 115 MiB), and building a sheet in a `Vm` and saving it from about
+  400 ms to 310 ms (197 -> 159 MiB).
 
 ## [1.1.1] - 2026-12-18
 

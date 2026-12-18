@@ -42,7 +42,7 @@ fn display(value: &elixcee::types::Variant) -> Value {
     match value {
         Variant::Integer(i) => Value::from(*i),
         Variant::Float(f) => Value::from(*f),
-        Variant::Str(s) => Value::from(s.clone()),
+        Variant::Str(s) => Value::from(s.as_str()),
         Variant::Boolean(b) => Value::from(*b),
         Variant::Empty => Value::Null,
         other => Value::from(other.to_string()),

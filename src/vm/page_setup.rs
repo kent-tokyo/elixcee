@@ -75,7 +75,7 @@ fn default_value(property: &str) -> Variant {
         "centerhorizontally" | "centervertically" | "printgridlines" | "printheadings"
         | "blackandwhite" | "draft" => Variant::Boolean(false),
         "firstpagenumber" => Variant::Integer(XL_AUTOMATIC),
-        _ => Variant::Str(String::new()),
+        _ => Variant::Str(String::new().into()),
     }
 }
 
@@ -259,7 +259,7 @@ impl Vm {
                 if !text.is_empty() {
                     qualified_areas("x", &text)?;
                 }
-                Variant::Str(text)
+                Variant::Str(text.into())
             }
             "orientation" => {
                 let n = to_i64_rounded(value)?;
@@ -284,7 +284,9 @@ impl Vm {
             },
             "papersize" | "order" | "firstpagenumber" => Variant::Integer(to_i64_rounded(value)?),
             p if p.ends_with("margin") => Variant::Float(to_f64(value)?),
-            p if p.ends_with("header") || p.ends_with("footer") => Variant::Str(vba_to_str(value)),
+            p if p.ends_with("header") || p.ends_with("footer") => {
+                Variant::Str(vba_to_str(value).into())
+            }
             _ => Variant::Boolean(is_truthy(value)),
         };
         self.page_setups
@@ -305,11 +307,11 @@ impl Vm {
         Ok(match (property, set) {
             ("printarea" | "printtitlerows" | "printtitlecolumns", Some(Variant::Str(text))) => {
                 if text.is_empty() {
-                    Variant::Str(String::new())
+                    Variant::Str(String::new().into())
                 } else {
                     // Excel answers with an absolute address on the sheet.
                     let qualified = qualified_areas("x", text)?;
-                    Variant::Str(qualified.replace("x!", ""))
+                    Variant::Str(qualified.replace("x!", "").into())
                 }
             }
             (_, Some(v)) => v.clone(),

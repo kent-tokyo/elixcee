@@ -307,7 +307,7 @@ fn row_reader_streams_rows() {
             (
                 1,
                 vec![
-                    Some(SheetCell::Str("得意先".to_string())),
+                    Some(SheetCell::Str("得意先".into())),
                     None,
                     Some(SheetCell::Integer(3))
                 ]
@@ -386,7 +386,7 @@ fn row_reader_streams_many_rows_in_batches() {
                 Some(SheetCell::Integer(r as i64)),
                 None,
                 Some(SheetCell::Str(
-                    if r % 2 == 0 { "a" } else { "b" }.to_string()
+                    (if r % 2 == 0 { "a" } else { "b" }.to_string()).into()
                 )),
             ]
         );
@@ -679,7 +679,7 @@ fn row_reader_reports_styles_dates_and_sheet_names() {
     assert_eq!(row.row, 2);
     assert_eq!(
         row.cells[3],
-        Some(SheetCell::Str("2026-12-17T09:30:00".to_string()))
+        Some(SheetCell::Str("2026-12-17T09:30:00".into()))
     );
     let styles: Vec<_> = reader.row_meta().iter().map(|m| m.style).collect();
     assert_eq!(styles, [1, 2, 3, 1]);
@@ -740,9 +740,9 @@ fn row_reader_keeps_text_formula_spaces_odd_numbers_and_flags_errors() {
     assert_eq!(
         row.cells,
         vec![
-            Some(SheetCell::Str(" padded ".to_string())),
-            Some(SheetCell::Str("abc".to_string())),
-            Some(SheetCell::Str("#SPILL!".to_string())),
+            Some(SheetCell::Str(" padded ".into())),
+            Some(SheetCell::Str("abc".into())),
+            Some(SheetCell::Str("#SPILL!".into())),
             Some(SheetCell::Error(ExcelError::NA)),
             Some(SheetCell::Integer(12)),
         ]
@@ -753,8 +753,8 @@ fn row_reader_keeps_text_formula_spaces_odd_numbers_and_flags_errors() {
     assert_eq!(
         row.cells,
         vec![
-            Some(SheetCell::Str(" padded ".to_string())),
-            Some(SheetCell::Str("abc".to_string())),
+            Some(SheetCell::Str(" padded ".into())),
+            Some(SheetCell::Str("abc".into())),
             Some(SheetCell::Integer(1)),
         ]
     );

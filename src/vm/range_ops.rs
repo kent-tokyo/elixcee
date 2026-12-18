@@ -129,20 +129,22 @@ impl Vm {
                             self.write_range_ref_value(
                                 &cell,
                                 true,
-                                &Variant::Str(format!("={new}")),
+                                &Variant::Str(format!("={new}").into()),
                             )?;
                         }
                         continue;
                     }
                     let text = match &content.value {
                         Variant::Str(s) => s.clone(),
-                        Variant::Integer(_) | Variant::Float(_) => vba_to_str(&content.value),
+                        Variant::Integer(_) | Variant::Float(_) => {
+                            vba_to_str(&content.value).into()
+                        }
                         _ => continue,
                     };
                     if let Some(new) = replace(&text) {
                         // A replaced number stays a number when it still reads as one.
                         let value = match (&content.value, new.trim().parse::<f64>()) {
-                            (Variant::Str(_), _) | (_, Err(_)) => Variant::Str(new),
+                            (Variant::Str(_), _) | (_, Err(_)) => Variant::Str(new.into()),
                             (_, Ok(n)) if n.fract() == 0.0 && n.abs() < 1e15 => {
                                 Variant::Integer(n as i64)
                             }
@@ -349,7 +351,7 @@ impl Vm {
                     ..area
                 },
             );
-            self.write_range_ref_value(&cell, false, &Variant::Str(shown))?;
+            self.write_range_ref_value(&cell, false, &Variant::Str(shown.into()))?;
         }
         self.set_hyperlink_on_sheet(
             sheet,

@@ -344,7 +344,7 @@ impl Vm {
                     "formula1" => match &rule.kind {
                         ConditionalFormatKind::CellIs { formula1: f, .. }
                         | ConditionalFormatKind::Expression { formula: f } => {
-                            Ok(Variant::Str(format!("={f}")))
+                            Ok(Variant::Str(format!("={f}").into()))
                         }
                         _ => Err("FormatCondition.Formula1: this rule has no formula".to_string()),
                     },
@@ -352,7 +352,7 @@ impl Vm {
                         match &rule.kind {
                             ConditionalFormatKind::CellIs {
                                 formula2: Some(f), ..
-                            } => Ok(Variant::Str(format!("={f}"))),
+                            } => Ok(Variant::Str(format!("={f}").into())),
                             _ => Err("FormatCondition.Formula2: this rule has no second formula"
                                 .to_string()),
                         }
@@ -363,7 +363,8 @@ impl Vm {
                     "font.bold" => Ok(Variant::Boolean(style.bold)),
                     "font.italic" => Ok(Variant::Boolean(style.italic)),
                     "appliesto" | "appliesto.address" => Ok(Variant::Str(
-                        rule.sqref
+                        (rule
+                            .sqref
                             .iter()
                             .map(|&((r1, c1), (r2, c2))| {
                                 range_address(&RangeRef::single(
@@ -377,7 +378,8 @@ impl Vm {
                                 ))
                             })
                             .collect::<Vec<_>>()
-                            .join(","),
+                            .join(","))
+                        .into(),
                     )),
                     _ => Err(format!(
                         "FormatCondition property '{member}' is not implemented"
@@ -494,23 +496,27 @@ impl Vm {
             );
         };
         let rule = &self.data_validations[&range.sheet][index];
-        let text = |value: &Option<String>| Variant::Str(value.clone().unwrap_or_default());
+        let text = |value: &Option<String>| Variant::Str(value.clone().unwrap_or_default().into());
         Ok(match member {
             "type" => Variant::Integer(validation_type_constant(&rule.validation_type)),
             "operator" => Variant::Integer(operator_constant(
                 rule.operator.as_deref().unwrap_or("between"),
             )),
             "formula1" => Variant::Str(
-                rule.formula1
+                (rule
+                    .formula1
                     .as_deref()
                     .map(|f| validation_formula_text(&rule.validation_type, f))
-                    .unwrap_or_default(),
+                    .unwrap_or_default())
+                .into(),
             ),
             "formula2" => Variant::Str(
-                rule.formula2
+                (rule
+                    .formula2
                     .as_deref()
                     .map(|f| validation_formula_text(&rule.validation_type, f))
-                    .unwrap_or_default(),
+                    .unwrap_or_default())
+                .into(),
             ),
             "ignoreblank" => Variant::Boolean(rule.allow_blank),
             "showinput" => Variant::Boolean(rule.show_input_message),

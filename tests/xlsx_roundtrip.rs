@@ -334,7 +334,7 @@ fn buffered_zip_crosses_xml_and_output_buffers_without_losing_tail_bytes() {
                 state ^= state << 5;
                 text.push(char::from(b'!' + (state % 90) as u8));
             }
-            vec![Variant::Str(text), Variant::Integer(row)]
+            vec![Variant::Str(text.into()), Variant::Integer(row)]
         })
         .collect();
     vm.write_rect(&sheet, (1, 1), &values);
@@ -353,7 +353,10 @@ fn buffered_zip_crosses_xml_and_output_buffers_without_losing_tail_bytes() {
             let Variant::Str(text) = &row[0] else {
                 unreachable!()
             };
-            assert_eq!(range.get((index, 0)), Some(&Data::String(text.clone())));
+            assert_eq!(
+                range.get((index, 0)),
+                Some(&Data::String(text.clone().into()))
+            );
             assert_eq!(
                 range.get((index, 1)),
                 Some(&Data::Float((index + 1) as f64))
@@ -1119,14 +1122,14 @@ fn write_rect_on_a_real_fixture_survives_a_save_without_disturbing_existing_stat
         &key,
         (10, 1),
         &[vec![
-            elixcee::vm::Variant::Str("R1WriteRect".to_string()),
+            elixcee::vm::Variant::Str("R1WriteRect".into()),
             elixcee::vm::Variant::Integer(42),
         ]],
     );
     assert_eq!(
         vm.read_rect(&key, 10, 1, 10, 2),
         vec![vec![
-            elixcee::vm::Variant::Str("R1WriteRect".to_string()),
+            elixcee::vm::Variant::Str("R1WriteRect".into()),
             elixcee::vm::Variant::Integer(42)
         ]]
     );
@@ -3860,7 +3863,7 @@ fn formula_cell_emission_matrix_around_the_empty_value_fix() {
         (3, 1),
         CellContent {
             formula: Some("=\"hi\"".to_string()),
-            value: Variant::Str("hi".to_string()),
+            value: Variant::Str("hi".into()),
         },
     );
     // E: formula + Boolean cached value.
@@ -3907,7 +3910,7 @@ fn formula_cell_emission_matrix_around_the_empty_value_fix() {
     );
     assert_eq!(
         cells.get(&(3, 1)).unwrap().value,
-        Variant::Str("hi".to_string()),
+        Variant::Str("hi".into()),
         "D: cached String value must round-trip unchanged"
     );
     assert_eq!(

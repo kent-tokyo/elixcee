@@ -1126,7 +1126,7 @@ fn every_built_in_constant_evaluates_to_its_value() {
         ("vblf", Variant::Str("\n".into())),
         ("vbcr", Variant::Str("\r".into())),
         ("vbtab", Variant::Str("\t".into())),
-        ("vbnullstring", Variant::Str(String::new())),
+        ("vbnullstring", Variant::Str(String::new().into())),
         ("vbnullchar", Variant::Str("\0".into())),
         ("vbbinarycompare", Variant::Integer(0)),
         ("vbtextcompare", Variant::Integer(1)),
@@ -1241,7 +1241,9 @@ fn every_built_in_constant_evaluates_to_its_value() {
     for (i, (name, expected)) in constants.iter().enumerate() {
         let got = vm.get_cell(i as u32 + 1, 1);
         let got = match (expected, got) {
-            (Variant::Str(text), Variant::Empty) if text.is_empty() => Variant::Str(String::new()),
+            (Variant::Str(text), Variant::Empty) if text.is_empty() => {
+                Variant::Str(String::new().into())
+            }
             (_, got) => got,
         };
         assert_eq!(&got, expected, "{name}");

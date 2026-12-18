@@ -100,13 +100,13 @@ impl Vm {
         }
         match answer {
             InputBoxAnswer::Cancel if application => Ok(Variant::Boolean(false)),
-            InputBoxAnswer::Cancel => Ok(Variant::Str(String::new())),
+            InputBoxAnswer::Cancel => Ok(Variant::Str(String::new().into())),
             InputBoxAnswer::Value(value) if application => Ok(value),
-            InputBoxAnswer::Value(value) => Ok(Variant::Str(vba_to_str(&value))),
+            InputBoxAnswer::Value(value) => Ok(Variant::Str(vba_to_str(&value).into())),
             InputBoxAnswer::Text(text) if application => {
                 input_box_typed_value(&text, request.input_type)
             }
-            InputBoxAnswer::Text(text) => Ok(Variant::Str(text)),
+            InputBoxAnswer::Text(text) => Ok(Variant::Str(text.into())),
         }
     }
 
@@ -313,7 +313,9 @@ impl Vm {
             let listing = self.dir_listing.as_mut().ok_or_else(|| {
                 "Invalid procedure call or argument: Dir() needs a prior Dir(PathName)".to_string()
             })?;
-            return Ok(Variant::Str(listing.names.pop_front().unwrap_or_default()));
+            return Ok(Variant::Str(
+                listing.names.pop_front().unwrap_or_default().into(),
+            ));
         }
         if vals.len() > 2 {
             return Err("Dir takes at most 2 arguments".to_string());
@@ -327,7 +329,7 @@ impl Vm {
         let mut names: VecDeque<String> = names.into();
         let first = names.pop_front().unwrap_or_default();
         self.dir_listing = Some(DirListing { names });
-        Ok(Variant::Str(first))
+        Ok(Variant::Str(first.into()))
     }
 }
 
@@ -360,7 +362,7 @@ fn input_box_typed_value(text: &str, input_type: i64) -> Result<Variant, String>
     {
         return Ok(number);
     }
-    Ok(Variant::Str(text.to_string()))
+    Ok(Variant::Str(text.to_string().into()))
 }
 
 fn parse_vba_number(text: &str) -> Option<Variant> {

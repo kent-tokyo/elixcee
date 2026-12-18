@@ -1311,7 +1311,7 @@ fn format_variant(v: &Variant) -> String {
     match v {
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => f.to_string(),
-        Variant::Str(s) => s.clone(),
+        Variant::Str(s) => s.clone().into(),
         Variant::Boolean(b) => {
             if *b {
                 "TRUE".into()

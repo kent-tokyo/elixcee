@@ -186,7 +186,7 @@ fn write_elixcee(rows: u32, out: &Path) {
                 .map(|c| match cell(r, c) {
                     V::I(n) => Variant::Integer(n),
                     V::F(f) => Variant::Float(f),
-                    V::S(s) => Variant::Str(s),
+                    V::S(s) => Variant::Str(s.into()),
                 })
                 .collect()
         })
@@ -208,7 +208,7 @@ fn write_elixcee_stream(rows: u32, out: &Path) {
         row_values.extend((0..COLUMNS).map(|c| match cell(r, c) {
             V::I(n) => Variant::Integer(n),
             V::F(f) => Variant::Float(f),
-            V::S(s) => Variant::Str(s),
+            V::S(s) => Variant::Str(s.into()),
         }));
         writer
             .append_row(&row_values)

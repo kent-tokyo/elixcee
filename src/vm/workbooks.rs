@@ -434,9 +434,9 @@ impl Vm {
     ) -> Result<Variant, String> {
         let wb = &self.host_workbooks[index];
         match field {
-            "name" | "fullname" => Ok(Variant::Str(wb.name.clone())),
-            "path" => Ok(Variant::Str(String::new())),
-            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string())),
+            "name" | "fullname" => Ok(Variant::Str(wb.name.clone().into())),
+            "path" => Ok(Variant::Str(String::new().into())),
+            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string().into())),
             _ => Err(format!("Workbook property '{}' is not implemented", field)),
         }
     }

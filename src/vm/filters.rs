@@ -55,7 +55,7 @@ fn merge_rect(area: Rect) -> MergeRect {
 /// The items of a criteria argument: an `Array(...)` or a single value.
 fn criteria_items(value: &Variant) -> Vec<Variant> {
     match value {
-        Variant::Array(items) => items.clone(),
+        Variant::Array(items) => items.to_vec(),
         Variant::VbaArray(array) => array.elements.clone(),
         other => vec![other.clone()],
     }

@@ -690,26 +690,26 @@ mod tests {
 
     #[test]
     fn streaming_writer_estimate_accounts_for_nested_values() {
-        let value = Variant::Array(vec![
-            Variant::Str("hello".to_string()),
-            Variant::Integer(42),
-        ]);
+        let value = Variant::Array(vec![Variant::Str("hello".into()), Variant::Integer(42)].into());
         assert!(estimated_variant_bytes(&value) >= 5);
         assert!(MAX_STREAM_WRITER_BYTES > estimated_variant_bytes(&value));
     }
 
     #[test]
     fn streaming_writer_estimate_saturates_nested_totals() {
-        let value = Variant::Array(vec![
-            Variant::Record(Box::new(HashMap::from([(
-                "key".to_string(),
-                Variant::Str("value".to_string()),
-            )]))),
-            Variant::VbaArray(Box::new(crate::types::VbaArray {
-                bounds: vec![crate::types::ArrayBound { lower: 0, upper: 0 }],
-                elements: vec![Variant::Str("value".to_string())],
-            })),
-        ]);
+        let value = Variant::Array(
+            vec![
+                Variant::Record(Box::new(HashMap::from([(
+                    "key".to_string(),
+                    Variant::Str("value".into()),
+                )]))),
+                Variant::VbaArray(Box::new(crate::types::VbaArray {
+                    bounds: vec![crate::types::ArrayBound { lower: 0, upper: 0 }],
+                    elements: vec![Variant::Str("value".into())],
+                })),
+            ]
+            .into(),
+        );
         assert_eq!(
             estimated_variant_bytes(&value),
             5 * std::mem::size_of::<Variant>() + 3 + 5 + 5

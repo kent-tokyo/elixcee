@@ -1258,7 +1258,7 @@ mod more_tests {
             cell_xml(&Variant::Str("\"q\" > x".into())),
             "<c r=\"C3\" t=\"inlineStr\"><is><t xml:space=\"preserve\">&quot;q&quot; &gt; x</t></is></c>"
         );
-        assert!(cell_xml(&Variant::Array(vec![Variant::Integer(1)])).contains("inlineStr"));
+        assert!(cell_xml(&Variant::Array(vec![Variant::Integer(1)].into())).contains("inlineStr"));
     }
 
     #[test]

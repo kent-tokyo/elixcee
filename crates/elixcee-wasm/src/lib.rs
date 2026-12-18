@@ -106,7 +106,7 @@ impl WorkbookEditor {
             (row, col),
             CellContent {
                 formula: None,
-                value: Variant::Str(value.to_string()),
+                value: Variant::Str(value.to_string().into()),
             },
         );
         Ok(())
@@ -443,7 +443,7 @@ fn materialize_formula_array_spills(sheets: &mut HashMap<String, CellMap>) -> Re
             .get_mut(&sheet)
             .and_then(|cells| cells.get_mut(&position))
         {
-            cell.value = Variant::Str("#SPILL!".to_string());
+            cell.value = Variant::Str("#SPILL!".into());
         }
     }
     Ok(())
@@ -855,12 +855,12 @@ fn variant_to_sheet_cell(value: &Variant) -> SheetCell {
         Variant::Boolean(value) => SheetCell::Bool(*value),
         Variant::Date(value) => SheetCell::Integer(*value),
         Variant::Error(value) => SheetCell::Error(value.clone()),
-        Variant::Empty | Variant::Null => SheetCell::Str(String::new()),
+        Variant::Empty | Variant::Null => SheetCell::Str(String::new().into()),
         Variant::Array(values) => values
             .first()
             .map(variant_to_sheet_cell)
-            .unwrap_or_else(|| SheetCell::Str(String::new())),
-        Variant::VbaArray(_) | Variant::Record(_) => SheetCell::Str(value.to_string()),
+            .unwrap_or_else(|| SheetCell::Str(String::new().into())),
+        Variant::VbaArray(_) | Variant::Record(_) => SheetCell::Str(value.to_string().into()),
     }
 }
 
@@ -1569,7 +1569,7 @@ mod tests {
             "Sheet1",
             vec![
                 ((1, 1), SheetCell::Integer(1)),
-                ((2, 2), SheetCell::Str("hi".to_string())),
+                ((2, 2), SheetCell::Str("hi".into())),
                 ((3, 1), SheetCell::Bool(true)),
             ],
         )));
@@ -1810,18 +1810,21 @@ mod tests {
                     (0, 0),
                     CellContent {
                         formula: Some("=SEQUENCE(1,3)".to_string()),
-                        value: Variant::Array(vec![
-                            Variant::Integer(1),
-                            Variant::Integer(2),
-                            Variant::Integer(3),
-                        ]),
+                        value: Variant::Array(
+                            vec![
+                                Variant::Integer(1),
+                                Variant::Integer(2),
+                                Variant::Integer(3),
+                            ]
+                            .into(),
+                        ),
                     },
                 ),
                 (
                     (0, 2),
                     CellContent {
                         formula: None,
-                        value: Variant::Str("kept".to_string()),
+                        value: Variant::Str("kept".into()),
                     },
                 ),
             ]),
@@ -1830,12 +1833,9 @@ mod tests {
         assert!(!sheets["sheet1"].contains_key(&(0, 1)));
         assert_eq!(
             sheets["sheet1"][&(0, 0)].value,
-            Variant::Str("#SPILL!".to_string())
+            Variant::Str("#SPILL!".into())
         );
-        assert_eq!(
-            sheets["sheet1"][&(0, 2)].value,
-            Variant::Str("kept".to_string())
-        );
+        assert_eq!(sheets["sheet1"][&(0, 2)].value, Variant::Str("kept".into()));
     }
 
     #[test]
@@ -1846,12 +1846,15 @@ mod tests {
                 (0, 0),
                 CellContent {
                     formula: Some("=SEQUENCE(2,2)".to_string()),
-                    value: Variant::Array(vec![
-                        Variant::Integer(1),
-                        Variant::Integer(2),
-                        Variant::Integer(3),
-                        Variant::Integer(4),
-                    ]),
+                    value: Variant::Array(
+                        vec![
+                            Variant::Integer(1),
+                            Variant::Integer(2),
+                            Variant::Integer(3),
+                            Variant::Integer(4),
+                        ]
+                        .into(),
+                    ),
                 },
             )]),
         )]);

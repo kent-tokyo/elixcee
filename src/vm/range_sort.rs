@@ -432,7 +432,11 @@ impl Vm {
         }
         match self.eval_expr(expr)? {
             Variant::Str(addr) => {
-                match self.worksheet_nav(sheet.to_string(), "range", &[Expr::Str(addr.clone())]) {
+                match self.worksheet_nav(
+                    sheet.to_string(),
+                    "range",
+                    &[Expr::Str(addr.clone().into())],
+                ) {
                     Ok(ObjectRef::Range(range)) => Ok(range),
                     _ => Err(format!("Sort: invalid sort key '{}'", addr)),
                 }

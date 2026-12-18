@@ -28,7 +28,7 @@ fn from_cell(c: &reader::SheetCell) -> V {
     match c {
         reader::SheetCell::Integer(n) => V::Num(*n as f64),
         reader::SheetCell::Float(n) => V::Num(*n),
-        reader::SheetCell::Str(s) => V::Str(s.clone()),
+        reader::SheetCell::Str(s) => V::Str(s.clone().into()),
         reader::SheetCell::Bool(b) => V::Bool(*b),
         reader::SheetCell::Error(e) => V::Err(format!("{e:?}")),
     }
@@ -39,7 +39,7 @@ fn from_variant(v: &Variant) -> V {
         Variant::Integer(n) => V::Num(*n as f64),
         Variant::Float(n) => V::Num(*n),
         Variant::Date(n) => V::Num(*n as f64),
-        Variant::Str(s) => V::Str(s.clone()),
+        Variant::Str(s) => V::Str(s.clone().into()),
         Variant::Boolean(b) => V::Bool(*b),
         Variant::Error(e) => V::Err(format!("{e:?}")),
         Variant::Empty => V::Empty,

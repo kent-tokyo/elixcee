@@ -17,7 +17,7 @@ fn filled(rows: u32) -> Vm {
         .map(|r| {
             vec![
                 Variant::Integer(i64::from(r)),
-                Variant::Str(format!("t{r}")),
+                Variant::Str(format!("t{r}").into()),
             ]
         })
         .collect();

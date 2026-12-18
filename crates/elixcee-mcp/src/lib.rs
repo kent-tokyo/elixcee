@@ -1031,11 +1031,11 @@ fn cell_input(value: &Value) -> Result<CellInput, ToolError> {
         },
         Value::String(s) => {
             if let Some(text) = s.strip_prefix('\'') {
-                Variant::Str(text.to_string())
+                Variant::Str(text.to_string().into())
             } else if s.len() > 1 && s.starts_with('=') {
                 return Ok(CellInput::Formula(s.clone()));
             } else {
-                Variant::Str(s.clone())
+                Variant::Str(s.clone().into())
             }
         }
         Value::Array(_) | Value::Object(_) => {
@@ -1055,7 +1055,7 @@ pub fn variant_to_json(value: &Variant) -> Value {
         }
         Variant::Float(f) if f.is_finite() => json!(f),
         Variant::Float(f) => json!(f.to_string()),
-        Variant::Str(s) => json!(s),
+        Variant::Str(s) => json!(s.as_str()),
         Variant::Boolean(b) => json!(b),
         Variant::Date(serial) => json!(serial_to_display(*serial)),
         Variant::Error(e) => json!(e.as_str()),

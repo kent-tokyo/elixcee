@@ -211,15 +211,15 @@ fn groupby_and_pivotby_show_grand_totals_unless_told_not_to() {
     let i = Variant::Integer;
     assert_eq!(
         on_grid("=GROUPBY(C1:C4,A1:A4,SUM)"),
-        Variant::Array(vec![s("a"), i(4), s("b"), i(6), s("Total"), i(10)])
+        Variant::Array(vec![s("a"), i(4), s("b"), i(6), s("Total"), i(10)].into())
     );
     assert_eq!(
         on_grid("=GROUPBY(C1:C4,A1:A4,SUM,,0)"),
-        Variant::Array(vec![s("a"), i(4), s("b"), i(6)])
+        Variant::Array(vec![s("a"), i(4), s("b"), i(6)].into())
     );
     assert_eq!(
         on_grid("=GROUPBY(C1:C4,A1:A4,SUM,,-1)"),
-        Variant::Array(vec![s("Total"), i(10), s("a"), i(4), s("b"), i(6)])
+        Variant::Array(vec![s("Total"), i(10), s("a"), i(4), s("b"), i(6)].into())
     );
     let Variant::Array(pivot) = on_grid("=PIVOTBY(C1:C4,C1:C4,A1:A4,SUM)") else {
         panic!("PIVOTBY did not spill");
@@ -404,8 +404,8 @@ fn sales() -> CellMap {
     for (i, (region, product, year, amount)) in rows.iter().enumerate() {
         let r = i as u32 + 1;
         for (c, value) in [
-            (1, Variant::Str(region.to_string())),
-            (2, Variant::Str(product.to_string())),
+            (1, Variant::Str(region.to_string().into())),
+            (2, Variant::Str(product.to_string().into())),
             (3, Variant::Integer(*year)),
             (4, Variant::Integer(*amount)),
         ] {
@@ -424,7 +424,7 @@ fn sales() -> CellMap {
 fn render(value: &Variant) -> String {
     match value {
         Variant::Array(items) => items.iter().map(render).collect::<Vec<_>>().join(","),
-        Variant::Str(s) => s.clone(),
+        Variant::Str(s) => s.clone().into(),
         Variant::Empty => String::new(),
         Variant::Error(e) => e.to_string(),
         other => vba_to_str_for_tests(other),
@@ -476,7 +476,7 @@ fn pivotby_and_groupby_layouts() {
         .iter()
         .map(|formula| {
             let value = evaluate(&fparse(formula).unwrap(), &sales())
-                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}").into()));
             format!("{formula} => {}", render(&value))
         })
         .collect();
@@ -571,7 +571,7 @@ fn mixed() -> CellMap {
         Variant::Float(2.5),
         Variant::Boolean(true),
         Variant::Integer(8),
-        Variant::Str(String::new()),
+        Variant::Str(String::new().into()),
         Variant::Integer(1),
     ];
     for (i, value) in column.into_iter().enumerate() {
@@ -632,7 +632,7 @@ fn aggregate_and_subtotal_over_mixed_values() {
         .map(|formula| {
             let value = fparse(formula)
                 .and_then(|expr| evaluate(&expr, &cells))
-                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}").into()));
             format!("{formula} => {}\n", render(&value))
         })
         .collect();
@@ -722,7 +722,7 @@ fn rare_argument_shapes() {
         .map(|formula| {
             let value = fparse(formula)
                 .and_then(|expr| evaluate(&expr, &cells))
-                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}")));
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}").into()));
             format!("{formula} => {}\n", render(&rounded(value)))
         })
         .collect();

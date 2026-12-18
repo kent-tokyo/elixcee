@@ -305,13 +305,13 @@ impl Vm {
                     .ok_or_else(|| format!("Worksheet.{} requires an index", member))?;
                 let spec = match (&index, member) {
                     (Variant::Str(text), _) => text.clone(),
-                    (_, "rows") => to_cell_index(index, "Rows index")?.to_string(),
-                    (_, _) => column_letters(column_index(index)?),
+                    (_, "rows") => (to_cell_index(index, "Rows index")?.to_string()).into(),
+                    (_, _) => column_letters(column_index(index)?).into(),
                 };
                 let spec = if spec.contains(':') {
                     spec
                 } else {
-                    format!("{spec}:{spec}")
+                    format!("{spec}:{spec}").into()
                 };
                 let areas = whole_line_areas(&spec)
                     .ok_or_else(|| format!("Worksheet.{}: invalid index '{}'", member, spec))?;
@@ -672,7 +672,7 @@ impl Vm {
                 dictionary
                     .entries
                     .iter()
-                    .map(|entry| Variant::Str(Self::dictionary_display_key(&entry.key)))
+                    .map(|entry| Variant::Str(Self::dictionary_display_key(&entry.key).into()))
                     .collect(),
             )),
             "items" => dictionary
@@ -685,7 +685,7 @@ impl Vm {
                             .to_string(),
                     ),
                 })
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<ThinVec<_>, _>>()
                 .map(Variant::Array),
             other => Err(format!("Dictionary property '{}' is not implemented", other)),
         }
@@ -719,12 +719,12 @@ impl Vm {
                         formula: Some(formula),
                         ..
                     }) => Variant::Str(if formula.starts_with('=') {
-                        formula
+                        formula.into()
                     } else {
-                        format!("={formula}")
+                        format!("={formula}").into()
                     }),
-                    Some(content) => Variant::Str(vba_to_str(&content.value)),
-                    None => Variant::Str(String::new()),
+                    Some(content) => Variant::Str(vba_to_str(&content.value).into()),
+                    None => Variant::Str(String::new().into()),
                 })
             }
             "hasformula" => {
@@ -759,13 +759,15 @@ impl Vm {
                     .unwrap_or(Variant::Empty);
                 let format =
                     self.range_number_format(&range.sheet, first.start_row, first.start_col);
-                Ok(Variant::Str(display_text(&value, format.as_deref())))
+                Ok(Variant::Str(display_text(&value, format.as_deref()).into()))
             }
             "numberformat" => {
                 no_args(args, "Range.NumberFormat")?;
                 Ok(Variant::Str(
-                    self.range_number_format(&range.sheet, first.start_row, first.start_col)
-                        .unwrap_or_else(|| "General".to_string()),
+                    (self
+                        .range_number_format(&range.sheet, first.start_row, first.start_col)
+                        .unwrap_or_else(|| "General".to_string()))
+                    .into(),
                 ))
             }
             "address" => {
@@ -805,9 +807,9 @@ impl Vm {
                     .collect::<Vec<_>>()
                     .join(",");
                 Ok(Variant::Str(if external {
-                    format!("'{}'!{}", self.sheet_display_name(&range.sheet), text)
+                    format!("'{}'!{}", self.sheet_display_name(&range.sheet), text).into()
                 } else {
-                    text
+                    text.into()
                 }))
             }
             "row" => {
@@ -1297,7 +1299,7 @@ mod tests {
     }
 
     fn s(text: &str) -> Variant {
-        Variant::Str(text.to_string())
+        Variant::Str(text.to_string().into())
     }
 
     #[test]
@@ -1635,7 +1637,7 @@ mod tests {
         );
         assert_eq!(
             b1("Range(\"B1\").Value = Range(\"A1\").Formula"),
-            Variant::Str("1".to_string())
+            Variant::Str("1".into())
         );
         assert_eq!(
             b1("Range(\"C5\").Formula = \"=1+2\"\nRange(\"B1\").Value = Range(\"C5\").Formula"),

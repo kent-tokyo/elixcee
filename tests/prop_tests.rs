@@ -105,7 +105,7 @@ proptest! {
         for (i, v) in values.iter().enumerate() {
             cells.insert(
                 (i as u32 + 1, 1),
-                CellContent { formula: None, value: Variant::Str(v.clone()) },
+                CellContent { formula: None, value: Variant::Str(v.clone().into()) },
             );
         }
         let formula_str = format!("=COUNTIF(A1:A{},\"{}\")", n, pattern);
@@ -143,9 +143,9 @@ proptest! {
         let mut vm = Vm::new();
         vm.cells_mut().insert(
             (row, col),
-            CellContent { formula: None, value: Variant::Str(s.clone()) },
+            CellContent { formula: None, value: Variant::Str(s.clone().into()) },
         );
-        prop_assert_eq!(vm.get_cell(row, col), Variant::Str(s));
+        prop_assert_eq!(vm.get_cell(row, col), Variant::Str(s.into()));
     }
 
     /// last_nonempty_row always returns the true maximum written row.

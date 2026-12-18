@@ -8,6 +8,7 @@ use regex::Regex;
 use super::ast::{BinOpKind, FormulaExpr};
 use super::parser::ARRAY_LITERAL_FN;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
+use crate::vm::ThinVec;
 use crate::vm::{CellContent, ExcelError, Variant};
 use std::rc::Rc;
 
@@ -407,7 +408,7 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
     }
     match expr {
         FormulaExpr::Number(n) => Ok(as_integer_if_whole(*n)),
-        FormulaExpr::Str(s) => Ok(Variant::Str(s.clone())),
+        FormulaExpr::Str(s) => Ok(Variant::Str(s.clone().into())),
         FormulaExpr::Bool(b) => Ok(Variant::Boolean(*b)),
         FormulaExpr::Omitted => Ok(Variant::Empty),
         FormulaExpr::CellRef { col, row, .. } => Ok(cells
@@ -418,7 +419,7 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
         FormulaExpr::UnaryMinus(inner) => match if matches!(**inner, FormulaExpr::Range { .. }) {
             // `--(A1:A3)` negates every cell of the range, as in
             // `SUMPRODUCT(--(A1:A3))`.
-            Variant::Array(collect_values(inner, cells)?)
+            Variant::Array((collect_values(inner, cells)?).into())
         } else {
             evaluate(inner, cells)?
         } {
@@ -528,7 +529,7 @@ fn array_literal_shape(expr: &FormulaExpr) -> Option<(usize, usize)> {
 /// `A1:A5*2` or `SUMPRODUCT((A1:A5>2)*A1:A5)`); everything else as usual.
 fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     match expr {
-        FormulaExpr::Range { .. } => Ok(Variant::Array(collect_values(expr, cells)?)),
+        FormulaExpr::Range { .. } => Ok(Variant::Array((collect_values(expr, cells)?).into())),
         _ => evaluate(expr, cells),
     }
 }
@@ -553,19 +554,19 @@ fn broadcast_binary(
     }
     let l_array = match &l {
         Variant::Array(values) => Some(values.clone()),
-        Variant::VbaArray(array) => Some(array.elements.clone()),
+        Variant::VbaArray(array) => Some(ThinVec::from(array.elements.as_slice())),
         _ => None,
     };
     let r_array = match &r {
         Variant::Array(values) => Some(values.clone()),
-        Variant::VbaArray(array) => Some(array.elements.clone()),
+        Variant::VbaArray(array) => Some(ThinVec::from(array.elements.as_slice())),
         _ => None,
     };
     if l_array.is_some() || r_array.is_some() {
         let l_is_array = l_array.is_some();
         let r_is_array = r_array.is_some();
-        let l_values = l_array.unwrap_or_else(|| vec![l.clone()]);
-        let r_values = r_array.unwrap_or_else(|| vec![r.clone()]);
+        let l_values = l_array.unwrap_or_else(|| vec![l.clone()].into());
+        let r_values = r_array.unwrap_or_else(|| vec![r.clone()].into());
         let l_shape = if l_is_array {
             array_shape_for_expr(lhs, cells, l_values.len())
         } else {
@@ -598,7 +599,7 @@ fn broadcast_binary(
                 result.push(f(left, right)?);
             }
         }
-        return Ok(Variant::Array(result));
+        return Ok(Variant::Array(result.into()));
     }
     f(&l, &r)
 }
@@ -676,7 +677,7 @@ fn eval_scalar_binop(op: &BinOpKind, l: &Variant, r: &Variant) -> Result<Variant
             };
             Ok(as_integer_if_whole(result))
         }
-        BinOpKind::Concat => Ok(Variant::Str(format!("{}{}", l, r))),
+        BinOpKind::Concat => Ok(Variant::Str(format!("{}{}", l, r).into())),
         BinOpKind::Eq => Ok(Variant::Boolean(variant_eq(l, r))),
         BinOpKind::Ne => Ok(Variant::Boolean(!variant_eq(l, r))),
         BinOpKind::Lt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Less)),
@@ -758,7 +759,7 @@ fn to_float(v: &Variant) -> Result<f64, String> {
 
 fn to_str(v: &Variant) -> String {
     match v {
-        Variant::Str(s) => s.clone(),
+        Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => f.to_string(),
         Variant::Boolean(b) => {
@@ -868,7 +869,7 @@ fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<Variant>, S
             Ok(offset_values(args, cells)?)
         }
         other => match evaluate(other, cells)? {
-            Variant::Array(values) => Ok(values),
+            Variant::Array(values) => Ok(values.into()),
             Variant::VbaArray(array) => Ok(array.elements),
             value => Ok(vec![value]),
         },
@@ -1555,7 +1556,7 @@ fn func_translate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
         && !target.trim().is_empty()
         && normalize_language(&source) == normalize_language(&target)
     {
-        return Ok(Variant::Str(text));
+        return Ok(Variant::Str(text.into()));
     }
     // Actual translation requires Microsoft's remote service. Keep the
     // offline runtime deterministic and fail closed for non-identity pairs.
@@ -1858,7 +1859,7 @@ fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     }
     let condition_values = match condition {
         Variant::Array(ref values) => Some(values.clone()),
-        Variant::VbaArray(ref array) => Some(array.elements.clone()),
+        Variant::VbaArray(ref array) => Some(ThinVec::from(array.elements.as_slice())),
         _ => None,
     };
     if let Some(condition_values) = condition_values {
@@ -1870,8 +1871,8 @@ fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
         };
         let values = |value: Variant| match value {
             Variant::Array(values) => values,
-            Variant::VbaArray(array) => array.elements,
-            scalar => vec![scalar],
+            Variant::VbaArray(array) => array.elements.into(),
+            scalar => vec![scalar].into(),
         };
         let true_values = values(true_value);
         let false_values = values(false_value);
@@ -1900,7 +1901,7 @@ fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
                 Err(error) => return Ok(Variant::Error(error)),
             }
         }
-        return Ok(Variant::Array(result));
+        return Ok(Variant::Array(result.into()));
     }
     if is_truthy(&condition) {
         evaluate(&args[1], cells)
@@ -2032,7 +2033,7 @@ fn func_iferror(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
     match evaluate(&args[0], cells) {
         Ok(Variant::Array(values)) => {
             let fallback = variant_values(evaluate(&args[1], cells)?);
-            map_error_fallback(values, fallback, |_| true)
+            map_error_fallback(values.into(), fallback, |_| true)
         }
         Ok(Variant::VbaArray(array)) => {
             let fallback = variant_values(evaluate(&args[1], cells)?);
@@ -2055,7 +2056,7 @@ fn func_ifna(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     match evaluate(&args[0], cells) {
         Ok(Variant::Array(values)) => {
             let fallback = variant_values(evaluate(&args[1], cells)?);
-            map_error_fallback(values, fallback, |error| error == &ExcelError::NA)
+            map_error_fallback(values.into(), fallback, |error| error == &ExcelError::NA)
         }
         Ok(Variant::VbaArray(array)) => {
             let fallback = variant_values(evaluate(&args[1], cells)?);
@@ -2069,7 +2070,7 @@ fn func_ifna(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
 
 fn variant_values(value: Variant) -> Vec<Variant> {
     match value {
-        Variant::Array(values) => values,
+        Variant::Array(values) => values.into(),
         Variant::VbaArray(array) => array.elements,
         scalar => vec![scalar],
     }
@@ -2095,7 +2096,7 @@ fn map_error_fallback(
             value => result.push(value),
         }
     }
-    Ok(Variant::Array(result))
+    Ok(Variant::Array(result.into()))
 }
 
 // ── Text ──────────────────────────────────────────────────────────────────────
@@ -2186,7 +2187,7 @@ fn func_leftb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
         bytes += w;
         result.push(c);
     }
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_rightb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -2234,7 +2235,7 @@ fn func_midb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
         }
         pos += w;
     }
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 // ── Rounding ──────────────────────────────────────────────────────────────────
@@ -2288,7 +2289,7 @@ fn func_concatenate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
     for a in args {
         s.push_str(&to_str(&evaluate(a, cells)?));
     }
-    Ok(Variant::Str(s))
+    Ok(Variant::Str(s.into()))
 }
 
 fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -2318,7 +2319,9 @@ fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
             return Ok(Variant::Error(ExcelError::Value));
         }
     };
-    Ok(text.map_or(Variant::Error(ExcelError::Value), Variant::Str))
+    Ok(text.map_or(Variant::Error(ExcelError::Value), |text| {
+        Variant::Str(text.into())
+    }))
 }
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
@@ -2338,7 +2341,7 @@ fn with_materialized_table(
     let (rows, cols) = array_literal_shape(&args[table]).unwrap_or((1, 1));
     let values = match evaluate(&args[table], cells)? {
         Variant::Array(values) => values,
-        scalar => vec![scalar],
+        scalar => vec![scalar].into(),
     };
     let mut local = CellMap::with_capacity(values.len());
     for (index, value) in values.into_iter().enumerate() {
@@ -2381,7 +2384,7 @@ fn variant_to_literal(value: Variant) -> Result<FormulaExpr, String> {
         Variant::Integer(n) => FormulaExpr::Number(n as f64),
         Variant::Float(f) => FormulaExpr::Number(f),
         Variant::Date(d) => FormulaExpr::Number(d as f64),
-        Variant::Str(s) => FormulaExpr::Str(s),
+        Variant::Str(s) => FormulaExpr::Str(s.into()),
         Variant::Boolean(b) => FormulaExpr::Bool(b),
         Variant::Empty | Variant::Null => FormulaExpr::Omitted,
         Variant::Error(e) => FormulaExpr::FuncCall {
@@ -2926,7 +2929,7 @@ fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
         && !text.starts_with(['=', '<', '>'])
         && text.parse::<f64>().is_err()
     {
-        return parse_criteria(&Variant::Str(format!("{text}*")));
+        return parse_criteria(&Variant::Str(format!("{text}*").into()));
     }
     parse_criteria(criteria)
 }
@@ -3327,7 +3330,7 @@ fn func_countifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Strin
                     .collect();
                 out.push(Variant::Integer(count(&picks)));
             }
-            Ok(Variant::Array(out))
+            Ok(Variant::Array(out.into()))
         }
     }
 }
@@ -3405,7 +3408,9 @@ fn func_frequency(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
         .filter_map(as_f64)
         .collect::<Vec<_>>();
     if bins.is_empty() {
-        return Ok(Variant::Array(vec![Variant::Integer(data.len() as i64)]));
+        return Ok(Variant::Array(
+            vec![Variant::Integer(data.len() as i64)].into(),
+        ));
     }
     let mut counts = vec![0_i64; bins.len() + 1];
     for value in data {
@@ -3564,10 +3569,10 @@ fn func_ifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
 
     let as_values = |value: Variant| match value {
         Variant::Array(values) => values,
-        Variant::VbaArray(array) => array.elements,
-        scalar => vec![scalar],
+        Variant::VbaArray(array) => array.elements.into(),
+        scalar => vec![scalar].into(),
     };
-    let branches: Vec<Vec<Variant>> = args
+    let branches: Vec<ThinVec<Variant>> = args
         .iter()
         .skip(1)
         .step_by(2)
@@ -3613,7 +3618,7 @@ fn func_ifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
             result.push(Variant::Error(condition_error.unwrap_or(ExcelError::NA)));
         }
     }
-    Ok(Variant::Array(result))
+    Ok(Variant::Array(result.into()))
 }
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
@@ -5042,18 +5047,18 @@ fn func_upper(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     if args.len() != 1 {
         return Err("UPPER requires 1 argument".into());
     }
-    Ok(Variant::Str(crate::formula::cjk::excel_upper(&to_str(
-        &evaluate(&args[0], cells)?,
-    ))))
+    Ok(Variant::Str(
+        crate::formula::cjk::excel_upper(&to_str(&evaluate(&args[0], cells)?)).into(),
+    ))
 }
 
 fn func_lower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LOWER requires 1 argument".into());
     }
-    Ok(Variant::Str(crate::formula::cjk::excel_lower(&to_str(
-        &evaluate(&args[0], cells)?,
-    ))))
+    Ok(Variant::Str(
+        crate::formula::cjk::excel_lower(&to_str(&evaluate(&args[0], cells)?)).into(),
+    ))
 }
 
 fn func_phonetic(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5065,7 +5070,7 @@ fn func_phonetic(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Strin
     // speech service; this is deterministic and safe for headless execution.
     match evaluate(&args[0], cells)? {
         Variant::Str(value) => Ok(Variant::Str(value)),
-        Variant::Empty => Ok(Variant::Str(String::new())),
+        Variant::Empty => Ok(Variant::Str(String::new().into())),
         _ => Ok(Variant::Error(ExcelError::Value)),
     }
 }
@@ -5085,7 +5090,7 @@ fn func_encodeurl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
             encoded.push(char::from(b"0123456789ABCDEF"[(byte & 0x0f) as usize]));
         }
     }
-    Ok(Variant::Str(encoded))
+    Ok(Variant::Str(encoded.into()))
 }
 
 /// Detect a small, deterministic language subset without contacting a
@@ -5236,7 +5241,7 @@ fn func_regexextract(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, S
         return Ok(Variant::Array(
             regex
                 .find_iter(&text)
-                .map(|matched| Variant::Str(matched.as_str().to_string()))
+                .map(|matched| Variant::Str(matched.as_str().to_string().into()))
                 .collect(),
         ));
     }
@@ -5252,15 +5257,20 @@ fn func_regexextract(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, S
                 .iter()
                 .skip(1)
                 .map(|capture| {
-                    Variant::Str(capture.map_or(String::new(), |m| m.as_str().to_string()))
+                    Variant::Str(
+                        capture
+                            .map_or(String::new(), |m| m.as_str().to_string())
+                            .into(),
+                    )
                 })
                 .collect(),
         ));
     }
     Ok(Variant::Str(
-        captures
+        (captures
             .get(0)
-            .map_or(String::new(), |m| m.as_str().to_string()),
+            .map_or(String::new(), |m| m.as_str().to_string()))
+        .into(),
     ))
 }
 
@@ -5272,7 +5282,10 @@ fn func_regexreplace(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, S
     let regex = regex_from_args(args, cells, 1, None, "REGEXREPLACE")?;
     let replacement = to_str(&evaluate(&args[2], cells)?);
     Ok(Variant::Str(
-        regex.replace_all(&text, replacement.as_str()).to_string(),
+        regex
+            .replace_all(&text, replacement.as_str())
+            .to_string()
+            .into(),
     ))
 }
 
@@ -5294,7 +5307,7 @@ fn func_proper(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
             out
         })
         .collect();
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_trim(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5303,7 +5316,7 @@ fn func_trim(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     }
     let s = to_str(&evaluate(&args[0], cells)?);
     let result = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_clean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5322,7 +5335,7 @@ fn func_t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     }
     match evaluate(&args[0], cells)? {
         Variant::Str(text) => Ok(Variant::Str(text)),
-        _ => Ok(Variant::Str(String::new())),
+        _ => Ok(Variant::Str(String::new().into())),
     }
 }
 
@@ -5459,7 +5472,7 @@ fn func_bahttext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Strin
         result.push_str(&thai_integer(satang));
         result.push_str("สตางค์");
     }
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_fixed(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5473,7 +5486,7 @@ fn func_fixed(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
         2
     };
     let no_commas = args.len() == 3 && is_truthy(&evaluate(&args[2], cells)?);
-    fixed_number(value, decimals, no_commas).map(Variant::Str)
+    fixed_number(value, decimals, no_commas).map(|text| Variant::Str(text.into()))
 }
 
 fn func_dollar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5488,9 +5501,9 @@ fn func_dollar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     };
     let text = fixed_number(value.abs(), decimals, false).map_err(|e| format!("DOLLAR: {e}"))?;
     Ok(Variant::Str(if value < 0.0 {
-        format!("-${}", text)
+        format!("-${}", text).into()
     } else {
-        format!("${}", text)
+        format!("${}", text).into()
     }))
 }
 
@@ -5530,7 +5543,7 @@ fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     while result.len() < min_length as usize {
         result.insert(0, '0');
     }
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_decimal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5556,10 +5569,12 @@ fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Str
     let old = to_str(&evaluate(&args[1], cells)?);
     let new = to_str(&evaluate(&args[2], cells)?);
     if old.is_empty() {
-        return Ok(Variant::Str(text));
+        return Ok(Variant::Str(text.into()));
     }
     if args.len() == 3 {
-        return Ok(Variant::Str(text.replace(&old as &str, &new as &str)));
+        return Ok(Variant::Str(
+            text.replace(&old as &str, &new as &str).into(),
+        ));
     }
     let instance = to_float(&evaluate(&args[3], cells)?)? as usize;
     let mut result = String::new();
@@ -5582,7 +5597,7 @@ fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Str
         i += 1;
     }
     result.extend(text_chars[search_from..].iter());
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_replace(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5605,7 +5620,7 @@ fn func_replace(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         .chain(new.chars().collect::<Vec<_>>().iter())
         .chain(chars[end..].iter())
         .collect();
-    Ok(Variant::Str(result))
+    Ok(Variant::Str(result.into()))
 }
 
 fn func_replaceb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5640,7 +5655,7 @@ fn func_replaceb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Strin
         }
         offset = next;
     }
-    Ok(Variant::Str(format!("{prefix}{new}{suffix}")))
+    Ok(Variant::Str(format!("{prefix}{new}{suffix}").into()))
 }
 
 fn func_find(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5790,7 +5805,7 @@ fn func_hyperlink(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
     } else {
         link_location
     };
-    Ok(Variant::Str(friendly_name))
+    Ok(Variant::Str(friendly_name.into()))
 }
 
 fn func_textjoin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5804,7 +5819,7 @@ fn func_textjoin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Strin
         .map(to_str)
         .filter(|s| !ignore_empty || !s.is_empty())
         .collect();
-    Ok(Variant::Str(parts.join(&delim)))
+    Ok(Variant::Str(parts.join(&delim).into()))
 }
 
 fn func_value(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5835,7 +5850,7 @@ fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if n < 0 {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    Ok(Variant::Str(text.repeat(n as usize)))
+    Ok(Variant::Str(text.repeat(n as usize).into()))
 }
 
 fn func_numbervalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5874,7 +5889,7 @@ fn func_char(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let n = to_float(&evaluate(&args[0], cells)?)? as u32;
     super::cjk::cp1252_high(n)
         .or_else(|| char::from_u32(n))
-        .map(|c| Variant::Str(c.to_string()))
+        .map(|c| Variant::Str(c.to_string().into()))
         .ok_or_else(|| format!("CHAR: invalid code {}", n))
 }
 
@@ -5906,7 +5921,7 @@ fn func_unichar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         return Ok(Variant::Error(ExcelError::Value));
     }
     match char::from_u32(value as u32) {
-        Some(character) => Ok(Variant::Str(character.to_string())),
+        Some(character) => Ok(Variant::Str(character.to_string().into())),
         None => Ok(Variant::Error(ExcelError::Value)),
     }
 }
@@ -5928,7 +5943,7 @@ fn func_asc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
         return Err("ASC requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    Ok(Variant::Str(super::cjk::to_halfwidth(&s)))
+    Ok(Variant::Str(super::cjk::to_halfwidth(&s).into()))
 }
 
 fn func_jis(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -5936,7 +5951,7 @@ fn func_jis(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
         return Err("JIS requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    Ok(Variant::Str(super::cjk::to_fullwidth(&s)))
+    Ok(Variant::Str(super::cjk::to_fullwidth(&s).into()))
 }
 
 // ── Date/Time functions ───────────────────────────────────────────────────────
@@ -6677,7 +6692,9 @@ fn func_choose(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         // not force it through the scalar evaluator, which would reject a
         // Range.
         match &args[idx] {
-            FormulaExpr::Range { .. } => Ok(Variant::Array(collect_values(&args[idx], cells)?)),
+            FormulaExpr::Range { .. } => {
+                Ok(Variant::Array((collect_values(&args[idx], cells)?).into()))
+            }
             _ => evaluate(&args[idx], cells),
         }
     };
@@ -6700,7 +6717,7 @@ fn func_choose(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
                     value => result.push(value),
                 }
             }
-            Ok(Variant::Array(result))
+            Ok(Variant::Array(result.into()))
         }
         Variant::VbaArray(indices) => {
             let mut result = Vec::new();
@@ -6715,7 +6732,7 @@ fn func_choose(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
                     value => result.push(value),
                 }
             }
-            Ok(Variant::Array(result))
+            Ok(Variant::Array(result.into()))
         }
         index => choose_one(&index),
     }
@@ -7154,7 +7171,7 @@ fn func_formulatext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
         _ => return Ok(Variant::Error(ExcelError::Value)),
     };
     match cells.get(&(row, col)).and_then(|c| c.formula.as_ref()) {
-        Some(f) => Ok(Variant::Str(f.clone())),
+        Some(f) => Ok(Variant::Str(f.clone().into())),
         None => Ok(Variant::Error(ExcelError::NA)),
     }
 }
@@ -7185,7 +7202,7 @@ fn func_cell(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     };
 
     Ok(match info.as_str() {
-        "address" => Variant::Str(format!("${}${}", col_to_letter(col), row)),
+        "address" => Variant::Str(format!("${}${}", col_to_letter(col), row).into()),
         "col" => Variant::Integer(col as i64),
         "row" => Variant::Integer(row as i64),
         "contents" => cell_val(cells, row, col),
@@ -7197,7 +7214,7 @@ fn func_cell(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
                 _ => "v".into(),
             })
         }
-        "filename" | "prefix" | "format" => Variant::Str(String::new()),
+        "filename" | "prefix" | "format" => Variant::Str(String::new().into()),
         "protect" | "parentheses" | "color" => Variant::Integer(0),
         "width" => Variant::Integer(8),
         _ => Variant::Integer(0),
@@ -8218,7 +8235,7 @@ fn multivariate_regression(
         }));
     }
     if !stats {
-        return Ok(Variant::Array(output));
+        return Ok(Variant::Array(output.into()));
     }
     let variance = ss_resid / degrees as f64;
     let standard_error = variance.sqrt();
@@ -8263,7 +8280,7 @@ fn multivariate_regression(
         Variant::Error(ExcelError::NA),
         dimension - 2,
     ));
-    Ok(Variant::Array(output))
+    Ok(Variant::Array(output.into()))
 }
 
 fn func_linest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -8341,10 +8358,9 @@ fn func_linest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         (slope, 0.0, x_variation)
     };
     if !stats {
-        return Ok(Variant::Array(vec![
-            as_integer_if_whole(slope),
-            as_integer_if_whole(intercept),
-        ]));
+        return Ok(Variant::Array(
+            vec![as_integer_if_whole(slope), as_integer_if_whole(intercept)].into(),
+        ));
     }
     let residuals = known_x
         .iter()
@@ -8470,7 +8486,7 @@ fn func_logest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     };
     let mut result = vec![Variant::Float(slope.exp()), Variant::Float(intercept.exp())];
     if !stats {
-        return Ok(Variant::Array(result));
+        return Ok(Variant::Array(result.into()));
     }
     let residuals = known_x
         .iter()
@@ -8519,7 +8535,7 @@ fn func_logest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         .into_iter()
         .map(as_integer_if_whole),
     );
-    Ok(Variant::Array(result))
+    Ok(Variant::Array(result.into()))
 }
 
 fn func_steyx(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -10412,7 +10428,7 @@ fn format_radix_value(value: i64, base: u32, places: Option<usize>) -> Result<Va
     } else if negative {
         digits = format!("{digits:0>max_digits$}");
     }
-    Ok(Variant::Str(digits))
+    Ok(Variant::Str(digits.into()))
 }
 
 fn optional_places(args: &[FormulaExpr], cells: &CellMap) -> Result<Option<usize>, String> {
@@ -10971,7 +10987,7 @@ fn func_roman(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
             return Ok(Variant::Error(ExcelError::Value));
         }
     }
-    Ok(Variant::Str(roman_value(number as i64)))
+    Ok(Variant::Str(roman_value(number as i64).into()))
 }
 
 fn roman_digit(value: char) -> Option<i64> {
@@ -11133,7 +11149,9 @@ fn func_complex(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
     if !re.is_finite() || !im.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Str(complex_text(ComplexValue { re, im }, suffix)))
+    Ok(Variant::Str(
+        complex_text(ComplexValue { re, im }, suffix).into(),
+    ))
 }
 
 fn func_imreal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11192,7 +11210,7 @@ fn func_imsum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
         result.re += value.re;
         result.im += value.im;
     }
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imsub(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11202,13 +11220,16 @@ fn func_imsub(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     let suffix = complex_suffix(&args[0], cells)?;
     let left = complex_argument(&args[0], cells, "IMSUB")?;
     let right = complex_argument(&args[1], cells, "IMSUB")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: left.re - right.re,
-            im: left.im - right.im,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: left.re - right.re,
+                im: left.im - right.im,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_improduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11224,7 +11245,7 @@ fn func_improduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
             im: result.re * value.im + result.im * value.re,
         };
     }
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imdiv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11238,13 +11259,16 @@ fn func_imdiv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     if denominator == 0.0 {
         return Ok(Variant::Error(ExcelError::DivZero));
     }
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: (left.re * right.re + left.im * right.im) / denominator,
-            im: (left.im * right.re - left.re * right.im) / denominator,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: (left.re * right.re + left.im * right.im) / denominator,
+                im: (left.im * right.re - left.re * right.im) / denominator,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imconjugate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11253,13 +11277,16 @@ fn func_imconjugate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMCONJUGATE")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re,
-            im: -value.im,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re,
+                im: -value.im,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imexp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11269,13 +11296,16 @@ fn func_imexp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMEXP")?;
     let scale = value.re.exp();
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: scale * value.im.cos(),
-            im: scale * value.im.sin(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: scale * value.im.cos(),
+                im: scale * value.im.sin(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11287,13 +11317,16 @@ fn func_imln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if value.re == 0.0 && value.im == 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.hypot(value.im).ln(),
-            im: value.im.atan2(value.re),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.hypot(value.im).ln(),
+                im: value.im.atan2(value.re),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imlog10(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11306,13 +11339,16 @@ fn func_imlog10(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         return Ok(Variant::Error(ExcelError::Num));
     }
     let scale = 10.0_f64.ln();
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.hypot(value.im).ln() / scale,
-            im: value.im.atan2(value.re) / scale,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.hypot(value.im).ln() / scale,
+                im: value.im.atan2(value.re) / scale,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imlog2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11323,13 +11359,16 @@ fn func_imlog2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     let value = complex_argument(&args[0], cells, "IMLOG2")?;
     let logarithm = complex_ln_value(value).map_err(|error| format!("IMLOG2: {error:?}"))?;
     let scale = 2.0_f64.ln();
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: logarithm.re / scale,
-            im: logarithm.im / scale,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: logarithm.re / scale,
+                im: logarithm.im / scale,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imsqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11341,7 +11380,9 @@ fn func_imsqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     let magnitude = value.re.hypot(value.im);
     let re = ((magnitude + value.re) / 2.0).sqrt();
     let im = ((magnitude - value.re) / 2.0).sqrt().copysign(value.im);
-    Ok(Variant::Str(complex_text(ComplexValue { re, im }, suffix)))
+    Ok(Variant::Str(
+        complex_text(ComplexValue { re, im }, suffix).into(),
+    ))
 }
 
 fn func_impower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11366,13 +11407,16 @@ fn func_impower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         im: exponent.re * ln_base.im + exponent.im * ln_base.re,
     };
     let scale = log_product.re.exp();
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: scale * log_product.im.cos(),
-            im: scale * log_product.im.sin(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: scale * log_product.im.cos(),
+                im: scale * log_product.im.sin(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn complex_div_values(left: ComplexValue, right: ComplexValue) -> Result<ComplexValue, ExcelError> {
@@ -11392,13 +11436,16 @@ fn func_imsin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMSIN")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.sin() * value.im.cosh(),
-            im: value.re.cos() * value.im.sinh(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.sin() * value.im.cosh(),
+                im: value.re.cos() * value.im.sinh(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imcos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11407,13 +11454,16 @@ fn func_imcos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMCOS")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.cos() * value.im.cosh(),
-            im: -value.re.sin() * value.im.sinh(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.cos() * value.im.cosh(),
+                im: -value.re.sin() * value.im.sinh(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11431,7 +11481,7 @@ fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
         im: -value.re.sin() * value.im.sinh(),
     };
     let result = complex_div_values(sin, cos).map_err(|error| format!("IMTAN: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imsinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11440,13 +11490,16 @@ fn func_imsinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMSINH")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.sinh() * value.im.cos(),
-            im: value.re.cosh() * value.im.sin(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.sinh() * value.im.cos(),
+                im: value.re.cosh() * value.im.sin(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imcosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11455,13 +11508,16 @@ fn func_imcosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMCOSH")?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: value.re.cosh() * value.im.cos(),
-            im: value.re.sinh() * value.im.sin(),
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: value.re.cosh() * value.im.cos(),
+                im: value.re.sinh() * value.im.sin(),
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imtanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11479,7 +11535,7 @@ fn func_imtanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: value.re.sinh() * value.im.sin(),
     };
     let result = complex_div_values(sinh, cosh).map_err(|error| format!("IMTANH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11494,7 +11550,7 @@ fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     };
     let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cos)
         .map_err(|error| format!("IMSEC: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imcsc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11509,7 +11565,7 @@ fn func_imcsc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
     };
     let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sin)
         .map_err(|error| format!("IMCSC: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11527,7 +11583,7 @@ fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> 
         im: -value.re.sin() * value.im.sinh(),
     };
     let result = complex_div_values(cos, sin).map_err(|error| format!("IMCOT: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn complex_sqrt_value(value: ComplexValue) -> ComplexValue {
@@ -11571,13 +11627,16 @@ fn func_imasin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: root.im + value.re,
     })
     .map_err(|error| format!("IMASIN: {error:?}"))?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: logarithm.im,
-            im: -logarithm.re,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: logarithm.im,
+                im: -logarithm.re,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imacos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11596,13 +11655,16 @@ fn func_imacos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: root.im + value.re,
     })
     .map_err(|error| format!("IMACOS: {error:?}"))?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: std::f64::consts::FRAC_PI_2 - logarithm.im,
-            im: logarithm.re,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: std::f64::consts::FRAC_PI_2 - logarithm.im,
+                im: logarithm.re,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imatan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11621,13 +11683,16 @@ fn func_imatan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: value.re,
     })
     .map_err(|error| format!("IMATAN: {error:?}"))?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: -(left.im - right.im) / 2.0,
-            im: (left.re - right.re) / 2.0,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: -(left.im - right.im) / 2.0,
+                im: (left.re - right.re) / 2.0,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imacot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11646,13 +11711,16 @@ fn func_imacot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: value.re,
     })
     .map_err(|error| format!("IMACOT: {error:?}"))?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: std::f64::consts::FRAC_PI_2 + (left.im - right.im) / 2.0,
-            im: -(left.re - right.re) / 2.0,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: std::f64::consts::FRAC_PI_2 + (left.im - right.im) / 2.0,
+                im: -(left.re - right.re) / 2.0,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imasinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11671,7 +11739,7 @@ fn func_imasinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         im: value.im + root.im,
     })
     .map_err(|error| format!("IMASINH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(logarithm, suffix)))
+    Ok(Variant::Str(complex_text(logarithm, suffix).into()))
 }
 
 fn func_imacosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11694,7 +11762,7 @@ fn func_imacosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         im: value.im + product.im,
     })
     .map_err(|error| format!("IMACOSH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(logarithm, suffix)))
+    Ok(Variant::Str(complex_text(logarithm, suffix).into()))
 }
 
 fn func_imatanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11713,13 +11781,16 @@ fn func_imatanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         im: -value.im,
     })
     .map_err(|error| format!("IMATANH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(
-        ComplexValue {
-            re: (left.re - right.re) / 2.0,
-            im: (left.im - right.im) / 2.0,
-        },
-        suffix,
-    )))
+    Ok(Variant::Str(
+        complex_text(
+            ComplexValue {
+                re: (left.re - right.re) / 2.0,
+                im: (left.im - right.im) / 2.0,
+            },
+            suffix,
+        )
+        .into(),
+    ))
 }
 
 fn func_imsech(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11734,7 +11805,7 @@ fn func_imsech(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     };
     let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cosh)
         .map_err(|error| format!("IMSECH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imcsch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11749,7 +11820,7 @@ fn func_imcsch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     };
     let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sinh)
         .map_err(|error| format!("IMCSCH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 fn func_imcoth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -11767,7 +11838,7 @@ fn func_imcoth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
         im: value.re.sinh() * value.im.sin(),
     };
     let result = complex_div_values(cosh, sinh).map_err(|error| format!("IMCOTH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix)))
+    Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
 // ── Trigonometry ──────────────────────────────────────────────────────────────
@@ -11870,7 +11941,7 @@ fn func_address(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         3 => format!("${}{}", col_str, row),
         _ => format!("{}{}", col_str, row),
     };
-    Ok(Variant::Str(addr))
+    Ok(Variant::Str(addr.into()))
 }
 
 fn num_to_col_letter(mut col: u32) -> String {
@@ -12292,7 +12363,7 @@ fn line_arg(mut values: Vec<Variant>) -> Variant {
     if values.len() == 1 {
         values.pop().unwrap_or(Variant::Empty)
     } else {
-        Variant::Array(values)
+        Variant::Array(values.into())
     }
 }
 
@@ -12507,7 +12578,7 @@ fn wrap_array(mut vals: Vec<Variant>) -> Variant {
     match vals.len() {
         0 => Variant::Empty,
         1 => vals.remove(0),
-        _ => Variant::Array(vals),
+        _ => Variant::Array(vals.into()),
     }
 }
 
@@ -12617,7 +12688,7 @@ fn func_filterxml(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
                     .as_ref()
                     .and_then(|name| node.attrs.get(name).cloned())
                     .unwrap_or_else(|| node.text.trim().to_string());
-                values.push(Variant::Str(value));
+                values.push(Variant::Str(value.into()));
             }
             path.pop();
         } else {
@@ -12639,7 +12710,7 @@ fn func_filterxml(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
                         .as_ref()
                         .and_then(|name| node.attrs.get(name).cloned())
                         .unwrap_or_default();
-                    values.push(Variant::Str(value));
+                    values.push(Variant::Str(value.into()));
                 }
                 path.pop();
             }
@@ -12709,11 +12780,11 @@ fn groupby_reduce_with_total(
         let (params, _) = extract_lambda(reducer)?;
         let args = if params.len() >= 2 {
             vec![
-                Variant::Array(values.to_vec()),
-                Variant::Array(total.to_vec()),
+                Variant::Array(values.to_vec().into()),
+                Variant::Array(total.to_vec().into()),
             ]
         } else {
-            vec![Variant::Array(values.to_vec())]
+            vec![Variant::Array(values.to_vec().into())]
         };
         return call_lambda(reducer, args, cells);
     }
@@ -12808,14 +12879,14 @@ fn func_groupby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
         Some(headers)
     } else if generated_headers {
         let mut headers = (1..=group_cols)
-            .map(|index| Variant::Str(format!("Field{index}")))
+            .map(|index| Variant::Str(format!("Field{index}").into()))
             .collect::<Vec<_>>();
         if reducer_vertical {
             headers.extend((1..=data_cols).map(|index| {
                 if data_cols == 1 {
                     Variant::Str("Values".into())
                 } else {
-                    Variant::Str(format!("Value{index}"))
+                    Variant::Str(format!("Value{index}").into())
                 }
             }));
         } else {
@@ -12824,7 +12895,7 @@ fn func_groupby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
                     if data_cols == 1 && reducer_count == 1 {
                         Variant::Str("Values".into())
                     } else {
-                        Variant::Str(format!("Value{}-{}", reducer_index + 1, index))
+                        Variant::Str(format!("Value{}-{}", reducer_index + 1, index).into())
                     }
                 }));
             }
@@ -13400,11 +13471,11 @@ fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String
             let (params, _) = extract_lambda(reducer)?;
             let args = if params.len() >= 2 {
                 vec![
-                    Variant::Array(subset.to_vec()),
-                    Variant::Array(total.to_vec()),
+                    Variant::Array(subset.to_vec().into()),
+                    Variant::Array(total.to_vec().into()),
                 ]
             } else {
-                vec![Variant::Array(subset.to_vec())]
+                vec![Variant::Array(subset.to_vec().into())]
             };
             return call_lambda(reducer, args, cells);
         }
@@ -16629,7 +16700,7 @@ fn func_textsplit(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, Stri
     let mut result = vec![];
     for row in &mut split_rows {
         row.resize(width, to_str(&pad_with));
-        result.extend(row.iter().cloned().map(Variant::Str));
+        result.extend(row.iter().map(|text| Variant::Str(text.into())));
     }
     Ok(wrap_array(result))
 }
@@ -16732,7 +16803,7 @@ fn text_before_after(
         } else {
             return Ok(Variant::Error(ExcelError::Value));
         };
-        return Ok(Variant::Str(result));
+        return Ok(Variant::Str(result.into()));
     }
 
     let (search_text, search_delim) = if case_insensitive {
@@ -16775,11 +16846,13 @@ fn text_before_after(
         Some(i) => {
             let byte_pos = positions[i];
             if before {
-                Ok(Variant::Str(text[..byte_pos].to_string()))
+                Ok(Variant::Str(text[..byte_pos].to_string().into()))
             } else if byte_pos == text.len() {
-                Ok(Variant::Str(String::new()))
+                Ok(Variant::Str(String::new().into()))
             } else {
-                Ok(Variant::Str(text[byte_pos + delim.len()..].to_string()))
+                Ok(Variant::Str(
+                    text[byte_pos + delim.len()..].to_string().into(),
+                ))
             }
         }
     }
@@ -16810,7 +16883,7 @@ fn func_valuetotext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
             if format == 1 {
                 format!("\"{}\"", s.replace('"', "\"\""))
             } else {
-                s.clone()
+                s.clone().into()
             }
         }
         Variant::Integer(n) => n.to_string(),
@@ -16825,7 +16898,7 @@ fn func_valuetotext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
         Variant::Empty => String::new(),
         _ => to_str(&val),
     };
-    Ok(Variant::Str(s))
+    Ok(Variant::Str(s.into()))
 }
 
 fn arraytotext_atom(value: &Variant, format: i64) -> String {
@@ -16872,7 +16945,7 @@ fn func_arraytotext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, St
         }
         _ => arraytotext_atom(&value, format),
     };
-    Ok(Variant::Str(text))
+    Ok(Variant::Str(text.into()))
 }
 
 fn func_single(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -18067,7 +18140,7 @@ fn flatten_array_vals(vals: Vec<Variant>) -> Vec<Variant> {
     vals.into_iter()
         .flat_map(|v| match v {
             Variant::Array(inner) => inner,
-            other => vec![other],
+            other => vec![other].into(),
         })
         .collect()
 }
@@ -18462,7 +18535,7 @@ mod tests {
         );
         assert_eq!(
             calc("=ISFORMULA(A1:A2)", &formula_cells),
-            Variant::Array(vec![Variant::Boolean(false), Variant::Boolean(true)])
+            Variant::Array(vec![Variant::Boolean(false), Variant::Boolean(true)].into())
         );
     }
 
@@ -18846,7 +18919,7 @@ mod tests {
         );
         assert_eq!(
             calc("=NOT(CHOOSE(SEQUENCE(2),TRUE,FALSE))", &c),
-            Variant::Array(vec![Variant::Boolean(false), Variant::Boolean(true)])
+            Variant::Array(vec![Variant::Boolean(false), Variant::Boolean(true)].into())
         );
         assert_eq!(
             calc("=XOR(CHOOSE(SEQUENCE(3),TRUE,FALSE,TRUE),FALSE)", &c),
@@ -18854,7 +18927,7 @@ mod tests {
         );
         assert_eq!(
             calc("=IFERROR(NOT(CHOOSE(SEQUENCE(2),1/0,TRUE)),99)", &c),
-            Variant::Array(vec![Variant::Integer(99), Variant::Boolean(false)])
+            Variant::Array(vec![Variant::Integer(99), Variant::Boolean(false)].into())
         );
         assert_eq!(calc("=NOT(1/0)", &c), Variant::Error(ExcelError::DivZero));
         assert_eq!(
@@ -18915,14 +18988,11 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=IFERROR(CHOOSE(SEQUENCE(2),1/0,NA()),99)", &c),
-            Variant::Array(vec![Variant::Integer(99), Variant::Integer(99)])
+            Variant::Array(vec![Variant::Integer(99), Variant::Integer(99)].into())
         );
         assert_eq!(
             calc("=IFNA(CHOOSE(SEQUENCE(2),1/0,NA()),99)", &c),
-            Variant::Array(vec![
-                Variant::Error(ExcelError::DivZero),
-                Variant::Integer(99)
-            ])
+            Variant::Array(vec![Variant::Error(ExcelError::DivZero), Variant::Integer(99)].into())
         );
     }
 
@@ -18968,10 +19038,7 @@ mod tests {
                 "=REGEXEXTRACT(\"Invoice-42\",\"([A-Za-z]+)-([0-9]+)\",2)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("Invoice".into()),
-                Variant::Str("42".into())
-            ])
+            Variant::Array(vec![Variant::Str("Invoice".into()), Variant::Str("42".into())].into())
         );
         assert_eq!(
             calc("=REGEXREPLACE(\"a1 b22\",\"[0-9]+\",\"#\")", &c),
@@ -19063,20 +19130,23 @@ mod tests {
         );
         assert_eq!(
             calc("=INDEX(A1:B2,0,2)", &c),
-            Variant::Array(vec![Variant::Integer(20), Variant::Integer(40)])
+            Variant::Array(vec![Variant::Integer(20), Variant::Integer(40)].into())
         );
         assert_eq!(
             calc("=INDEX(A1:B2,2,0)", &c),
-            Variant::Array(vec![Variant::Integer(30), Variant::Integer(40)])
+            Variant::Array(vec![Variant::Integer(30), Variant::Integer(40)].into())
         );
         assert_eq!(
             calc("=INDEX(A1:B2,0,0)", &c),
-            Variant::Array(vec![
-                Variant::Integer(10),
-                Variant::Integer(20),
-                Variant::Integer(30),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(10),
+                    Variant::Integer(20),
+                    Variant::Integer(30),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=INDEX(A1:B2,1.5,1)", &c),
@@ -19370,7 +19440,7 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=MODE.MULT(1,2,2,3,3)", &c),
-            Variant::Array(vec![Variant::Integer(2), Variant::Integer(3)])
+            Variant::Array(vec![Variant::Integer(2), Variant::Integer(3)].into())
         );
         assert_eq!(calc("=MODE.SNGL(1,2,2,3)", &c), Variant::Integer(2));
     }
@@ -19470,14 +19540,14 @@ mod tests {
         assert_eq!(calc("=IFS(TRUE,42,FALSE,99)", &c), Variant::Integer(42));
         assert_eq!(
             calc("=IFS(CHOOSE(SEQUENCE(2),TRUE,FALSE),\"Y\",TRUE,\"N\")", &c),
-            Variant::Array(vec![Variant::Str("Y".into()), Variant::Str("N".into())])
+            Variant::Array(vec![Variant::Str("Y".into()), Variant::Str("N".into())].into())
         );
         assert_eq!(
             calc(
                 "=IFS(CHOOSE(SEQUENCE(2),TRUE,FALSE),SEQUENCE(2),TRUE,0)",
                 &c
             ),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(0)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(0)].into())
         );
     }
 
@@ -20248,21 +20318,15 @@ mod tests {
         );
         assert_eq!(
             calc("=SWITCH(CHOOSE(SEQUENCE(2),1,2),1,\"one\",2,\"two\")", &c),
-            Variant::Array(vec![Variant::Str("one".into()), Variant::Str("two".into())])
+            Variant::Array(vec![Variant::Str("one".into()), Variant::Str("two".into())].into())
         );
         assert_eq!(
             calc("=SWITCH(CHOOSE(SEQUENCE(2),1,3),1,\"one\",\"other\")", &c),
-            Variant::Array(vec![
-                Variant::Str("one".into()),
-                Variant::Str("other".into())
-            ])
+            Variant::Array(vec![Variant::Str("one".into()), Variant::Str("other".into())].into())
         );
         assert_eq!(
             calc("=SWITCH(CHOOSE(SEQUENCE(2),1,3),1,\"one\")", &c),
-            Variant::Array(vec![
-                Variant::Str("one".into()),
-                Variant::Error(ExcelError::NA)
-            ])
+            Variant::Array(vec![Variant::Str("one".into()), Variant::Error(ExcelError::NA)].into())
         );
     }
 
@@ -20271,11 +20335,11 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=IF(CHOOSE(SEQUENCE(2),TRUE,FALSE),\"Y\",\"N\")", &c),
-            Variant::Array(vec![Variant::Str("Y".into()), Variant::Str("N".into())])
+            Variant::Array(vec![Variant::Str("Y".into()), Variant::Str("N".into())].into())
         );
         assert_eq!(
             calc("=IF(CHOOSE(SEQUENCE(2),TRUE,FALSE),SEQUENCE(2),0)", &c),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(0)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(0)].into())
         );
         assert_eq!(
             calc("=IF(CHOOSE(SEQUENCE(3),TRUE,FALSE),1,2)", &c),
@@ -20308,11 +20372,11 @@ mod tests {
         ]);
         assert_eq!(
             calc("=CHOOSE(1,A1:A2,\"unused\")", &range),
-            Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)])
+            Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into())
         );
         assert_eq!(
             calc("=CHOOSE(SEQUENCE(2),10,20)", &c),
-            Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)])
+            Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into())
         );
         assert_eq!(
             calc("=CHOOSE(SEQUENCE(3),10,20)", &c),
@@ -20610,14 +20674,17 @@ mod tests {
         // INDIRECT with range reference → bounded row-major array
         assert_eq!(
             calc("=INDIRECT(\"A1:B3\")", &c),
-            Variant::Array(vec![
-                Variant::Integer(42),
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Str("hello".into()),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(42),
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Str("hello".into()),
+                ]
+                .into()
+            )
         );
         assert_eq!(calc("=SUM(INDIRECT(\"A1:A1\"))", &c), Variant::Integer(42));
         assert_eq!(calc("=INDIRECT(\"R1C1\",FALSE)", &c), Variant::Integer(42));
@@ -20649,19 +20716,25 @@ mod tests {
         );
         assert_eq!(
             calc("=SORT(A1:A3)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SORT(A1:A3,1,-1)", &c),
-            Variant::Array(vec![
-                Variant::Integer(3),
-                Variant::Integer(2),
-                Variant::Integer(1)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(3),
+                    Variant::Integer(2),
+                    Variant::Integer(1)
+                ]
+                .into()
+            )
         );
         c.extend([
             (
@@ -20709,11 +20782,14 @@ mod tests {
         ]);
         assert_eq!(
             calc("=SORTBY(A1:A3,B1:B3,1,C1:C3,-1)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                ]
+                .into()
+            )
         );
     }
 
@@ -20750,11 +20826,14 @@ mod tests {
         );
         assert_eq!(
             calc("=UNIQUE(A1:A4)", &c),
-            Variant::Array(vec![
-                Variant::Integer(2),
-                Variant::Integer(1),
-                Variant::Integer(3)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(2),
+                    Variant::Integer(1),
+                    Variant::Integer(3)
+                ]
+                .into()
+            )
         );
     }
 
@@ -20763,20 +20842,26 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=SEQUENCE(4)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SEQUENCE(3,1,5,2)", &c),
-            Variant::Array(vec![
-                Variant::Integer(5),
-                Variant::Integer(7),
-                Variant::Integer(9)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(5),
+                    Variant::Integer(7),
+                    Variant::Integer(9)
+                ]
+                .into()
+            )
         );
         assert_eq!(calc("=SINGLE(SEQUENCE(4))", &c), Variant::Integer(1));
         assert_eq!(calc("=SINGLE(42)", &c), Variant::Integer(42));
@@ -20846,7 +20931,7 @@ mod tests {
         );
         assert_eq!(
             calc("=FILTER(A1:A4, B1:B4)", &c),
-            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)])
+            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)].into())
         );
     }
 
@@ -20884,7 +20969,7 @@ mod tests {
         );
         assert_eq!(
             calc("=FILTER(A1:A4, A1:A4>15)", &c),
-            Variant::Array(vec![Variant::Integer(20), Variant::Integer(30)])
+            Variant::Array(vec![Variant::Integer(20), Variant::Integer(30)].into())
         );
         assert_eq!(
             calc("=FILTER(A1:A4, (A1:A4>15)*(A1:A4<30))", &c),
@@ -20892,7 +20977,7 @@ mod tests {
         );
         assert_eq!(
             calc("=FILTER(A1:A4, (A1:A4<10)+(A1:A4>25))", &c),
-            Variant::Array(vec![Variant::Integer(30), Variant::Integer(5)])
+            Variant::Array(vec![Variant::Integer(30), Variant::Integer(5)].into())
         );
     }
 
@@ -20923,22 +21008,28 @@ mod tests {
         // TRANSPOSE(A1:C1) — 1 row × 3 cols → 3 rows × 1 col (flat = same values)
         assert_eq!(
             calc("=TRANSPOSE(A1:C1)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TRANSPOSE(SEQUENCE(2,3))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(4),
-                Variant::Integer(2),
-                Variant::Integer(5),
-                Variant::Integer(3),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(4),
+                    Variant::Integer(2),
+                    Variant::Integer(5),
+                    Variant::Integer(3),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
     }
 
@@ -20981,14 +21072,17 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=MAKEARRAY(2,3,LAMBDA(r,c,r*10+c))", &c),
-            Variant::Array(vec![
-                Variant::Integer(11),
-                Variant::Integer(12),
-                Variant::Integer(13),
-                Variant::Integer(21),
-                Variant::Integer(22),
-                Variant::Integer(23),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(11),
+                    Variant::Integer(12),
+                    Variant::Integer(13),
+                    Variant::Integer(21),
+                    Variant::Integer(22),
+                    Variant::Integer(23),
+                ]
+                .into()
+            )
         );
         assert!(evaluate(&fparse("=MAKEARRAY(0,2,LAMBDA(r,c,r+c))").unwrap(), &c).is_err());
     }
@@ -21020,11 +21114,14 @@ mod tests {
         // MAP(A1:A3, LAMBDA(x, x*2)) → [4, 6, 8]
         assert_eq!(
             calc("=MAP(A1:A3, LAMBDA(x, x*2))", &c),
-            Variant::Array(vec![
-                Variant::Integer(4),
-                Variant::Integer(6),
-                Variant::Integer(8)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(4),
+                    Variant::Integer(6),
+                    Variant::Integer(8)
+                ]
+                .into()
+            )
         );
     }
 
@@ -21098,11 +21195,14 @@ mod tests {
         // SCAN(0, A1:A3, LAMBDA(acc, x, acc+x)) → [1, 3, 6] (cumulative sum)
         assert_eq!(
             calc("=SCAN(0, A1:A3, LAMBDA(acc, x, acc+x))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(3),
-                Variant::Integer(6)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(3),
+                    Variant::Integer(6)
+                ]
+                .into()
+            )
         );
     }
 
@@ -21126,7 +21226,7 @@ mod tests {
         // LET(factor, 3, MAP(A1:A2, LAMBDA(x, x*factor))) → [30, 60]
         assert_eq!(
             calc("=LET(factor, 3, MAP(A1:A2, LAMBDA(x, x*factor)))", &c),
-            Variant::Array(vec![Variant::Integer(30), Variant::Integer(60)])
+            Variant::Array(vec![Variant::Integer(30), Variant::Integer(60)].into())
         );
     }
 
@@ -21318,12 +21418,15 @@ mod tests {
         assert_eq!(calc("=OFFSET(A2, -1, 0)", &c), Variant::Integer(10));
         assert_eq!(
             calc("=OFFSET(A1,0,0,2,2)", &c),
-            Variant::Array(vec![
-                Variant::Integer(10),
-                Variant::Integer(30),
-                Variant::Integer(20),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(10),
+                    Variant::Integer(30),
+                    Variant::Integer(20),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         assert_eq!(calc("=SUM(OFFSET(A1,0,0,2,2))", &c), Variant::Integer(100));
         assert_eq!(calc("=SUM(OFFSET(A1:B2,0,0))", &c), Variant::Integer(100));
@@ -21381,16 +21484,19 @@ mod tests {
         let c = CellMap::new();
         assert_eq!(
             calc("=TEXTSPLIT(\"a,b,c\",\",\")", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("b".into()),
-                Variant::Str("c".into())
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("b".into()),
+                    Variant::Str("c".into())
+                ]
+                .into()
+            )
         );
         // ignore_empty
         assert_eq!(
             calc("=TEXTSPLIT(\"a,,b\",\",\",\"\",TRUE)", &c),
-            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())])
+            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())].into())
         );
         // single result → scalar
         assert_eq!(
@@ -21399,49 +21505,61 @@ mod tests {
         );
         assert_eq!(
             calc("=TEXTSPLIT(\"a,b;c\",\",\",\";\",FALSE,0,\"_\")", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("b".into()),
-                Variant::Str("c".into()),
-                Variant::Str("_".into())
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("b".into()),
+                    Variant::Str("c".into()),
+                    Variant::Str("_".into())
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TEXTSPLIT(\"a,bXc,d\",\",\",\"x\",FALSE,1,\"_\")", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("b".into()),
-                Variant::Str("c".into()),
-                Variant::Str("d".into())
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("b".into()),
+                    Variant::Str("c".into()),
+                    Variant::Str("d".into())
+                ]
+                .into()
+            )
         );
         // Array delimiters are accepted from a dynamic-array expression.
         assert_eq!(
             calc("=TEXTSPLIT(\"a,b;c\",VSTACK(\",\",\";\"),\"\",FALSE)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("b".into()),
-                Variant::Str("c".into())
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("b".into()),
+                    Variant::Str("c".into())
+                ]
+                .into()
+            )
         );
         // An omitted/empty column delimiter produces a single column.
         assert_eq!(
             calc("=TEXTSPLIT(\"a;b\",\"\",\";\")", &c),
-            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())])
+            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())].into())
         );
         assert_eq!(
             calc(
                 "=TEXTSPLIT(\"a,b;c,d|e,f\",\",\",VSTACK(\";\",\"|\"),FALSE)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("b".into()),
-                Variant::Str("c".into()),
-                Variant::Str("d".into()),
-                Variant::Str("e".into()),
-                Variant::Str("f".into())
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("b".into()),
+                    Variant::Str("c".into()),
+                    Variant::Str("d".into()),
+                    Variant::Str("e".into()),
+                    Variant::Str("f".into())
+                ]
+                .into()
+            )
         );
     }
 
@@ -21453,14 +21571,14 @@ mod tests {
                 "=FILTERXML(\"<root><item id=\"\"a\"\">A</item><item id=\"\"b\"\">B</item></root>\",\"//item\")",
                 &c
             ),
-            Variant::Array(vec![Variant::Str("A".into()), Variant::Str("B".into())])
+            Variant::Array(vec![Variant::Str("A".into()), Variant::Str("B".into())].into())
         );
         assert_eq!(
             calc(
                 "=FILTERXML(\"<root><item id=\"\"a\"\">A</item><item id=\"\"b\"\">B</item></root>\",\"//item/@id\")",
                 &c
             ),
-            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())])
+            Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())].into())
         );
         assert_eq!(
             calc(
@@ -21515,7 +21633,7 @@ mod tests {
         );
         assert_eq!(
             calc("=TEXTAFTER(\"Socrates\",\" \",1,0,1)", &c),
-            Variant::Str(String::new())
+            Variant::Str(String::new().into())
         );
         assert_eq!(
             calc("=TEXTBEFORE(\"hello\",\"\",-1)", &c),
@@ -21550,39 +21668,48 @@ mod tests {
         // TAKE first 3 of [1,2,3,4,5]
         assert_eq!(
             calc("=TAKE(SEQUENCE(5),3)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+                .into()
+            )
         );
         // TAKE last 2
         assert_eq!(
             calc("=TAKE(SEQUENCE(5),-2)", &c),
-            Variant::Array(vec![Variant::Integer(4), Variant::Integer(5)])
+            Variant::Array(vec![Variant::Integer(4), Variant::Integer(5)].into())
         );
         // DROP first 2
         assert_eq!(
             calc("=DROP(SEQUENCE(5),2)", &c),
-            Variant::Array(vec![
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(5)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(5)
+                ]
+                .into()
+            )
         );
         // DROP last 3
         assert_eq!(
             calc("=DROP(SEQUENCE(5),-3)", &c),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)].into())
         );
         // TAKE more than available → all
         assert_eq!(
             calc("=TAKE(SEQUENCE(3),10)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3)
+                ]
+                .into()
+            )
         );
         assert!(evaluate(&fparse("=TAKE(SEQUENCE(3),1.5)").unwrap(), &c).is_err());
         assert!(evaluate(&fparse("=DROP(SEQUENCE(3),0)").unwrap(), &c).is_err());
@@ -21622,62 +21749,77 @@ mod tests {
         // VSTACK concatenates arrays
         assert_eq!(
             calc("=VSTACK(SEQUENCE(3),SEQUENCE(2))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(1),
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         // HSTACK preserves the row shape of its 2-row inputs.
         assert_eq!(
             calc("=HSTACK(SEQUENCE(2),SEQUENCE(2))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=HSTACK(SEQUENCE(2),SEQUENCE(3))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(2),
-                Variant::Error(ExcelError::NA),
-                Variant::Integer(3),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(2),
+                    Variant::Error(ExcelError::NA),
+                    Variant::Integer(3),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=VSTACK(SEQUENCE(1,2),SEQUENCE(2,1))", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(1),
-                Variant::Error(ExcelError::NA),
-                Variant::Integer(2),
-                Variant::Error(ExcelError::NA),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(1),
+                    Variant::Error(ExcelError::NA),
+                    Variant::Integer(2),
+                    Variant::Error(ExcelError::NA),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=EXPAND(SEQUENCE(2,2),3,4,0)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                ]
+                .into()
+            )
         );
         assert!(matches!(
             calc("=EXPAND(SEQUENCE(2),1,1,0)", &c),
@@ -21690,29 +21832,35 @@ mod tests {
         let c = cells_from(&[((2, 2), Variant::Integer(1)), ((3, 3), Variant::Integer(2))]);
         assert_eq!(
             calc("=TRIMRANGE(A1:C4)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TRIMRANGE(A1:C4,0,0)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Integer(1),
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Integer(2),
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Empty,
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Integer(1),
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Integer(2),
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Empty,
+                ]
+                .into()
+            )
         );
         assert!(evaluate(&fparse("=TRIMRANGE(A1:C4,4,3)").unwrap(), &c).is_err());
     }
@@ -21731,67 +21879,85 @@ mod tests {
         ]);
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,\"SUM\",,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,\"COUNT\",,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,LAMBDA(values,SUM(values)),,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=GROUPBY(A1:A4,B1:B4,HSTACK(LAMBDA(values,SUM(values)),LAMBDA(values,MAX(values))),,0)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Integer(3),
-                Variant::Str("b".into()),
-                Variant::Integer(6),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(3),
+                    Variant::Str("b".into()),
+                    Variant::Integer(6),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=GROUPBY(A1:A4,B1:B4,LAMBDA(values,total,SUM(values)/SUM(total)),,0)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Float(0.4),
-                Variant::Str("b".into()),
-                Variant::Float(0.6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Float(0.4),
+                    Variant::Str("b".into()),
+                    Variant::Float(0.6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,HSTACK(SUM,AVERAGE),,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Float(2.0),
-                Variant::Str("b".into()),
-                Variant::Integer(6),
-                Variant::Float(3.0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Float(2.0),
+                    Variant::Str("b".into()),
+                    Variant::Integer(6),
+                    Variant::Float(3.0),
+                ]
+                .into()
+            )
         );
         let mut c_multi = cells_from(&[
             ((1, 1), Variant::Str("a".into())),
@@ -21818,128 +21984,143 @@ mod tests {
         }
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:C4,\"SUM\",,0)", &c_multi),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(3),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(3),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",,0)", &c_multi),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",0,0,VSTACK(1,-1))", &c_multi),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-                Variant::Integer(40),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(40),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",0,2)", &c_multi),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Str("a".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-                Variant::Integer(40),
-                Variant::Str("b".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(7),
-                Variant::Integer(70),
-                Variant::Str("Total".into()),
-                Variant::Empty,
-                Variant::Integer(10),
-                Variant::Integer(100),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Str("a".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(40),
+                    Variant::Str("b".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(7),
+                    Variant::Integer(70),
+                    Variant::Str("Total".into()),
+                    Variant::Empty,
+                    Variant::Integer(10),
+                    Variant::Integer(100),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:D4,\"SUM\",0,-2)", &c_multi),
-            Variant::Array(vec![
-                Variant::Str("Total".into()),
-                Variant::Empty,
-                Variant::Integer(10),
-                Variant::Integer(100),
-                Variant::Str("a".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Str("b".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(7),
-                Variant::Integer(70),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("Total".into()),
+                    Variant::Empty,
+                    Variant::Integer(10),
+                    Variant::Integer(100),
+                    Variant::Str("a".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Str("b".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(7),
+                    Variant::Integer(70),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         let interleaved = cells_from(&[
             ((1, 1), Variant::Str("a".into())),
@@ -21957,29 +22138,32 @@ mod tests {
         ]);
         assert_eq!(
             calc("=GROUPBY(A1:B4,C1:C4,\"SUM\",0,2)", &interleaved),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(1),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(3),
-                Variant::Str("a".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(6),
-                Variant::Str("Total".into()),
-                Variant::Empty,
-                Variant::Integer(10),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(1),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(3),
+                    Variant::Str("a".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(6),
+                    Variant::Str("Total".into()),
+                    Variant::Empty,
+                    Variant::Integer(10),
+                ]
+                .into()
+            )
         );
         let c_headers = cells_from(&[
             ((1, 1), Variant::Str("Category".into())),
@@ -21993,27 +22177,33 @@ mod tests {
         ]);
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,SUM,3,1)", &c_headers),
-            Variant::Array(vec![
-                Variant::Str("Category".into()),
-                Variant::Str("Amount".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Integer(2),
-                Variant::Str("Total".into()),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("Category".into()),
+                    Variant::Str("Amount".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Integer(2),
+                    Variant::Str("Total".into()),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=GROUPBY(A1:A4,B1:B4,SUM,2,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("Field1".into()),
-                Variant::Str("Values".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("Field1".into()),
+                    Variant::Str("Values".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
     }
 
@@ -22043,17 +22233,20 @@ mod tests {
         ]);
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",,0,,0)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         let c_with_headers = cells_from(&[
             ((1, 1), Variant::Str("Category".into())),
@@ -22074,91 +22267,109 @@ mod tests {
         ]);
         assert_eq!(
             calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,1,0,,0)", &c_with_headers),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,,0,,0)", &c_with_headers),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A5,B1:B5,C1:C5,SUM,3,0,,0)", &c_with_headers),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:D4,\"SUM\",,0,,0)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(30),
-                Variant::Integer(4),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(30),
+                    Variant::Integer(4),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",2,0,1,0,1,E1:E4)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",2,1,1,1,1)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("Total".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(7),
-                Variant::Str("Total".into()),
-                Variant::Integer(4),
-                Variant::Integer(6),
-                Variant::Integer(10),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("Total".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(7),
+                    Variant::Str("Total".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(6),
+                    Variant::Integer(10),
+                ]
+                .into()
+            )
         );
         let composite = cells_from(&[
             ((1, 1), Variant::Str("a".into())),
@@ -22180,146 +22391,167 @@ mod tests {
         ]);
         assert_eq!(
             calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",,0,,0)", &composite),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(10),
-                Variant::Integer(0),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(20),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(30),
-                Variant::Integer(0),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(40),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(10),
+                    Variant::Integer(0),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(20),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(30),
+                    Variant::Integer(0),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(40),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",0,0,,0)", &c),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=PIVOTBY(A1:A4,B1:B4,C1:C4,PERCENTOF,0,1,1,0,1,SEQUENCE(4,1),2)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Float(0.1),
-                Variant::Float(0.2),
-                Variant::Float(0.3),
-                Variant::Str("b".into()),
-                Variant::Float(0.3),
-                Variant::Float(0.4),
-                Variant::Float(0.7),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Float(0.1),
+                    Variant::Float(0.2),
+                    Variant::Float(0.3),
+                    Variant::Str("b".into()),
+                    Variant::Float(0.3),
+                    Variant::Float(0.4),
+                    Variant::Float(0.7),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",2,0,-2,0,1)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,\"SUM\",2,0,1,0,-2)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("y".into()),
-                Variant::Str("x".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(2),
-                Variant::Integer(1),
-                Variant::Str("b".into()),
-                Variant::Integer(4),
-                Variant::Integer(3),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("y".into()),
+                    Variant::Str("x".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(2),
+                    Variant::Integer(1),
+                    Variant::Str("b".into()),
+                    Variant::Integer(4),
+                    Variant::Integer(3),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",2,0,HSTACK(-2,1),0)",
                 &composite
             ),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(20),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(40),
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(10),
-                Variant::Integer(0),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(30),
-                Variant::Integer(0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(20),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(40),
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(10),
+                    Variant::Integer(0),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(30),
+                    Variant::Integer(0),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:B4,C1:C4,D1:D4,\"SUM\",0,2,1,0)", &composite),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(10),
-                Variant::Integer(0),
-                Variant::Integer(10),
-                Variant::Str("a".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(20),
-                Variant::Integer(20),
-                Variant::Str("a".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(10),
-                Variant::Integer(20),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("x".into()),
-                Variant::Integer(30),
-                Variant::Integer(0),
-                Variant::Integer(30),
-                Variant::Str("b".into()),
-                Variant::Str("y".into()),
-                Variant::Integer(0),
-                Variant::Integer(40),
-                Variant::Integer(40),
-                Variant::Str("b".into()),
-                Variant::Str("Subtotal".into()),
-                Variant::Integer(30),
-                Variant::Integer(40),
-                Variant::Integer(70),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(10),
+                    Variant::Integer(0),
+                    Variant::Integer(10),
+                    Variant::Str("a".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(20),
+                    Variant::Integer(20),
+                    Variant::Str("a".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(10),
+                    Variant::Integer(20),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("x".into()),
+                    Variant::Integer(30),
+                    Variant::Integer(0),
+                    Variant::Integer(30),
+                    Variant::Str("b".into()),
+                    Variant::Str("y".into()),
+                    Variant::Integer(0),
+                    Variant::Integer(40),
+                    Variant::Integer(40),
+                    Variant::Str("b".into()),
+                    Variant::Str("Subtotal".into()),
+                    Variant::Integer(30),
+                    Variant::Integer(40),
+                    Variant::Integer(70),
+                ]
+                .into()
+            )
         );
         let col_composite = cells_from(&[
             ((1, 1), Variant::Str("a".into())),
@@ -22344,103 +22576,118 @@ mod tests {
                 "=PIVOTBY(A1:A4,B1:C4,D1:D4,\"SUM\",0,0,1,2)",
                 &col_composite
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(7),
-                Variant::Empty,
-                Variant::Empty,
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(7),
-                Variant::Integer(10),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(7),
+                    Variant::Empty,
+                    Variant::Empty,
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(7),
+                    Variant::Integer(10),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(SUM,AVERAGE),,0,,0)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Float(1.0),
-                Variant::Integer(2),
-                Variant::Float(2.0),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Float(3.0),
-                Variant::Integer(4),
-                Variant::Float(4.0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Float(1.0),
+                    Variant::Integer(2),
+                    Variant::Float(2.0),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Float(3.0),
+                    Variant::Integer(4),
+                    Variant::Float(4.0),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=PIVOTBY(A1:A4,B1:B4,C1:C4,HSTACK(LAMBDA(x,SUM(x)),LAMBDA(x,MAX(x))),,0,,0)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(2),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(2),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc(
                 "=PIVOTBY(A1:A4,B1:B4,C1:C4,LAMBDA(subset,total,SUM(subset)/SUM(total)),0,1,1,0,1,SEQUENCE(4,1),2)",
                 &c
             ),
-            Variant::Array(vec![
-                Variant::Str("a".into()),
-                Variant::Float(0.1),
-                Variant::Float(0.2),
-                Variant::Float(0.3),
-                Variant::Str("b".into()),
-                Variant::Float(0.3),
-                Variant::Float(0.4),
-                Variant::Float(0.7),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Str("a".into()),
+                    Variant::Float(0.1),
+                    Variant::Float(0.2),
+                    Variant::Float(0.3),
+                    Variant::Str("b".into()),
+                    Variant::Float(0.3),
+                    Variant::Float(0.4),
+                    Variant::Float(0.7),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=PIVOTBY(A1:A4,B1:B4,C1:C4,VSTACK(SUM,AVERAGE),,0,,0)", &c),
-            Variant::Array(vec![
-                Variant::Empty,
-                Variant::Str("x".into()),
-                Variant::Str("y".into()),
-                Variant::Str("a".into()),
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Str("a".into()),
-                Variant::Float(1.0),
-                Variant::Float(2.0),
-                Variant::Str("b".into()),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Str("b".into()),
-                Variant::Float(3.0),
-                Variant::Float(4.0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Empty,
+                    Variant::Str("x".into()),
+                    Variant::Str("y".into()),
+                    Variant::Str("a".into()),
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Str("a".into()),
+                    Variant::Float(1.0),
+                    Variant::Float(2.0),
+                    Variant::Str("b".into()),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Str("b".into()),
+                    Variant::Float(3.0),
+                    Variant::Float(4.0),
+                ]
+                .into()
+            )
         );
     }
 
@@ -22450,18 +22697,21 @@ mod tests {
         // CHOOSECOLS(SEQUENCE(5), 1, 3, 5) → [1, 3, 5]
         assert_eq!(
             calc("=CHOOSECOLS(SEQUENCE(5),1,3,5)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(3),
-                Variant::Integer(5)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(3),
+                    Variant::Integer(5)
+                ]
+                .into()
+            )
         );
         // Negative index: -1 = last element
         assert_eq!(calc("=CHOOSECOLS(SEQUENCE(5),-1)", &c), Variant::Integer(5));
         // CHOOSEROWS (same logic)
         assert_eq!(
             calc("=CHOOSEROWS(SEQUENCE(4),2,4)", &c),
-            Variant::Array(vec![Variant::Integer(2), Variant::Integer(4)])
+            Variant::Array(vec![Variant::Integer(2), Variant::Integer(4)].into())
         );
         // Out-of-bounds → #VALUE!
         assert_eq!(
@@ -22470,20 +22720,26 @@ mod tests {
         );
         assert_eq!(
             calc("=CHOOSECOLS(SEQUENCE(2,3),3,1)", &c),
-            Variant::Array(vec![
-                Variant::Integer(3),
-                Variant::Integer(1),
-                Variant::Integer(6),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(3),
+                    Variant::Integer(1),
+                    Variant::Integer(6),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=CHOOSEROWS(SEQUENCE(2,3),2)", &c),
-            Variant::Array(vec![
-                Variant::Integer(4),
-                Variant::Integer(5),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(4),
+                    Variant::Integer(5),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=CHOOSECOLS(SEQUENCE(2,3),1.5)", &c),
@@ -22920,12 +23176,15 @@ mod tests {
         }
         assert_eq!(
             calc("=FREQUENCY(A1:A8,B1:B3)", &c),
-            Variant::Array(vec![
-                Variant::Integer(3),
-                Variant::Integer(2),
-                Variant::Integer(2),
-                Variant::Integer(1),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(3),
+                    Variant::Integer(2),
+                    Variant::Integer(2),
+                    Variant::Integer(1),
+                ]
+                .into()
+            )
         );
         match calc("=SKEW(1,2,3,4,5)", &c) {
             Variant::Float(value) => assert!(value.abs() < 1e-12),
@@ -23545,11 +23804,11 @@ mod tests {
         ]);
         assert_eq!(
             calc("=TREND(A1:A3,B1:B3,C1:C2)", &c),
-            Variant::Array(vec![Variant::Integer(8), Variant::Integer(10)])
+            Variant::Array(vec![Variant::Integer(8), Variant::Integer(10)].into())
         );
         assert_eq!(
             calc("=LINEST(A1:A3,B1:B3)", &c),
-            Variant::Array(vec![Variant::Integer(2), Variant::Integer(0)])
+            Variant::Array(vec![Variant::Integer(2), Variant::Integer(0)].into())
         );
         match calc("=LINEST(A1:A3,B1:B3,TRUE,TRUE)", &c) {
             Variant::Array(values) => {
@@ -24001,22 +24260,28 @@ mod tests {
         ]);
         assert_eq!(
             calc("=MUNIT(2)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(0),
-                Variant::Integer(0),
-                Variant::Integer(1),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(0),
+                    Variant::Integer(0),
+                    Variant::Integer(1),
+                ]
+                .into()
+            )
         );
         assert_eq!(calc("=MDETERM(A1:B2)", &cells), Variant::Integer(-2));
         assert_eq!(
             calc("=MMULT(A1:B2,MUNIT(2))", &cells),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                ]
+                .into()
+            )
         );
         match calc("=MINVERSE(A1:B2)", &cells) {
             Variant::Array(values) => {
@@ -24038,7 +24303,7 @@ mod tests {
             Variant::Str("ab".into())
         );
         assert_eq!(calc("=T(\"text\")", &cells), Variant::Str("text".into()));
-        assert_eq!(calc("=T(42)", &cells), Variant::Str(String::new()));
+        assert_eq!(calc("=T(42)", &cells), Variant::Str(String::new().into()));
         assert_eq!(
             calc("=FIXED(1234.567,2,FALSE)", &cells),
             Variant::Str("1,234.57".into())
@@ -24087,12 +24352,12 @@ mod tests {
         // ignore=1 → skip blanks
         assert_eq!(
             calc("=TOCOL(A1:A3, 1)", &c2),
-            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)])
+            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)].into())
         );
         // TOROW same semantics
         assert_eq!(
             calc("=TOROW(A1:A3, 1)", &c2),
-            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)])
+            Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)].into())
         );
         let mut matrix = CellMap::new();
         for (row, values) in [(1, [1, 2, 3]), (2, [4, 5, 6])] {
@@ -24108,45 +24373,57 @@ mod tests {
         }
         assert_eq!(
             calc("=TOCOL(A1:C2,0,TRUE)", &matrix),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(4),
-                Variant::Integer(2),
-                Variant::Integer(5),
-                Variant::Integer(3),
-                Variant::Integer(6)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(4),
+                    Variant::Integer(2),
+                    Variant::Integer(5),
+                    Variant::Integer(3),
+                    Variant::Integer(6)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TOROW(A1:C2,0,TRUE)", &matrix),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(4),
-                Variant::Integer(2),
-                Variant::Integer(5),
-                Variant::Integer(3),
-                Variant::Integer(6)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(4),
+                    Variant::Integer(2),
+                    Variant::Integer(5),
+                    Variant::Integer(3),
+                    Variant::Integer(6)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TOCOL(VSTACK(SEQUENCE(1,3),SEQUENCE(1,3,4)),0,TRUE)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(4),
-                Variant::Integer(2),
-                Variant::Integer(5),
-                Variant::Integer(3),
-                Variant::Integer(6)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(4),
+                    Variant::Integer(2),
+                    Variant::Integer(5),
+                    Variant::Integer(3),
+                    Variant::Integer(6)
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=TOROW(HSTACK(SEQUENCE(2,1),SEQUENCE(2,1,3)),0,TRUE)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4)
+                ]
+                .into()
+            )
         );
     }
 
@@ -24157,14 +24434,17 @@ mod tests {
         // WRAPROWS([1,2,3,4,5,6], 3) → [[1,2,3],[4,5,6]] → flat: [1,2,3,4,5,6]
         assert_eq!(
             calc("=WRAPROWS(SEQUENCE(6),3)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(5),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(5),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         // WRAPROWS with padding: [1,2,3,4,5] wrap=3 → [[1,2,3],[4,5,0]]
         let mut c2 = CellMap::new();
@@ -24179,14 +24459,17 @@ mod tests {
         }
         assert_eq!(
             calc("=WRAPROWS(A1:A5, 3, 0)", &c2),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(5),
-                Variant::Integer(0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(5),
+                    Variant::Integer(0),
+                ]
+                .into()
+            )
         );
     }
 
@@ -24199,14 +24482,17 @@ mod tests {
         //   row-major 2D (2 rows × 3 cols): [1,3,5, 2,4,6]
         assert_eq!(
             calc("=WRAPCOLS(SEQUENCE(6),2)", &c),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(3),
-                Variant::Integer(5),
-                Variant::Integer(2),
-                Variant::Integer(4),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(3),
+                    Variant::Integer(5),
+                    Variant::Integer(2),
+                    Variant::Integer(4),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         // WRAPCOLS([1,2,3,4,5], 2, 0): n_cols=3, last col=[5,0]
         // row-major: [1,3,5, 2,4,0]
@@ -24222,14 +24508,17 @@ mod tests {
         }
         assert_eq!(
             calc("=WRAPCOLS(A1:A5, 2, 0)", &c2),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(3),
-                Variant::Integer(5),
-                Variant::Integer(2),
-                Variant::Integer(4),
-                Variant::Integer(0),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(3),
+                    Variant::Integer(5),
+                    Variant::Integer(2),
+                    Variant::Integer(4),
+                    Variant::Integer(0),
+                ]
+                .into()
+            )
         );
     }
 
@@ -24249,33 +24538,39 @@ mod tests {
         }
         assert_eq!(
             calc("=UNIQUE(A1:B3)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(1),
-                Variant::Integer(10),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                ]
+                .into()
+            )
         );
         // by_col (2nd argument): the two columns differ, so both are kept.
         assert_eq!(
             calc("=UNIQUE(A1:B3,TRUE)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Integer(2),
-                Variant::Integer(20),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                ]
+                .into()
+            )
         );
         // exactly_once (3rd argument): only the row seen once survives.
         assert_eq!(
             calc("=UNIQUE(A1:B3,FALSE,TRUE)", &cells),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)].into())
         );
         assert_eq!(
             calc("=UNIQUE(A1:B3,,TRUE)", &cells),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)].into())
         );
         // One-dimensional exactly_once.
         assert_eq!(
@@ -24284,14 +24579,17 @@ mod tests {
         );
         assert_eq!(
             calc("=SORT(A1:B3,1,-1)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(1),
-                Variant::Integer(10),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SORT(A1:B3,1.5,1)", &cells),
@@ -24311,14 +24609,17 @@ mod tests {
         );
         assert_eq!(
             calc("=SORT(A1:B3,1,-1,1)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(20),
-                Variant::Integer(2),
-                Variant::Integer(10),
-                Variant::Integer(1),
-                Variant::Integer(20),
-                Variant::Integer(2),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(20),
+                    Variant::Integer(2),
+                    Variant::Integer(10),
+                    Variant::Integer(1),
+                    Variant::Integer(20),
+                    Variant::Integer(2),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SORTBY(A1:B3,C1:C3,-1)", &{
@@ -24334,14 +24635,17 @@ mod tests {
                 }
                 sorted_cells
             }),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(2),
-                Variant::Integer(20),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SORTBY(A1:B3,C1:C3,-1,D1:D3,1)", &{
@@ -24366,14 +24670,17 @@ mod tests {
                 }
                 sorted_cells
             }),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(10),
-                Variant::Integer(2),
-                Variant::Integer(20),
-                Variant::Integer(2),
-                Variant::Integer(20),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(10),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                    Variant::Integer(2),
+                    Variant::Integer(20),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=SORTBY(A1:B3,C1:C3,2)", &{
@@ -24403,35 +24710,44 @@ mod tests {
         }
         assert_eq!(
             calc("=FILTER(A1:B3,C1:C3)", &filter_cells),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(10)].into())
         );
         assert_eq!(
             calc("=FILTER(SEQUENCE(2,3),SEQUENCE(1,3))", &cells),
-            Variant::Array(vec![
-                Variant::Integer(1),
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(4),
-                Variant::Integer(5),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(1),
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(4),
+                    Variant::Integer(5),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=FILTER(SEQUENCE(2,3),SEQUENCE(1,3)>1)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(2),
-                Variant::Integer(3),
-                Variant::Integer(5),
-                Variant::Integer(6),
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(2),
+                    Variant::Integer(3),
+                    Variant::Integer(5),
+                    Variant::Integer(6),
+                ]
+                .into()
+            )
         );
         assert_eq!(
             calc("=FILTER(SEQUENCE(2,3),SEQUENCE(2,1)>1)", &cells),
-            Variant::Array(vec![
-                Variant::Integer(4),
-                Variant::Integer(5),
-                Variant::Integer(6)
-            ])
+            Variant::Array(
+                vec![
+                    Variant::Integer(4),
+                    Variant::Integer(5),
+                    Variant::Integer(6)
+                ]
+                .into()
+            )
         );
         assert!(
             evaluate(

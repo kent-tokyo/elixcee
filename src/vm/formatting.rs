@@ -398,7 +398,7 @@ fn format_property_value(format: &CellFormat, property: &str) -> Result<Variant,
             XL_NONE
         }),
         "font.size" => as_number(format.size),
-        "font.name" => Variant::Str(format.name.clone()),
+        "font.name" => Variant::Str(format.name.clone().into()),
         "font.color" => Variant::Integer(rgb_to_vba(format.font_rgb.unwrap_or(0))),
         "interior.color" => Variant::Integer(rgb_to_vba(format.fill_rgb.unwrap_or(0xFFFFFF))),
         "interior.colorindex" => {

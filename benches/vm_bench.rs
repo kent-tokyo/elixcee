@@ -116,7 +116,7 @@ fn bench_variable_budget_large_array(c: &mut Criterion) {
                 let mut vm = Vm::new();
                 vm.variables.insert(
                     "payload".into(),
-                    Variant::Array(vec![Variant::Integer(0); 20_000]),
+                    Variant::Array(vec![Variant::Integer(0); 20_000].into()),
                 );
                 vm
             },
@@ -682,7 +682,7 @@ fn bench_formula_countif_wildcard(c: &mut Criterion) {
             (row, 1),
             CellContent {
                 formula: None,
-                value: Variant::Str(name.to_uppercase()),
+                value: Variant::Str(name.to_uppercase().into()),
             },
         );
     }
