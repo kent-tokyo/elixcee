@@ -4222,6 +4222,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         );
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
+    let other_sheets = xlsx_non_worksheet_sheet_rels(&rels_xml);
+    let sheet_refs: Vec<_> = sheet_refs
+        .into_iter()
+        .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
+        .collect();
 
     let shared: Vec<Text> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
@@ -4510,7 +4515,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         // that common case; named workbooks retain the exact existing parser and
         // validation path.
         defined_names: if wb_xml.contains("definedName") {
-            xlsx_defined_name_decls(&wb_xml)?
+            remap_local_sheet_ids(xlsx_defined_name_decls(&wb_xml)?, &wb_xml, &rels_xml)
         } else {
             Vec::new()
         },
@@ -4576,7 +4581,9 @@ pub(crate) fn xlsx_workbook_sheet_names(xml: &str) -> Vec<String> {
         .collect()
 }
 
-fn xlsx_workbook_sheets(xml: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
+pub(crate) fn xlsx_workbook_sheets(
+    xml: &str,
+) -> Vec<(String, String, Option<String>, Option<String>)> {
     let mut iter = XmlIter::new(xml);
     let mut result = vec![];
     while let Some(ev) = iter.next_ev() {
@@ -4705,6 +4712,43 @@ pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, S
         foreign::SourceFormat::Xls => xls::defined_names_for_path(path),
         _ => Ok(Vec::new()),
     }
+}
+
+/// `decls` with each `localSheetId` (a position in `<sheets>`, which counts
+/// chart, dialog and macro sheets) turned into the position among the
+/// worksheets the readers load. A name scoped to a sheet that is not loaded
+/// is dropped.
+pub(crate) fn remap_local_sheet_ids(
+    decls: Vec<XlsxDefinedName>,
+    workbook_xml: &str,
+    rels_xml: &str,
+) -> Vec<XlsxDefinedName> {
+    let others = xlsx_non_worksheet_sheet_rels(rels_xml);
+    if others.is_empty() || !decls.iter().any(|d| d.local_sheet_id.is_some()) {
+        return decls;
+    }
+    let worksheets = xlsx_worksheet_rels(rels_xml).unwrap_or_default();
+    let mut next = 0;
+    let positions: Vec<Option<usize>> = xlsx_workbook_sheets(workbook_xml)
+        .into_iter()
+        .map(|(_, rid, ..)| {
+            if !worksheets.contains_key(&rid) && others.contains(&rid) {
+                None
+            } else {
+                next += 1;
+                Some(next - 1)
+            }
+        })
+        .collect();
+    decls
+        .into_iter()
+        .filter_map(|mut decl| {
+            if let Some(local) = decl.local_sheet_id {
+                decl.local_sheet_id = Some((*positions.get(local)?)?);
+            }
+            Some(decl)
+        })
+        .collect()
 }
 
 /// Returns defined-name declarations in document order, preserving scope.
@@ -5056,6 +5100,34 @@ fn xlsx_worksheet_rels(xml: &str) -> Result<HashMap<String, String>, String> {
         }
     }
     Ok(map)
+}
+
+/// Relationship ids of the sheets in `xl/_rels/workbook.xml.rels` that are
+/// not worksheets: chart sheets, dialog sheets and Excel 4.0 macro sheets
+/// (`xlMacrosheet` / `xlIntlMacrosheet`). They hold no cells to import, so the
+/// readers skip them instead of refusing the workbook.
+pub(crate) fn xlsx_non_worksheet_sheet_rels(xml: &str) -> HashSet<String> {
+    let mut iter = XmlIter::new(xml);
+    let mut ids = HashSet::new();
+    while let Some(ev) = iter.next_ev() {
+        if let Ev::SelfClose(tag, ref attrs) | Ev::Open(tag, ref attrs) = ev {
+            let local = tag.split(':').next_back().unwrap_or(tag);
+            if local != "Relationship" {
+                continue;
+            }
+            let (Some(id), Some(ty)) = (attr_get(attrs, "Id"), attr_get(attrs, "Type")) else {
+                continue;
+            };
+            let kind = ty.rsplit('/').next().unwrap_or(ty);
+            if matches!(
+                kind,
+                "chartsheet" | "dialogsheet" | "xlMacrosheet" | "xlIntlMacrosheet"
+            ) {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    ids
 }
 
 /// Builds the shared-strings table.
