@@ -1,0 +1,558 @@
+//! [`CellMap`]: one worksheet's cells, stored row by row.
+//!
+//! A sheet used to be a `CellMap`. At a million
+//! cells that table was ~150 MB (64-byte buckets at most 7/8 full, rounded up
+//! to a power of two), every insert and lookup hashed the key with SipHash,
+//! and writing a sheet out needed a sort. `CellMap` keeps each row's cells in
+//! column order in two parallel vectors, and finds a row by number through a
+//! two-level table, so:
+//!
+//! - memory is about 64 bytes a cell plus 48 bytes a used row, with no
+//!   load-factor slack;
+//! - loading a sheet in document order only appends;
+//! - iteration is in row, then column order (deterministic, and what the
+//!   worksheet writer needs);
+//! - a lookup is two array indexes and a binary search of one row.
+//!
+//! The methods mirror the `HashMap` ones the crate used (`get`, `insert`,
+//! `iter`, `retain`, `entry`, ...), keyed by `(row, col)`.
+
+use crate::types::CellContent;
+use std::collections::BTreeMap;
+
+/// Rows per page of the row table.
+const PAGE_BITS: u32 = 8;
+const PAGE_ROWS: usize = 1 << PAGE_BITS;
+/// Rows below this are found through the page table (whose pointer list
+/// grows with the highest row used: 8 bytes per 256 rows). The formula
+/// engine lays sheets out 2,000,000 rows apart in one map, so this covers
+/// over a hundred sheets; any higher row is kept in an ordered map instead.
+const PAGED_ROWS: u32 = 1 << 28;
+
+/// One row's cells, sorted by column. `keys[i]` is `(row, col)` of
+/// `cells[i]`; the row is repeated so iteration can hand out `&(u32, u32)`
+/// keys the way a `HashMap` does.
+#[derive(Clone, Debug, Default)]
+struct Row {
+    keys: Vec<(u32, u32)>,
+    cells: Vec<CellContent>,
+}
+
+impl Row {
+    fn find(&self, col: u32) -> Result<usize, usize> {
+        // Rows are usually filled left to right: check the end first.
+        match self.keys.last() {
+            Some(&(_, last)) if last < col => Err(self.keys.len()),
+            Some(&(_, last)) if last == col => Ok(self.keys.len() - 1),
+            _ => self.keys.binary_search_by_key(&col, |&(_, c)| c),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+type Page = [Row; PAGE_ROWS];
+
+fn empty_page() -> Box<Page> {
+    Box::new(std::array::from_fn(|_| Row::default()))
+}
+
+/// A worksheet's cells by `(row, col)`, kept in row then column order. See
+/// the module documentation.
+#[derive(Clone, Default)]
+pub struct CellMap {
+    pages: Vec<Option<Box<Page>>>,
+    far: BTreeMap<u32, Row>,
+    len: usize,
+}
+
+impl std::fmt::Debug for CellMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl CellMap {
+    /// An empty map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty map. The capacity is only a hint and is ignored: rows grow
+    /// as cells arrive.
+    pub fn with_capacity(_capacity: usize) -> Self {
+        Self::default()
+    }
+
+    /// Number of cells.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no cells.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Removes every cell.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Kept for `HashMap` compatibility; does nothing.
+    pub fn reserve(&mut self, _additional: usize) {}
+
+    fn row(&self, row: u32) -> Option<&Row> {
+        if row < PAGED_ROWS {
+            let page = self.pages.get((row >> PAGE_BITS) as usize)?.as_ref()?;
+            Some(&page[row as usize & (PAGE_ROWS - 1)])
+        } else {
+            self.far.get(&row)
+        }
+    }
+
+    fn row_mut(&mut self, row: u32) -> Option<&mut Row> {
+        if row < PAGED_ROWS {
+            let page = self.pages.get_mut((row >> PAGE_BITS) as usize)?.as_mut()?;
+            Some(&mut page[row as usize & (PAGE_ROWS - 1)])
+        } else {
+            self.far.get_mut(&row)
+        }
+    }
+
+    fn row_or_insert(&mut self, row: u32) -> &mut Row {
+        if row < PAGED_ROWS {
+            let index = (row >> PAGE_BITS) as usize;
+            if self.pages.len() <= index {
+                self.pages.resize_with(index + 1, || None);
+            }
+            let page = self.pages[index].get_or_insert_with(empty_page);
+            &mut page[row as usize & (PAGE_ROWS - 1)]
+        } else {
+            self.far.entry(row).or_default()
+        }
+    }
+
+    /// The cell at `key`.
+    pub fn get(&self, key: &(u32, u32)) -> Option<&CellContent> {
+        let row = self.row(key.0)?;
+        row.find(key.1).ok().map(|i| &row.cells[i])
+    }
+
+    /// The cell at `key`, mutably.
+    pub fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut CellContent> {
+        let row = self.row_mut(key.0)?;
+        row.find(key.1).ok().map(move |i| &mut row.cells[i])
+    }
+
+    /// The stored key and cell at `key`.
+    pub fn get_key_value(&self, key: &(u32, u32)) -> Option<(&(u32, u32), &CellContent)> {
+        let row = self.row(key.0)?;
+        row.find(key.1).ok().map(|i| (&row.keys[i], &row.cells[i]))
+    }
+
+    /// Whether a cell is stored at `key`.
+    pub fn contains_key(&self, key: &(u32, u32)) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Stores `value` at `key`, returning the cell it replaced.
+    pub fn insert(&mut self, key: (u32, u32), value: CellContent) -> Option<CellContent> {
+        let row = self.row_or_insert(key.0);
+        match row.find(key.1) {
+            Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
+            Err(i) => {
+                row.keys.insert(i, key);
+                row.cells.insert(i, value);
+                self.len += 1;
+                None
+            }
+        }
+    }
+
+    /// Removes and returns the cell at `key`.
+    pub fn remove(&mut self, key: &(u32, u32)) -> Option<CellContent> {
+        self.remove_entry(key).map(|(_, cell)| cell)
+    }
+
+    /// Removes and returns the key and cell at `key`.
+    pub fn remove_entry(&mut self, key: &(u32, u32)) -> Option<((u32, u32), CellContent)> {
+        let row = self.row_mut(key.0)?;
+        let i = row.find(key.1).ok()?;
+        let removed = (row.keys.remove(i), row.cells.remove(i));
+        if row.keys.is_empty() {
+            row.keys = Vec::new();
+            row.cells = Vec::new();
+            if key.0 >= PAGED_ROWS {
+                self.far.remove(&key.0);
+            }
+        }
+        self.len -= 1;
+        Some(removed)
+    }
+
+    /// The entry at `key`, for in-place insertion or update.
+    pub fn entry(&mut self, key: (u32, u32)) -> Entry<'_> {
+        Entry { map: self, key }
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.pages
+            .iter()
+            .flatten()
+            .flat_map(|page| page.iter())
+            .chain(self.far.values())
+            .filter(|row| row.len() > 0)
+    }
+
+    fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.pages
+            .iter_mut()
+            .flatten()
+            .flat_map(|page| page.iter_mut())
+            .chain(self.far.values_mut())
+            .filter(|row| row.len() > 0)
+    }
+
+    /// Every cell with its key, in row then column order.
+    pub fn iter(&self) -> Iter<'_> {
+        Iter {
+            inner: Box::new(
+                self.rows()
+                    .flat_map(|row| row.keys.iter().zip(row.cells.iter())),
+            ),
+            remaining: self.len,
+        }
+    }
+
+    /// Every cell with its key, mutably, in row then column order.
+    pub fn iter_mut(&mut self) -> IterMut<'_> {
+        let remaining = self.len;
+        IterMut {
+            inner: Box::new(
+                self.rows_mut()
+                    .flat_map(|row| row.keys.iter().zip(row.cells.iter_mut())),
+            ),
+            remaining,
+        }
+    }
+
+    /// Every key, in row then column order.
+    pub fn keys(&self) -> impl Iterator<Item = &(u32, u32)> + '_ {
+        self.iter().map(|(key, _)| key)
+    }
+
+    /// Every cell, in row then column order.
+    pub fn values(&self) -> impl Iterator<Item = &CellContent> + '_ {
+        self.iter().map(|(_, cell)| cell)
+    }
+
+    /// Every cell, mutably, in row then column order.
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut CellContent> + '_ {
+        self.iter_mut().map(|(_, cell)| cell)
+    }
+
+    /// Keeps only the cells for which `keep` returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&(u32, u32), &mut CellContent) -> bool) {
+        let mut removed = 0;
+        for row in self.rows_mut() {
+            let before = row.keys.len();
+            let mut write = 0;
+            for read in 0..before {
+                if keep(&row.keys[read], &mut row.cells[read]) {
+                    if write != read {
+                        row.keys.swap(write, read);
+                        row.cells.swap(write, read);
+                    }
+                    write += 1;
+                }
+            }
+            row.keys.truncate(write);
+            row.cells.truncate(write);
+            removed += before - write;
+        }
+        self.far.retain(|_, row| row.len() > 0);
+        self.len -= removed;
+    }
+
+    /// Removes every cell, returning them in row then column order.
+    pub fn drain(&mut self) -> std::vec::IntoIter<((u32, u32), CellContent)> {
+        std::mem::take(self).into_iter()
+    }
+
+    /// Stores every cell of `cells`, which must be in row, then column order
+    /// with no repeated keys; appending such a list is the fast path for
+    /// loading a sheet. Falls back to `insert` for any cell out of order.
+    pub fn extend_sorted(&mut self, cells: impl IntoIterator<Item = ((u32, u32), CellContent)>) {
+        for (key, value) in cells {
+            let row = self.row_or_insert(key.0);
+            if row.keys.last().is_none_or(|&(_, last)| last < key.1) {
+                row.keys.push(key);
+                row.cells.push(value);
+                self.len += 1;
+            } else {
+                self.insert(key, value);
+            }
+        }
+    }
+}
+
+/// An entry of a [`CellMap`], from [`CellMap::entry`].
+pub struct Entry<'a> {
+    map: &'a mut CellMap,
+    key: (u32, u32),
+}
+
+impl<'a> Entry<'a> {
+    /// The entry's key.
+    pub fn key(&self) -> &(u32, u32) {
+        &self.key
+    }
+
+    /// The cell, inserting `default` first if there is none.
+    pub fn or_insert(self, default: CellContent) -> &'a mut CellContent {
+        self.or_insert_with(|| default)
+    }
+
+    /// The cell, inserting `make()` first if there is none.
+    pub fn or_insert_with(self, make: impl FnOnce() -> CellContent) -> &'a mut CellContent {
+        let key = self.key;
+        let row = self.map.row_or_insert(key.0);
+        let i = match row.find(key.1) {
+            Ok(i) => i,
+            Err(i) => {
+                row.keys.insert(i, key);
+                row.cells.insert(i, make());
+                self.map.len += 1;
+                i
+            }
+        };
+        // Re-borrow through the map so the lifetime is the entry's.
+        let row = self.map.row_mut(key.0).expect("row was just filled");
+        &mut row.cells[i]
+    }
+
+    /// The cell, inserting an empty one first if there is none.
+    pub fn or_default(self) -> &'a mut CellContent {
+        self.or_insert_with(|| CellContent {
+            formula: None,
+            value: crate::types::Variant::Empty,
+        })
+    }
+
+    /// Runs `f` on the cell if there is one.
+    pub fn and_modify(self, f: impl FnOnce(&mut CellContent)) -> Self {
+        if let Some(cell) = self.map.get_mut(&self.key) {
+            f(cell);
+        }
+        self
+    }
+}
+
+/// Borrowing iterator over a [`CellMap`], in row then column order.
+pub struct Iter<'a> {
+    inner: Box<dyn Iterator<Item = (&'a (u32, u32), &'a CellContent)> + 'a>,
+    remaining: usize,
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = (&'a (u32, u32), &'a CellContent);
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.inner.next()?;
+        self.remaining -= 1;
+        Some(item)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for Iter<'_> {}
+
+/// Mutable iterator over a [`CellMap`], in row then column order.
+pub struct IterMut<'a> {
+    inner: Box<dyn Iterator<Item = (&'a (u32, u32), &'a mut CellContent)> + 'a>,
+    remaining: usize,
+}
+
+impl<'a> Iterator for IterMut<'a> {
+    type Item = (&'a (u32, u32), &'a mut CellContent);
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.inner.next()?;
+        self.remaining -= 1;
+        Some(item)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for IterMut<'_> {}
+
+impl<'a> IntoIterator for &'a CellMap {
+    type Item = (&'a (u32, u32), &'a CellContent);
+    type IntoIter = Iter<'a>;
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut CellMap {
+    type Item = (&'a (u32, u32), &'a mut CellContent);
+    type IntoIter = IterMut<'a>;
+    fn into_iter(self) -> IterMut<'a> {
+        self.iter_mut()
+    }
+}
+
+impl IntoIterator for CellMap {
+    type Item = ((u32, u32), CellContent);
+    type IntoIter = std::vec::IntoIter<((u32, u32), CellContent)>;
+    fn into_iter(self) -> Self::IntoIter {
+        let mut out = Vec::with_capacity(self.len);
+        let rows = self
+            .pages
+            .into_iter()
+            .flatten()
+            .flat_map(|page| (page as Box<[Row]>).into_vec())
+            .chain(self.far.into_values());
+        for row in rows {
+            out.extend(row.keys.into_iter().zip(row.cells));
+        }
+        out.into_iter()
+    }
+}
+
+impl Extend<((u32, u32), CellContent)> for CellMap {
+    fn extend<I: IntoIterator<Item = ((u32, u32), CellContent)>>(&mut self, cells: I) {
+        for (key, value) in cells {
+            self.insert(key, value);
+        }
+    }
+}
+
+impl FromIterator<((u32, u32), CellContent)> for CellMap {
+    fn from_iter<I: IntoIterator<Item = ((u32, u32), CellContent)>>(cells: I) -> Self {
+        let mut map = Self::new();
+        map.extend(cells);
+        map
+    }
+}
+
+impl<const N: usize> From<[((u32, u32), CellContent); N]> for CellMap {
+    fn from(cells: [((u32, u32), CellContent); N]) -> Self {
+        cells.into_iter().collect()
+    }
+}
+
+impl std::ops::Index<&(u32, u32)> for CellMap {
+    type Output = CellContent;
+    fn index(&self, key: &(u32, u32)) -> &CellContent {
+        self.get(key).expect("no cell at this key")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CellMap, PAGED_ROWS};
+    use crate::types::{CellContent, Variant};
+    use std::collections::BTreeMap;
+
+    fn cell(n: i64) -> CellContent {
+        CellContent {
+            formula: None,
+            value: Variant::Integer(n),
+        }
+    }
+
+    fn value(cell: &CellContent) -> i64 {
+        match cell.value {
+            Variant::Integer(n) => n,
+            _ => panic!("not an integer"),
+        }
+    }
+
+    /// Random inserts, overwrites, removes and retains against a BTreeMap.
+    #[test]
+    fn behaves_like_an_ordered_map() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let rows = [
+            0,
+            1,
+            2,
+            255,
+            256,
+            257,
+            1_048_576,
+            PAGED_ROWS - 1,
+            PAGED_ROWS,
+            u32::MAX,
+        ];
+        let mut map = CellMap::new();
+        let mut model: BTreeMap<(u32, u32), i64> = BTreeMap::new();
+        for step in 0..20_000i64 {
+            let key = (
+                rows[(next() % rows.len() as u64) as usize],
+                (next() % 40) as u32,
+            );
+            match next() % 10 {
+                0..=5 => {
+                    let old = map.insert(key, cell(step)).map(|c| value(&c));
+                    assert_eq!(old, model.insert(key, step));
+                }
+                6 | 7 => {
+                    let old = map.remove(&key).map(|c| value(&c));
+                    assert_eq!(old, model.remove(&key));
+                }
+                8 => {
+                    *map.entry(key).or_insert_with(|| cell(-1)) = cell(step);
+                    model.insert(key, step);
+                }
+                _ => {
+                    if step % 500 == 0 {
+                        map.retain(|&(_, c), _| c % 3 != 0);
+                        model.retain(|&(_, c), _| c % 3 != 0);
+                    }
+                }
+            }
+            assert_eq!(map.len(), model.len());
+            assert_eq!(map.get(&key).map(value), model.get(&key).copied());
+        }
+        let got: Vec<_> = map.iter().map(|(&k, c)| (k, value(c))).collect();
+        let want: Vec<_> = model.iter().map(|(&k, &v)| (k, v)).collect();
+        assert_eq!(got, want, "iteration is in row then column order");
+        assert_eq!(map.iter().len(), model.len());
+        for (_, c) in map.iter_mut() {
+            c.value = Variant::Integer(value(c) + 1);
+        }
+        let owned: Vec<_> = map
+            .clone()
+            .into_iter()
+            .map(|(k, c)| (k, value(&c)))
+            .collect();
+        let bumped: Vec<_> = want.iter().map(|&(k, v)| (k, v + 1)).collect();
+        assert_eq!(owned, bumped);
+        assert_eq!(map.drain().len(), model.len());
+        assert!(map.is_empty());
+        assert!(map.iter().next().is_none());
+    }
+
+    #[test]
+    fn sorted_extend_appends_and_falls_back_to_insert() {
+        let mut map = CellMap::new();
+        map.extend_sorted([((1, 1), cell(1)), ((1, 3), cell(3)), ((2, 1), cell(4))]);
+        // Out of order and repeated keys still land in the right place.
+        map.extend_sorted([((1, 2), cell(2)), ((2, 1), cell(5))]);
+        let got: Vec<_> = map.iter().map(|(&k, c)| (k, value(c))).collect();
+        assert_eq!(got, [((1, 1), 1), ((1, 2), 2), ((1, 3), 3), ((2, 1), 5)]);
+        assert_eq!(map.len(), 4);
+    }
+}

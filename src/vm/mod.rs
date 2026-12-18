@@ -1,3 +1,4 @@
+use crate::CellMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -819,119 +820,6 @@ fn format_group_ids(groups: Option<&Vec<Vec<MergeRect>>>, row: u32, col: u32) ->
         .enumerate()
         .filter_map(|(index, rects)| merge_rects_have_cell(rects, row, col).then_some(index))
         .collect()
-}
-
-/// Reorders a loaded sheet's cell list (unique keys) so that inserting it
-/// front to back into a freshly sized map walks the table almost
-/// sequentially: cells are grouped by the high bits of their home bucket.
-/// Inserting a million cells in document order writes the table at random,
-/// and reading the list in bucket order reads it at random; both are
-/// dominated by cache misses. Only the order changes, never the contents.
-/// Large lists are hashed and moved on several threads (a counting sort
-/// into a new list: each thread fills its own part of every group).
-fn group_by_home_bucket<V: Send + Sync>(
-    mut list: Vec<((u32, u32), V)>,
-    hasher: &std::collections::hash_map::RandomState,
-) -> Vec<((u32, u32), V)> {
-    use std::hash::BuildHasher;
-    let len = list.len();
-    if len < 4096 {
-        return list;
-    }
-    // hashbrown sizes the table to the next power of two above 8/7 of the
-    // capacity and takes the home bucket from the hash's low bits. (Only
-    // speed depends on this matching.) 256 groups keep both the write
-    // targets and each group's slice of the table cache friendly.
-    let buckets = (len * 8 / 7).next_power_of_two() as u64;
-    const GROUPS: usize = 256;
-    let shift = buckets
-        .trailing_zeros()
-        .saturating_sub(GROUPS.trailing_zeros());
-    let chunk_len = len.div_ceil(crate::par::threads(len));
-    let mut chunks: Vec<(Vec<u8>, [usize; GROUPS])> =
-        crate::par::run_chunks(list.chunks(chunk_len), |chunk| {
-            let mut counts = [0usize; GROUPS];
-            let groups: Vec<u8> = chunk
-                .iter()
-                .map(|(key, _)| {
-                    let group = ((hasher.hash_one(key) & (buckets - 1)) >> shift) as u8;
-                    counts[group as usize] += 1;
-                    group
-                })
-                .collect();
-            (groups, counts)
-        });
-    // Each chunk's first position in every group.
-    let mut next = 0;
-    for group in 0..GROUPS {
-        for (_, counts) in chunks.iter_mut() {
-            let count = counts[group];
-            counts[group] = next;
-            next += count;
-        }
-    }
-    let mut grouped: Vec<((u32, u32), V)> = Vec::with_capacity(len);
-    let source = crate::par::SendPtr(list.as_mut_ptr());
-    let target = crate::par::SendPtr(grouped.as_mut_ptr());
-    // SAFETY: the elements are moved out below, each exactly once; with the
-    // length at zero the list only frees its buffer (and a panic before the
-    // moves finish leaks the elements rather than dropping them twice).
-    unsafe { list.set_len(0) };
-    let jobs = chunks.into_iter().enumerate();
-    crate::par::run_chunks(jobs, |(index, (groups, mut starts))| {
-        let (source, target) = (&source, &target);
-        for (offset, &group) in groups.iter().enumerate() {
-            let slot = &mut starts[group as usize];
-            // SAFETY: chunk `index` owns source elements
-            // `index * chunk_len ..` (one per group entry) and target slots
-            // from its `starts`, disjoint from every other chunk's; all lie
-            // inside `0..len`.
-            unsafe {
-                let item = source.0.add(index * chunk_len + offset).read();
-                target.0.add(*slot).write(item);
-            }
-            *slot += 1;
-        }
-    });
-    // SAFETY: every slot in `0..len` was written exactly once above.
-    unsafe { grouped.set_len(len) };
-    grouped
-}
-
-#[cfg(test)]
-mod group_by_home_bucket_tests {
-    use super::group_by_home_bucket;
-    use std::hash::BuildHasher;
-
-    #[test]
-    fn grouping_keeps_every_cell_and_orders_by_home_bucket() {
-        let hasher = std::collections::hash_map::RandomState::new();
-        // Below the grouping threshold, on one thread, and on several.
-        for (rows, cols) in [(10u32, 10u32), (1000, 10), (40_000, 10)] {
-            let list: Vec<((u32, u32), String)> = (1..=rows)
-                .flat_map(|r| (1..=cols).map(move |c| ((r, c), format!("{r}:{c}"))))
-                .collect();
-            let len = list.len();
-            let grouped = group_by_home_bucket(list, &hasher);
-            assert_eq!(grouped.len(), len);
-            let mut seen: Vec<(u32, u32)> = grouped
-                .iter()
-                .map(|((r, c), text)| {
-                    assert_eq!(text, &format!("{r}:{c}"));
-                    (*r, *c)
-                })
-                .collect();
-            if len >= 4096 {
-                let buckets = (len * 8 / 7).next_power_of_two() as u64;
-                let shift = buckets.trailing_zeros().saturating_sub(8);
-                let group = |key: &(u32, u32)| (hasher.hash_one(key) & (buckets - 1)) >> shift;
-                assert!(seen.windows(2).all(|w| group(&w[0]) <= group(&w[1])));
-            }
-            seen.sort_unstable();
-            assert!(seen.windows(2).all(|w| w[0] != w[1]));
-            assert_eq!(seen.len(), len);
-        }
-    }
 }
 
 /// Turns a set of cells into deterministic maximal rectangles. Horizontal
@@ -1816,7 +1704,7 @@ const MAX_EDIT_HISTORY: usize = 128;
 
 #[derive(Clone)]
 struct EditHistoryState {
-    sheets: HashMap<String, HashMap<(u32, u32), CellContent>>,
+    sheets: HashMap<String, CellMap>,
     active_sheet: String,
     next_append_rows: HashMap<String, u32>,
     formula_ast_cache: FormulaAstCache,
@@ -2051,7 +1939,7 @@ fn find_wildcard_match(text: &[char], pattern: &[char]) -> bool {
 #[derive(Clone)]
 pub struct Vm {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
-    sheets: HashMap<String, HashMap<(u32, u32), CellContent>>,
+    sheets: HashMap<String, CellMap>,
     /// Lowercased sheet names in the order they entered this `Vm` — source
     /// file order for a loaded workbook (`populate_from_sheets`), append
     /// order for anything created afterward (`ensure_sheet`, the single
@@ -2821,7 +2709,7 @@ impl Vm {
 
     pub fn new() -> Self {
         let mut sheets = HashMap::new();
-        sheets.insert("sheet1".into(), HashMap::new());
+        sheets.insert("sheet1".into(), CellMap::new());
         Vm {
             sheets,
             sheet_order: vec!["sheet1".into()],
@@ -3203,7 +3091,7 @@ impl Vm {
 
     pub(crate) fn check_cell_budget(&self) -> Result<(), String> {
         if let Some(limit) = self.max_cells {
-            let count: usize = self.sheets.values().map(HashMap::len).sum();
+            let count: usize = self.sheets.values().map(CellMap::len).sum();
             if count > limit {
                 return Err(format!(
                     "BUDGET: VBA cell count limit exceeded ({}; maximum is {})",
@@ -3243,13 +3131,13 @@ impl Vm {
             })
     }
 
-    pub fn cells(&self) -> &HashMap<(u32, u32), CellContent> {
+    pub fn cells(&self) -> &CellMap {
         self.sheets
             .get(&self.active_sheet)
             .expect("active sheet must exist")
     }
 
-    pub fn cells_mut(&mut self) -> &mut HashMap<(u32, u32), CellContent> {
+    pub fn cells_mut(&mut self) -> &mut CellMap {
         self.cell_index_dirty = true;
         self.workbook_formula_tracking_valid = false;
         self.recalc_pending.insert(self.active_sheet.clone());
@@ -5236,7 +5124,7 @@ impl Vm {
             .insert(key.to_string(), format!("Sheet{n}"));
     }
 
-    pub fn get_sheet_cells(&self, name: &str) -> Option<&HashMap<(u32, u32), CellContent>> {
+    pub fn get_sheet_cells(&self, name: &str) -> Option<&CellMap> {
         self.sheets.get(&name.to_lowercase())
     }
 
@@ -5268,7 +5156,7 @@ impl Vm {
     }
 
     #[cfg(feature = "python")]
-    pub(crate) fn sheets(&self) -> &HashMap<String, HashMap<(u32, u32), CellContent>> {
+    pub(crate) fn sheets(&self) -> &HashMap<String, CellMap> {
         &self.sheets
     }
 
@@ -5384,7 +5272,7 @@ impl Vm {
                 }
             }
             if !missing.is_empty() {
-                let empty = HashMap::new();
+                let empty = CellMap::new();
                 let cells = self.get_sheet_cells(&sheet_key).unwrap_or(&empty);
                 let mut cache = self
                     .cell_tile_cache
@@ -5482,7 +5370,7 @@ impl Vm {
         r2: u32,
         c2: u32,
     ) -> Vec<Vec<Option<String>>> {
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let cells = self.get_sheet_cells(&key.to_lowercase()).unwrap_or(&empty);
         (r1..=r2)
             .map(|row| {
@@ -5505,7 +5393,7 @@ impl Vm {
         r2: u32,
         c2: u32,
     ) -> Vec<Vec<Variant>> {
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let cells = self.get_sheet_cells(key).unwrap_or(&empty);
         (r1..=r2)
             .map(|r| {
@@ -13496,7 +13384,7 @@ impl Vm {
         } else {
             areas
         };
-        let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let empty = CellMap::new();
         let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
         let get = |row: u32, col: u32| -> Variant {
             sheet_cells
@@ -13544,7 +13432,7 @@ impl Vm {
         bands: Vec<Rect>,
         source_addr: String,
     ) {
-        let empty: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let empty = CellMap::new();
         let sheet_cells = self.sheets.get(&sheet).unwrap_or(&empty);
         let first = bands[0];
         let cells: Vec<Vec<Variant>> = bands
@@ -14241,31 +14129,8 @@ impl Vm {
                 .sheets
                 .get_mut(&key)
                 .expect("just-inserted sheet must exist");
-            let cell_count = cell_list.as_ref().map_or(source_cells.len(), Vec::len);
-            if cell_list.is_some() {
-                if target_cells.is_empty() {
-                    *target_cells =
-                        HashMap::with_capacity(cell_count.saturating_add(formulas.len()));
-                } else {
-                    target_cells.reserve(cell_count.saturating_add(formulas.len()));
-                }
-            } else if target_cells.is_empty() {
-                // Build the sheet's map with the reader map's own hasher keys
-                // and capacity: draining the source then visits keys in
-                // roughly the target's bucket order, so a million-cell load
-                // writes the new table almost sequentially instead of at
-                // random. (Same `HashMap<_, _, RandomState>` type, same
-                // contents; only the per-map random seed is shared.)
-                *target_cells = HashMap::with_capacity_and_hasher(
-                    source_cells.len().saturating_add(formulas.len()),
-                    source_cells.hasher().clone(),
-                );
-            } else {
-                target_cells.reserve(source_cells.len().saturating_add(formulas.len()));
-            }
             let formulas_present = !formulas.is_empty();
-            let cell_list = cell_list.map(|list| group_by_home_bucket(list, target_cells.hasher()));
-            let mut insert_cell = |(row, col): (u32, u32), cell: SheetCell| {
+            let mut content = |(row, col): (u32, u32), cell: SheetCell| {
                 let value = match cell {
                     SheetCell::Integer(n) => Variant::Integer(n),
                     SheetCell::Float(f) => Variant::Float(f),
@@ -14273,32 +14138,33 @@ impl Vm {
                     SheetCell::Bool(b) => Variant::Boolean(b),
                     SheetCell::Error(e) => Variant::Error(e),
                 };
-                target_cells.insert(
-                    (row, col),
-                    CellContent {
-                        // Numeric/text-only sheets are the dominant bulk-data
-                        // path. Avoid a HashMap lookup for every cell when the
-                        // parser found no formulas at all; the formula-bearing
-                        // path retains the existing coordinate-aware lookup.
-                        formula: if formulas_present {
-                            formulas.remove(&(row, col))
-                        } else {
-                            None
-                        },
-                        value,
+                let cell = CellContent {
+                    // Numeric/text-only sheets are the dominant bulk-data
+                    // path. Avoid a map lookup for every cell when the
+                    // parser found no formulas at all.
+                    formula: if formulas_present {
+                        formulas.remove(&(row, col))
+                    } else {
+                        None
                     },
-                );
+                    value,
+                };
+                ((row, col), cell)
             };
             match cell_list {
-                Some(list) => {
-                    for (position, cell) in list {
-                        insert_cell(position, cell);
-                    }
-                }
+                // The scanner's list is in document order, which is row then
+                // column order for every sheet Excel writes: appended as is.
+                Some(list) => target_cells.extend_sorted(
+                    list.into_iter()
+                        .map(|(position, cell)| content(position, cell)),
+                ),
                 None => {
-                    for (position, cell) in source_cells {
-                        insert_cell(position, cell);
-                    }
+                    let mut cells: Vec<_> = source_cells
+                        .into_iter()
+                        .map(|(position, cell)| content(position, cell))
+                        .collect();
+                    cells.sort_unstable_by_key(|&(position, _)| position);
+                    target_cells.extend_sorted(cells);
                 }
             }
             // A formula cell with no cached value at all -- `<c r="A1"><f>1+1</f></c>`,
@@ -14421,7 +14287,7 @@ impl Vm {
         names
     }
 
-    fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut HashMap<(u32, u32), CellContent>> {
+    fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut CellMap> {
         self.cell_index_dirty = true;
         let key = name.to_lowercase();
         self.recalc_pending.insert(key.clone());
@@ -22385,7 +22251,7 @@ impl Vm {
     }
 
     fn capture_cell_edit_delta(&self, sheet: &str, area: Rect) -> CellEditDelta {
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
         let mut positions: Vec<(u32, u32)> = Vec::new();
         let span =
@@ -24003,10 +23869,7 @@ fn spill_rect_overlaps_range(rect: &SpillRect, r1: u32, c1: u32, r2: u32, c2: u3
 /// it; read it row-major from the host sheet instead. Without this every
 /// range-sourced UNIQUE/SORT/TAKE/DROP/CHOOSECOLS/... fell back to the
 /// single-row shape and spilled a 2-D result across one row.
-fn spill_source_value(
-    expr: &formula::FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Option<Variant> {
+fn spill_source_value(expr: &formula::FormulaExpr, cells: &CellMap) -> Option<Variant> {
     match expr {
         formula::FormulaExpr::Range {
             c1,
@@ -24040,7 +23903,7 @@ fn spill_source_value(
 
 fn formula_spill_shape(
     expr: &formula::FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     value: &Variant,
 ) -> Option<ArrayShape> {
     use formula::FormulaExpr;

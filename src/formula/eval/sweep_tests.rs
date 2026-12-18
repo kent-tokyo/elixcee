@@ -2,6 +2,7 @@
 //! called with a spread of wrong, edge-case and ordinary arguments. Nothing
 //! may panic, and a call with far too many arguments must be rejected.
 use super::*;
+use crate::CellMap;
 use crate::formula::parser::parse as fparse;
 
 /// Function names from `eval_func`'s match arms, read from this module's own
@@ -34,8 +35,8 @@ fn dispatch_names() -> Vec<String> {
     names
 }
 
-fn sheet() -> HashMap<(u32, u32), CellContent> {
-    let mut cells = HashMap::new();
+fn sheet() -> CellMap {
+    let mut cells = CellMap::new();
     let mut put = |r: u32, c: u32, value: Variant| {
         cells.insert(
             (r, c),

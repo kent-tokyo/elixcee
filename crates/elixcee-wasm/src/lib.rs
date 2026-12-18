@@ -12,6 +12,7 @@
 //! sync-vs-async difference lives entirely in how each target's glue loads the module, not
 //! in this crate's Rust code — both entry points call the exact same export below.
 
+use elixcee::CellMap;
 use elixcee::diagnostics::json_string;
 use elixcee::reader::{BufferSheet, BufferWorkbook, FilterCriteria, SheetCell};
 use elixcee::types::{ArrayShape, CellContent, ExcelError, Variant};
@@ -24,7 +25,7 @@ const MAX_WORKSHEET_COLUMN: u32 = 16_384;
 
 #[derive(Clone)]
 struct EditorState {
-    sheets: HashMap<String, HashMap<(u32, u32), CellContent>>,
+    sheets: HashMap<String, CellMap>,
 }
 
 #[derive(Clone)]
@@ -39,7 +40,7 @@ struct EditorTransaction {
 #[wasm_bindgen]
 pub struct WorkbookEditor {
     workbook: BufferWorkbook,
-    sheets: HashMap<String, HashMap<(u32, u32), CellContent>>,
+    sheets: HashMap<String, CellMap>,
     undo: Vec<EditorState>,
     redo: Vec<EditorState>,
     transaction: Option<EditorTransaction>,
@@ -292,7 +293,7 @@ pub fn calculate_workbook(bytes: &[u8]) -> Result<String, JsValue> {
         elixcee::reader::read_workbook_from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
     let mut sheets = HashMap::new();
     for bs in &wb.sheets {
-        let mut cells = HashMap::with_capacity(bs.sheet.cells.len().max(bs.formulas.len()));
+        let mut cells = CellMap::new();
         for (&position, cell) in &bs.sheet.cells {
             cells.insert(
                 position,
@@ -377,9 +378,7 @@ pub fn calculate_workbook(bytes: &[u8]) -> Result<String, JsValue> {
 /// Materialize the shared evaluator's flat formula arrays as bounded worksheet spills.
 /// Shape-aware functions recover a rectangular footprint from literal arguments; unknown
 /// flat arrays retain the legacy one-row fallback. Never overwrite an occupied cell.
-fn materialize_formula_array_spills(
-    sheets: &mut HashMap<String, HashMap<(u32, u32), CellContent>>,
-) -> Result<(), String> {
+fn materialize_formula_array_spills(sheets: &mut HashMap<String, CellMap>) -> Result<(), String> {
     let mut pending = Vec::new();
     let mut spill_errors = Vec::new();
     let mut planned = HashSet::new();
@@ -572,10 +571,7 @@ fn replace_table_ref_case_insensitive(source: &str, needle: &str, replacement: &
     out
 }
 
-fn rewrite_table_structured_formulas(
-    sheets: &mut HashMap<String, HashMap<(u32, u32), CellContent>>,
-    wb: &BufferWorkbook,
-) {
+fn rewrite_table_structured_formulas(sheets: &mut HashMap<String, CellMap>, wb: &BufferWorkbook) {
     let mut patterns = Vec::<(String, String, String, bool)>::new();
     for buffer in &wb.sheets {
         let table_sheet = &buffer.sheet.name;
@@ -800,12 +796,10 @@ fn sheet_tab_order(workbook: &BufferWorkbook) -> Vec<String> {
         .collect()
 }
 
-fn calculation_sheets(
-    workbook: &BufferWorkbook,
-) -> HashMap<String, HashMap<(u32, u32), CellContent>> {
+fn calculation_sheets(workbook: &BufferWorkbook) -> HashMap<String, CellMap> {
     let mut sheets = HashMap::new();
     for bs in &workbook.sheets {
-        let mut cells = HashMap::with_capacity(bs.sheet.cells.len().max(bs.formulas.len()));
+        let mut cells = CellMap::new();
         for (&position, cell) in &bs.sheet.cells {
             cells.insert(
                 position,
@@ -826,10 +820,7 @@ fn calculation_sheets(
     sheets
 }
 
-fn sync_workbook_values(
-    workbook: &mut BufferWorkbook,
-    sheets: &HashMap<String, HashMap<(u32, u32), CellContent>>,
-) {
+fn sync_workbook_values(workbook: &mut BufferWorkbook, sheets: &HashMap<String, CellMap>) {
     for bs in &mut workbook.sheets {
         let Some(cells) = sheets.get(&bs.sheet.name.to_ascii_lowercase()) else {
             continue;
@@ -1814,7 +1805,7 @@ mod tests {
     fn formula_array_spill_materializes_empty_horizontal_targets_without_overwrite() {
         let mut sheets = HashMap::from([(
             "sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 (
                     (0, 0),
                     CellContent {
@@ -1851,7 +1842,7 @@ mod tests {
     fn sequence_spill_materializes_vertical_and_rectangular_shapes() {
         let mut sheets = HashMap::from([(
             "sheet1".to_string(),
-            HashMap::from([(
+            CellMap::from([(
                 (0, 0),
                 CellContent {
                     formula: Some("=SEQUENCE(2,2)".to_string()),

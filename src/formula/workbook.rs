@@ -8,6 +8,7 @@
 //! the sheet dimension explicit and preventing accidental reads from the host
 //! sheet.
 
+use crate::CellMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::ast::{FormulaExpr, SheetQualifier};
@@ -15,7 +16,7 @@ use super::{eval, parse};
 use crate::vm::CellContent;
 
 type Position = (u32, u32);
-type SheetCells = HashMap<Position, CellContent>;
+type SheetCells = CellMap;
 type NodeKey = (String, u32, u32);
 type RangeDependent = (u32, u32, u32, u32, NodeKey);
 
@@ -368,7 +369,7 @@ pub(crate) fn recalculate(
         offsets.insert(name.to_lowercase(), offset);
     }
 
-    let mut merged = HashMap::new();
+    let mut merged = CellMap::new();
     for (sheet, cells) in sheets.iter() {
         let offset = offsets[&sheet.to_lowercase()];
         for (&(row, col), cell) in cells {
@@ -1195,14 +1196,14 @@ mod tests {
         let mut sheets = HashMap::new();
         sheets.insert(
             "Sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((1, 1), cell(Variant::Integer(3), None)),
                 ((1, 2), cell(Variant::Empty, Some("=Sheet2!A1+1"))),
             ]),
         );
         sheets.insert(
             "Sheet2".to_string(),
-            HashMap::from([((1, 1), cell(Variant::Empty, Some("=Sheet1!A1*2")))]),
+            CellMap::from([((1, 1), cell(Variant::Empty, Some("=Sheet1!A1*2")))]),
         );
         assert!(
             recalculate(
@@ -1225,14 +1226,14 @@ mod tests {
         let mut sheets = HashMap::new();
         sheets.insert(
             "Sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((1, 1), cell(Variant::Empty, Some("=SHEET()"))),
                 ((1, 2), cell(Variant::Empty, Some("=Sheet2!A1"))),
             ]),
         );
         sheets.insert(
             "Sheet2".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((1, 1), cell(Variant::Empty, Some("=SHEET()"))),
                 ((1, 2), cell(Variant::Empty, Some("=Sheet1!A1"))),
             ]),
@@ -1258,11 +1259,11 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "A".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(2), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(2), None))]),
             ),
             (
                 "B".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(9), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(9), None))]),
             ),
         ]);
         assert!(
@@ -1284,11 +1285,11 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(2), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(2), None))]),
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Integer(2), None)),
                     (
                         (2, 1),
@@ -1318,14 +1319,14 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Integer(2), None)),
                     ((2, 1), cell(Variant::Integer(9), None)),
                 ]),
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Empty, Some("=SUM(MyRange)"))),
                     ((2, 1), cell(Variant::Integer(9), None)),
                 ]),
@@ -1356,11 +1357,11 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(8), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(8), None))]),
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(3), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(3), None))]),
             ),
         ]);
         let names = HashMap::from([(String::from("source"), String::from("Sheet1!$A$1"))]);
@@ -1388,7 +1389,7 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Integer(2), None)),
                     ((2, 1), cell(Variant::Integer(3), None)),
                     ((3, 1), cell(Variant::Integer(5), None)),
@@ -1396,7 +1397,7 @@ mod tests {
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(DynamicRange)")))]),
+                CellMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(DynamicRange)")))]),
             ),
         ]);
         let names = HashMap::from([(
@@ -1420,7 +1421,7 @@ mod tests {
 
     #[test]
     fn formula_cycle_diagnostic_distinguishes_cyclic_and_acyclic_workbooks() {
-        let mut cyclic = HashMap::from([("Sheet1".to_string(), HashMap::new())]);
+        let mut cyclic = HashMap::from([("Sheet1".to_string(), CellMap::new())]);
         cyclic
             .get_mut("Sheet1")
             .unwrap()
@@ -1444,11 +1445,11 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Input".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Empty, Some("=Calc!A1+1")))]),
+                CellMap::from([((1, 1), cell(Variant::Empty, Some("=Calc!A1+1")))]),
             ),
             (
                 "Calc".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Empty, Some("=Input!A1+1")))]),
+                CellMap::from([((1, 1), cell(Variant::Empty, Some("=Input!A1+1")))]),
             ),
         ]);
         assert!(has_formula_cycle(&sheets, None));
@@ -1465,14 +1466,14 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((2, 2), cell(Variant::Integer(4), None)),
                     ((3, 2), cell(Variant::Integer(6), None)),
                 ]),
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(Sales[Amount])")))]),
+                CellMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(Sales[Amount])")))]),
             ),
         ]);
         let structured = HashMap::from([(
@@ -1534,7 +1535,7 @@ mod tests {
     fn normalizes_this_row_structured_reference_using_formula_host_row() {
         let mut sheets = HashMap::from([(
             "Sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((2, 2), cell(Variant::Integer(4), None)),
                 ((3, 2), cell(Variant::Integer(6), None)),
                 ((2, 3), cell(Variant::Empty, Some("=Sales[@Amount]*2"))),
@@ -1577,7 +1578,7 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((2, 2), cell(Variant::Integer(4), None)),
                     ((2, 3), cell(Variant::Integer(6), None)),
                     ((3, 2), cell(Variant::Integer(1), None)),
@@ -1586,7 +1587,7 @@ mod tests {
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([(
+                CellMap::from([(
                     (1, 1),
                     cell(Variant::Empty, Some("=SUM(Sales[[Amount]:[Tax]])")),
                 )]),
@@ -1620,14 +1621,14 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "Sheet1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Integer(3), None)),
                     ((2, 1), cell(Variant::Empty, Some("=A1+1"))),
                 ]),
             ),
             (
                 "Sheet2".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(Sheet1!A1:A2)")))]),
+                CellMap::from([((1, 1), cell(Variant::Empty, Some("=SUM(Sheet1!A1:A2)")))]),
             ),
         ]);
         assert!(
@@ -1650,7 +1651,7 @@ mod tests {
     fn formula_dependency_snapshot_edges_are_bounded_and_deterministic() {
         let sheets = HashMap::from([(
             "Sheet1".to_string(),
-            HashMap::from([(
+            CellMap::from([(
                 (1, 1),
                 cell(Variant::Empty, Some("=Sheet2!B2+Sheet1!A1:A2")),
             )]),
@@ -1668,7 +1669,7 @@ mod tests {
     fn formula_io_candidates_are_bounded_and_deterministic() {
         let sheets = HashMap::from([(
             "Sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((1, 1), cell(Variant::Integer(3), None)),
                 ((2, 1), cell(Variant::Empty, Some("=A1+1"))),
                 ((3, 1), cell(Variant::Empty, Some("=SUM(A1:A2)"))),
@@ -1693,7 +1694,7 @@ mod tests {
     fn formula_dependency_diagnostics_report_parse_missing_sheet_and_cycle() {
         let sheets = HashMap::from([(
             "Sheet1".to_string(),
-            HashMap::from([
+            CellMap::from([
                 ((1, 1), cell(Variant::Empty, Some("=Missing!A1"))),
                 ((1, 2), cell(Variant::Empty, Some("=B1"))),
                 ((1, 3), cell(Variant::Empty, Some("=A1"))),
@@ -1715,7 +1716,7 @@ mod tests {
         let mut sheets = HashMap::from([
             (
                 "S1".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Integer(2), None)),
                     (
                         (2, 1),
@@ -1735,7 +1736,7 @@ mod tests {
             ),
             (
                 "S2".to_string(),
-                HashMap::from([((1, 1), cell(Variant::Integer(5), None))]),
+                CellMap::from([((1, 1), cell(Variant::Integer(5), None))]),
             ),
         ]);
         let names = HashMap::from([("data".to_string(), "S1!$A$1".to_string())]);
@@ -1785,7 +1786,7 @@ mod tests {
             for (name, n) in [("Jan", 1), ("Feb", 2), ("Mar", 3), ("Jun", 4)] {
                 sheets.insert(
                     name.to_string(),
-                    HashMap::from([
+                    CellMap::from([
                         ((1, 1), cell(Variant::Integer(n), None)),
                         ((2, 1), cell(Variant::Integer(n * 10), None)),
                     ]),
@@ -1793,7 +1794,7 @@ mod tests {
             }
             sheets.insert(
                 "Total".to_string(),
-                HashMap::from([
+                CellMap::from([
                     ((1, 1), cell(Variant::Empty, Some("=SUM(Jan:Mar!A1)"))),
                     ((2, 1), cell(Variant::Empty, Some("=SUM(Jan:Mar!A1:A2)"))),
                     ((3, 1), cell(Variant::Empty, Some("=SUM(Mar:Mar!A1)"))),

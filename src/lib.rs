@@ -1,3 +1,4 @@
+pub mod cell_map;
 pub mod check;
 #[cfg(not(target_family = "wasm"))]
 pub mod delimited;
@@ -20,6 +21,7 @@ pub mod validate;
 pub mod vm;
 mod zip_out;
 
+pub use cell_map::CellMap;
 /// Shared value types (`Variant`, `ExcelError`, `CellContent`, date-serial
 /// math), physically defined in the `elixcee-types` crate — aliased here so
 /// existing `crate::types::*` references (used internally by `vm`/`formula`)
@@ -11827,17 +11829,11 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
     out.xml_str("<sheetData>\n")?;
 
     if let Some(cells) = vm.get_sheet_cells(sheet_name) {
-        // One flat coordinate sort avoids a tree lookup per cell and a separate
-        // allocation per row. `None` is style-only; column zero is an empty-row
-        // marker, never a cell (including for sparse hidden/height/style rows).
-        // Pack the two 32-bit coordinates into one scalar.  The worksheet
-        // writer only needs lexicographic `(row, col)` order, and the packed
-        // representation has exactly that order while reducing the sort's
-        // comparator work on large dense sheets (one integer comparison
-        // instead of a tuple comparison with a possible second comparison).
-        // Plain values are copied out while the map is walked in its own
-        // memory order: after sorting, writing them needs no access to the
-        // randomly placed map entries (cache misses that dominated large saves).
+        // One flat list of packed `(row << 32 | col)` positions, in row then
+        // column order. `None` is style-only; column zero is an empty-row
+        // marker, never a cell (including for sparse hidden/height/style
+        // rows). Plain values are copied out while the map is walked, so
+        // writing them needs no second visit to the map.
         let mut ordered_cells: Vec<(u64, SheetSlot<'_>)> = Vec::with_capacity(cells.len());
         for (&(r, c), v) in cells.iter() {
             if r > 0 && c > 0 {
@@ -11858,6 +11854,9 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
         // `vm.cell_style_indices` otherwise), so a cell newly styled via one of those
         // calls with no prior value is covered too, not just one preserved from the
         // loaded source.
+        // The map hands cells out in row, then column order already; only
+        // the positions added below need sorting in.
+        let from_map = ordered_cells.len();
         if let Some(styles) = style_indices {
             for &(r, c) in styles.keys() {
                 if r > 0 && c > 0 && !cells.contains_key(&(r, c)) {
@@ -11886,7 +11885,9 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
                 ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
-        sort_packed_cells(&mut ordered_cells);
+        if ordered_cells.len() > from_map {
+            sort_packed_cells(&mut ordered_cells);
+        }
         let mut cell_ref_buffer = [0u8; 17];
         // Rows are assembled in memory and handed to `out` in large batches:
         // every `out` write passes through cancellation checks, a BufWriter

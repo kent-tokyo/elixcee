@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- **Breaking (Rust API, next release is 1.2.0):** a sheet's cells are now an
+  `elixcee::CellMap` instead of a `HashMap<(u32, u32), CellContent>`. It
+  affects `Vm::get_sheet_cells`, `formula::evaluate` and the
+  `formula::calculate_workbook*` / `workbook_has_formula_cycle*` functions.
+  `CellMap` keeps each row's cells in column order and finds rows through a
+  page table, so it has the `HashMap` methods the crate used (`get`,
+  `get_mut`, `insert`, `remove`, `contains_key`, `entry`, `retain`, `iter`,
+  `keys`, `values`, `len`, `FromIterator`, `From<[..; N]>`, ...) but
+  iterates in row, then column order. Code that builds one with
+  `HashMap::new()` / `HashMap::from(...)` switches to `CellMap::new()` /
+  `CellMap::from(...)`; the Python and JavaScript APIs are unchanged.
+  Loading no longer hashes every cell and saving no longer sorts them: on
+  1M cells (4 cores), open-edit-save drops from about 440 ms to about 300 ms
+  and its peak memory from about 249 MiB to 184 MiB; `load_workbook` drops
+  from about 510 ms to 290 ms (244 -> 174 MiB) and building a sheet in a
+  `Vm` and saving it from about 550 ms to 350 ms.
+
 ## [1.1.1] - 2026-12-18
 
 - `elixcee-wasm` 0.1.10 tracks `elixcee` 1.1.1. `elixcee-types` stays at

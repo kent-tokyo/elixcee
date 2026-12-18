@@ -1,12 +1,13 @@
 //! Hand-checked results for functions whose branches the older tests
 //! didn't reach. Expected values are textbook results, not engine output.
 use super::*;
+use crate::CellMap;
 use crate::formula::parser::parse as fparse;
 
 /// A1:A5 = 1..5, B1:B5 = 2,4,6,8,10, C1:C5 = "x", TRUE, empty, #DIV/0!, 2.5,
 /// D1:D5 = a, b, a, b, a.
-fn sheet() -> HashMap<(u32, u32), CellContent> {
-    let mut cells = HashMap::new();
+fn sheet() -> CellMap {
+    let mut cells = CellMap::new();
     let mut put = |r: u32, c: u32, value: Variant| {
         cells.insert(
             (r, c),

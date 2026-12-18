@@ -1,9 +1,10 @@
 //! Fixes found by `sweep_tests`, pinned with hand-checked values.
 use super::*;
+use crate::CellMap;
 use crate::formula::parser::parse as fparse;
 
 fn calc(formula: &str) -> Result<Variant, String> {
-    evaluate(&fparse(formula)?, &HashMap::new())
+    evaluate(&fparse(formula)?, &CellMap::new())
 }
 
 fn approx(formula: &str, expected: f64) {
@@ -151,8 +152,8 @@ fn trend_and_growth_default_known_x_and_accept_any_x() {
     assert!(calc("=GROWTH({2;0;8})").is_err());
 }
 
-fn grid() -> HashMap<(u32, u32), CellContent> {
-    let mut cells = HashMap::new();
+fn grid() -> CellMap {
+    let mut cells = CellMap::new();
     for r in 1..=4u32 {
         for (c, value) in [
             (1, Variant::Integer(r as i64)),
@@ -248,8 +249,8 @@ fn omitted_dynamic_array_arguments_take_their_defaults() {
     );
 }
 
-fn database() -> HashMap<(u32, u32), CellContent> {
-    let mut cells = HashMap::new();
+fn database() -> CellMap {
+    let mut cells = CellMap::new();
     let mut put = |r: u32, c: u32, v: Variant| {
         cells.insert(
             (r, c),
@@ -388,8 +389,8 @@ fn approximate_lookups_order_text_like_excel() {
     }
 }
 
-fn sales() -> HashMap<(u32, u32), CellContent> {
-    let mut cells = HashMap::new();
+fn sales() -> CellMap {
+    let mut cells = CellMap::new();
     let rows = [
         ("N", "x", 2023, 10),
         ("N", "y", 2023, 20),
@@ -530,7 +531,7 @@ fn parser_limits_body() {
     ];
     for formula in formulas {
         for (cut, _) in formula.char_indices().skip(1) {
-            let _ = fparse(&formula[..cut]).map(|expr| evaluate(&expr, &HashMap::new()));
+            let _ = fparse(&formula[..cut]).map(|expr| evaluate(&expr, &CellMap::new()));
         }
     }
 }
@@ -561,7 +562,7 @@ fn filter_picks_rows_or_columns_of_computed_arrays() {
 
 /// `sales()` plus column E holding numbers mixed with text, an error, a
 /// boolean and an empty string.
-fn mixed() -> HashMap<(u32, u32), CellContent> {
+fn mixed() -> CellMap {
     let mut cells = sales();
     let column = [
         Variant::Integer(5),
