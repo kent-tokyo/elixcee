@@ -4,15 +4,6 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
-- Workbooks with a chart sheet, a dialog sheet or an Excel 4.0 macro sheet
-  now open. Before, every reader (`read_workbook`, `read_values`,
-  `RowReader`, `load_workbook`) refused them with "worksheet relationship is
-  missing"; about 40 files of the real-world corpus failed this way (the
-  same report as calamine #802). Those sheets have no cells, so the readers
-  skip them; a sheet-scoped defined name still finds its worksheet, and a
-  save puts the chart, dialog and macro sheets back in their places, so
-  Excel shows the same tabs as before. A workbook relationship with an
-  absolute target (`/xl/chartsheets/sheet1.xml`) is now kept on save too.
 - Defined names now follow sheet and row/column edits the way Excel does
   (found while checking openpyxl's open issues, e.g. #2338 and #1273,
   against elixcee). `move_sheet` and `delete_sheet` no longer drop every
