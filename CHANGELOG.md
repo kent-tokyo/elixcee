@@ -10,6 +10,23 @@ All notable changes to this project are documented in this file, following the [
   same results. Building a 1M-cell sheet in a `Vm` and saving it drops from
   about 310 ms to 245 ms (4 cores, median of 3), and its peak memory from
   158 MiB to 143 MiB.
+- Text that XML cannot carry as is now round-trips through other readers
+  (found while checking openpyxl's open issues against elixcee). A carriage
+  return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
+  readers no longer turn it into a line feed. U+FFFE and U+FFFF are written
+  as `_xFFFE_`/`_xFFFF_` instead of making the part invalid XML. Line breaks
+  and tabs in data-validation messages and hyperlink tooltips are written as
+  character references, so they are no longer flattened to spaces. The
+  stream writer (`create_stream`) now escapes control characters and protects
+  a literal `_xHHHH_` the same way `save_workbook` does, and comment text is
+  read with `_xHHHH_` escapes decoded.
+- Rich text in cells keeps its formatting when a workbook is saved after an
+  edit (found while checking openpyxl's open issues, e.g. #2243 and #2298,
+  against elixcee). When the shared-string table had to be rebuilt, a cell
+  with several runs (bold words, colors, a whitespace-only run between bold
+  runs) was written back as plain text; the source `<si>` element with its
+  runs is now reused, the same way furigana readings already were. A cell
+  given a new value is written as plain text as before.
 - Streaming row reader, issue #166: `RowReader::open` and
   `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
   and open files whose path is not UTF-8, such as Japanese or Chinese names
