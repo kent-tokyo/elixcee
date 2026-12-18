@@ -26,7 +26,7 @@
 use super::{
     ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
     XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter,
-    decode_xstring, num_to_cell, parse_cell_ref, resolve_xlsx_target,
+    decode_xstring, num_to_cell, parse_cell_ref, resolve_xlsx_target, retain_worksheets,
     validate_shared_strings_within, validate_sheet_model_within, validate_workbook_model_count,
     validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
     validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
@@ -414,6 +414,8 @@ fn read_values_impl(
     validate_workbook_model_count(sheet_refs.len())?;
     let rels_xml = zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
     let rels = xlsx_worksheet_rels(&rels_xml)?;
+    let mut sheet_refs = sheet_refs;
+    retain_worksheets(&mut sheet_refs, &rels_xml);
     let chosen = choose_sheet(sheet_refs.iter().map(|(name, ..)| name.as_str()), sheet)?;
     let (name, rid, _, _) = &sheet_refs[chosen];
     let target = rels

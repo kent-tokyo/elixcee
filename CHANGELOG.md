@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Workbooks with a chart sheet now open (found while checking openpyxl's
+  open issues, e.g. #2338, against elixcee). `load_workbook`, `read_values`
+  and `open_stream` used to fail with "worksheet relationship is missing"
+  on any workbook that had a chart sheet, dialog sheet or Excel 4.0 macro
+  sheet. Those sheets hold no cells, so they are skipped when reading, and
+  `save_workbook` writes them back at the same place in the tab order with
+  their parts and relationships. Sheet-scoped names are matched to the
+  right worksheet when a chart sheet comes before it. Workbook
+  relationships with absolute targets (`/xl/...`, as openpyxl writes them)
+  are now kept on save as well.
+
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells

@@ -13983,7 +13983,11 @@ impl Vm {
         let Ok(xml) = String::from_utf8(bytes) else {
             return Ok(());
         };
-        let declarations = reader::xlsx_defined_name_decls(&xml)?;
+        let rels = reader::read_raw_zip_entry_if_present(path, "xl/_rels/workbook.xml.rels")
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let declarations = reader::xlsx_defined_name_decls_for_worksheets(&xml, rels.as_deref())?;
         self.load_simple_defined_names_from_decls(&declarations)
     }
 

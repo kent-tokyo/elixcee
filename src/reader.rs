@@ -4203,6 +4203,11 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         );
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
+    let mut sheet_refs = sheet_refs;
+    retain_worksheets(&mut sheet_refs, &rels_xml);
+    if sheet_refs.is_empty() {
+        return Err("workbook has no worksheets".to_string());
+    }
 
     let shared: Vec<Text> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
@@ -4485,7 +4490,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         // that common case; named workbooks retain the exact existing parser and
         // validation path.
         defined_names: if wb_xml.contains("definedName") {
-            xlsx_defined_name_decls(&wb_xml)?
+            xlsx_defined_name_decls_for_worksheets(&wb_xml, Some(&rels_xml))?
         } else {
             Vec::new()
         },
@@ -4533,6 +4538,13 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
 /// `<sheet state="...">` attribute's raw value (`None` when absent, the default
 /// meaning visible) -- see `WorkbookSheet::sheet_state`'s doc comment for why this
 /// stays a raw string here rather than a resolved type.
+/// Every `<sheet>` in `workbook.xml` as `(name, r:id, sheetId, state)`.
+pub(crate) fn xlsx_workbook_sheet_entries(
+    xml: &str,
+) -> Vec<(String, String, Option<String>, Option<String>)> {
+    xlsx_workbook_sheets(xml)
+}
+
 fn xlsx_workbook_sheets(xml: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
     let mut iter = XmlIter::new(xml);
     let mut result = vec![];
@@ -4649,6 +4661,42 @@ pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, S
 }
 
 /// Returns defined-name declarations in document order, preserving scope.
+/// `xlsx_defined_name_decls` with each `localSheetId` (a position among all
+/// `<sheet>` entries, chart sheets included) turned into a position among the
+/// worksheets that are read, the way `Vm::sheet_order` counts. A name scoped to
+/// a chart, dialog or macro sheet is left out.
+pub(crate) fn xlsx_defined_name_decls_for_worksheets(
+    wb_xml: &str,
+    rels_xml: Option<&str>,
+) -> Result<Vec<XlsxDefinedName>, String> {
+    let mut decls = xlsx_defined_name_decls(wb_xml)?;
+    let skip = rels_xml
+        .map(xlsx_non_worksheet_sheet_rids)
+        .unwrap_or_default();
+    if skip.is_empty() {
+        return Ok(decls);
+    }
+    let rids: Vec<String> = xlsx_workbook_sheets(wb_xml)
+        .into_iter()
+        .map(|(_, rid, ..)| rid)
+        .collect();
+    decls.retain_mut(|decl| {
+        let Some(local) = decl.local_sheet_id else {
+            return true;
+        };
+        match rids.get(local) {
+            Some(rid) if skip.contains(rid) => false,
+            Some(_) => {
+                decl.local_sheet_id =
+                    Some(rids[..local].iter().filter(|r| !skip.contains(*r)).count());
+                true
+            }
+            None => true,
+        }
+    });
+    Ok(decls)
+}
+
 pub(crate) fn xlsx_defined_name_decls(xml: &str) -> Result<Vec<XlsxDefinedName>, String> {
     let mut iter = XmlIter::new(xml);
     let mut result = vec![];
@@ -4997,6 +5045,47 @@ fn xlsx_worksheet_rels(xml: &str) -> Result<HashMap<String, String>, String> {
         }
     }
     Ok(map)
+}
+
+/// Relationship ids in `workbook.xml.rels` of sheets that hold no cells:
+/// chart sheets, dialog sheets and Excel 4.0 macro sheets. Their `<sheet>`
+/// entries are skipped when reading cells (and kept as they are on save).
+pub(crate) fn xlsx_non_worksheet_sheet_rids(xml: &str) -> std::collections::HashSet<String> {
+    let mut iter = XmlIter::new(xml);
+    let mut ids = std::collections::HashSet::new();
+    while let Some(ev) = iter.next_ev() {
+        if let Ev::SelfClose(tag, ref attrs) = ev {
+            if tag.split(':').next_back() != Some("Relationship") {
+                continue;
+            }
+            if let (Some(id), Some(ty)) = (attr_get(attrs, "Id"), attr_get(attrs, "Type"))
+                && is_non_worksheet_sheet_type(ty)
+            {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// Whether a relationship `Type` names a chart sheet, dialog sheet or macro sheet.
+pub(crate) fn is_non_worksheet_sheet_type(ty: &str) -> bool {
+    [
+        "/chartsheet",
+        "/dialogsheet",
+        "/xlMacrosheet",
+        "/xlIntlMacrosheet",
+    ]
+    .iter()
+    .any(|suffix| ty.ends_with(suffix))
+}
+
+/// Drops the `<sheet>` entries of chart, dialog and macro sheets.
+pub(super) fn retain_worksheets<T>(refs: &mut Vec<(String, String, T, T)>, rels_xml: &str) {
+    let skip = xlsx_non_worksheet_sheet_rids(rels_xml);
+    if !skip.is_empty() {
+        refs.retain(|(_, rid, ..)| !skip.contains(rid));
+    }
 }
 
 /// Builds the shared-strings table.

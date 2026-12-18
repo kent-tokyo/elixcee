@@ -4322,3 +4322,104 @@ fn spill_and_intersection_operators_are_saved_in_excel_file_form() {
     assert_eq!(cells[&(2, 3)].value, elixcee::vm::Variant::Integer(14));
     let _ = std::fs::remove_file(&path);
 }
+
+/// A chart sheet (openpyxl #2338's shape: chart sheet first, written with
+/// absolute relationship targets) used to make the workbook fail to load.
+/// It now loads, its sheet entry and parts survive a save in place, and a
+/// sheet-scoped name keeps pointing at its worksheet.
+#[test]
+fn a_chart_sheet_loads_and_survives_a_save_in_place() {
+    const CONTENT_TYPES: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>",
+        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+        "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+        "<Override PartName=\"/xl/chartsheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml\"/>",
+        "</Types>",
+    );
+    const WORKBOOK_XML: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" ",
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+        "<sheets>",
+        "<sheet name=\"S1\" sheetId=\"2\" r:id=\"rId2\"/>",
+        "<sheet name=\"Chart\" sheetId=\"1\" r:id=\"rId1\"/>",
+        "<sheet name=\"S2\" sheetId=\"3\" r:id=\"rId3\"/>",
+        "</sheets>",
+        "<definedNames><definedName name=\"local\" localSheetId=\"2\">S2!$A$1</definedName></definedNames>",
+        "</workbook>",
+    );
+    const WORKBOOK_RELS: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet\" Target=\"/xl/chartsheets/sheet1.xml\"/>",
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"/xl/worksheets/sheet1.xml\"/>",
+        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"/xl/worksheets/sheet2.xml\"/>",
+        "</Relationships>",
+    );
+    const SHEET: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+        "<sheetData><row r=\"1\"><c r=\"A1\"><v>7</v></c></row></sheetData></worksheet>",
+    );
+    const CHARTSHEET: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+        "<chartsheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+        "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews></chartsheet>",
+    );
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+    zip_add(&mut zip, "[Content_Types].xml", CONTENT_TYPES.as_bytes());
+    zip_add(&mut zip, "_rels/.rels", ROOT_RELS.as_bytes());
+    zip_add(&mut zip, "xl/workbook.xml", WORKBOOK_XML.as_bytes());
+    zip_add(
+        &mut zip,
+        "xl/_rels/workbook.xml.rels",
+        WORKBOOK_RELS.as_bytes(),
+    );
+    zip_add(&mut zip, "xl/worksheets/sheet1.xml", SHEET.as_bytes());
+    zip_add(&mut zip, "xl/worksheets/sheet2.xml", SHEET.as_bytes());
+    zip_add(&mut zip, "xl/chartsheets/sheet1.xml", CHARTSHEET.as_bytes());
+    let source_path = tmp_path("chartsheet_source.xlsx");
+    std::fs::write(&source_path, zip.finish().unwrap().into_inner()).unwrap();
+
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&source_path)
+        .expect("a workbook with a chart sheet must load");
+    assert_eq!(
+        reader::rows::sheet_names(&source_path).unwrap(),
+        vec!["S1", "S2"]
+    );
+    assert_eq!(vm.sheet_names(), vec!["s1", "s2"]);
+
+    let output_path = tmp_path("chartsheet_output.xlsx");
+    save_workbook(&vm, &output_path).expect("save should succeed");
+    let entries = read_all_zip_entries(&std::fs::read(&output_path).unwrap());
+    let wb = String::from_utf8(entries["xl/workbook.xml"].clone()).unwrap();
+    let rels = String::from_utf8(entries["xl/_rels/workbook.xml.rels"].clone()).unwrap();
+    assert!(entries.contains_key("xl/chartsheets/sheet1.xml"));
+    let s1 = wb.find("name=\"S1\"").unwrap();
+    let chart = wb
+        .find("name=\"Chart\" sheetId=\"1\"")
+        .expect("chart sheet entry kept");
+    let s2 = wb.find("name=\"S2\"").unwrap();
+    assert!(s1 < chart && chart < s2, "tab order kept: {wb}");
+    let chart_rid = &wb[chart..]
+        .split("r:id=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(
+        rels.contains(&format!("Id=\"{chart_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet\"")),
+        "chart sheet relationship kept: {rels}"
+    );
+    assert!(wb.contains("localSheetId=\"2\">S2!$A$1<"), "{wb}");
+
+    let _ = std::fs::remove_file(&source_path);
+    let _ = std::fs::remove_file(&output_path);
+}

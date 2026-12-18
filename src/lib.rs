@@ -8364,7 +8364,12 @@ fn carry_over_rels(
         .into_iter()
         .filter(|(ty, _)| !skip_types.contains(&ty.as_str()))
         .filter(|(_, target)| {
-            let resolved = normalize_part_path(&format!("{}{}", target_base, target));
+            // An absolute target (`/xl/chartsheets/sheet1.xml`, as openpyxl
+            // writes) is relative to the package root.
+            let resolved = match target.strip_prefix('/') {
+                Some(absolute) => normalize_part_path(absolute),
+                None => normalize_part_path(&format!("{}{}", target_base, target)),
+            };
             passthrough_names.contains(&resolved)
         })
         .collect()
@@ -9546,11 +9551,20 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         carried_root_rels.sort_by(|a, b| a.1.cmp(&b.1));
     }
 
-    let worksheet_plans = plan_worksheet_output(
+    // Chart, dialog and macro sheets are not loaded into `Vm`; their parts pass
+    // through, and their `<sheet>` entries are written back in place.
+    let carried_sheets = carried_non_worksheet_sheets(
+        workbook_source_xml.as_deref(),
+        source_workbook_rels_xml.as_deref(),
+        &carried_rels,
+        &vm.sheet_renames_since_load,
+    );
+    let mut worksheet_plans = plan_worksheet_output(
         &sheet_names,
         &vm.worksheet_origins,
         &reserved_sheet_part_numbers,
     );
+    reserve_carried_sheet_ids(&mut worksheet_plans, &vm.worksheet_origins, &carried_sheets);
 
     // Snapshot of which `.rels` parts genuinely survived from the SOURCE, taken before
     // 0.16.0-A3's new-table synthesis below mutates `passthrough` -- `rels_survived`
@@ -10146,8 +10160,17 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
 
     zip.start_file("xl/workbook.xml", deflated)
         .map_err(|e| e.to_string())?;
-    zip.write_all(build_xlsx_workbook(&worksheet_plans, &workbook_fragments).as_bytes())
-        .map_err(|e| e.to_string())?;
+    let first_carried_rel_id = worksheet_plans.len() + 3 + usize::from(has_vba);
+    zip.write_all(
+        build_xlsx_workbook(
+            &worksheet_plans,
+            &carried_sheets,
+            first_carried_rel_id,
+            &workbook_fragments,
+        )
+        .as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     // Every workbook fragment now owns its own extracted text; the original
     // workbook XML no longer needs to remain resident while sheets are written.
     drop(workbook_source_xml);
@@ -11450,8 +11473,135 @@ struct OpaqueWorkbookFragments<'a> {
     ext_lst: Option<&'a str>,
 }
 
+/// A chart sheet, dialog sheet or macro sheet from the source workbook. It
+/// holds no cells, so it is not loaded into `Vm`; its part passes through and
+/// its `<sheet>` entry is written back after the same worksheet it followed.
+struct CarriedSheet {
+    name: String,
+    sheet_id: String,
+    state: Option<String>,
+    /// Index of its workbook relationship in `carried_rels`.
+    carried_rel_index: usize,
+    /// Keys of the worksheets before it in the source, nearest first.
+    preceding_worksheets: Vec<String>,
+}
+
+enum SheetOutput<'a> {
+    Worksheet(&'a WorksheetOutputPlan),
+    Carried(&'a CarriedSheet),
+}
+
+/// The source's non-worksheet `<sheet>` entries whose parts survive this save.
+fn carried_non_worksheet_sheets(
+    workbook_xml: Option<&str>,
+    workbook_rels_xml: Option<&str>,
+    carried_rels: &[(String, String)],
+    renames: &std::collections::HashMap<String, String>,
+) -> Vec<CarriedSheet> {
+    let (Some(workbook_xml), Some(rels_xml)) = (workbook_xml, workbook_rels_xml) else {
+        return Vec::new();
+    };
+    let rels = reader::workbook_rels_decls_with_ids(rels_xml);
+    let mut preceding: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for (name, rid, sheet_id, state) in reader::xlsx_workbook_sheet_entries(workbook_xml) {
+        let rel = rels.iter().find(|(id, ..)| *id == rid);
+        match rel {
+            Some((_, ty, target)) if reader::is_non_worksheet_sheet_type(ty) => {
+                let Some(index) = carried_rels
+                    .iter()
+                    .position(|(t, tg)| t == ty && tg == target)
+                else {
+                    continue;
+                };
+                let Some(sheet_id) = sheet_id else {
+                    continue;
+                };
+                out.push(CarriedSheet {
+                    name,
+                    sheet_id,
+                    state,
+                    carried_rel_index: index,
+                    preceding_worksheets: preceding.iter().rev().cloned().collect(),
+                });
+            }
+            _ => {
+                let key = name.to_lowercase();
+                preceding.push(match renames.get(&key) {
+                    Some(current) => current.to_lowercase(),
+                    None => key,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Gives a sheet created this session a `sheetId` no carried sheet already uses.
+fn reserve_carried_sheet_ids(
+    plans: &mut [WorksheetOutputPlan],
+    origins: &std::collections::HashMap<String, WorksheetOrigin>,
+    carried: &[CarriedSheet],
+) {
+    let taken: std::collections::HashSet<&str> = carried
+        .iter()
+        .map(|sheet| sheet.sheet_id.as_str())
+        .collect();
+    if taken.is_empty() {
+        return;
+    }
+    let mut next = plans
+        .iter()
+        .filter_map(|plan| plan.sheet_id.parse::<u32>().ok())
+        .chain(taken.iter().filter_map(|id| id.parse::<u32>().ok()))
+        .max()
+        .unwrap_or(0);
+    for plan in plans.iter_mut() {
+        let has_source_id = origins
+            .get(&plan.sheet_key)
+            .and_then(|o| o.original_sheet_id.as_ref())
+            .is_some();
+        if !has_source_id && taken.contains(plan.sheet_id.as_str()) {
+            next += 1;
+            plan.sheet_id = next.to_string();
+        }
+    }
+}
+
+/// Worksheets in `plans` order, each carried sheet placed right after the
+/// nearest worksheet that preceded it in the source and still exists (or
+/// first, if none does).
+fn sheet_output_order<'a>(
+    plans: &'a [WorksheetOutputPlan],
+    carried: &'a [CarriedSheet],
+) -> Vec<SheetOutput<'a>> {
+    let anchor = |sheet: &CarriedSheet| {
+        sheet
+            .preceding_worksheets
+            .iter()
+            .find_map(|key| plans.iter().position(|plan| plan.sheet_key == *key))
+    };
+    let mut out: Vec<SheetOutput<'a>> = carried
+        .iter()
+        .filter(|sheet| anchor(sheet).is_none())
+        .map(SheetOutput::Carried)
+        .collect();
+    for (index, plan) in plans.iter().enumerate() {
+        out.push(SheetOutput::Worksheet(plan));
+        out.extend(
+            carried
+                .iter()
+                .filter(|sheet| anchor(sheet) == Some(index))
+                .map(SheetOutput::Carried),
+        );
+    }
+    out
+}
+
 fn build_xlsx_workbook(
     worksheet_plans: &[WorksheetOutputPlan],
+    carried_sheets: &[CarriedSheet],
+    first_carried_rel_id: usize,
     fragments: &OpaqueWorkbookFragments,
 ) -> String {
     let mut out = String::new();
@@ -11476,13 +11626,29 @@ fn build_xlsx_workbook(
         out.push('\n');
     }
     out.push_str("<sheets>\n");
-    for plan in worksheet_plans {
-        out.push_str(&format!(
-            "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"{}\"/>\n",
-            xml_escape(&plan.display_name),
-            plan.sheet_id,
-            plan.workbook_rel_id
-        ));
+    for entry in sheet_output_order(worksheet_plans, carried_sheets) {
+        match entry {
+            SheetOutput::Worksheet(plan) => out.push_str(&format!(
+                "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"{}\"/>\n",
+                xml_escape(&plan.display_name),
+                plan.sheet_id,
+                plan.workbook_rel_id
+            )),
+            SheetOutput::Carried(sheet) => {
+                out.push_str(&format!(
+                    "<sheet name=\"{}\" sheetId=\"{}\"",
+                    xml_escape(&sheet.name),
+                    sheet.sheet_id
+                ));
+                if let Some(state) = &sheet.state {
+                    out.push_str(&format!(" state=\"{}\"", xml_escape(state)));
+                }
+                out.push_str(&format!(
+                    " r:id=\"rId{}\"/>\n",
+                    first_carried_rel_id + sheet.carried_rel_index
+                ));
+            }
+        }
     }
     out.push_str("</sheets>\n");
     // CT_Workbook order (§8): ... sheets, functionGroups, externalReferences,
@@ -17719,7 +17885,7 @@ mod tests {
             &origins,
             &[],
         );
-        let xml = build_xlsx_workbook(&plans, &OpaqueWorkbookFragments::default());
+        let xml = build_xlsx_workbook(&plans, &[], 0, &OpaqueWorkbookFragments::default());
 
         assert!(
             xml.contains("<sheet name=\"Sheet1\" sheetId=\"7\" r:id=\"rId1\"/>"),
@@ -17765,7 +17931,7 @@ mod tests {
     fn build_xlsx_workbook_assigns_sequential_ids_when_no_sheet_has_a_known_origin() {
         let origins = std::collections::HashMap::new();
         let plans = plan_worksheet_output(&["a".to_string(), "b".to_string()], &origins, &[]);
-        let xml = build_xlsx_workbook(&plans, &OpaqueWorkbookFragments::default());
+        let xml = build_xlsx_workbook(&plans, &[], 0, &OpaqueWorkbookFragments::default());
         assert!(
             xml.contains("<sheet name=\"a\" sheetId=\"1\" r:id=\"rId1\"/>"),
             "{xml}"

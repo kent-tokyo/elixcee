@@ -23,10 +23,10 @@ use std::time::Duration;
 use super::fast_values::{FastCell, format_id_is_date, scan_row};
 use super::{
     ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, resolve_xlsx_target,
-    validate_shared_string_refs, validate_workbook_sheet_elements, validate_workbook_sheets,
-    validate_zip_archive_with_budget, xlsx_shared_strings_each, xlsx_sheet_cells, xlsx_styles,
-    xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
-    zip_read_text_with_budget,
+    retain_worksheets, validate_shared_string_refs, validate_workbook_sheet_elements,
+    validate_workbook_sheets, validate_zip_archive_with_budget, xlsx_shared_strings_each,
+    xlsx_sheet_cells, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
+    xlsx_worksheet_rels, zip_part_name, zip_read_text_with_budget,
 };
 
 const STREAM_BUFFER_BYTES: usize = 64 * 1024;
@@ -232,8 +232,13 @@ pub fn sheet_names_from_reader<R: Read + Seek>(reader: R) -> Result<Vec<String>,
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
     validate_workbook_sheet_elements(&workbook)?;
-    let refs = xlsx_workbook_sheets(&workbook);
+    let mut refs = xlsx_workbook_sheets(&workbook);
     validate_workbook_sheets(&refs)?;
+    if let Ok(rels_xml) =
+        zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)
+    {
+        retain_worksheets(&mut refs, &rels_xml);
+    }
     Ok(refs.into_iter().map(|r| r.0).collect())
 }
 
@@ -338,11 +343,12 @@ impl RowReader {
         validate_zip_archive_with_budget(&mut archive, &mut budget)?;
         let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
         validate_workbook_sheet_elements(&workbook)?;
-        let refs = xlsx_workbook_sheets(&workbook);
+        let mut refs = xlsx_workbook_sheets(&workbook);
         validate_workbook_sheets(&refs)?;
         let rels_xml =
             zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
         let rels = xlsx_worksheet_rels(&rels_xml)?;
+        retain_worksheets(&mut refs, &rels_xml);
         let chosen = match sheet {
             Some(name) => refs
                 .iter()
