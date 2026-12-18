@@ -4535,6 +4535,15 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
 /// `<sheet state="...">` attribute's raw value (`None` when absent, the default
 /// meaning visible) -- see `WorkbookSheet::sheet_state`'s doc comment for why this
 /// stays a raw string here rather than a resolved type.
+/// The `name` of every `<sheet>` in `workbook.xml`, in tab order -- the
+/// positions a `<definedName localSheetId>` counts.
+pub(crate) fn xlsx_workbook_sheet_names(xml: &str) -> Vec<String> {
+    xlsx_workbook_sheets(xml)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
+}
+
 fn xlsx_workbook_sheets(xml: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
     let mut iter = XmlIter::new(xml);
     let mut result = vec![];

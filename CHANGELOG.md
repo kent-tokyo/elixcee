@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Defined names now follow sheet and row/column edits the way Excel does
+  (found while checking openpyxl's open issues, e.g. #2338 and #1273,
+  against elixcee). `move_sheet` and `delete_sheet` no longer drop every
+  defined name on save: each sheet-scoped name's `localSheetId` follows its
+  sheet to its new tab position, a deleted sheet's own names go with it, and
+  workbook names that pointed at it become `#REF!`. Inserting a sheet before
+  others (`set_sheet(name, index)`, VBA `Sheets.Add Before:=`) no longer
+  leaves print areas and print titles on the wrong sheet. Inserting or
+  deleting rows and columns now updates print areas, print titles and named
+  ranges in the saved file; a print area or print-title band that is deleted
+  entirely is removed rather than written as `#REF!`.
 - Text that XML cannot carry as is now round-trips through other readers
   (found while checking openpyxl's open issues against elixcee). A carriage
   return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
