@@ -41,6 +41,13 @@ All notable changes to this project are documented in this file, following the [
   `freeze_header` and `autofilter`. All are keyword-only; the defaults write
   the same file as before, and invalid options raise `ValueError` before the
   output file is touched.
+- VBA: a `Range` object variable now follows row and column inserts and
+  deletes, as in Excel (`Set r = Range("B5")` then `Rows(2).Insert` leaves
+  `r` at `B6`); a range whose cells are all deleted becomes `Nothing`.
+  Methods called on a `Set` range variable (`r.Insert Shift:=xlDown`,
+  `r.Delete`, `r.Select`, `r.AutoFit`, `r.Copy Range("D1")`) now run like the
+  chained `Range("A1").Delete` form instead of failing. Found through the
+  xlwings issue tracker (xlwings #2621, #2811).
 
 ## [1.2.0] - 2026-12-18
 
