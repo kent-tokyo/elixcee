@@ -10187,9 +10187,9 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             && let Ok(mut entry) = source_archive.by_name("xl/sharedStrings.xml")
         {
             // Compared with the new index once the worksheets are written.
-            let mut xml = String::new();
-            entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
-            source_shared_strings_xml = Some(xml);
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            source_shared_strings_xml = Some(reader::decode_xml_part(bytes)?);
         }
         if vm.ooxml_structural_edit_dirty
             && has_unrewritable_structural_ooxml_refs(&raw_entries, allow_sheet_rename)
@@ -10204,7 +10204,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         passthrough_styles = raw_entries.remove("xl/styles.xml");
         workbook_source_xml = raw_entries
             .remove("xl/workbook.xml")
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+            .and_then(|bytes| reader::decode_xml_part(bytes).ok());
         reserved_sheet_part_numbers = raw_entries
             .keys()
             .filter_map(|name| parse_sheet_part_number(name))
@@ -10217,7 +10217,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
 
         let (defaults, overrides) = raw_entries
             .remove("[Content_Types].xml")
-            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|b| reader::decode_xml_part(b).ok())
             .map(|xml| reader::content_type_decls(&xml))
             .unwrap_or_default();
 
@@ -10236,7 +10236,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         for (sheet_key, origin) in &vm.worksheet_origins {
             if let Some(part) = &origin.original_part_name
                 && let Some(bytes) = raw_entries.remove(part)
-                && let Ok(text) = String::from_utf8(bytes)
+                && let Ok(text) = reader::decode_xml_part(bytes)
             {
                 sheet_source_xml.insert(sheet_key.clone(), text);
             }
@@ -10306,14 +10306,14 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         {
             if let Some(bytes) = raw_entries.get_mut(name) {
                 let owned = std::mem::take(bytes);
-                if let Ok(xml) = String::from_utf8(owned) {
+                if let Ok(xml) = reader::decode_xml_part(owned) {
                     source_relationship_parts.insert(name.clone(), xml);
                 }
             }
         }
         source_workbook_rels_xml = raw_entries
             .remove("xl/_rels/workbook.xml.rels")
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+            .and_then(|bytes| reader::decode_xml_part(bytes).ok());
 
         for (name, bytes) in raw_entries {
             if is_writer_owned_part(&name) {
@@ -11331,6 +11331,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         .and_then(|xml| reader::extract_root_attrs(xml, "workbook"))
         .map(|attrs| {
             reader::ensure_r_prefix_bound(&attrs)
+                .map(reader::ensure_default_ns_bound)
                 .unwrap_or_else(|| reader::transitional_root_attrs(&attrs))
         });
     let workbook_pr = workbook_source_xml
@@ -11659,6 +11660,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .and_then(|xml| reader::extract_root_attrs(xml, "worksheet"))
             .map(|attrs| {
                 reader::ensure_r_prefix_bound(&attrs)
+                    .map(reader::ensure_default_ns_bound)
                     .unwrap_or_else(|| reader::transitional_root_attrs(&attrs))
             });
         let sheet_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetPr"));
