@@ -20,6 +20,11 @@ All notable changes to this project are documented in this file, following the [
   and its peak memory from about 249 MiB to 184 MiB; `load_workbook` drops
   from about 510 ms to 290 ms (244 -> 174 MiB) and building a sheet in a
   `Vm` and saving it from about 550 ms to 350 ms.
+- Less memory per loaded row: a loaded sheet's rows are stored at their
+  exact size, and rows filled cell by cell grow by half instead of
+  doubling. On 1M cells, open-edit-save peaks at about 119 MiB instead of
+  155 MiB (single run), `load_workbook` at 131 instead of 168 MiB, and
+  building a sheet in a `Vm` and saving it at 166 instead of 190 MiB.
 
 ## [1.1.1] - 2026-12-18
 

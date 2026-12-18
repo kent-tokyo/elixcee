@@ -51,6 +51,19 @@ impl Row {
     fn len(&self) -> usize {
         self.keys.len()
     }
+
+    /// Inserts at `i`, growing by half rather than doubling when full: a
+    /// row filled cell by cell then wastes at most a third of its room,
+    /// not half.
+    fn insert_at(&mut self, i: usize, key: (u32, u32), value: CellContent) {
+        if self.keys.len() == self.keys.capacity() {
+            let more = (self.keys.len() / 2).max(4);
+            self.keys.reserve_exact(more);
+            self.cells.reserve_exact(more);
+        }
+        self.keys.insert(i, key);
+        self.cells.insert(i, value);
+    }
 }
 
 type Page = [Row; PAGE_ROWS];
@@ -164,8 +177,7 @@ impl CellMap {
         match row.find(key.1) {
             Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
             Err(i) => {
-                row.keys.insert(i, key);
-                row.cells.insert(i, value);
+                row.insert_at(i, key, value);
                 self.len += 1;
                 None
             }
@@ -286,13 +298,42 @@ impl CellMap {
     /// with no repeated keys; appending such a list is the fast path for
     /// loading a sheet. Falls back to `insert` for any cell out of order.
     pub fn extend_sorted(&mut self, cells: impl IntoIterator<Item = ((u32, u32), CellContent)>) {
+        // A row's cells are gathered first and stored with an exact-size
+        // allocation: pushing them one by one would leave each row's vectors
+        // with up to twice the room they need (a third of the map's memory
+        // on a ten-column sheet).
+        let mut keys: Vec<(u32, u32)> = Vec::new();
+        let mut row_cells: Vec<CellContent> = Vec::new();
         for (key, value) in cells {
-            let row = self.row_or_insert(key.0);
-            if row.keys.last().is_none_or(|&(_, last)| last < key.1) {
-                row.keys.push(key);
-                row.cells.push(value);
-                self.len += 1;
-            } else {
+            if let Some(&(row, last)) = keys.last()
+                && (row != key.0 || last >= key.1)
+            {
+                self.store_row(&mut keys, &mut row_cells);
+            }
+            keys.push(key);
+            row_cells.push(value);
+        }
+        self.store_row(&mut keys, &mut row_cells);
+    }
+
+    /// Moves one row's sorted cells (all keys on one row) out of the
+    /// buffers into the map.
+    fn store_row(&mut self, keys: &mut Vec<(u32, u32)>, cells: &mut Vec<CellContent>) {
+        let Some(&(row_number, first)) = keys.first() else {
+            return;
+        };
+        let row = self.row_or_insert(row_number);
+        if row.keys.is_empty() {
+            row.keys = keys.drain(..).collect::<Box<[_]>>().into_vec();
+            row.cells = cells.drain(..).collect::<Box<[_]>>().into_vec();
+            self.len += row.keys.len();
+        } else if row.keys.last().is_some_and(|&(_, last)| last < first) {
+            let added = keys.len();
+            row.keys.append(keys);
+            row.cells.append(cells);
+            self.len += added;
+        } else {
+            for (key, value) in keys.drain(..).zip(cells.drain(..)) {
                 self.insert(key, value);
             }
         }
@@ -323,8 +364,7 @@ impl<'a> Entry<'a> {
         let i = match row.find(key.1) {
             Ok(i) => i,
             Err(i) => {
-                row.keys.insert(i, key);
-                row.cells.insert(i, make());
+                row.insert_at(i, key, make());
                 self.map.len += 1;
                 i
             }
