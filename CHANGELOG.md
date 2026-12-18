@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Python: page setup and other sheet settings openpyxl exposes as
+  attributes. New `Vm` methods `set_page_setup` (orientation, paper size,
+  scale or fit to pages, first page number, page order), `set_page_margins`
+  (inches), `set_print_options`, `set_header_footer`, `set_print_area`,
+  `set_print_titles` and `page_setup()` to read them back; `set_tab_color` /
+  `tab_color`; `set_sheet_state` ("hidden", "veryHidden"); and
+  `set_defined_name` / `remove_defined_name`. `elixcee.openpyxl` maps them to
+  `ws.page_setup`, `ws.page_margins`, `ws.print_options`, `ws.oddHeader` /
+  `ws.oddFooter`, `ws.print_area`, `ws.print_title_rows/cols`,
+  `ws.sheet_properties.tabColor` / `.pageSetUpPr.fitToPage`, a writable
+  `ws.sheet_state`, and `wb.defined_names` / `ws.defined_names` with
+  `DefinedName`.
+- Hidden and very hidden sheets stay hidden on save. The writer dropped the
+  `state` of every sheet, so a hidden sheet of a loaded file, or one a macro
+  hid with `.Visible = False`, came back visible.
+
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells

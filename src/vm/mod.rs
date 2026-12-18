@@ -23,6 +23,7 @@ mod range_ops;
 #[cfg(test)]
 mod report_macro_tests;
 mod sheet_ops;
+mod sheet_settings;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
@@ -2474,6 +2475,9 @@ pub struct Vm {
     pub(crate) page_setups: HashMap<String, BTreeMap<String, Variant>>,
     /// Defined names a macro added (`Names.Add`, `Range.Name = ...`).
     pub(crate) added_names: Vec<page_setup::AddedName>,
+    /// Defined names removed through `remove_defined_name` (only `name` and
+    /// `local_sheet` are used); the writer drops the source's matching name.
+    pub(crate) removed_names: Vec<page_setup::AddedName>,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -2859,6 +2863,7 @@ impl Vm {
             new_conditional_formats: HashMap::new(),
             page_setups: HashMap::new(),
             added_names: Vec::new(),
+            removed_names: Vec::new(),
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
@@ -10365,6 +10370,8 @@ impl Vm {
             self.tab_colors.remove(key);
             self.added_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
+            self.removed_names
+                .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.source_comments.remove(key);
             self.comment_edits.remove(key);
             self.new_conditional_formats.remove(key);
@@ -10600,7 +10607,11 @@ impl Vm {
         if let Some(v) = self.tab_colors.remove(&old_key) {
             self.tab_colors.insert(new_key.clone(), v);
         }
-        for name in &mut self.added_names {
+        for name in self
+            .added_names
+            .iter_mut()
+            .chain(self.removed_names.iter_mut())
+        {
             if name.local_sheet.as_deref() == Some(old_key.as_str()) {
                 name.local_sheet = Some(new_key.clone());
             }
@@ -14066,6 +14077,18 @@ impl Vm {
     /// workbook that WAS loaded but whose source file is no longer
     /// readable.
     pub fn defined_names(&self) -> Result<HashMap<String, String>, String> {
+        let mut names = self.loaded_defined_names()?;
+        for removed in &self.removed_names {
+            names.retain(|name, _| !name.eq_ignore_ascii_case(&removed.name));
+        }
+        for added in &self.added_names {
+            names.retain(|name, _| !name.eq_ignore_ascii_case(&added.name));
+            names.insert(added.name.clone(), added.refers_to.clone());
+        }
+        Ok(names)
+    }
+
+    fn loaded_defined_names(&self) -> Result<HashMap<String, String>, String> {
         let Some(path) = self.loaded_workbook_path.as_deref() else {
             return Ok(HashMap::new());
         };

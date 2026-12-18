@@ -1383,6 +1383,111 @@ class Vm:
         ``None``. Reflects :meth:`set_freeze_panes`, else the loaded file."""
         ...
 
+    def set_page_setup(
+        self,
+        *,
+        orientation: str | None = None,
+        paper_size: int | None = None,
+        scale: int | None = None,
+        fit_to_width: int | None = None,
+        fit_to_height: int | None = None,
+        first_page_number: int | None = None,
+        page_order: str | None = None,
+        black_and_white: bool | None = None,
+        draft: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set page-setup options (openpyxl's ``ws.page_setup``). ``None`` keeps
+        a value. *orientation* is ``"portrait"``/``"landscape"``; *paper_size*
+        is Excel's number (9 = A4, 1 = Letter); *scale* (10-400 %) turns
+        fit-to-page off; *fit_to_width*/*fit_to_height* (pages, 0 = automatic)
+        turn it on; *page_order* is ``"downThenOver"``/``"overThenDown"``.
+        Raises ``ValueError`` on an invalid value or unknown *sheet*."""
+        ...
+
+    def set_page_margins(
+        self,
+        *,
+        left: float | None = None,
+        right: float | None = None,
+        top: float | None = None,
+        bottom: float | None = None,
+        header: float | None = None,
+        footer: float | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set page margins in inches (openpyxl's ``ws.page_margins``)."""
+        ...
+
+    def set_print_options(
+        self,
+        *,
+        grid_lines: bool | None = None,
+        headings: bool | None = None,
+        horizontal_centered: bool | None = None,
+        vertical_centered: bool | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set print options (openpyxl's ``ws.print_options``)."""
+        ...
+
+    def set_header_footer(
+        self,
+        *,
+        left_header: str | None = None,
+        center_header: str | None = None,
+        right_header: str | None = None,
+        left_footer: str | None = None,
+        center_footer: str | None = None,
+        right_footer: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Set header/footer sections (openpyxl's ``ws.oddHeader.left.text``),
+        Excel codes included (``"&P / &N"``). ``""`` clears, ``None`` keeps."""
+        ...
+
+    def set_print_area(self, area: str | None, sheet: str | None = None) -> None:
+        """Set the print area (``"A1:F40"``, ``"A1:B5,D1:E5"``); ``None`` removes it."""
+        ...
+
+    def set_print_titles(
+        self, rows: str | None = None, cols: str | None = None, sheet: str | None = None
+    ) -> None:
+        """Set rows (``"1:2"``) / columns (``"A:B"``) printed on every page.
+        ``""`` removes, ``None`` keeps."""
+        ...
+
+    def page_setup(self, sheet: str | None = None) -> dict[str, Any]:
+        """The page setup set in this session (or by a macro), else Excel's
+        defaults: orientation, paper_size, fit_to_page, scale, fit_to_width,
+        fit_to_height, first_page_number, page_order, black_and_white, draft,
+        margin_left/right/top/bottom/header/footer (inches), grid_lines,
+        headings, horizontal_centered, vertical_centered, left/center/right
+        _header/_footer, print_area, print_title_rows, print_title_cols."""
+        ...
+
+    def set_tab_color(self, color: str | None, sheet: str | None = None) -> None:
+        """Set the sheet tab colour as ``"RRGGBB"``/``"AARRGGBB"``; ``None`` removes it."""
+        ...
+
+    def tab_color(self, sheet: str | None = None) -> str | None:
+        """The tab colour as ``"AARRGGBB"`` (set here, else the loaded file's), or ``None``."""
+        ...
+
+    def set_sheet_state(self, name: str, state: str) -> None:
+        """Show or hide a sheet: ``"visible"``, ``"hidden"`` or ``"veryHidden"``.
+        Raises ``ValueError`` when hiding the active or last visible sheet."""
+        ...
+
+    def set_defined_name(self, name: str, refers_to: str, sheet: str | None = None) -> None:
+        """Add or replace a defined name (``"Sheet1!$A$1:$B$5"``, ``"0.08"``);
+        with *sheet*, local to that sheet."""
+        ...
+
+    def remove_defined_name(self, name: str, sheet: str | None = None) -> bool:
+        """Remove a defined name; ``False`` when there was none."""
+        ...
+
     def sort_range(
         self,
         addr: str,

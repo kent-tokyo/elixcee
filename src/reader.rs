@@ -4529,6 +4529,15 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
     Ok(xlsx_workbook_date1904(&xml))
 }
 
+/// Sheet names of `workbook.xml` in `<sheet>` order (the order
+/// `localSheetId` counts in).
+pub(crate) fn xlsx_sheet_names_in_order(xml: &str) -> Vec<String> {
+    xlsx_workbook_sheets(xml)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
+}
+
 /// Returns `[(sheet_name, rId, sheetId, state)]` in document order. `state` is the
 /// `<sheet state="...">` attribute's raw value (`None` when absent, the default
 /// meaning visible) -- see `WorkbookSheet::sheet_state`'s doc comment for why this

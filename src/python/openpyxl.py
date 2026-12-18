@@ -16,8 +16,9 @@ Change one import to move an openpyxl script onto elixcee::
 
 Only the commonly used part of openpyxl's surface is provided: workbooks,
 worksheets, cells, values, formulas, number formats, merges, freeze panes,
-row/column dimensions, hyperlinks, notes (``cell.comment``) and row/column
-insertion. Anything else is
+row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
+insertion, page setup / margins / print options / headers and footers, print
+area and titles, tab colour, sheet visibility and defined names. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -43,6 +44,9 @@ __all__ = [
     "Cell",
     "Comment",
     "Image",
+    "DefinedName",
+    "DefinedNameDict",
+    "PageMargins",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -189,6 +193,268 @@ class _DrawingModule:
 
 
 drawing = _DrawingModule()
+
+
+class DefinedName:
+    """A defined name, like ``openpyxl.workbook.defined_name.DefinedName``.
+    *attr_text* is the formula without ``=`` (``"Sheet1!$A$1:$B$5"``).
+    Compares equal to its *attr_text* string."""
+
+    def __init__(self, name: str, attr_text: str | None = None, localSheetId: int | None = None,
+                 value: str | None = None, **kwargs: Any) -> None:
+        self.name = name
+        self.attr_text = attr_text if attr_text is not None else (value or "")
+        self.localSheetId = localSheetId
+
+    @property
+    def value(self) -> str:
+        return self.attr_text
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, DefinedName):
+            return (self.name, self.attr_text) == (other.name, other.attr_text)
+        if isinstance(other, str):
+            return self.attr_text == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.attr_text))
+
+    def __str__(self) -> str:
+        return self.attr_text
+
+    def __repr__(self) -> str:
+        return f"DefinedName(name={self.name!r}, attr_text={self.attr_text!r})"
+
+
+class DefinedNameDict(dict):
+    """``wb.defined_names`` / ``ws.defined_names``: name → :class:`DefinedName`.
+    Assigning, :meth:`add` and ``del`` change the workbook."""
+
+    def __init__(self, vm: Any, sheet: str | None, items: dict[str, str]) -> None:
+        super().__init__({k: DefinedName(k, attr_text=v) for k, v in items.items()})
+        self._vm = vm
+        self._sheet = sheet
+
+    def __setitem__(self, key: str, value: "DefinedName | str") -> None:
+        text = value.attr_text if isinstance(value, DefinedName) else str(value)
+        self._vm.set_defined_name(key, text, sheet=self._sheet)
+        super().__setitem__(key, DefinedName(key, attr_text=text.lstrip("=")))
+
+    def add(self, value: DefinedName) -> None:
+        self[value.name] = value
+
+    def __delitem__(self, key: str) -> None:
+        if not self._vm.remove_defined_name(key, sheet=self._sheet):
+            raise KeyError(key)
+        super().pop(key, None)
+
+    def pop(self, key: str, *default: Any) -> Any:  # type: ignore[override]
+        if key in self:
+            value = self[key]
+            del self[key]
+            return value
+        if default:
+            return default[0]
+        raise KeyError(key)
+
+
+class _DefinedNameModule:
+    """Stands in for ``openpyxl.workbook.defined_name``."""
+
+    DefinedName = DefinedName
+    DefinedNameDict = DefinedNameDict
+
+
+class _WorkbookModule:
+    defined_name = _DefinedNameModule()
+
+
+workbook = _WorkbookModule()
+
+
+class _PageSettings:
+    """Base for the page-setup views: attribute writes go to one Vm setter."""
+
+    _fields: dict[str, str] = {}
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    def _current(self) -> dict[str, Any]:
+        return self._ws._vm.page_setup(sheet=self._ws.title)
+
+    def __getattr__(self, name: str) -> Any:
+        fields = type(self)._fields
+        if name in fields:
+            return self._current()[fields[name]]
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name not in type(self)._fields:
+            raise AttributeError(f"{type(self).__name__} has no setting {name!r}")
+        self._set(name, value)
+
+    def _set(self, name: str, value: Any) -> None:
+        raise NotImplementedError
+
+
+class PrintPageSetup(_PageSettings):
+    """``ws.page_setup``: orientation, paperSize, scale, fitToWidth,
+    fitToHeight, firstPageNumber, pageOrder, blackAndWhite, draft. Setting
+    fitToWidth/fitToHeight also turns fit-to-page on, and setting scale turns
+    it off (openpyxl leaves that to ``sheet_properties.pageSetUpPr.fitToPage``,
+    which works here too)."""
+
+    _fields = {
+        "orientation": "orientation",
+        "paperSize": "paper_size",
+        "scale": "scale",
+        "fitToWidth": "fit_to_width",
+        "fitToHeight": "fit_to_height",
+        "firstPageNumber": "first_page_number",
+        "pageOrder": "page_order",
+        "blackAndWhite": "black_and_white",
+        "draft": "draft",
+    }
+
+    def _set(self, name: str, value: Any) -> None:
+        if value is None:
+            return
+        arg = PrintPageSetup._fields[name]
+        if arg in ("paper_size", "scale", "fit_to_width", "fit_to_height", "first_page_number"):
+            value = int(value)
+        self._ws._vm.set_page_setup(**{arg: value}, sheet=self._ws.title)
+
+
+class PageMargins(_PageSettings):
+    """``ws.page_margins`` (inches). ``PageMargins(left=..., ...)`` also builds
+    a value to assign with ``ws.page_margins = PageMargins(...)``."""
+
+    _fields = {k: "margin_" + k for k in ("left", "right", "top", "bottom", "header", "footer")}
+
+    def __init__(self, ws: "Worksheet | None" = None, left: float = 0.7, right: float = 0.7,
+                 top: float = 0.75, bottom: float = 0.75, header: float = 0.3,
+                 footer: float = 0.3) -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_values", dict(left=left, right=right, top=top,
+                                                 bottom=bottom, header=header, footer=footer))
+
+    def __getattr__(self, name: str) -> Any:
+        if self._ws is None and name in PageMargins._fields:
+            return self._values[name]
+        return super().__getattr__(name)
+
+    def _set(self, name: str, value: Any) -> None:
+        if self._ws is None:
+            self._values[name] = value
+        elif value is not None:
+            self._ws._vm.set_page_margins(**{name: float(value)}, sheet=self._ws.title)
+
+
+class PrintOptions(_PageSettings):
+    """``ws.print_options``: gridLines, headings, horizontalCentered,
+    verticalCentered."""
+
+    _fields = {
+        "gridLines": "grid_lines",
+        "headings": "headings",
+        "horizontalCentered": "horizontal_centered",
+        "verticalCentered": "vertical_centered",
+    }
+
+    def _set(self, name: str, value: Any) -> None:
+        if value is not None:
+            self._ws._vm.set_print_options(**{PrintOptions._fields[name]: bool(value)},
+                                           sheet=self._ws.title)
+
+
+class _HeaderFooterPart:
+    """One section (``.left`` / ``.center`` / ``.right``) of a header or footer."""
+
+    def __init__(self, ws: "Worksheet", key: str) -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_key", key)
+
+    @property
+    def text(self) -> str | None:
+        return self._ws._vm.page_setup(sheet=self._ws.title)[self._key] or None
+
+    @text.setter
+    def text(self, value: str | None) -> None:
+        self._ws._vm.set_header_footer(**{self._key: value or ""}, sheet=self._ws.title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "text":
+            object.__setattr__(self, name, value)
+        # size / font / color are accepted and ignored: put Excel codes
+        # (``&"Arial,Bold"&14``) in the text instead.
+
+
+class _HeaderFooterItem:
+    def __init__(self, ws: "Worksheet", kind: str) -> None:
+        self.left = _HeaderFooterPart(ws, "left_" + kind)
+        self.center = _HeaderFooterPart(ws, "center_" + kind)
+        self.right = _HeaderFooterPart(ws, "right_" + kind)
+
+
+class _HeaderFooter:
+    def __init__(self, ws: "Worksheet") -> None:
+        self.oddHeader = _HeaderFooterItem(ws, "header")
+        self.oddFooter = _HeaderFooterItem(ws, "footer")
+
+
+class _PageSetupProperties:
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+
+    @property
+    def fitToPage(self) -> bool:
+        return bool(self._ws._vm.page_setup(sheet=self._ws.title)["fit_to_page"])
+
+    @fitToPage.setter
+    def fitToPage(self, value: bool) -> None:
+        vm, title = self._ws._vm, self._ws.title
+        current = vm.page_setup(sheet=title)
+        if value and not current["fit_to_page"]:
+            vm.set_page_setup(fit_to_width=current["fit_to_width"],
+                              fit_to_height=current["fit_to_height"], sheet=title)
+        elif not value and current["fit_to_page"]:
+            vm.set_page_setup(scale=100, sheet=title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name != "fitToPage":
+            raise AttributeError(name)
+        object.__setattr__(self, name, value)
+
+
+class _SheetProperties:
+    """``ws.sheet_properties``: tabColor and pageSetUpPr.fitToPage."""
+
+    def __init__(self, ws: "Worksheet") -> None:
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "pageSetUpPr", _PageSetupProperties(ws))
+
+    @property
+    def tabColor(self) -> str | None:
+        return self._ws._vm.tab_color(sheet=self._ws.title)
+
+    @tabColor.setter
+    def tabColor(self, value: Any) -> None:
+        if value is not None and not isinstance(value, str):
+            value = getattr(value, "rgb", value)
+        self._ws._vm.set_tab_color(value, sheet=self._ws.title)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name != "tabColor":
+            raise AttributeError(f"sheet_properties.{name} is not supported")
+        object.__setattr__(self, name, value)
+
+
+def _quote_title(title: str) -> str:
+    if _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", title) and not _CELL_RE.match(title):
+        return title
+    return "'" + title.replace("'", "''") + "'"
 
 
 def _as_formula(text: str) -> str:
@@ -377,6 +643,15 @@ class Worksheet:
     @property
     def sheet_state(self) -> str:
         return self._vm.sheet_state(self._title)
+
+    @sheet_state.setter
+    def sheet_state(self, state: str) -> None:
+        if state != "visible" and self.parent._active_title == self._title:
+            raise ValueError(f"cannot hide the active sheet {self._title!r}; set wb.active first")
+        vm = self._vm
+        if state != "visible" and vm.active_sheet() == self._title.lower():
+            vm.set_sheet(self.parent._active_title)
+        vm.set_sheet_state(self._title, state)
 
     # ── cell access ────────────────────────────────────────────────────────
     def _activate(self) -> None:
@@ -618,6 +893,75 @@ class Worksheet:
             cell = cell.coordinate
         self._vm.set_freeze_panes(cell, sheet=self._title)
 
+    # ── printing and sheet settings ────────────────────────────────────────
+    @property
+    def page_setup(self) -> PrintPageSetup:
+        return PrintPageSetup(self)
+
+    @property
+    def page_margins(self) -> PageMargins:
+        return PageMargins(self)
+
+    @page_margins.setter
+    def page_margins(self, value: PageMargins) -> None:
+        self._vm.set_page_margins(**{k: getattr(value, k) for k in PageMargins._fields},
+                                  sheet=self._title)
+
+    @property
+    def print_options(self) -> PrintOptions:
+        return PrintOptions(self)
+
+    @property
+    def header_footer(self) -> _HeaderFooter:
+        return _HeaderFooter(self)
+
+    @property
+    def oddHeader(self) -> _HeaderFooterItem:
+        return _HeaderFooterItem(self, "header")
+
+    @property
+    def oddFooter(self) -> _HeaderFooterItem:
+        return _HeaderFooterItem(self, "footer")
+
+    @property
+    def sheet_properties(self) -> _SheetProperties:
+        return _SheetProperties(self)
+
+    @property
+    def print_area(self) -> str | None:
+        area = self._vm.page_setup(sheet=self._title)["print_area"]
+        return f"{_quote_title(self._title)}!{area}" if area else None
+
+    @print_area.setter
+    def print_area(self, value: "str | list[str] | None") -> None:
+        if isinstance(value, (list, tuple)):
+            value = ",".join(value)
+        self._vm.set_print_area(value, sheet=self._title)
+
+    @property
+    def print_title_rows(self) -> str | None:
+        rows = self._vm.page_setup(sheet=self._title)["print_title_rows"]
+        return rows.replace("$", "") if rows else None
+
+    @print_title_rows.setter
+    def print_title_rows(self, value: str | None) -> None:
+        self._vm.set_print_titles(rows=value or "", sheet=self._title)
+
+    @property
+    def print_title_cols(self) -> str | None:
+        cols = self._vm.page_setup(sheet=self._title)["print_title_cols"]
+        return cols.replace("$", "") if cols else None
+
+    @print_title_cols.setter
+    def print_title_cols(self, value: str | None) -> None:
+        self._vm.set_print_titles(cols=value or "", sheet=self._title)
+
+    @property
+    def defined_names(self) -> DefinedNameDict:
+        """Names local to this sheet. Assigning and ``del`` work; existing
+        sheet-local names of a loaded file are kept on save but not listed."""
+        return DefinedNameDict(self._vm, self._title, {})
+
     @property
     def column_dimensions(self) -> _Dimensions:
         return _Dimensions(self, "column")
@@ -740,8 +1084,11 @@ class Workbook:
         return self[title]
 
     @property
-    def defined_names(self) -> dict[str, str]:
-        return dict(self.vm.defined_names())
+    def defined_names(self) -> DefinedNameDict:
+        """Name → :class:`DefinedName`. ``wb.defined_names["Rate"] =
+        DefinedName("Rate", attr_text="Sheet1!$B$1")``, ``.add(...)`` and
+        ``del`` change the workbook."""
+        return DefinedNameDict(self.vm, None, dict(self.vm.defined_names()))
 
     def calculate(self) -> None:
         """Recalculate every supported formula (not available in openpyxl)."""
