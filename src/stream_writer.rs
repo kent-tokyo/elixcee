@@ -613,7 +613,13 @@ pub struct XlsxStreamWriter {
     /// Widest row so far, for the autofilter range.
     columns: usize,
     layout: Layout,
-    styles_xml: String,
+    /// Kept until `finish`: [`append_row_with_formats`](Self::append_row_with_formats)
+    /// can add cell styles after the first row.
+    styles: Styles,
+    font: Option<Font>,
+    /// Each column's own number format, which wins over a cell's default.
+    column_formats: Vec<Option<String>>,
+    header_bold: bool,
 }
 
 impl XlsxStreamWriter {
@@ -629,7 +635,6 @@ impl XlsxStreamWriter {
         options.validate()?;
         let mut styles = Styles::new();
         let layout = Layout::new(&options, &mut styles);
-        let styles_xml = styles.xml(options.font.as_ref());
         let head = sheet_head(&options, &layout);
         let (temporary, file) = crate::create_atomic_output_temp(path)?;
         let sheet = match open_zip(file) {
@@ -649,7 +654,14 @@ impl XlsxStreamWriter {
             autofilter: options.header.autofilter,
             columns: 0,
             layout,
-            styles_xml,
+            styles,
+            font: options.font,
+            column_formats: options
+                .columns
+                .iter()
+                .map(|column| column.number_format.clone())
+                .collect(),
+            header_bold: options.header.bold,
         };
         writer.buf.extend_from_slice(&head);
         Ok(writer)
@@ -666,6 +678,18 @@ impl XlsxStreamWriter {
     /// column's number format. Errors leave the
     /// writer unusable; drop it to discard the temporary file.
     pub fn append_row(&mut self, values: &[Variant]) -> Result<(), String> {
+        self.append_row_with_formats(values, &[])
+    }
+
+    /// [`append_row`](Self::append_row) where `formats[i]`, when set, is the
+    /// number format cell `i` gets unless its column has its own: how a
+    /// date-time or time of day (a `Float` serial) is shown as one. Missing
+    /// entries mean no format, as in `append_row`.
+    pub fn append_row_with_formats(
+        &mut self,
+        values: &[Variant],
+        formats: &[Option<&str>],
+    ) -> Result<(), String> {
         if self.sink.is_none() {
             return Err("stream writer is closed".to_string());
         }
@@ -682,6 +706,9 @@ impl XlsxStreamWriter {
         let header = row == 1;
         self.columns = self.columns.max(values.len());
         let layout = &self.layout;
+        let styles = &mut self.styles;
+        let column_formats = &self.column_formats;
+        let bold = header && self.header_bold;
         let buf = &mut self.buf;
         buf.extend_from_slice(b"<row r=\"");
         push_u64(buf, row as u64);
@@ -692,7 +719,14 @@ impl XlsxStreamWriter {
                 continue;
             }
             let reference = cell_reference(row as u32, index as u32 + 1, &mut cell_ref);
-            push_cell(buf, reference, layout.style(header, index, value), value);
+            let style = match formats.get(index).copied().flatten() {
+                Some(code) => {
+                    let own = column_formats.get(index).and_then(|f| f.as_deref());
+                    styles.xf(Some(own.unwrap_or(code)), bold)
+                }
+                None => layout.style(header, index, value),
+            };
+            push_cell(buf, reference, style, value);
         }
         buf.extend_from_slice(b"</row>");
         if self.buf.len() >= CHUNK_BYTES {
@@ -742,7 +776,7 @@ impl XlsxStreamWriter {
             zip.start_file("xl/workbook.xml", Method::Deflated(PART_LEVEL))?;
             zip.write_all(workbook_xml(&self.sheet_name, filter.as_deref()).as_bytes())?;
             zip.start_file("xl/styles.xml", Method::Deflated(PART_LEVEL))?;
-            zip.write_all(self.styles_xml.as_bytes())?;
+            zip.write_all(self.styles.xml(self.font.as_ref()).as_bytes())?;
             let mut file = zip.finish()?;
             file.flush()?;
             if durable {
@@ -850,6 +884,15 @@ fn cell_reference(row: u32, mut col: u32, buffer: &mut [u8; 20]) -> &[u8] {
 /// `crate::xml_escape`), copying unescaped runs in one go.
 fn push_escaped(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
+    // Control characters, a carriage return, U+FFFE/U+FFFF (UTF-8 EF BF BE/BF)
+    // and a literal `_xHHHH_` need `crate::xml_escape`'s full treatment.
+    if bytes
+        .iter()
+        .any(|&b| (b < 0x20 && b != b'\t' && b != b'\n') || b == b'_' || b == 0xEF)
+    {
+        out.extend_from_slice(crate::xml_escape(text).as_bytes());
+        return;
+    }
     let mut run = 0;
     for (index, &byte) in bytes.iter().enumerate() {
         let entity: &[u8] = match byte {
@@ -947,6 +990,18 @@ mod tests {
         let mut out = Vec::new();
         push_cell(&mut out, b"B7", 0, value);
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn strings_escape_what_xml_cannot_carry_like_the_workbook_writer() {
+        assert_eq!(
+            cell_xml(&Variant::Str("x\ry\u{1}\u{FFFF}_x0041_".into())),
+            "<c r=\"B7\" t=\"inlineStr\"><is><t xml:space=\"preserve\">x&#13;y_x0001__xFFFF__x005F_x0041_</t></is></c>"
+        );
+        assert_eq!(
+            cell_xml(&Variant::Str("tab\tline\n_plain_".into())),
+            "<c r=\"B7\" t=\"inlineStr\"><is><t xml:space=\"preserve\">tab\tline\n_plain_</t></is></c>"
+        );
     }
 
     #[test]

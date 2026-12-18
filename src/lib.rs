@@ -232,6 +232,126 @@ fn vba_array_to_py(py: Python<'_>, arr: &vm::VbaArray, prefix: &mut Vec<i64>) ->
         .unbind()
 }
 
+/// Number formats a cell gets when Python writes a date or time into it
+/// (the same codes the openpyxl and pandas layers use).
+#[cfg(feature = "python")]
+pub(crate) const PY_DATE_FORMAT: &str = "yyyy-mm-dd";
+#[cfg(feature = "python")]
+pub(crate) const PY_DATETIME_FORMAT: &str = "yyyy-mm-dd h:mm:ss";
+#[cfg(feature = "python")]
+pub(crate) const PY_TIME_FORMAT: &str = "h:mm:ss";
+#[cfg(feature = "python")]
+pub(crate) const PY_DURATION_FORMAT: &str = "[h]:mm:ss";
+
+/// A Python `datetime`, `date`, `time` or `timedelta` (pandas `Timestamp`
+/// and `Timedelta` are subclasses; numpy `datetime64`/`timedelta64` are
+/// converted first) as an Excel serial, plus the number format such a cell
+/// gets. `None` for any other value. A timezone-aware datetime is written as
+/// its wall-clock time (Excel has no time zones), and a missing value
+/// (`pandas.NaT`) as an empty cell. `date1904` picks the workbook's date
+/// system.
+#[cfg(feature = "python")]
+pub(crate) fn py_date_cell(
+    obj: &Bound<'_, PyAny>,
+    date1904: bool,
+) -> PyResult<Option<(Variant, Option<&'static str>)>> {
+    use pyo3::types::{PyDate, PyDateTime, PyDelta, PyTime};
+    let is_datetime = obj.is_instance_of::<PyDateTime>();
+    let is_date = !is_datetime && obj.is_instance_of::<PyDate>();
+    let is_time = obj.is_instance_of::<PyTime>();
+    let is_delta = obj.is_instance_of::<PyDelta>();
+    if !(is_datetime || is_date || is_time || is_delta) {
+        // numpy datetime64/timedelta64 scalars: `.item()` at microsecond
+        // precision gives a datetime/timedelta (None for NaT).
+        let kind = obj
+            .getattr("dtype")
+            .and_then(|dtype| dtype.getattr("kind"))
+            .and_then(|kind| kind.extract::<String>());
+        let unit = match kind.as_deref() {
+            Ok("M") => "datetime64[us]",
+            Ok("m") => "timedelta64[us]",
+            _ => return Ok(None),
+        };
+        let item = obj.call_method1("astype", (unit,))?.call_method0("item")?;
+        if item.is_none() {
+            return Ok(Some((Variant::Empty, None)));
+        }
+        if item.is_instance_of::<PyDateTime>() || item.is_instance_of::<PyDelta>() {
+            return py_date_cell(&item, date1904);
+        }
+        // Outside datetime's range numpy returns a plain int.
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            "numpy datetime64/timedelta64 value is outside the range Excel can store",
+        ));
+    }
+    // pandas.NaT is a datetime (and timedelta) that isn't equal to itself.
+    if obj.ne(obj)? {
+        return Ok(Some((Variant::Empty, None)));
+    }
+    let int = |name: &str| -> PyResult<i64> { obj.getattr(name)?.extract::<i64>() };
+    let seconds_of_day = || -> PyResult<f64> {
+        Ok(
+            (int("hour")? * 3600 + int("minute")? * 60 + int("second")?) as f64
+                + int("microsecond")? as f64 / 1e6,
+        )
+    };
+    if is_delta {
+        let seconds: f64 = obj.call_method0("total_seconds")?.extract()?;
+        return Ok(Some((
+            Variant::Float(seconds / 86_400.0),
+            Some(PY_DURATION_FORMAT),
+        )));
+    }
+    if is_time {
+        return Ok(Some((
+            Variant::Float(seconds_of_day()? / 86_400.0),
+            Some(PY_TIME_FORMAT),
+        )));
+    }
+    let (year, month, day) = (int("year")?, int("month")? as u32, int("day")? as u32);
+    let epoch = if date1904 {
+        reader::days_from_civil(1904, 1, 1)
+    } else {
+        reader::days_from_civil(1899, 12, 30)
+    };
+    let days = reader::days_from_civil(year, month, day) - epoch;
+    if days < 0 {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "{year:04}-{month:02}-{day:02} is before the workbook's first date ({})",
+            if date1904 { "1904-01-01" } else { "1900-01-01" }
+        )));
+    }
+    if is_date {
+        // A whole-day 1900-system serial reads back as a Python `date`.
+        let value = if date1904 {
+            Variant::Float(days as f64)
+        } else {
+            Variant::Date(days)
+        };
+        return Ok(Some((value, Some(PY_DATE_FORMAT))));
+    }
+    Ok(Some((
+        Variant::Float(days as f64 + seconds_of_day()? / 86_400.0),
+        Some(PY_DATETIME_FORMAT),
+    )))
+}
+
+/// [`py_to_variant`] that also takes dates and times ([`py_date_cell`]):
+/// the value, and the number format a date/time cell should get.
+#[cfg(feature = "python")]
+pub(crate) fn py_to_cell(
+    obj: &Bound<'_, PyAny>,
+    date1904: bool,
+) -> PyResult<(Variant, Option<&'static str>)> {
+    match py_to_variant(obj) {
+        Ok(value) => Ok((value, None)),
+        Err(error) => match py_date_cell(obj, date1904)? {
+            Some(cell) => Ok(cell),
+            None => Err(error),
+        },
+    }
+}
+
 #[cfg(feature = "python")]
 fn py_to_variant(obj: &Bound<'_, PyAny>) -> PyResult<Variant> {
     if obj.is_none() {
@@ -801,6 +921,25 @@ fn validate_execution_timeout_ms(timeout_ms: Option<u64>) -> PyResult<()> {
 }
 
 #[cfg(feature = "python")]
+impl PyVm {
+    /// Gives each `(row, col, code)` cell Python just wrote a date or time
+    /// into a date number format, unless it already shows dates (a cell
+    /// formatted `dd/mm/yyyy` keeps that format, as in openpyxl).
+    fn apply_date_formats(&mut self, key: &str, cells: &[(u32, u32, &str)]) {
+        for &(row, col, code) in cells {
+            let shows_dates = self
+                .inner
+                .cell_number_format_on_sheet(key, row, col)
+                .is_some_and(crate::delimited::is_date_format);
+            if !shows_dates {
+                self.inner
+                    .set_number_format_on_sheet(key, row, col, row, col, code);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "python")]
 #[pymethods]
 impl PyVm {
     /// Return the stable category for the most recent Python execution.
@@ -1273,7 +1412,7 @@ impl PyVm {
         value: &Bound<'_, PyAny>,
         trigger_events: bool,
     ) -> PyResult<()> {
-        let v = py_to_variant(value)?;
+        let (v, date_format) = py_to_cell(value, self.inner.workbook_date1904())?;
         self.inner
             .check_variant_budget(&v)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
@@ -1295,6 +1434,13 @@ impl PyVm {
         self.inner
             .set_cell_value(row, col, v)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        if let Some(code) = date_format {
+            let key = self
+                .inner
+                .resolve_sheet_key(None)
+                .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+            self.apply_date_formats(&key, &[(row, col, code)]);
+        }
         if let Some(program) = program {
             let target_address = format!("{}{}", xlsx_col_letters(col), row);
             self.inner.deadline = self
@@ -2567,12 +2713,18 @@ impl PyVm {
         // successfully AND the shape has been confirmed exact. This is what
         // makes "no partial write on validation failure" structurally true,
         // not just tested.
+        let date1904 = self.inner.workbook_date1904();
         let mut grid: Vec<Vec<Variant>> = Vec::new();
         let mut row_lens: Vec<usize> = Vec::new();
-        for row_obj in values.try_iter()? {
+        let mut date_cells: Vec<(u32, u32, &'static str)> = Vec::new();
+        for (r, row_obj) in values.try_iter()?.enumerate() {
             let mut row: Vec<Variant> = Vec::new();
-            for cell_obj in row_obj?.try_iter()? {
-                row.push(py_to_variant(&cell_obj?)?);
+            for (c, cell_obj) in row_obj?.try_iter()?.enumerate() {
+                let (value, date_format) = py_to_cell(&cell_obj?, date1904)?;
+                if let Some(code) = date_format {
+                    date_cells.push((start.0 + r as u32, start.1 + c as u32, code));
+                }
+                row.push(value);
             }
             row_lens.push(row.len());
             grid.push(row);
@@ -2582,6 +2734,7 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
 
         self.inner.write_rect(&key, start, &grid);
+        self.apply_date_formats(&key, &date_cells);
         Ok(())
     }
 
@@ -2601,9 +2754,15 @@ impl PyVm {
     ///     change the active sheet when given.
     #[pyo3(signature = (values, sheet = None))]
     fn append_row(&mut self, values: &Bound<'_, PyAny>, sheet: Option<&str>) -> PyResult<u32> {
+        let date1904 = self.inner.workbook_date1904();
         let mut row: Vec<Variant> = Vec::new();
-        for item in values.try_iter()? {
-            row.push(py_to_variant(&item?)?);
+        let mut date_columns: Vec<(u32, &'static str)> = Vec::new();
+        for (c, item) in values.try_iter()?.enumerate() {
+            let (value, date_format) = py_to_cell(&item?, date1904)?;
+            if let Some(code) = date_format {
+                date_columns.push((c as u32 + 1, code));
+            }
+            row.push(value);
         }
         if row.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -2614,7 +2773,13 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        Ok(self.inner.append_row_values(&key, row))
+        let written = self.inner.append_row_values(&key, row);
+        let date_cells: Vec<(u32, u32, &'static str)> = date_columns
+            .into_iter()
+            .map(|(col, code)| (written, col, code))
+            .collect();
+        self.apply_date_formats(&key, &date_cells);
+        Ok(written)
     }
 
     /// Values-only iteration over a rectangular region, 1-based bounds.
@@ -9739,10 +9904,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 }
             }
             if let Some(tooltip) = &link.tooltip {
-                element.push_str(&format!(" tooltip=\"{}\"", xml_escape(tooltip)));
+                element.push_str(&format!(" tooltip=\"{}\"", xml_attr_text_escape(tooltip)));
             }
             if let Some(display) = &link.display {
-                element.push_str(&format!(" display=\"{}\"", xml_escape(display)));
+                element.push_str(&format!(" display=\"{}\"", xml_attr_text_escape(display)));
             }
             element.push_str("/>");
             new_hyperlinks_by_sheet
@@ -12603,7 +12768,8 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
         if let Some(element) = phonetic.get(s) {
-            // The source `<si>` with its furigana (`<rPh>`) readings.
+            // The source `<si>` with its furigana (`<rPh>`) readings or
+            // rich-text runs.
             writeln!(out, "{element}")?;
         } else if s.trim() != s {
             writeln!(
@@ -12714,6 +12880,30 @@ mod shared_strings_tests {
         assert_eq!(
             crate::reader::xlsx_shared_strings_for_stream(&xml),
             ["new", "山田"]
+        );
+    }
+
+    #[test]
+    fn rebuilt_table_keeps_rich_text_runs_from_the_source_table() {
+        // openpyxl #2243/#2298's shape: bold runs around a whitespace-only run.
+        let rich = concat!(
+            "<si><r><rPr><b/></rPr><t>A</t></r>",
+            "<r><t xml:space=\"preserve\"> </t></r>",
+            "<r><rPr><b/></rPr><t>B</t></r></si>"
+        );
+        let source = format!("<sst><si><t>plain</t></si>{rich}</sst>");
+        let kept = crate::reader::xlsx_phonetic_shared_strings(&source);
+        assert_eq!(kept.len(), 1);
+        let index = [("new", 0), ("A B", 1)]
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let mut out = Vec::new();
+        write_xlsx_shared_strings_from_index(&mut out, &index, &kept).unwrap();
+        let xml = String::from_utf8(out).unwrap();
+        assert!(xml.contains(rich), "{xml}");
+        assert_eq!(
+            crate::reader::xlsx_shared_strings_for_stream(&xml),
+            ["new", "A B"]
         );
     }
 
@@ -13743,16 +13933,16 @@ pub(crate) fn build_data_validation_span(
         attrs.push_str(&format!(" errorStyle=\"{}\"", xml_escape(es)));
     }
     if let Some(t) = &spec.error_title {
-        attrs.push_str(&format!(" errorTitle=\"{}\"", xml_escape(t)));
+        attrs.push_str(&format!(" errorTitle=\"{}\"", xml_attr_text_escape(t)));
     }
     if let Some(e) = &spec.error {
-        attrs.push_str(&format!(" error=\"{}\"", xml_escape(e)));
+        attrs.push_str(&format!(" error=\"{}\"", xml_attr_text_escape(e)));
     }
     if let Some(t) = &spec.prompt_title {
-        attrs.push_str(&format!(" promptTitle=\"{}\"", xml_escape(t)));
+        attrs.push_str(&format!(" promptTitle=\"{}\"", xml_attr_text_escape(t)));
     }
     if let Some(p) = &spec.prompt {
-        attrs.push_str(&format!(" prompt=\"{}\"", xml_escape(p)));
+        attrs.push_str(&format!(" prompt=\"{}\"", xml_attr_text_escape(p)));
     }
     attrs.push_str(&format!(" sqref=\"{}\"", xml_escape(&format_sqref(sqref))));
 
@@ -14206,21 +14396,43 @@ pub(crate) fn xml_escape(s: &str) -> String {
     encode_xstring(&escaped)
 }
 
+/// `xml_escape` for a free-text attribute value (tooltips, data-validation
+/// messages): also writes tab and line feed as character references, because
+/// an XML parser turns a raw tab or line break inside an attribute into a
+/// space (attribute-value normalization), and Excel would show one line.
+pub(crate) fn xml_attr_text_escape(s: &str) -> String {
+    let escaped = xml_escape(s);
+    if !escaped.contains(['\n', '\t']) {
+        return escaped;
+    }
+    escaped.replace('\n', "&#10;").replace('\t', "&#9;")
+}
+
+/// Whether `ch` has to be written as an `_xHHHH_` escape: control characters
+/// other than tab, line feed and carriage return, and the two noncharacters
+/// U+FFFE and U+FFFF, none of which XML 1.0 allows in a document.
+fn needs_xstring_escape(ch: char) -> bool {
+    ((ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r'))
+        || matches!(ch, '\u{FFFE}' | '\u{FFFF}')
+}
+
 /// Writes characters XML 1.0 cannot carry (control characters other than
-/// tab, line feed and carriage return) as OOXML `_xHHHH_` escapes, as Excel
-/// does, and protects a literal `_xHHHH_` in the text as `_x005F_xHHHH_` so a
-/// reader does not decode it.
+/// tab, line feed and carriage return, U+FFFE and U+FFFF) as OOXML `_xHHHH_`
+/// escapes, as Excel does, and protects a literal `_xHHHH_` in the text as
+/// `_x005F_xHHHH_` so a reader does not decode it. A carriage return is
+/// written as `&#13;`: XML parsers turn a raw one into a line feed (line-end
+/// normalization), so another reader would see `\n` instead of `\r`.
 fn encode_xstring(s: &str) -> String {
-    let needs_control = s
-        .chars()
-        .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'));
-    if !needs_control && !s.contains("_x") {
+    let needs_escape = s.chars().any(|c| c == '\r' || needs_xstring_escape(c));
+    if !needs_escape && !s.contains("_x") {
         return s.to_string();
     }
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 8);
     for (i, ch) in s.char_indices() {
-        if (ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
+        if ch == '\r' {
+            out.push_str("&#13;");
+        } else if needs_xstring_escape(ch) {
             out.push_str(&format!("_x{:04X}_", ch as u32));
         } else if ch == '_'
             && i + 7 <= s.len()
@@ -14576,6 +14788,29 @@ mod tests {
         assert!(actual.contains("<a:t>New &amp; title</a:t>"));
         assert!(actual.contains("<a:t>second run</a:t>"));
         assert!(actual.contains("<c:plotArea><c:layout/></c:plotArea>"));
+    }
+
+    #[test]
+    fn xml_escape_keeps_carriage_returns_and_noncharacters_readable() {
+        // A raw CR would come back as LF from any XML parser; U+FFFE/U+FFFF
+        // are not allowed in XML at all.
+        assert_eq!(xml_escape("a\rb"), "a&#13;b");
+        assert_eq!(xml_escape("a\u{FFFE}b\u{FFFF}"), "a_xFFFE_b_xFFFF_");
+        assert_eq!(xml_escape("\u{1}_x0041_\t\n"), "_x0001__x005F_x0041_\t\n");
+        assert_eq!(xml_escape("plain"), "plain");
+        assert_eq!(
+            reader::decode_xstring(&reader::xml_unescape(&xml_escape("x\ry\u{FFFF}_x0041_"))),
+            "x\ry\u{FFFF}_x0041_"
+        );
+    }
+
+    #[test]
+    fn attribute_text_keeps_line_breaks_and_tabs() {
+        assert_eq!(
+            xml_attr_text_escape("line1\nline2\tx\r\"q\""),
+            "line1&#10;line2&#9;x&#13;&quot;q&quot;"
+        );
+        assert_eq!(xml_attr_text_escape("plain"), "plain");
     }
 
     #[test]
