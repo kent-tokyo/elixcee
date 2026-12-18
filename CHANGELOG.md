@@ -10,7 +10,6 @@ All notable changes to this project are documented in this file, following the [
   same results. Building a 1M-cell sheet in a `Vm` and saving it drops from
   about 310 ms to 245 ms (4 cores, median of 3), and its peak memory from
   158 MiB to 143 MiB.
-
 - Streaming row reader, issue #166: `RowReader::open` and
   `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
   and open files whose path is not UTF-8, such as Japanese or Chinese names
