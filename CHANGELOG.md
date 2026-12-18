@@ -4,57 +4,17 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
-- Python: sheet view options and manual page breaks. `set_sheet_view`
-  (zoom, gridlines, row/column headings, zero values, right-to-left) and
-  `sheet_view()`; `add_page_break` / `remove_page_break` / `page_breaks()`.
-  Page breaks set here move with inserted and deleted rows and columns.
-  `elixcee.openpyxl` maps them to `ws.sheet_view.zoomScale` / `.showGridLines`
-  / ..., `ws.row_breaks` / `ws.col_breaks` (`.append(Break(id=n))`) and
-  `ws.page_breaks`.
-
-- Python: document properties. `set_properties` (title, subject, creator,
-  keywords, description, last_modified_by, revision, category,
-  content_status, identifier, language, version, created, modified,
-  last_printed; dates as `datetime` or W3CDTF text) and `properties()`.
-  The writer regenerates `docProps/core.xml` only when a property was set,
-  keeping the loaded file's other values, and adds the part to a workbook
-  that had none. `elixcee.openpyxl` maps them to `wb.properties`.
-
-- Row and column grouping (outline levels) is kept on save. The writer
-  dropped `outlineLevel` / `collapsed` from every `<row>` and `<col>`, so
-  grouped rows and columns lost their outline after any edit. Levels now
-  also move with inserted and deleted rows and columns, and copy with
-  `copy_sheet`.
-- Python: `group_rows`, `group_columns`, `ungroup_rows`, `ungroup_columns`,
-  `row_outline_level` and `column_outline_level`. `elixcee.openpyxl` maps
-  them to `ws.row_dimensions.group(...)`, `ws.column_dimensions.group(...)`
-  and `.outline_level`.
-
-- Sheet and workbook protection are kept on save. The writer dropped a
-  loaded file's `<sheetProtection>` and `<workbookProtection>`, so a
-  protected workbook came back unprotected after any edit.
-- Python: `protect_sheet` (password, and which actions stay allowed),
-  `unprotect_sheet`, `sheet_protection`, `protect_workbook` (structure,
-  windows), `unprotect_workbook` and `workbook_protection`. Passwords are
-  stored as Excel's legacy hash, as openpyxl does. `elixcee.openpyxl` maps
-  them to `ws.protection` (`SheetProtection`) and `wb.security`
-  (`WorkbookProtection`), plus `hash_password`.
-
-- Python: page setup and other sheet settings openpyxl exposes as
-  attributes. New `Vm` methods `set_page_setup` (orientation, paper size,
-  scale or fit to pages, first page number, page order), `set_page_margins`
-  (inches), `set_print_options`, `set_header_footer`, `set_print_area`,
-  `set_print_titles` and `page_setup()` to read them back; `set_tab_color` /
-  `tab_color`; `set_sheet_state` ("hidden", "veryHidden"); and
-  `set_defined_name` / `remove_defined_name`. `elixcee.openpyxl` maps them to
-  `ws.page_setup`, `ws.page_margins`, `ws.print_options`, `ws.oddHeader` /
-  `ws.oddFooter`, `ws.print_area`, `ws.print_title_rows/cols`,
-  `ws.sheet_properties.tabColor` / `.pageSetUpPr.fitToPage`, a writable
-  `ws.sheet_state`, and `wb.defined_names` / `ws.defined_names` with
-  `DefinedName`.
-- Hidden and very hidden sheets stay hidden on save. The writer dropped the
-  `state` of every sheet, so a hidden sheet of a loaded file, or one a macro
-  hid with `.Visible = False`, came back visible.
+- Defined names now follow sheet and row/column edits the way Excel does
+  (found while checking openpyxl's open issues, e.g. #2338 and #1273,
+  against elixcee). `move_sheet` and `delete_sheet` no longer drop every
+  defined name on save: each sheet-scoped name's `localSheetId` follows its
+  sheet to its new tab position, a deleted sheet's own names go with it, and
+  workbook names that pointed at it become `#REF!`. Inserting a sheet before
+  others (`set_sheet(name, index)`, VBA `Sheets.Add Before:=`) no longer
+  leaves print areas and print titles on the wrong sheet. Inserting or
+  deleting rows and columns now updates print areas, print titles and named
+  ranges in the saved file; a print area or print-title band that is deleted
+  entirely is removed rather than written as `#REF!`.
 - Text that XML cannot carry as is now round-trips through other readers
   (found while checking openpyxl's open issues against elixcee). A carriage
   return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
@@ -79,6 +39,17 @@ All notable changes to this project are documented in this file, following the [
   differ only in case (`Data` and `data`) now open there; a sheet name picks
   the exact match first, then the first sheet equal ignoring case. The other
   readers still reject such workbooks.
+- Python: `Vm.set_cell`, `set_range`, `append_row` and `StreamWriter.append`
+  (and `create_stream` writers) accept `datetime`, `date`, `time` and
+  `timedelta`, including pandas `Timestamp`/`Timedelta`/`NaT` and numpy
+  `datetime64`/`timedelta64`. They used to raise `TypeError: Unsupported cell
+  value type`; only the openpyxl and pandas layers converted them. Values are
+  written as Excel serials (in the workbook's 1900 or 1904 date system) with
+  a `yyyy-mm-dd h:mm:ss`, `yyyy-mm-dd`, `h:mm:ss` or `[h]:mm:ss` number
+  format; a cell that already shows dates keeps its format, and a stream
+  column's own number format wins. A timezone-aware datetime is written as
+  its wall-clock time, and `NaT` as an empty cell. Found while checking the
+  xlwings issue tracker for date conversion bugs.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
@@ -92,6 +63,13 @@ All notable changes to this project are documented in this file, following the [
   `freeze_header` and `autofilter`. All are keyword-only; the defaults write
   the same file as before, and invalid options raise `ValueError` before the
   output file is touched.
+- VBA: a `Range` object variable now follows row and column inserts and
+  deletes, as in Excel (`Set r = Range("B5")` then `Rows(2).Insert` leaves
+  `r` at `B6`); a range whose cells are all deleted becomes `Nothing`.
+  Methods called on a `Set` range variable (`r.Insert Shift:=xlDown`,
+  `r.Delete`, `r.Select`, `r.AutoFit`, `r.Copy Range("D1")`) now run like the
+  chained `Range("A1").Delete` form instead of failing. Found through the
+  xlwings issue tracker (xlwings #2621, #2811).
 
 ## [1.2.0] - 2026-12-18
 

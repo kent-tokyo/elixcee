@@ -983,11 +983,220 @@ fn scan_leading_qualifier(item: &str) -> Option<(String, String, String)> {
     Some((raw_qualifier, normalized.to_lowercase(), rest))
 }
 
+/// Shifts the references a `<definedName>` value makes to `edited_sheet_key`
+/// for a row/column insert or delete, the way Excel updates print areas,
+/// print titles and named ranges. Formulas go through `shift_references`;
+/// a plain reference list it cannot parse (print titles' `$1:$3` /
+/// `$A:$C`, possibly mixed with cell ranges) is shifted item by item. A
+/// reference that falls entirely inside a deleted band becomes `#REF!`.
+/// `None` when nothing changed or the value is not understood.
+pub(crate) fn shift_defined_name_value(
+    value: &str,
+    edited_sheet_key: &str,
+    axis: RefAxis,
+    edit: StructuralEdit,
+) -> Option<String> {
+    if let Ok(result) = shift_references(value, "", edited_sheet_key, axis, edit) {
+        return result;
+    }
+    let mut changed = false;
+    let mut items = Vec::new();
+    for item in value.split(',') {
+        let trimmed = item.trim();
+        let Some((raw_qualifier, normalized, rest)) = scan_leading_qualifier(trimmed) else {
+            items.push(trimmed.to_string());
+            continue;
+        };
+        if normalized != edited_sheet_key {
+            items.push(trimmed.to_string());
+            continue;
+        }
+        if !is_bare_reference_body(&rest) {
+            return None;
+        }
+        let shifted = shift_reference_body(&rest, axis, edit)?;
+        if shifted != rest {
+            changed = true;
+        }
+        items.push(format!("{raw_qualifier}{shifted}"));
+    }
+    changed.then(|| items.join(","))
+}
+
+/// Whether a `<definedName>` value refers to the sheet `sheet_key` (its
+/// lowercased name) through a sheet qualifier.
+pub(crate) fn defined_name_references_sheet(value: &str, sheet_key: &str) -> bool {
+    match rename_sheet_references(value, sheet_key, "x") {
+        Ok(found) => found.is_some(),
+        Err(_) => value.split(',').any(|item| {
+            scan_leading_qualifier(item.trim())
+                .is_some_and(|(_, normalized, _)| normalized == sheet_key)
+        }),
+    }
+}
+
+/// One side of a bare reference: `$A$1`, `$1` (whole row) or `$A` (whole column).
+struct RefPart {
+    col: Option<(bool, u32)>,
+    row: Option<(bool, u32)>,
+}
+
+fn parse_ref_part(text: &str) -> Option<RefPart> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut part = RefPart {
+        col: None,
+        row: None,
+    };
+    let col_abs = bytes.get(i) == Some(&b'$');
+    let start = i + usize::from(col_abs);
+    let mut end = start;
+    while bytes.get(end).is_some_and(u8::is_ascii_alphabetic) {
+        end += 1;
+    }
+    if end > start {
+        let mut col = 0u32;
+        for b in &bytes[start..end] {
+            col = col
+                .checked_mul(26)?
+                .checked_add(u32::from(b.to_ascii_uppercase() - b'A' + 1))?;
+        }
+        part.col = Some((col_abs, col));
+        i = end;
+    }
+    let row_abs = bytes.get(i) == Some(&b'$');
+    let start = i + usize::from(row_abs);
+    let mut end = start;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if end > start {
+        part.row = Some((row_abs, text[start..end].parse().ok()?));
+        i = end;
+    } else if row_abs {
+        return None;
+    }
+    if i != bytes.len() || (part.col.is_none() && part.row.is_none()) {
+        return None;
+    }
+    if part
+        .col
+        .is_some_and(|(_, c)| c == 0 || c > StructuralEdit::MAX_COL)
+        || part
+            .row
+            .is_some_and(|(_, r)| r == 0 || r > StructuralEdit::MAX_ROW)
+    {
+        return None;
+    }
+    Some(part)
+}
+
+fn format_ref_part(part: &RefPart) -> String {
+    let mut out = String::new();
+    if let Some((abs, mut col)) = part.col {
+        if abs {
+            out.push('$');
+        }
+        let mut letters = Vec::new();
+        while col > 0 {
+            col -= 1;
+            letters.push(char::from(b'A' + (col % 26) as u8));
+            col /= 26;
+        }
+        out.extend(letters.iter().rev());
+    }
+    if let Some((abs, row)) = part.row {
+        if abs {
+            out.push('$');
+        }
+        out.push_str(&row.to_string());
+    }
+    out
+}
+
+/// Shifts a bare `A1`, `A1:B2`, `$1:$3` or `$A:$C` reference body.
+fn shift_reference_body(body: &str, axis: RefAxis, edit: StructuralEdit) -> Option<String> {
+    fn coord(part: &mut RefPart, axis: RefAxis) -> Option<&mut u32> {
+        match axis {
+            RefAxis::Row => part.row.as_mut().map(|(_, r)| r),
+            RefAxis::Col => part.col.as_mut().map(|(_, c)| c),
+        }
+    }
+    match body.split_once(':') {
+        None => {
+            let mut part = parse_ref_part(body)?;
+            if let Some(idx) = coord(&mut part, axis) {
+                match shift_cell_coord(*idx, edit) {
+                    CellShift::Unchanged => {}
+                    CellShift::Moved(moved) => *idx = moved,
+                    CellShift::Deleted => return Some("#REF!".to_string()),
+                }
+            }
+            Some(format_ref_part(&part))
+        }
+        Some((low, high)) => {
+            let mut low = parse_ref_part(low)?;
+            let mut high = parse_ref_part(high)?;
+            if let (Some(lo), Some(hi)) = (coord(&mut low, axis), coord(&mut high, axis)) {
+                let (a, b) = ((*lo).min(*hi), (*lo).max(*hi));
+                let new_low = shift_bound_low(a, edit);
+                let new_high = shift_bound_high(b, edit);
+                if i64::from(new_low) > new_high {
+                    return Some("#REF!".to_string());
+                }
+                *lo = new_low;
+                *hi = new_high as u32;
+            }
+            Some(format!(
+                "{}:{}",
+                format_ref_part(&low),
+                format_ref_part(&high)
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const S1: &str = "sheet1";
+
+    #[test]
+    fn defined_name_print_titles_and_areas_shift_with_rows_and_columns() {
+        let ins_row = StructuralEdit::insert(RefAxis::Row, 1, 2);
+        assert_eq!(
+            shift_defined_name_value("Sheet1!$1:$2", S1, RefAxis::Row, ins_row).as_deref(),
+            Some("Sheet1!$3:$4")
+        );
+        assert_eq!(
+            shift_defined_name_value("Sheet1!$A$1:$B$2", S1, RefAxis::Row, ins_row).as_deref(),
+            Some("Sheet1!$A$3:$B$4")
+        );
+        assert_eq!(
+            shift_defined_name_value("Sheet1!$A:$A,Sheet1!$1:$1", S1, RefAxis::Row, ins_row)
+                .as_deref(),
+            Some("Sheet1!$A:$A,Sheet1!$3:$3")
+        );
+        let ins_col = StructuralEdit::insert(RefAxis::Col, 1, 1);
+        assert_eq!(
+            shift_defined_name_value("Sheet1!$A:$B", S1, RefAxis::Col, ins_col).as_deref(),
+            Some("Sheet1!$B:$C")
+        );
+        assert_eq!(
+            shift_defined_name_value("Other!$A$1", S1, RefAxis::Col, ins_col),
+            None
+        );
+        let del = StructuralEdit::Delete { at: 1, count: 1 };
+        assert_eq!(
+            shift_defined_name_value("Sheet1!$1:$1", S1, RefAxis::Row, del).as_deref(),
+            Some("Sheet1!#REF!")
+        );
+        assert_eq!(
+            shift_defined_name_value("'Sheet1'!$2:$3", S1, RefAxis::Row, del).as_deref(),
+            Some("'Sheet1'!$1:$2")
+        );
+    }
     const S2: &str = "sheet2";
 
     fn insert(at: u32, count: u32) -> StructuralEdit {

@@ -4567,6 +4567,15 @@ pub(crate) fn xlsx_sheet_names_in_order(xml: &str) -> Vec<String> {
 /// `<sheet state="...">` attribute's raw value (`None` when absent, the default
 /// meaning visible) -- see `WorkbookSheet::sheet_state`'s doc comment for why this
 /// stays a raw string here rather than a resolved type.
+/// The `name` of every `<sheet>` in `workbook.xml`, in tab order -- the
+/// positions a `<definedName localSheetId>` counts.
+pub(crate) fn xlsx_workbook_sheet_names(xml: &str) -> Vec<String> {
+    xlsx_workbook_sheets(xml)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
+}
+
 fn xlsx_workbook_sheets(xml: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
     let mut iter = XmlIter::new(xml);
     let mut result = vec![];
@@ -7645,7 +7654,7 @@ fn ods_date_number_format(cell_type: &str, cell: &SheetCell) -> Option<&'static 
 
 /// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
 /// `days_from_civil`).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year - era * 400;
