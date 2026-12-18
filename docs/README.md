@@ -1,12 +1,17 @@
 # Documentation map
 
-Documentation version: **1.1.0**. API/coverage pages describe this version;
+Documentation version: **1.1.1**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.1.0
-contract ends at the `[1.1.0]` section of the changelog.
-1.1.0 adds the `elixcee-mcp` MCP server for AI assistants, European-language
+The current branch may contain unreleased changes; the published 1.1.1
+contract ends at the `[1.1.1]` section of the changelog.
+1.1.1 makes large workbooks faster to read, load and save (worksheets are
+scanned while they decompress, grouping/sorting cells runs on threads, and
+numbers are written as text faster),
+and extends the streaming `RowReader` with styles, number formats, `date1904`,
+sheet names and opening from bytes.
+1.1.0 added the `elixcee-mcp` MCP server for AI assistants, European-language
 number formats and decimal-comma CSV ([docs/european.md](european.md)), VBA
 merged cells, full AutoFilter/AdvancedFilter and mid-macro recalculation,
 faster loading, saving and streaming row reads (`RowReader`), and fixes found by a corpus of

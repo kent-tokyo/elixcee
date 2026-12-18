@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-18
+
+- `elixcee-wasm` 0.1.10 tracks `elixcee` 1.1.1. `elixcee-types` stays at
+  0.5.0, `elixcee-mcp` at 0.1.0 (it builds against 1.1.1 when installed) and
+  `@elixcee/xlsx` at 0.1.3.
+
 - Streaming row reader (`reader::rows::RowReader`), issue #151: what a
   caller needs to replace another `.xlsx` reader with it.
   - `row_meta()` gives each cell of the row just returned its style (the
