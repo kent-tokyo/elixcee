@@ -4082,9 +4082,7 @@ fn read_workbook_from_archive<R: Read + Seek>(
     Ok(read_workbook_from_archive_impl(archive, options, false)?.0)
 }
 
-/// A sheet's cells kept as a `(cell, value)` list, unique and sorted, in
-/// place of `WorkbookSheet::cells` (see `read_workbook_for_vm`).
-pub(crate) type CellList = Vec<((u32, u32), SheetCell)>;
+pub(crate) use fast_values::CellList;
 
 /// What the VM load path needs from a workbook file in one pass.
 pub(crate) struct VmWorkbook {
@@ -4297,7 +4295,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         };
         validate_sheet_model_within(
             &name,
-            list.as_ref().map_or(sheet_data.cells.len(), Vec::len),
+            list.as_ref().map_or(sheet_data.cells.len(), CellList::len),
             sheet_data.merged_ranges.len(),
             &budget.limits,
         )?;

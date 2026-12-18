@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Lower peak memory when opening a workbook: the loader no longer builds a
+  second full-size list of converted cell values before filling the sheet.
+  The cells go straight from the scanner's list into the sheet. On 1M cells
+  (4 cores, median of 3), open-edit-save peaks at about 104 MiB instead of
+  158 MiB, and `load_workbook` at 103 MiB instead of 114 MiB, with the same
+  run time.
+
 ## [1.2.0] - 2026-12-18
 
 - `elixcee-types` 0.6.0 (breaking: `Variant::Str` holds `Text`,
