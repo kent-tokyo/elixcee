@@ -14064,7 +14064,14 @@ impl Vm {
         let Ok(xml) = String::from_utf8(bytes) else {
             return Ok(());
         };
-        let declarations = reader::xlsx_defined_name_decls(&xml)?;
+        let mut declarations = reader::xlsx_defined_name_decls(&xml)?;
+        if declarations.iter().any(|d| d.local_sheet_id.is_some())
+            && let Ok(Some(rels)) =
+                reader::read_raw_zip_entry_if_present(path, "xl/_rels/workbook.xml.rels")
+            && let Ok(rels) = String::from_utf8(rels)
+        {
+            declarations = reader::remap_local_sheet_ids(declarations, &xml, &rels);
+        }
         self.load_simple_defined_names_from_decls(&declarations)
     }
 
