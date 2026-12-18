@@ -6266,7 +6266,9 @@ fn xlsx_sheet_cells_impl(
                     shared_string_value.push_str(text);
                 }
                 if in_v && cur_row > 0 && cur_col > 0 {
-                    let raw = if v_preserve_space {
+                    // A text formula's cached result keeps its spaces, as in
+                    // Excel (`=" padded "`).
+                    let raw = if v_preserve_space || cur_type == "str" {
                         text.as_ref()
                     } else {
                         text.trim()
@@ -6383,11 +6385,16 @@ fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
             Ok(err) => SheetCell::Error(err),
             Err(()) => SheetCell::Str(v.to_string()),
         }),
-        _ => {
+        _ => match v.parse::<f64>() {
             // Numeric (default, no type attr)
-            let f: f64 = v.parse().ok()?;
-            Some(num_to_cell(f))
-        }
+            Ok(f) => Some(num_to_cell(f)),
+            // Text in a number cell is invalid, but dropping it would lose
+            // data: keep it as text, as other readers do.
+            Err(_) if !v.is_empty() && matches!(t, "" | "n") => {
+                Some(SheetCell::Str(decode_xstring(v).into_owned()))
+            }
+            Err(_) => None,
+        },
     }
 }
 
@@ -8365,11 +8372,12 @@ mod merge_tests {
     fn xlsx_sheet_cells_honors_xml_space_preserve_on_v() {
         // Real shape confirmed live from compat/corpus/workbooks/with_text.xlsx's own raw
         // sheet1.xml (cell A3) — see compat/differential/classify.mjs's now-removed
-        // XML_SPACE_PRESERVE_DEFECT entry for the defect this fixes. B1 (no xml:space) also
-        // confirms v_preserve_space is read fresh per-<v> rather than sticky from A1, and
-        // that the default (still-trimming) behavior is unaffected by the fix.
+        // XML_SPACE_PRESERVE_DEFECT entry for the defect this fixes. B1 (no xml:space)
+        // confirms v_preserve_space is read fresh per-<v> rather than sticky from A1: a
+        // numeric <v> is still trimmed. A text formula's cached value (t="str") keeps its
+        // spaces even without xml:space, as in Excel and SheetJS (issue #157).
         let xml = r#"<worksheet><sheetData>
-<row r="1"><c r="A1" t="str"><v xml:space="preserve">  padded  </v></c><c r="B1" t="str"><v>  not preserved  </v></c></row>
+<row r="1"><c r="A1" t="str"><v xml:space="preserve">  padded  </v></c><c r="B1"><v>  42  </v></c><c r="C1" t="str"><v>  not preserved  </v></c></row>
 </sheetData></worksheet>"#;
         let data = xlsx_sheet_cells(xml, &[], &[]);
         match data.cells.get(&(1, 1)) {
@@ -8379,13 +8387,11 @@ mod merge_tests {
                 other.is_some()
             ),
         }
-        match data.cells.get(&(1, 2)) {
-            Some(SheetCell::Str(s)) => assert_eq!(s, "not preserved"),
-            other => panic!(
-                "expected Str(\"not preserved\") at B1, got {:?}",
-                other.is_some()
-            ),
-        }
+        assert_eq!(data.cells.get(&(1, 2)), Some(&SheetCell::Integer(42)));
+        assert_eq!(
+            data.cells.get(&(1, 3)),
+            Some(&SheetCell::Str("  not preserved  ".to_string()))
+        );
     }
 
     #[test]

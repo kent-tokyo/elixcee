@@ -118,6 +118,11 @@ pub struct CellMeta {
     /// The cell is a `t="d"` cell: its value is ISO 8601 date/time text
     /// (such as `2026-12-17T09:30:00`), returned as [`SheetCell::Str`].
     pub iso_date: bool,
+    /// The cell is a `t="e"` error cell. The seven classic codes are
+    /// [`SheetCell::Error`]; newer ones (`#SPILL!`, `#CALC!`, `#BUSY!`, ...)
+    /// have no `ExcelError` value and come back as
+    /// [`SheetCell::Str`] with this flag set, so they can be told from text.
+    pub error: bool,
 }
 
 /// The number format of a cell style ([`RowReader::number_format`]).
@@ -713,6 +718,7 @@ pub(crate) fn parse_row(
             meta[slot] = CellMeta {
                 style: scanned.style,
                 iso_date: scanned.iso_date,
+                error: scanned.error,
             };
         }
         return Ok(SheetRow { row: number, cells });
@@ -737,7 +743,8 @@ fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
 }
 
 /// [`parse_row`] with the full reader, for every row the byte scanner does
-/// not take. `t="d"` cells are skipped here, as by the other readers.
+/// not take. `t="d"` cells are skipped here, as by the other readers, and
+/// only classic error codes get [`CellMeta::error`].
 fn parse_row_full(
     xml: &str,
     shared: &[String],
@@ -778,6 +785,7 @@ fn parse_row_full(
     for ((row, col), cell) in parsed.cells {
         if col > 0 {
             let slot = (col - 1) as usize;
+            meta[slot].error = matches!(cell, SheetCell::Error(_));
             cells[slot] = Some(cell);
             if let Some(style) = parsed.raw_style_indices.get(&(row, col)) {
                 meta[slot].style = *style;
@@ -898,6 +906,8 @@ mod tests {
             r#"<row r="3"><c r="A3" t="inlineStr"><is><t xml:space="preserve"> pad </t></is></c></row>"#,
             r#"<row r="3"/>"#,
             r#"  <row r="3" ></row>  "#,
+            r#"<row r="3"><c r="A3" t="str"><f>1</f><v> padded </v></c><c r="B3"><v>abc</v></c><c r="C3" t="n"><v> x_x0041_ </v></c><c r="D3"><v> 7 </v></c></row>"#,
+            r#"<row r="3"><c r="A3" t="e"><v>#SPILL!</v></c><c r="B3" t="e"><v>#DIV/0!</v></c></row>"#,
         ];
         for xml in plain {
             assert!(scan_row(xml, shared.len()).is_some(), "not scanned: {xml}");

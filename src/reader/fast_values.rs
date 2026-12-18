@@ -1031,9 +1031,9 @@ struct Scanner<'a> {
     /// Typed reads: `date_xfs[s]` marks a cell style that shows dates, so
     /// its numbers become `FastCell::Date`. Empty otherwise.
     date_xfs: &'a [bool],
-    /// Streaming rows ([`scan_row`]): each pushed cell's `(style, iso_date)`,
-    /// parallel to `cells`; `t="d"` cells are then kept as text.
-    row_meta: Option<Vec<(u32, bool)>>,
+    /// Streaming rows ([`scan_row`]): each pushed cell's `(style, iso_date,
+    /// error)`, parallel to `cells`; `t="d"` cells are then kept as text.
+    row_meta: Option<Vec<(u32, bool, bool)>>,
 }
 
 /// What the full reader records from `<sheetData>` besides values, with the
@@ -1681,7 +1681,8 @@ impl<'a> Scanner<'a> {
             self.text_cell(raw, start)
         } else if let Some((start, end, preserve)) = value {
             let decoded = xml_unescape_cow(&self.s[start..end]);
-            let raw: &str = if preserve {
+            // A text formula's cached result keeps its spaces.
+            let raw: &str = if preserve || kind == "str" {
                 decoded.as_ref()
             } else {
                 decoded.trim()
@@ -1711,7 +1712,10 @@ impl<'a> Scanner<'a> {
                         SheetCell::Float(f) => FastCell::Float(f),
                         _ => return None,
                     },
-                    Err(_) => return Some(()),
+                    Err(_) if raw.is_empty() => return Some(()),
+                    // Text in a number cell (invalid): kept as text, as by
+                    // `xlsx_parse_cell`.
+                    Err(_) => self.str_cell(raw, matches!(decoded, Cow::Borrowed(_))),
                 },
                 // ISO 8601 date text, kept as text for streaming rows (the
                 // other readers skip it).
@@ -1720,19 +1724,7 @@ impl<'a> Scanner<'a> {
                         return Some(());
                     }
                     iso_date = true;
-                    match &decoded {
-                        Cow::Borrowed(_) => {
-                            let offset = raw.as_ptr() as usize - self.s.as_ptr() as usize;
-                            FastCell::Slice {
-                                start: offset as u32,
-                                end: (offset + raw.len()) as u32,
-                            }
-                        }
-                        Cow::Owned(_) => {
-                            self.owned.push(raw.to_string());
-                            FastCell::Owned((self.owned.len() - 1) as u32)
-                        }
-                    }
+                    self.str_cell(raw, matches!(decoded, Cow::Borrowed(_)))
                 }
                 _ => match xlsx_parse_cell(raw, kind, &[]) {
                     None => return Some(()),
@@ -1740,23 +1732,9 @@ impl<'a> Scanner<'a> {
                     Some(SheetCell::Float(f)) => FastCell::Float(f),
                     Some(SheetCell::Bool(b)) => FastCell::Bool(b),
                     Some(SheetCell::Error(e)) => FastCell::Error(e),
-                    Some(SheetCell::Str(_)) if raw.contains("_x") => {
-                        self.owned.push(decode_xstring(raw).into_owned());
-                        FastCell::Owned((self.owned.len() - 1) as u32)
+                    Some(SheetCell::Str(_)) => {
+                        self.str_cell(raw, matches!(decoded, Cow::Borrowed(_)))
                     }
-                    Some(SheetCell::Str(_)) => match &decoded {
-                        Cow::Borrowed(_) => {
-                            let offset = raw.as_ptr() as usize - self.s.as_ptr() as usize;
-                            FastCell::Slice {
-                                start: offset as u32,
-                                end: (offset + raw.len()) as u32,
-                            }
-                        }
-                        Cow::Owned(_) => {
-                            self.owned.push(raw.to_string());
-                            FastCell::Owned((self.owned.len() - 1) as u32)
-                        }
-                    },
                 },
             }
         } else {
@@ -1771,9 +1749,29 @@ impl<'a> Scanner<'a> {
             // Like the full reader's `raw_style_indices`: an `s` that is not
             // a number counts as absent.
             let style = attrs.s.and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-            meta.push((style, iso_date));
+            meta.push((style, iso_date, kind == "e"));
         }
         Some(())
+    }
+
+    /// A `<v>` text value: `raw` (entities decoded; a slice of the XML when
+    /// `in_xml`) with `_xHHHH_` escapes decoded, borrowed from the XML when
+    /// unchanged.
+    fn str_cell(&mut self, raw: &str, in_xml: bool) -> FastCell {
+        if raw.contains("_x") {
+            self.owned.push(decode_xstring(raw).into_owned());
+            return FastCell::Owned((self.owned.len() - 1) as u32);
+        }
+        if in_xml {
+            let offset = raw.as_ptr() as usize - self.s.as_ptr() as usize;
+            FastCell::Slice {
+                start: offset as u32,
+                end: (offset + raw.len()) as u32,
+            }
+        } else {
+            self.owned.push(raw.to_string());
+            FastCell::Owned((self.owned.len() - 1) as u32)
+        }
     }
 
     /// An inline-string cell's text (not trimmed, entities decoded).
@@ -2020,6 +2018,8 @@ pub(super) struct ScannedCell {
     pub(super) style: u32,
     /// A `t="d"` cell, its ISO 8601 text kept as a string.
     pub(super) iso_date: bool,
+    /// A `t="e"` cell (an error code, classic or not).
+    pub(super) error: bool,
 }
 
 /// A row from [`scan_row`]: its number, its cells in document order, and the
@@ -2039,11 +2039,11 @@ pub(super) type ScannedRow = (u32, Vec<ScannedCell>, Vec<String>);
 /// rest.
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
+    // No `!` here, unlike `check_preamble`: error codes such as `#SPILL!`
+    // contain one, and the scanner itself gives up at any `<!` (comments,
+    // CDATA).
     fn suspicious(b: u8) -> bool {
-        (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')
-            | (b == 0x7F)
-            | (b == 0xC2)
-            | (b == b'!')
+        (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r') | (b == 0x7F) | (b == 0xC2)
     }
     let bytes = xml.as_bytes();
     let (blocks, remainder) = bytes.as_chunks::<64>();
@@ -2103,7 +2103,7 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
     }
     let meta = sc.row_meta.take().unwrap_or_default();
     let mut cells = Vec::with_capacity(sc.cells.len());
-    for ((row, col, cell), (style, iso_date)) in sc.cells.into_iter().zip(meta) {
+    for ((row, col, cell), (style, iso_date, error)) in sc.cells.into_iter().zip(meta) {
         if row != number {
             return None;
         }
@@ -2112,6 +2112,7 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
             cell,
             style,
             iso_date,
+            error,
         });
     }
     Some((number, cells, sc.owned))
