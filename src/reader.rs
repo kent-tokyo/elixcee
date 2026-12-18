@@ -4607,6 +4607,18 @@ fn validate_workbook_sheet_elements(xml: &str) -> Result<(), String> {
 fn validate_workbook_sheets(
     sheets: &[(String, String, Option<String>, Option<String>)],
 ) -> Result<(), String> {
+    validate_workbook_sheets_with(sheets, true)
+}
+
+/// [`validate_workbook_sheets`]; with `fold_case` false, names that differ
+/// only in case (`Data` and `data`, which Excel never writes) are allowed
+/// and only exact duplicates are rejected. The streaming row reader reads
+/// such workbooks; the editable workbook keys sheets by folded name, so the
+/// other readers keep rejecting them.
+fn validate_workbook_sheets_with(
+    sheets: &[(String, String, Option<String>, Option<String>)],
+    fold_case: bool,
+) -> Result<(), String> {
     let mut names = HashSet::new();
     let mut relationship_ids = HashSet::new();
     let mut sheet_ids = HashSet::new();
@@ -4630,7 +4642,11 @@ fn validate_workbook_sheets(
         if relationship_id.trim().is_empty() {
             return Err("worksheet relationship id must not be empty".to_string());
         }
-        let folded_name = name.to_lowercase();
+        let folded_name = if fold_case {
+            name.to_lowercase()
+        } else {
+            name.clone()
+        };
         if !names.insert(folded_name) {
             return Err(format!("duplicate worksheet name is not allowed: {name}"));
         }
