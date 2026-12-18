@@ -31,7 +31,7 @@ What you gain over openpyxl:
 
 | openpyxl | elixcee.openpyxl |
 |---|---|
-| `Workbook()`, `load_workbook(path, data_only=, keep_links=)` | Yes. `read_only`/`keep_vba`/`rich_text` are accepted; the VBA project of an `.xlsm` is always kept |
+| `Workbook()`, `load_workbook(path, data_only=, keep_links=, rich_text=)` | Yes. `read_only`/`keep_vba` are accepted; the VBA project of an `.xlsm` is always kept. `rich_text=True` returns `CellRichText` values |
 | `wb.sheetnames`, `wb.active`, `wb["Name"]`, `in`, `len`, iteration | Yes |
 | `wb.create_sheet(title, index)`, `wb.remove(ws)`, `del wb[name]`, `wb.copy_worksheet(ws)`, `wb.move_sheet` | Yes |
 | `ws.title` (rename), `ws.sheet_state` | Yes. Setting `"hidden"`/`"veryHidden"` on `wb.active` raises `ValueError`, as Excel refuses it |
@@ -40,6 +40,7 @@ What you gain over openpyxl:
 | `cell.number_format`, `cell.is_date`, dates/times as values | Yes |
 | `cell.hyperlink = "https://..."` or `"#Sheet2!A1"` | Write only |
 | `cell.comment = Comment("text", "author")`, `cell.comment` | Yes (`elixcee.openpyxl.Comment`); other notes in a loaded file are kept byte for byte |
+| `CellRichText`, `TextBlock`, `InlineFont` (`openpyxl.cell.rich_text`, `openpyxl.cell.text`) | Yes (`elixcee.openpyxl.CellRichText`, ...; `Vm.set_rich_text`/`get_rich_text`). `InlineFont.color` reads back as an ARGB string, not a `Color` object. In a loaded file, rich text is matched to cells by its text |
 | `ws.append`, `ws.iter_rows/iter_cols(values_only=)`, `ws.values`, `ws.rows` | Yes |
 | `ws.max_row`, `ws.max_column`, `ws.min_row`, `ws.dimensions` | Yes. Empty merged cells are not counted |
 | `ws.insert_rows/delete_rows/insert_cols/delete_cols` | Yes, with formula references updated |

@@ -1329,6 +1329,20 @@ class Vm:
     def get_comment(self, cell: str, sheet: str | None = None) -> dict[str, str] | None:
         """The note on *cell* as ``{"text", "author"}``, including unsaved edits."""
         ...
+    def set_rich_text(
+        self, cell: str, runs: str | list[str | dict[str, Any]], sheet: str | None = None
+    ) -> None:
+        """Write rich text (runs with their own fonts) into *cell*; the value
+        becomes the joined text. Run dicts take ``"text"`` and ``"bold"``,
+        ``"italic"``, ``"strike"``, ``"underline"``, ``"color"``,
+        ``"theme_color"``, ``"size"``, ``"font"``, ``"vert_align"``,
+        ``"family"``, ``"charset"``, ``"scheme"``."""
+        ...
+    def get_rich_text(
+        self, cell: str, sheet: str | None = None, loaded: bool = True
+    ) -> list[dict[str, Any]] | None:
+        """The rich-text runs of *cell*, or ``None`` for plain text."""
+        ...
 
     def add_conditional_format(
         self,

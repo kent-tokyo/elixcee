@@ -20,7 +20,7 @@ row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
 insertion, page setup / margins / print options / headers and footers, print
 area and titles, tab colour, sheet visibility, defined names, and sheet /
 workbook protection, row/column grouping, document properties, sheet view
-options and manual page breaks. Anything else is
+options, manual page breaks and rich text (``CellRichText``). Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -52,6 +52,9 @@ __all__ = [
     "SheetProtection",
     "Break",
     "WorkbookProtection",
+    "CellRichText",
+    "TextBlock",
+    "InlineFont",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -589,6 +592,181 @@ class _WorksheetModule:
 worksheet = _WorksheetModule()
 
 
+class InlineFont:
+    """The font of one rich-text run (``openpyxl.cell.text.InlineFont``).
+    Unset attributes follow the cell's own font. *color* is a hex string
+    (``"FF0000"`` or ARGB) or an object with an ``rgb`` attribute; *u* is
+    ``"single"``, ``"double"``, ``"singleAccounting"`` or
+    ``"doubleAccounting"``; *vertAlign* ``"superscript"``, ``"subscript"`` or
+    ``"baseline"``."""
+
+    _keys = {
+        "rFont": "font",
+        "charset": "charset",
+        "family": "family",
+        "b": "bold",
+        "i": "italic",
+        "strike": "strike",
+        "color": "color",
+        "sz": "size",
+        "u": "underline",
+        "vertAlign": "vert_align",
+        "scheme": "scheme",
+    }
+
+    def __init__(
+        self,
+        rFont: str | None = None,
+        charset: int | None = None,
+        family: int | None = None,
+        b: bool | None = None,
+        i: bool | None = None,
+        strike: bool | None = None,
+        outline: bool | None = None,
+        shadow: bool | None = None,
+        condense: bool | None = None,
+        extend: bool | None = None,
+        color: Any = None,
+        sz: float | None = None,
+        u: str | None = None,
+        vertAlign: str | None = None,
+        scheme: str | None = None,
+    ) -> None:
+        self.rFont = rFont
+        self.charset = charset
+        self.family = family
+        self.b = b
+        self.i = i
+        self.strike = strike
+        self.outline = outline
+        self.shadow = shadow
+        self.condense = condense
+        self.extend = extend
+        self.color = color
+        self.sz = sz
+        self.u = u
+        self.vertAlign = vertAlign
+        self.scheme = scheme
+        self.theme_color: int | None = None
+
+    def _to_run(self) -> dict[str, Any]:
+        run: dict[str, Any] = {}
+        for attr, key in self._keys.items():
+            value = getattr(self, attr)
+            if value is None:
+                continue
+            if attr == "color" and not isinstance(value, str):
+                theme = getattr(value, "theme", None)
+                value = getattr(value, "rgb", None)
+                if not isinstance(value, str):
+                    if isinstance(theme, int):
+                        run["theme_color"] = theme
+                    continue
+            run[key] = value
+        if self.theme_color is not None and "color" not in run:
+            run["theme_color"] = self.theme_color
+        return run
+
+    @classmethod
+    def _from_run(cls, run: dict[str, Any]) -> "InlineFont":
+        font = cls(**{attr: run.get(key) for attr, key in cls._keys.items()})
+        font.theme_color = run.get("theme_color")
+        return font
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, InlineFont) and self._to_run() == other._to_run()
+
+    def __repr__(self) -> str:
+        set_ = ", ".join(
+            f"{a}={getattr(self, a)!r}" for a in self._keys if getattr(self, a) is not None
+        )
+        return f"InlineFont({set_})"
+
+
+class TextBlock:
+    """One run of rich text: *text* in *font*
+    (``openpyxl.cell.rich_text.TextBlock``)."""
+
+    __slots__ = ("font", "text")
+
+    def __init__(self, font: InlineFont, text: str) -> None:
+        self.font = font
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, TextBlock) and self.text == other.text and self.font == other.font
+        )
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __repr__(self) -> str:
+        return f"TextBlock text={self.text!r}, font={self.font!r}"
+
+
+class CellRichText(list):
+    """Text whose runs have their own fonts (``openpyxl.cell.rich_text.CellRichText``):
+    a list of ``str`` (cell font) and :class:`TextBlock` items. Assign it to
+    ``cell.value``; ``str(rich)`` is the plain text."""
+
+    def __init__(self, *args: Any) -> None:
+        if len(args) == 1 and isinstance(args[0], (list, tuple)):
+            args = tuple(args[0])
+        for item in args:
+            if not isinstance(item, (str, TextBlock)):
+                raise TypeError(f"CellRichText items must be str or TextBlock, not {type(item).__name__}")
+        super().__init__(args)
+
+    def __str__(self) -> str:
+        return "".join(str(item) for item in self)
+
+    def as_list(self) -> list[str]:
+        return [str(item) for item in self]
+
+    def _to_runs(self) -> list[Any]:
+        runs: list[Any] = []
+        for item in self:
+            if isinstance(item, TextBlock):
+                runs.append({"text": item.text, **item.font._to_run()})
+            else:
+                runs.append(str(item))
+        return runs
+
+    @classmethod
+    def _from_runs(cls, runs: list[dict[str, Any]]) -> "CellRichText":
+        items: list[Any] = []
+        for run in runs:
+            font = {k: v for k, v in run.items() if k != "text"}
+            items.append(TextBlock(InlineFont._from_run(font), run["text"]) if font else run["text"])
+        return cls(items)
+
+    def __repr__(self) -> str:
+        return f"CellRichText({list.__repr__(self)})"
+
+
+class _RichTextModule:
+    """Stands in for ``openpyxl.cell.rich_text``."""
+
+    CellRichText = CellRichText
+    TextBlock = TextBlock
+
+
+class _TextModule:
+    """Stands in for ``openpyxl.cell.text``."""
+
+    InlineFont = InlineFont
+
+
+class _CellModule:
+    rich_text = _RichTextModule()
+    text = _TextModule()
+    Cell = None  # set below, once Cell exists
+
+
+cell = _CellModule()
+
+
 class _PageSettings:
     """Base for the page-setup views: attribute writes go to one Vm setter."""
 
@@ -852,6 +1030,9 @@ class Cell:
         return f"<Cell {self.parent.title!r}.{self.coordinate}>"
 
 
+_CellModule.Cell = Cell
+
+
 class _Dimension:
     __slots__ = ("_ws", "_key", "_axis")
 
@@ -1004,14 +1185,23 @@ class Worksheet:
             formula = self._vm.get_range_formulas(f"{get_column_letter(col)}{row}", sheet=self._title)[0][0]
             if formula is not None:
                 return _as_formula(formula)
-        value = self._vm.get_range(f"{get_column_letter(col)}{row}", sheet=self._title)[0][0]
+        coord = f"{get_column_letter(col)}{row}"
+        value = self._vm.get_range(coord, sheet=self._title)[0][0]
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return _from_serial(value, self._number_format(row, col), self.parent.epoch_1904)
+        if isinstance(value, str) and (self.parent._rich_text or self.parent._session_rich_text):
+            runs = self._vm.get_rich_text(coord, sheet=self._title, loaded=self.parent._rich_text)
+            if runs is not None:
+                return CellRichText._from_runs(runs)
         return value
 
     def _set_value(self, row: int, col: int, value: Any) -> None:
-        serial = _to_serial(value, self.parent.epoch_1904)
         coord = f"{get_column_letter(col)}{row}"
+        if isinstance(value, CellRichText):
+            self._vm.set_rich_text(coord, value._to_runs(), sheet=self._title)
+            self.parent._session_rich_text = True
+            return
+        serial = _to_serial(value, self.parent.epoch_1904)
         if serial is not None:
             number, code = serial
             self._vm.set_range(coord, [[number]], sheet=self._title)
@@ -1351,12 +1541,18 @@ class Worksheet:
 class Workbook:
     """A workbook. ``Workbook()`` starts empty with one sheet named ``"Sheet"``."""
 
-    def __init__(self, *, _vm: Any = None, data_only: bool = False) -> None:
+    def __init__(
+        self, *, _vm: Any = None, data_only: bool = False, rich_text: bool = False
+    ) -> None:
         if _vm is None:
             _vm = _native.Vm()
             _vm.rename_sheet(_vm.active_sheet(), "Sheet")
         self.vm = _vm
         self._data_only = data_only
+        # Return the loaded file's rich text as CellRichText (openpyxl's
+        # load_workbook(rich_text=True)); rich text set in this session always is.
+        self._rich_text = rich_text
+        self._session_rich_text = False
         self._sheets: dict[str, Worksheet] = {}
         titles = self.sheetnames
         active_key = _vm.active_sheet()
@@ -1509,8 +1705,10 @@ def load_workbook(
 ) -> Workbook:
     """Open an ``.xlsx``/``.xlsm``/``.ods`` file (openpyxl.load_workbook).
 
-    *read_only*, *keep_vba*, *rich_text* are accepted for compatibility; elixcee
-    always preserves the VBA project of an ``.xlsm``. ``keep_links=False``
+    *read_only* and *keep_vba* are accepted for compatibility; elixcee
+    always preserves the VBA project of an ``.xlsm``. ``rich_text=True``
+    returns cells with per-run fonts as :class:`CellRichText` (they are kept
+    on save either way). ``keep_links=False``
     rejects workbooks with external links instead of keeping them. Extra
     keyword arguments go to :func:`elixcee.load_workbook`.
     """
@@ -1518,4 +1716,4 @@ def load_workbook(
         raise TypeError("pass a file path; file objects are not supported yet")
     kwargs.setdefault("external_links", "preserve" if keep_links else "reject")
     vm = _native.load_workbook(str(filename), **kwargs)
-    return Workbook(_vm=vm, data_only=data_only)
+    return Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
