@@ -1723,6 +1723,11 @@ struct EditHistoryState {
     workbook_formula_structure_dirty: bool,
     ooxml_structural_edit_dirty: bool,
     spill_rects: HashMap<String, HashMap<(u32, u32), SpillRect>>,
+    cell_style_indices: crate::StyleIndexMap,
+    cell_number_formats: HashMap<String, HashMap<(u32, u32), String>>,
+    pending_number_formats: HashMap<String, HashMap<(u32, u32), String>>,
+    pending_style_attrs: HashMap<String, HashMap<(u32, u32), StyleAttrEdit>>,
+    pending_style_copies: StyleCopyMap,
 }
 
 /// One undo/redo step. A plain cell edit records only the cells it can touch
@@ -1741,6 +1746,8 @@ enum EditHistoryEntry {
 struct CellEditDelta {
     sheet: String,
     cells: Vec<((u32, u32), Option<CellContent>)>,
+    opaque_errors: HashSet<(u32, u32)>,
+    sort_permutation: Option<range_sort::SortPermutation>,
     asts: Vec<((u32, u32), Option<CachedFormulaAst>)>,
     spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
     active_sheet: String,
@@ -3230,8 +3237,8 @@ impl Vm {
                 })
                 .collect();
             for (pos, new_f) in updates {
-                if let Some(cell) = cells.get_mut(&pos) {
-                    cell.formula = Some(new_f);
+                if let Some(formula) = cells.formula_mut(&pos) {
+                    *formula = Some(new_f);
                 }
             }
         }
@@ -4540,8 +4547,8 @@ impl Vm {
                 .expect("cell tile cache mutex poisoned")
                 .remove(key);
             for (pos, new_f) in formula_updates {
-                if let Some(cell) = cells.get_mut(&pos) {
-                    cell.formula = Some(new_f);
+                if let Some(formula) = cells.formula_mut(&pos) {
+                    *formula = Some(new_f);
                 }
             }
         }
@@ -4587,6 +4594,18 @@ impl Vm {
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
+        let moved_errors: Vec<_> = cells
+            .opaque_errors
+            .iter()
+            .copied()
+            .filter(|&(row, col)| r1 <= row && row <= r2 && c1 <= col && col <= c2)
+            .map(|(row, col)| {
+                (
+                    (i64::from(row) + d_row) as u32,
+                    (i64::from(col) + d_col) as u32,
+                )
+            })
+            .collect();
         for (pos, _) in &snapshot {
             cells.remove(pos);
         }
@@ -4595,6 +4614,8 @@ impl Vm {
             let new_col = (col as i64 + d_col) as u32;
             cells.insert((new_row, new_col), content);
         }
+
+        cells.opaque_errors.extend(moved_errors);
 
         Ok(())
     }
@@ -4758,6 +4779,7 @@ impl Vm {
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
+        let errors = std::mem::take(&mut cells.opaque_errors);
         for ((r, c), _) in &to_move {
             cells.remove(&(*r, *c));
         }
@@ -4768,6 +4790,10 @@ impl Vm {
                 cells.insert((r + count, c), v);
             }
         }
+        cells.opaque_errors = errors
+            .into_iter()
+            .filter_map(|pos| shifted_cell_position(pos, formula::RefAxis::Row, edit))
+            .collect();
         Ok(())
     }
 
@@ -4825,10 +4851,15 @@ impl Vm {
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
+        let errors = std::mem::take(&mut cells.opaque_errors);
         cells.retain(|&(row, _), _| row < first);
         for ((r, c), v) in to_move {
             cells.insert((r - count, c), v);
         }
+        cells.opaque_errors = errors
+            .into_iter()
+            .filter_map(|pos| shifted_cell_position(pos, formula::RefAxis::Row, edit))
+            .collect();
         Ok(())
     }
 
@@ -4935,10 +4966,15 @@ impl Vm {
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
+        let errors = std::mem::take(&mut cells.opaque_errors);
         cells.retain(|&(_, col), _| col < first);
         for ((r, c), v) in to_move {
             cells.insert((r, c - count), v);
         }
+        cells.opaque_errors = errors
+            .into_iter()
+            .filter_map(|pos| shifted_cell_position(pos, formula::RefAxis::Col, edit))
+            .collect();
         Ok(())
     }
 
@@ -4986,6 +5022,7 @@ impl Vm {
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
+        let errors = std::mem::take(&mut cells.opaque_errors);
         for ((r, c), _) in &to_move {
             cells.remove(&(*r, *c));
         }
@@ -4994,6 +5031,10 @@ impl Vm {
                 cells.insert((r, c + count), v);
             }
         }
+        cells.opaque_errors = errors
+            .into_iter()
+            .filter_map(|pos| shifted_cell_position(pos, formula::RefAxis::Col, edit))
+            .collect();
         Ok(())
     }
 
@@ -14124,6 +14165,7 @@ impl Vm {
         }
         self.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
+        self.set_loaded_opaque_errors(workbook.opaque_errors);
         if reader::is_legacy_path(path) {
             self.queue_loaded_number_formats_for_save();
         }
@@ -14133,6 +14175,14 @@ impl Vm {
         }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
+    }
+
+    pub(crate) fn set_loaded_opaque_errors(&mut self, sheets: reader::SheetErrorCells) {
+        for (key, positions) in sheets {
+            if let Some(cells) = self.sheets.get_mut(&key) {
+                cells.opaque_errors = positions;
+            }
+        }
     }
 
     /// Whether the loaded workbook declares Excel's 1904 date system.
@@ -22418,6 +22468,11 @@ impl Vm {
             workbook_formula_structure_dirty: self.workbook_formula_structure_dirty,
             ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
             spill_rects: self.spill_rects.clone(),
+            cell_style_indices: self.cell_style_indices.clone(),
+            cell_number_formats: self.cell_number_formats.clone(),
+            pending_number_formats: self.pending_number_formats.clone(),
+            pending_style_attrs: self.pending_style_attrs.clone(),
+            pending_style_copies: self.pending_style_copies.clone(),
         }
     }
 
@@ -22521,6 +22576,12 @@ impl Vm {
         let asts = self.formula_ast_cache.get(sheet);
         CellEditDelta {
             sheet: sheet.to_string(),
+            opaque_errors: positions
+                .iter()
+                .copied()
+                .filter(|pos| cells.opaque_errors.contains(pos))
+                .collect(),
+            sort_permutation: None,
             asts: positions
                 .iter()
                 .map(|position| (*position, asts.and_then(|map| map.get(position)).cloned()))
@@ -22554,6 +22615,8 @@ impl Vm {
         let CellEditDelta {
             sheet,
             cells,
+            opaque_errors,
+            sort_permutation,
             asts,
             spill_rects,
             active_sheet,
@@ -22561,15 +22624,26 @@ impl Vm {
             ooxml_structural_edit_dirty,
         } = delta;
         let mut changed = Vec::with_capacity(cells.len());
+        let mut current_errors = HashSet::new();
+        let inverse_sort = sort_permutation.map(|order| {
+            self.permute_sort_styles(&sheet, &order);
+            order.inverse()
+        });
         let cells = match self.sheets.get_mut(&sheet) {
             Some(map) => cells
                 .into_iter()
                 .map(|(position, old)| {
                     changed.push(position);
+                    if map.opaque_errors.contains(&position) {
+                        current_errors.insert(position);
+                    }
                     let current = match old {
                         Some(content) => map.insert(position, content),
                         None => map.remove(&position),
                     };
+                    if opaque_errors.contains(&position) {
+                        map.opaque_errors.insert(position);
+                    }
                     (position, current)
                 })
                 .collect(),
@@ -22615,6 +22689,8 @@ impl Vm {
         CellEditDelta {
             sheet,
             cells,
+            opaque_errors: current_errors,
+            sort_permutation: inverse_sort,
             asts,
             spill_rects,
             active_sheet,
@@ -22635,6 +22711,11 @@ impl Vm {
         self.workbook_formula_structure_dirty = state.workbook_formula_structure_dirty;
         self.ooxml_structural_edit_dirty = state.ooxml_structural_edit_dirty;
         self.spill_rects = state.spill_rects;
+        self.cell_style_indices = state.cell_style_indices;
+        self.cell_number_formats = state.cell_number_formats;
+        self.pending_number_formats = state.pending_number_formats;
+        self.pending_style_attrs = state.pending_style_attrs;
+        self.pending_style_copies = state.pending_style_copies;
         self.cell_index_dirty = true;
         self.cell_tile_cache = Arc::new(Mutex::new(HashMap::new()));
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
@@ -23583,27 +23664,28 @@ fn shift_keyed_cell_map<V: Clone>(
     axis: formula::RefAxis,
     edit: formula::StructuralEdit,
 ) -> HashMap<(u32, u32), V> {
-    let mut result = HashMap::new();
-    for (&(row, col), value) in map {
-        let idx = match axis {
-            formula::RefAxis::Row => row,
-            formula::RefAxis::Col => col,
-        };
-        match formula::shift_cell_coord(idx, edit) {
-            formula::CellShift::Unchanged => {
-                result.insert((row, col), value.clone());
-            }
-            formula::CellShift::Deleted => {}
-            formula::CellShift::Moved(new_idx) => {
-                let new_pos = match axis {
-                    formula::RefAxis::Row => (new_idx, col),
-                    formula::RefAxis::Col => (row, new_idx),
-                };
-                result.insert(new_pos, value.clone());
-            }
-        }
+    map.iter()
+        .filter_map(|(&pos, value)| Some((shifted_cell_position(pos, axis, edit)?, value.clone())))
+        .collect()
+}
+
+fn shifted_cell_position(
+    (row, col): (u32, u32),
+    axis: formula::RefAxis,
+    edit: formula::StructuralEdit,
+) -> Option<(u32, u32)> {
+    let idx = match axis {
+        formula::RefAxis::Row => row,
+        formula::RefAxis::Col => col,
+    };
+    match formula::shift_cell_coord(idx, edit) {
+        formula::CellShift::Unchanged => Some((row, col)),
+        formula::CellShift::Deleted => None,
+        formula::CellShift::Moved(new_idx) => Some(match axis {
+            formula::RefAxis::Row => (new_idx, col),
+            formula::RefAxis::Col => (row, new_idx),
+        }),
     }
-    result
 }
 
 /// Relocates every entry of a `HashMap<(row, col), V>` (matching

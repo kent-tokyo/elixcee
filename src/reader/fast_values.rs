@@ -1742,6 +1742,8 @@ impl<'a> Scanner<'a> {
                     Some(SheetCell::Float(f)) => FastCell::Float(f),
                     Some(SheetCell::Bool(b)) => FastCell::Bool(b),
                     Some(SheetCell::Error(e)) => FastCell::Error(e),
+                    // An opaque error needs the full reader's save metadata.
+                    Some(SheetCell::Str(_)) if kind == "e" && self.full.is_some() => return None,
                     Some(SheetCell::Str(_)) => {
                         self.str_cell(raw, matches!(decoded, Cow::Borrowed(_)))
                     }
@@ -2001,6 +2003,7 @@ pub(super) fn sheet_cells_fast(
         dimension: outer_data.dimension,
         style_ids: full.style_ids,
         raw_style_indices: full.raw_style_indices,
+        opaque_errors: Default::default(),
     };
     Ok(Some((data, outer, list)))
 }

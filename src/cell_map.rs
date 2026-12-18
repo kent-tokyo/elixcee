@@ -18,7 +18,7 @@
 //! `iter`, `retain`, `entry`, ...), keyed by `(row, col)`.
 
 use crate::types::CellContent;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Rows per page of the row table.
 const PAGE_BITS: u32 = 8;
@@ -79,6 +79,8 @@ pub struct CellMap {
     pages: Vec<Option<Box<Page>>>,
     far: BTreeMap<u32, Row>,
     len: usize,
+    /// OOXML error text that the public ExcelError enum cannot represent.
+    pub(crate) opaque_errors: HashSet<(u32, u32)>,
 }
 
 impl std::fmt::Debug for CellMap {
@@ -156,8 +158,15 @@ impl CellMap {
 
     /// The cell at `key`, mutably.
     pub fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut CellContent> {
+        self.opaque_errors.remove(key);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i])
+    }
+
+    /// Mutates only the formula, leaving the cached value and its type intact.
+    pub(crate) fn formula_mut(&mut self, key: &(u32, u32)) -> Option<&mut Option<String>> {
+        let row = self.row_mut(key.0)?;
+        row.find(key.1).ok().map(move |i| &mut row.cells[i].formula)
     }
 
     /// The stored key and cell at `key`.
@@ -173,6 +182,7 @@ impl CellMap {
 
     /// Stores `value` at `key`, returning the cell it replaced.
     pub fn insert(&mut self, key: (u32, u32), value: CellContent) -> Option<CellContent> {
+        self.opaque_errors.remove(&key);
         let row = self.row_or_insert(key.0);
         match row.find(key.1) {
             Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
@@ -191,6 +201,7 @@ impl CellMap {
 
     /// Removes and returns the key and cell at `key`.
     pub fn remove_entry(&mut self, key: &(u32, u32)) -> Option<((u32, u32), CellContent)> {
+        self.opaque_errors.remove(key);
         let row = self.row_mut(key.0)?;
         let i = row.find(key.1).ok()?;
         let removed = (row.keys.remove(i), row.cells.remove(i));
@@ -269,6 +280,7 @@ impl CellMap {
     /// Keeps only the cells for which `keep` returns true.
     pub fn retain(&mut self, mut keep: impl FnMut(&(u32, u32), &mut CellContent) -> bool) {
         let mut removed = 0;
+        let mut errors = std::mem::take(&mut self.opaque_errors);
         for row in self.rows_mut() {
             let before = row.keys.len();
             let mut write = 0;
@@ -279,6 +291,8 @@ impl CellMap {
                         row.cells.swap(write, read);
                     }
                     write += 1;
+                } else {
+                    errors.remove(&row.keys[read]);
                 }
             }
             row.keys.truncate(write);
@@ -287,6 +301,7 @@ impl CellMap {
         }
         self.far.retain(|_, row| row.len() > 0);
         self.len -= removed;
+        self.opaque_errors = errors;
     }
 
     /// Removes every cell, returning them in row then column order.
@@ -360,6 +375,7 @@ impl<'a> Entry<'a> {
     /// The cell, inserting `make()` first if there is none.
     pub fn or_insert_with(self, make: impl FnOnce() -> CellContent) -> &'a mut CellContent {
         let key = self.key;
+        self.map.opaque_errors.remove(&key);
         let row = self.map.row_or_insert(key.0);
         let i = match row.find(key.1) {
             Ok(i) => i,
