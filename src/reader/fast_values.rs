@@ -700,10 +700,9 @@ pub(super) fn read_worksheet_scanning<R: std::io::Read>(
     let declared = declared_size.min(max_bytes) as usize;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     if cfg!(target_family = "wasm") || threads < 2 || declared < PARALLEL_MIN_BYTES {
-        let mut s = String::with_capacity(declared);
-        reader.read_to_string(&mut s).map_err(|e| e.to_string())?;
-        super::strip_utf8_bom(&mut s);
-        return Ok((s, None));
+        let mut bytes = Vec::with_capacity(declared);
+        reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        return Ok((super::decode_xml_part(bytes)?, None));
     }
     let mut buf = vec![0u8; declared];
     let mut total = 0usize;
@@ -869,8 +868,13 @@ pub(super) fn read_worksheet_scanning<R: std::io::Read>(
     buf.truncate(total);
     buf.extend_from_slice(&extra);
     let has_bom = buf.starts_with("\u{feff}".as_bytes());
-    let mut s =
-        String::from_utf8(buf).map_err(|_| "stream did not contain valid UTF-8".to_string())?;
+    let mut s = match String::from_utf8(buf) {
+        Ok(s) if !super::xml_looks_utf16(s.as_bytes()) => s,
+        // UTF-16 or a legacy encoding: decoded text has other offsets than
+        // the prescan saw.
+        Ok(s) => return Ok((super::decode_xml_part(s.into_bytes())?, None)),
+        Err(error) => return Ok((super::decode_xml_part(error.into_bytes())?, None)),
+    };
     if has_bom || !extra.is_empty() {
         // Offsets would shift with the mark removed: scan afterwards.
         super::strip_utf8_bom(&mut s);
