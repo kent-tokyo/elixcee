@@ -12666,7 +12666,8 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
         if let Some(element) = phonetic.get(s) {
-            // The source `<si>` with its furigana (`<rPh>`) readings.
+            // The source `<si>` with its furigana (`<rPh>`) readings or
+            // rich-text runs.
             writeln!(out, "{element}")?;
         } else if s.trim() != s {
             writeln!(
@@ -12777,6 +12778,30 @@ mod shared_strings_tests {
         assert_eq!(
             crate::reader::xlsx_shared_strings_for_stream(&xml),
             ["new", "山田"]
+        );
+    }
+
+    #[test]
+    fn rebuilt_table_keeps_rich_text_runs_from_the_source_table() {
+        // openpyxl #2243/#2298's shape: bold runs around a whitespace-only run.
+        let rich = concat!(
+            "<si><r><rPr><b/></rPr><t>A</t></r>",
+            "<r><t xml:space=\"preserve\"> </t></r>",
+            "<r><rPr><b/></rPr><t>B</t></r></si>"
+        );
+        let source = format!("<sst><si><t>plain</t></si>{rich}</sst>");
+        let kept = crate::reader::xlsx_phonetic_shared_strings(&source);
+        assert_eq!(kept.len(), 1);
+        let index = [("new", 0), ("A B", 1)]
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let mut out = Vec::new();
+        write_xlsx_shared_strings_from_index(&mut out, &index, &kept).unwrap();
+        let xml = String::from_utf8(out).unwrap();
+        assert!(xml.contains(rich), "{xml}");
+        assert_eq!(
+            crate::reader::xlsx_shared_strings_for_stream(&xml),
+            ["new", "A B"]
         );
     }
 
