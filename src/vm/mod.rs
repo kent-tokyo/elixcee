@@ -19,6 +19,7 @@ mod formatting;
 mod host_io;
 mod merge;
 pub(crate) mod page_setup;
+pub mod protection;
 mod range_ops;
 #[cfg(test)]
 mod report_macro_tests;
@@ -2478,6 +2479,12 @@ pub struct Vm {
     /// Defined names removed through `remove_defined_name` (only `name` and
     /// `local_sheet` are used); the writer drops the source's matching name.
     pub(crate) removed_names: Vec<page_setup::AddedName>,
+    /// File-level sheet protection set through the host API: sheet key ->
+    /// `Some(spec)` protect / `None` unprotect. Absent keeps the source's own.
+    pub(crate) sheet_protections: HashMap<String, Option<protection::SheetProtectionSpec>>,
+    /// Workbook protection set through the host API (`None` = keep the
+    /// source's own, `Some(None)` = remove it).
+    pub(crate) workbook_protection: Option<Option<protection::WorkbookProtectionSpec>>,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -2864,6 +2871,8 @@ impl Vm {
             page_setups: HashMap::new(),
             added_names: Vec::new(),
             removed_names: Vec::new(),
+            sheet_protections: HashMap::new(),
+            workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
@@ -10368,6 +10377,7 @@ impl Vm {
             self.hyperlink_edits.remove(key);
             self.page_setups.remove(key);
             self.tab_colors.remove(key);
+            self.sheet_protections.remove(key);
             self.added_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.removed_names
@@ -10606,6 +10616,9 @@ impl Vm {
         }
         if let Some(v) = self.tab_colors.remove(&old_key) {
             self.tab_colors.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.sheet_protections.remove(&old_key) {
+            self.sheet_protections.insert(new_key.clone(), v);
         }
         for name in self
             .added_names

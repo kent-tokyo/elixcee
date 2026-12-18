@@ -18,7 +18,8 @@ Only the commonly used part of openpyxl's surface is provided: workbooks,
 worksheets, cells, values, formulas, number formats, merges, freeze panes,
 row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
 insertion, page setup / margins / print options / headers and footers, print
-area and titles, tab colour, sheet visibility and defined names. Anything else is
+area and titles, tab colour, sheet visibility, defined names, and sheet /
+workbook protection. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -47,6 +48,8 @@ __all__ = [
     "DefinedName",
     "DefinedNameDict",
     "PageMargins",
+    "SheetProtection",
+    "WorkbookProtection",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -266,11 +269,174 @@ class _DefinedNameModule:
     DefinedNameDict = DefinedNameDict
 
 
+_PROTECTION_FLAGS = {
+    # openpyxl attribute: (Vm allow-name, openpyxl default). True = locked.
+    "objects": ("edit_objects", False),
+    "scenarios": ("edit_scenarios", False),
+    "formatCells": ("format_cells", True),
+    "formatColumns": ("format_columns", True),
+    "formatRows": ("format_rows", True),
+    "insertColumns": ("insert_columns", True),
+    "insertRows": ("insert_rows", True),
+    "insertHyperlinks": ("insert_hyperlinks", True),
+    "deleteColumns": ("delete_columns", True),
+    "deleteRows": ("delete_rows", True),
+    "selectLockedCells": ("select_locked_cells", False),
+    "selectUnlockedCells": ("select_unlocked_cells", False),
+    "sort": ("sort", True),
+    "autoFilter": ("auto_filter", True),
+    "pivotTables": ("pivot_tables", True),
+}
+
+
+def hash_password(plaintext_password: str = "") -> str:
+    """Excel's legacy password hash, like ``openpyxl.utils.protection.hash_password``."""
+    password = 0
+    for idx, char in enumerate(plaintext_password, 1):
+        value = ord(char) << idx
+        password ^= (value & 0x7FFF) | (value >> 15)
+    password ^= len(plaintext_password)
+    password ^= 0xCE4B
+    return format(password & 0xFFFF, "X")
+
+
+class SheetProtection:
+    """``ws.protection``. As in openpyxl, ``sheet=True`` protects the sheet and
+    each other flag set to ``True`` locks that action. ``password`` takes
+    plain text and stores Excel's hash."""
+
+    def __init__(self, ws: "Worksheet | None" = None, sheet: bool = False,
+                 password: str | None = None, **flags: bool) -> None:
+        state: dict[str, Any] = {k: d for k, (_, d) in _PROTECTION_FLAGS.items()}
+        state["sheet"] = False
+        state["password"] = None
+        if ws is not None:
+            current = ws._vm.sheet_protection(sheet=ws.title)
+            if current is not None:
+                allowed = set(current["allow"])
+                for attr, (name, _) in _PROTECTION_FLAGS.items():
+                    state[attr] = name not in allowed
+                state["sheet"] = True
+                state["password"] = current["password_hash"]
+        object.__setattr__(self, "_ws", ws)
+        object.__setattr__(self, "_state", state)
+        for key, value in flags.items():
+            self._check(key)
+            state[key] = bool(value)
+        if sheet:
+            state["sheet"] = True
+        if password:
+            state["password"] = hash_password(password)
+
+    @staticmethod
+    def _check(name: str) -> None:
+        if name not in _PROTECTION_FLAGS and name not in ("sheet", "password"):
+            raise AttributeError(f"SheetProtection has no attribute {name!r}")
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        self._check(name)
+        return self._state[name]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        self._check(name)
+        if name == "password":
+            value = hash_password(value) if value else None
+        elif value is not None:
+            value = bool(value)
+        self._state[name] = value
+        self._apply()
+
+    def set_password(self, value: str = "", already_hashed: bool = False) -> None:
+        self._state["password"] = (value if already_hashed else hash_password(value)) if value else None
+        self._apply()
+
+    def enable(self) -> None:
+        self.sheet = True
+
+    def disable(self) -> None:
+        self.sheet = False
+
+    def _apply(self) -> None:
+        ws = self._ws
+        if ws is None:
+            return
+        ws._apply_protection(self._state)
+
+    def __bool__(self) -> bool:
+        return bool(self._state["sheet"])
+
+
+class WorkbookProtection:
+    """``wb.security``, like ``openpyxl.workbook.protection.WorkbookProtection``.
+    ``workbookPassword`` takes plain text and stores Excel's hash."""
+
+    def __init__(self, workbookPassword: str | None = None, lockStructure: bool = False,
+                 lockWindows: bool = False, **kwargs: Any) -> None:
+        self._wb: "Workbook | None" = None
+        self._hash = hash_password(workbookPassword) if workbookPassword else None
+        self._structure = bool(lockStructure)
+        self._windows = bool(lockWindows)
+
+    @property
+    def workbookPassword(self) -> str | None:
+        return self._hash
+
+    @workbookPassword.setter
+    def workbookPassword(self, value: str | None) -> None:
+        self._hash = hash_password(value) if value else None
+        self._apply()
+
+    def set_workbook_password(self, value: str = "", already_hashed: bool = False) -> None:
+        self._hash = (value if already_hashed else hash_password(value)) if value else None
+        self._apply()
+
+    @property
+    def lockStructure(self) -> bool:
+        return self._structure
+
+    @lockStructure.setter
+    def lockStructure(self, value: bool) -> None:
+        self._structure = bool(value)
+        self._apply()
+
+    @property
+    def lockWindows(self) -> bool:
+        return self._windows
+
+    @lockWindows.setter
+    def lockWindows(self, value: bool) -> None:
+        self._windows = bool(value)
+        self._apply()
+
+    def _apply(self) -> None:
+        if self._wb is not None:
+            self._wb.vm.protect_workbook(structure=self._structure, windows=self._windows,
+                                         password_hash=self._hash)
+
+
+class _ProtectionModule:
+    WorkbookProtection = WorkbookProtection
+
+
+class _WorksheetProtectionModule:
+    SheetProtection = SheetProtection
+
+
 class _WorkbookModule:
     defined_name = _DefinedNameModule()
+    protection = _ProtectionModule()
 
 
 workbook = _WorkbookModule()
+
+
+class _WorksheetModule:
+    protection = _WorksheetProtectionModule()
+
+
+worksheet = _WorksheetModule()
 
 
 class _PageSettings:
@@ -924,6 +1090,21 @@ class Worksheet:
         return _HeaderFooterItem(self, "footer")
 
     @property
+    def protection(self) -> SheetProtection:
+        return SheetProtection(self)
+
+    @protection.setter
+    def protection(self, value: SheetProtection) -> None:
+        self._apply_protection(value._state)
+
+    def _apply_protection(self, state: dict[str, Any]) -> None:
+        if not state["sheet"]:
+            self._vm.unprotect_sheet(sheet=self._title)
+            return
+        allow = [name for attr, (name, _) in _PROTECTION_FLAGS.items() if not state[attr]]
+        self._vm.protect_sheet(allow=allow, password_hash=state["password"], sheet=self._title)
+
+    @property
     def sheet_properties(self) -> _SheetProperties:
         return _SheetProperties(self)
 
@@ -1089,6 +1270,24 @@ class Workbook:
         DefinedName("Rate", attr_text="Sheet1!$B$1")``, ``.add(...)`` and
         ``del`` change the workbook."""
         return DefinedNameDict(self.vm, None, dict(self.vm.defined_names()))
+
+    @property
+    def security(self) -> WorkbookProtection | None:
+        current = self.vm.workbook_protection()
+        if current is None:
+            return None
+        sec = WorkbookProtection(lockStructure=current["structure"], lockWindows=current["windows"])
+        sec._hash = current["password_hash"]
+        sec._wb = self
+        return sec
+
+    @security.setter
+    def security(self, value: WorkbookProtection | None) -> None:
+        if value is None:
+            self.vm.unprotect_workbook()
+            return
+        value._wb = self
+        value._apply()
 
     def calculate(self) -> None:
         """Recalculate every supported formula (not available in openpyxl)."""

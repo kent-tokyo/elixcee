@@ -5017,6 +5017,128 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
     }
 
+    /// Protects *sheet* in the saved file (openpyxl's
+    /// ``ws.protection.sheet = True``), as Excel's "Protect Sheet" does: locked
+    /// cells can't be edited in Excel until it is unprotected. *password*
+    /// (optional) is stored as Excel's legacy hash; *password_hash* passes an
+    /// existing hash instead (as :meth:`sheet_protection` returns it).
+    /// *allow* lists what users may still do, from ``"select_locked_cells"``,
+    /// ``"select_unlocked_cells"``, ``"format_cells"``, ``"format_columns"``,
+    /// ``"format_rows"``, ``"insert_columns"``, ``"insert_rows"``,
+    /// ``"insert_hyperlinks"``, ``"delete_columns"``, ``"delete_rows"``,
+    /// ``"sort"``, ``"auto_filter"``, ``"pivot_tables"``, ``"edit_objects"``,
+    /// ``"edit_scenarios"``; the default is Excel's (selecting cells only).
+    /// Which cells are locked is the cell style's ``protection`` (see
+    /// :meth:`set_style`); every cell is locked by default.
+    ///
+    /// The legacy hash is what openpyxl writes; it hides the password but is
+    /// not strong security. Macros run by this ``Vm`` are not blocked.
+    ///
+    /// Raises ``ValueError`` on an unknown action or sheet, or both
+    /// *password* and *password_hash*.
+    #[pyo3(signature = (password = None, *, allow = None, password_hash = None, sheet = None))]
+    fn protect_sheet(
+        &mut self,
+        password: Option<&str>,
+        allow: Option<Vec<String>>,
+        password_hash: Option<&str>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        let allow: Vec<String> = allow.unwrap_or_else(|| {
+            vm::protection::DEFAULT_SHEET_ALLOW
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        });
+        let allow: Vec<&str> = allow.iter().map(String::as_str).collect();
+        let spec = vm::protection::SheetProtectionSpec::new(password, password_hash, &allow)
+            .map_err(value_err)?;
+        self.inner
+            .set_sheet_protection(&key, Some(spec))
+            .map_err(value_err)
+    }
+
+    /// Removes *sheet*'s protection in the saved file (also one the loaded
+    /// file had; no password is needed).
+    #[pyo3(signature = (sheet = None))]
+    fn unprotect_sheet(&mut self, sheet: Option<&str>) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_sheet_protection(&key, None)
+            .map_err(value_err)
+    }
+
+    /// *sheet*'s protection as it will be saved, or ``None`` when it is not
+    /// protected: ``{"password_hash": "CC1A" | None, "allow": [...]}``.
+    /// Reflects :meth:`protect_sheet`, otherwise the loaded file.
+    #[pyo3(signature = (sheet = None))]
+    fn sheet_protection(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Option<Py<PyAny>>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let Some(spec) = self
+            .inner
+            .sheet_protection(&key)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?
+        else {
+            return Ok(None);
+        };
+        let out = PyDict::new(py);
+        out.set_item("password_hash", spec.password_hash)?;
+        out.set_item("allow", spec.allow)?;
+        Ok(Some(out.into_any().unbind()))
+    }
+
+    /// Protects the workbook structure in the saved file (openpyxl's
+    /// ``wb.security = WorkbookProtection(lockStructure=True, ...)``): with
+    /// *structure*, sheets can't be added, deleted, moved, renamed, hidden or
+    /// unhidden in Excel; with *windows*, the window layout is locked.
+    /// *password* / *password_hash* as in :meth:`protect_sheet`.
+    #[pyo3(signature = (password = None, *, structure = true, windows = false, password_hash = None))]
+    fn protect_workbook(
+        &mut self,
+        password: Option<&str>,
+        structure: bool,
+        windows: bool,
+        password_hash: Option<&str>,
+    ) -> PyResult<()> {
+        let spec = vm::protection::WorkbookProtectionSpec::new(
+            password,
+            password_hash,
+            structure,
+            windows,
+        )
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.set_workbook_protection(Some(spec));
+        Ok(())
+    }
+
+    /// Removes the workbook protection in the saved file.
+    fn unprotect_workbook(&mut self) {
+        self.inner.set_workbook_protection(None);
+    }
+
+    /// The workbook protection as it will be saved, or ``None``:
+    /// ``{"password_hash": ..., "structure": bool, "windows": bool}``.
+    fn workbook_protection(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(spec) = self
+            .inner
+            .workbook_protection()
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)?
+        else {
+            return Ok(None);
+        };
+        let out = PyDict::new(py);
+        out.set_item("password_hash", spec.password_hash)?;
+        out.set_item("structure", spec.lock_structure)?;
+        out.set_item("windows", spec.lock_windows)?;
+        Ok(Some(out.into_any().unbind()))
+    }
+
     /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
     /// link already covering it. Give exactly one of *url* (an external address
     /// such as ``"https://example.com"`` or ``"mailto:a@example.com"``, saved as
@@ -10506,6 +10628,12 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
+    let workbook_protection = match &vm.workbook_protection {
+        Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
+        None => workbook_source_xml
+            .as_deref()
+            .and_then(|xml| reader::extract_raw_element(xml, "workbookProtection")),
+    };
     let calc_pr = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "calcPr"));
@@ -10615,6 +10743,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         root_attrs: workbook_root_attrs.as_deref(),
         sheet_states: Some(&vm.sheet_states),
         workbook_pr: workbook_pr.as_deref(),
+        workbook_protection: workbook_protection.as_deref(),
         book_views: book_views.as_deref(),
         pivot_caches: pivot_caches.as_deref(),
         external_references: external_references.as_deref(),
@@ -10778,6 +10907,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
         let sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
+        let sheet_protection = match vm.sheet_protections.get(&plan.sheet_key) {
+            Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
+            None => source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetProtection")),
+        };
         let phonetic_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "phoneticPr"));
         let mut conditional_formatting = if vm.conditional_formats_cleared.contains(&plan.sheet_key)
         {
@@ -10968,6 +11101,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             sheet_pr: sheet_pr.as_deref(),
             sheet_views: sheet_views.as_deref(),
             sheet_format_pr: sheet_format_pr.as_deref(),
+            sheet_protection: sheet_protection.as_deref(),
             auto_filter: auto_filter.as_deref(),
             phonetic_pr: phonetic_pr.as_deref(),
             conditional_formatting: &conditional_formatting,
@@ -11923,6 +12057,7 @@ struct OpaqueWorkbookFragments<'a> {
     /// Hidden / very hidden sheets by sheet key, written as `<sheet state>`.
     sheet_states: Option<&'a std::collections::HashMap<String, vm::SheetState>>,
     workbook_pr: Option<&'a str>,
+    workbook_protection: Option<&'a str>,
     book_views: Option<&'a str>,
     pivot_caches: Option<&'a str>,
     external_references: Option<&'a str>,
@@ -11949,9 +12084,13 @@ fn build_xlsx_workbook(
     }
     // CT_Workbook order (§8): fileVersion, fileSharing, workbookPr, workbookProtection,
     // bookViews, sheets, functionGroups, externalReferences, definedNames, calcPr, ...
-    for fragment in [fragments.workbook_pr, fragments.book_views]
-        .into_iter()
-        .flatten()
+    for fragment in [
+        fragments.workbook_pr,
+        fragments.workbook_protection,
+        fragments.book_views,
+    ]
+    .into_iter()
+    .flatten()
     {
         out.push_str(fragment);
         out.push('\n');
@@ -12089,6 +12228,8 @@ struct OpaqueWorksheetFragments<'a> {
     /// `<sheetViews>` (freeze panes via `<pane>`, active-cell `<selection>`).
     sheet_views: Option<&'a str>,
     sheet_format_pr: Option<&'a str>,
+    /// `<sheetProtection>`: the source's own, or the one set through the API.
+    sheet_protection: Option<&'a str>,
     /// `<autoFilter ref="..."><filterColumn .../>...</autoFilter>` -- unlike
     /// `table_parts`/`drawing`/`legacy_drawing` below, `CT_AutoFilter` has no `r:id` at
     /// all (confirmed against openpyxl's own writer, `worksheet/_writer.py`'s
@@ -12485,6 +12626,13 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
     }
 
     out.xml_str("</sheetData>\n")?;
+
+    // <sheetProtection> -- CT_Worksheet: sheetData, sheetCalcPr, sheetProtection,
+    // protectedRanges, scenarios, autoFilter, ...
+    if let Some(protection) = fragments.sheet_protection {
+        out.xml_str(protection)?;
+        out.xml_char('\n')?;
+    }
 
     // <autoFilter> — schema-ordered after <sheetData>/before <mergeCells> (CT_Worksheet's
     // real sequence has sheetCalcPr/sheetProtection/protectedRanges/scenarios/autoFilter

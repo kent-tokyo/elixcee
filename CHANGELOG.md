@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Sheet and workbook protection are kept on save. The writer dropped a
+  loaded file's `<sheetProtection>` and `<workbookProtection>`, so a
+  protected workbook came back unprotected after any edit.
+- Python: `protect_sheet` (password, and which actions stay allowed),
+  `unprotect_sheet`, `sheet_protection`, `protect_workbook` (structure,
+  windows), `unprotect_workbook` and `workbook_protection`. Passwords are
+  stored as Excel's legacy hash, as openpyxl does. `elixcee.openpyxl` maps
+  them to `ws.protection` (`SheetProtection`) and `wb.security`
+  (`WorkbookProtection`), plus `hash_password`.
+
 - Python: page setup and other sheet settings openpyxl exposes as
   attributes. New `Vm` methods `set_page_setup` (orientation, paper size,
   scale or fit to pages, first page number, page order), `set_page_margins`

@@ -1488,6 +1488,51 @@ class Vm:
         """Remove a defined name; ``False`` when there was none."""
         ...
 
+    def protect_sheet(
+        self,
+        password: str | None = None,
+        *,
+        allow: list[str] | None = None,
+        password_hash: str | None = None,
+        sheet: str | None = None,
+    ) -> None:
+        """Protect the sheet in the saved file (openpyxl's ``ws.protection``).
+        *allow* lists permitted actions (``"select_locked_cells"``,
+        ``"select_unlocked_cells"``, ``"format_cells"``, ``"format_columns"``,
+        ``"format_rows"``, ``"insert_columns"``, ``"insert_rows"``,
+        ``"insert_hyperlinks"``, ``"delete_columns"``, ``"delete_rows"``,
+        ``"sort"``, ``"auto_filter"``, ``"pivot_tables"``, ``"edit_objects"``,
+        ``"edit_scenarios"``); default: selecting cells only. *password* is
+        stored as Excel's legacy hash (not strong security)."""
+        ...
+
+    def unprotect_sheet(self, sheet: str | None = None) -> None:
+        """Remove the sheet's protection (also a loaded file's) in the saved file."""
+        ...
+
+    def sheet_protection(self, sheet: str | None = None) -> dict[str, Any] | None:
+        """``{"password_hash": ..., "allow": [...]}`` or ``None`` when unprotected."""
+        ...
+
+    def protect_workbook(
+        self,
+        password: str | None = None,
+        *,
+        structure: bool = True,
+        windows: bool = False,
+        password_hash: str | None = None,
+    ) -> None:
+        """Protect the workbook structure / windows in the saved file (``wb.security``)."""
+        ...
+
+    def unprotect_workbook(self) -> None:
+        """Remove the workbook protection in the saved file."""
+        ...
+
+    def workbook_protection(self) -> dict[str, Any] | None:
+        """``{"password_hash": ..., "structure": bool, "windows": bool}`` or ``None``."""
+        ...
+
     def sort_range(
         self,
         addr: str,

@@ -212,7 +212,7 @@ impl Vm {
     }
 
     /// The raw XML of the loaded workbook's part for sheet `key`, if any.
-    fn loaded_sheet_xml(&self, key: &str) -> Result<Option<String>, String> {
+    pub(super) fn loaded_sheet_xml(&self, key: &str) -> Result<Option<String>, String> {
         let Some(path) = self.loaded_workbook_path.as_deref() else {
             return Ok(None);
         };
