@@ -7,7 +7,8 @@ The JavaScript browser/Node package is versioned independently and published as
 The current branch may contain unreleased changes; the published 1.1.1
 contract ends at the `[1.1.1]` section of the changelog.
 1.1.1 makes large workbooks faster to read, load and save (worksheets are
-scanned while they decompress, and grouping/sorting cells runs on threads),
+scanned while they decompress, grouping/sorting cells runs on threads, and
+numbers are written as text faster),
 and extends the streaming `RowReader` with styles, number formats, `date1904`,
 sheet names and opening from bytes.
 1.1.0 added the `elixcee-mcp` MCP server for AI assistants, European-language
