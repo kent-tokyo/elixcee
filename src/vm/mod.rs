@@ -27,6 +27,8 @@ pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
 mod builtin_sweep_tests;
 #[cfg(test)]
+mod bulk_write_tests;
+#[cfg(test)]
 mod edit_history_tests;
 #[cfg(test)]
 mod edit_queue_tests;
@@ -5494,6 +5496,9 @@ impl Vm {
     ///
     /// Never touches `self.active_sheet`.
     pub fn write_rect(&mut self, key: &str, top_left: (u32, u32), values: &[Vec<Variant>]) {
+        /// Above this many cells, a write is not tracked cell by cell for the
+        /// workbook-wide incremental recalculation.
+        const BULK_WRITE_DIRTY_CELLS: usize = 1 << 16;
         let (r1, c1) = top_left;
         let sheet_key = key.to_lowercase();
         let width = values.iter().map(Vec::len).max().unwrap_or(0) as u32;
@@ -5552,11 +5557,19 @@ impl Vm {
                 }
             }
         }
-        self.workbook_formula_dirty
-            .entry(sheet_key.clone())
-            .or_default()
-            .extend(changed.iter().copied());
-        self.workbook_formula_tracking_valid = true;
+        if changed.len() > BULK_WRITE_DIRTY_CELLS {
+            // Remembering a million written cells one by one costs more than
+            // the full workbook recalculation it would save: the next
+            // recalculation rebuilds instead.
+            self.workbook_formula_dirty.clear();
+            self.workbook_formula_tracking_valid = false;
+        } else {
+            self.workbook_formula_dirty
+                .entry(sheet_key.clone())
+                .or_default()
+                .extend(changed.iter().copied());
+            self.workbook_formula_tracking_valid = true;
+        }
         self.workbook_formula_structure_dirty |= formula_structure_changed;
         self.update_cached_tiles_for_rect(&sheet_key, (r1, c1), values);
         if formula_structure_changed {
@@ -14051,7 +14064,14 @@ impl Vm {
         let Ok(xml) = reader::decode_xml_part(bytes) else {
             return Ok(());
         };
-        let declarations = reader::xlsx_defined_name_decls(&xml)?;
+        let mut declarations = reader::xlsx_defined_name_decls(&xml)?;
+        if declarations.iter().any(|d| d.local_sheet_id.is_some())
+            && let Ok(Some(rels)) =
+                reader::read_raw_zip_entry_if_present(path, "xl/_rels/workbook.xml.rels")
+            && let Ok(rels) = String::from_utf8(rels)
+        {
+            declarations = reader::remap_local_sheet_ids(declarations, &xml, &rels);
+        }
         self.load_simple_defined_names_from_decls(&declarations)
     }
 

@@ -522,3 +522,178 @@ fn prefixed_spreadsheetml_streams_and_saves_in_its_namespace() {
         assert!(xml.contains(&format!("xmlns=\"{ns}\"")), "{part}: {xml}");
     }
 }
+
+/// A workbook whose `<sheets>` mixes worksheets with a chart sheet and an
+/// Excel 4.0 macro sheet (calamine #802; about 40 files of the real-world
+/// corpus failed with "worksheet relationship is missing").
+fn mixed_sheet_workbook(path: &Path) {
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>",
+        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+        "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+        "<Override PartName=\"/xl/chartsheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml\"/>",
+        "<Override PartName=\"/xl/macrosheets/sheet1.xml\" ContentType=\"application/vnd.ms-excel.macrosheet+xml\"/>",
+        "</Types>"
+    );
+    let workbook = format!(
+        "<workbook xmlns=\"{ns}\" xmlns:r=\"{r}\"><sheets>\
+         <sheet name=\"Chart1\" sheetId=\"3\" r:id=\"rId3\"/>\
+         <sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/>\
+         <sheet name=\"Macro1\" sheetId=\"4\" state=\"hidden\" r:id=\"rId4\"/>\
+         <sheet name=\"After\" sheetId=\"2\" r:id=\"rId2\"/>\
+         </sheets><definedNames>\
+         <definedName name=\"Loc\" localSheetId=\"3\">After!$A$1</definedName>\
+         <definedName name=\"ChartLocal\" localSheetId=\"0\">Data!$A$1</definedName>\
+         </definedNames></workbook>"
+    );
+    let rels = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"{r}/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
+         <Relationship Id=\"rId2\" Type=\"{r}/worksheet\" Target=\"worksheets/sheet2.xml\"/>\
+         <Relationship Id=\"rId3\" Type=\"{r}/chartsheet\" Target=\"/xl/chartsheets/sheet1.xml\"/>\
+         <Relationship Id=\"rId4\" Type=\"http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet\" Target=\"macrosheets/sheet1.xml\"/>\
+         </Relationships>"
+    );
+    write_zip(
+        path,
+        &[
+            ("[Content_Types].xml", content_types.to_string()),
+            ("_rels/.rels", ROOT_RELS.to_string()),
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            (
+                "xl/worksheets/sheet1.xml",
+                format!(
+                    "<worksheet xmlns=\"{ns}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>5</v></c></row></sheetData></worksheet>"
+                ),
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                format!(
+                    "<worksheet xmlns=\"{ns}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>7</v></c><c r=\"B1\"><f>Loc*2</f><v>14</v></c></row></sheetData></worksheet>"
+                ),
+            ),
+            (
+                "xl/chartsheets/sheet1.xml",
+                format!(
+                    "<chartsheet xmlns=\"{ns}\"><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews></chartsheet>"
+                ),
+            ),
+            (
+                "xl/macrosheets/sheet1.xml",
+                format!(
+                    "<xm:macrosheet xmlns=\"{ns}\" xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"><sheetData/></xm:macrosheet>"
+                ),
+            ),
+        ],
+    );
+}
+
+fn number(v: &elixcee::types::Variant) -> f64 {
+    match v {
+        elixcee::types::Variant::Integer(n) => *n as f64,
+        elixcee::types::Variant::Float(n) => *n,
+        other => panic!("not a number: {other:?}"),
+    }
+}
+
+#[test]
+fn chart_and_macro_sheets_are_skipped_when_reading() {
+    let dir = temp_dir("mixed-sheets-read");
+    let path = dir.join("mixed.xlsm");
+    mixed_sheet_workbook(&path);
+    let path = path.to_str().unwrap();
+
+    let sheets = reader::read_workbook(path).unwrap();
+    let names: Vec<_> = sheets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Data", "After"]);
+    let values = reader::read_values(path, None).unwrap();
+    assert_eq!(values.len(), 1);
+    let rows = reader::rows::RowReader::open(path, Some("After"), Default::default())
+        .unwrap()
+        .count();
+    assert_eq!(rows, 1);
+
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path).unwrap();
+    vm.recalculate_all().unwrap();
+    let after = vm.get_sheet_cells("after").unwrap();
+    // `Loc` is scoped to After (localSheetId 3 counts the chart and macro sheets).
+    assert_eq!(number(&after.get(&(1, 2)).unwrap().value), 14.0);
+}
+
+#[test]
+fn chart_and_macro_sheets_survive_a_save() {
+    let dir = temp_dir("mixed-sheets-save");
+    let path = dir.join("mixed.xlsm");
+    let out = dir.join("out.xlsm");
+    mixed_sheet_workbook(&path);
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path.to_str().unwrap()).unwrap();
+    save_workbook(&vm, out.to_str().unwrap()).unwrap();
+
+    let workbook = read_part(&out, "xl/workbook.xml");
+    let order: Vec<_> = ["Chart1", "Data", "Macro1", "After"]
+        .iter()
+        .map(|name| workbook.find(&format!("name=\"{name}\"")).unwrap())
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{workbook}");
+    assert!(workbook.contains("localSheetId=\"3\""), "{workbook}");
+    assert!(
+        workbook.contains("name=\"ChartLocal\" localSheetId=\"0\""),
+        "{workbook}"
+    );
+    assert!(workbook.contains("state=\"hidden\""), "{workbook}");
+    let rels = read_part(&out, "xl/_rels/workbook.xml.rels");
+    assert!(rels.contains("/chartsheet\""), "{rels}");
+    assert!(rels.contains("/xlMacrosheet\""), "{rels}");
+    // Every r:id in <sheets> resolves to a relationship.
+    for id in workbook.split("r:id=\"").skip(1) {
+        let id = &id[..id.find('"').unwrap()];
+        assert!(
+            rels.contains(&format!("Id=\"{id}\"")),
+            "{id} missing: {rels}"
+        );
+    }
+
+    let mut again = Vm::new();
+    again.load_workbook_file(out.to_str().unwrap()).unwrap();
+    again.recalculate_all().unwrap();
+    let after = again.get_sheet_cells("after").unwrap();
+    assert_eq!(number(&after.get(&(1, 2)).unwrap().value), 14.0);
+}
+
+#[test]
+fn sheet_local_names_count_chart_sheets_after_a_worksheet_is_deleted() {
+    let dir = temp_dir("mixed-sheets-delete");
+    let path = dir.join("mixed.xlsm");
+    let out = dir.join("out.xlsm");
+    mixed_sheet_workbook(&path);
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path.to_str().unwrap()).unwrap();
+    vm.delete_sheet("Data").unwrap();
+    save_workbook(&vm, out.to_str().unwrap()).unwrap();
+
+    // Written order: Chart1, Macro1, After.
+    let workbook = read_part(&out, "xl/workbook.xml");
+    let order: Vec<_> = ["Chart1", "Macro1", "After"]
+        .iter()
+        .map(|name| workbook.find(&format!("name=\"{name}\"")).unwrap())
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{workbook}");
+    assert!(!workbook.contains("name=\"Data\""), "{workbook}");
+    assert!(
+        workbook.contains("name=\"Loc\" localSheetId=\"2\""),
+        "{workbook}"
+    );
+    assert!(
+        workbook.contains("name=\"ChartLocal\" localSheetId=\"0\""),
+        "{workbook}"
+    );
+}

@@ -414,6 +414,11 @@ fn read_values_impl(
     validate_workbook_model_count(sheet_refs.len())?;
     let rels_xml = zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
     let rels = xlsx_worksheet_rels(&rels_xml)?;
+    let other_sheets = super::xlsx_non_worksheet_sheet_rels(&rels_xml);
+    let sheet_refs: Vec<_> = sheet_refs
+        .into_iter()
+        .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
+        .collect();
     let chosen = choose_sheet(sheet_refs.iter().map(|(name, ..)| name.as_str()), sheet)?;
     let (name, rid, _, _) = &sheet_refs[chosen];
     let target = rels

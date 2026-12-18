@@ -68,9 +68,9 @@ BIFF2–BIFF5 `.xls`.
 
 Real gaps, largest first:
 
-- **Workbooks with a chart sheet, dialog sheet or Excel 4 macro sheet do not
-  open** ("worksheet relationship is missing for Chart1"): about 40 files.
-  The reader only accepts worksheet relationships.
+- ~~**Workbooks with a chart sheet, dialog sheet or Excel 4 macro sheet do not
+  open**~~ ("worksheet relationship is missing for Chart1"): about 40 files.
+  Fixed: those sheets are skipped when reading and kept on save.
 - **Defined names in `.xls` files are not loaded**, so formulas that use
   them are `#NAME?`; this is most of the `.xls` recalculation gap (82% of
   cells match, against 97.6% for Excel-saved `.xlsx`). Belongs with the
