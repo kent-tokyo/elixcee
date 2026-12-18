@@ -11,6 +11,7 @@
 //! changes made to a host workbook stay in memory.
 
 use super::*;
+use crate::CellMap;
 
 /// Start of every host-workbook sheet key. Excel forbids `[` in sheet
 /// names, so no ThisWorkbook sheet key can collide with one.
@@ -165,11 +166,7 @@ impl Vm {
 
     /// Cell values of one host workbook sheet (after a run, including what
     /// the macro wrote there), or `None` when there is no such sheet.
-    pub fn host_workbook_cells(
-        &self,
-        workbook: &str,
-        sheet: &str,
-    ) -> Option<&HashMap<(u32, u32), CellContent>> {
+    pub fn host_workbook_cells(&self, workbook: &str, sheet: &str) -> Option<&CellMap> {
         let wb = self
             .host_workbooks
             .iter()

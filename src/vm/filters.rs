@@ -7,6 +7,7 @@
 //! API uses, so a filter set from VBA is saved as a real `<autoFilter>`.
 
 use super::*;
+use crate::CellMap;
 
 /// The `AutoFilter` object of a worksheet (`table: None`) or of a table.
 #[derive(Debug, Clone, PartialEq)]
@@ -678,10 +679,10 @@ impl Vm {
         let crit = *criteria
             .single_rect()
             .ok_or_else(|| ADVANCED_FILTER_FAILED.to_string())?;
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let list_cells = self.sheets.get(sheet).unwrap_or(&empty);
         let crit_cells = self.sheets.get(&criteria.sheet).unwrap_or(&empty);
-        let value_at = |cells: &HashMap<(u32, u32), CellContent>, row: u32, col: u32| {
+        let value_at = |cells: &CellMap, row: u32, col: u32| {
             cells
                 .get(&(row, col))
                 .map(|cell| cell.value.clone())
@@ -746,7 +747,7 @@ impl Vm {
     /// `rows` without later rows whose `columns` repeat an earlier row
     /// (compared as text, ignoring case, as Excel does).
     fn unique_rows(&self, sheet: &str, _list: Rect, rows: &[u32], columns: &[u32]) -> Vec<u32> {
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
         let mut seen = HashSet::new();
         rows.iter()

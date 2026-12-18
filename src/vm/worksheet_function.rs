@@ -3,6 +3,7 @@
 //! Range arguments' addresses and evaluated against their sheet.
 
 use super::*;
+use crate::CellMap;
 
 impl Vm {
     /// Evaluates worksheet function `func` with VBA arguments `args`.
@@ -141,7 +142,7 @@ impl Vm {
             .iter()
             .position(|name| name == sheet)
             .map_or(1, |index| index + 1);
-        let empty = HashMap::new();
+        let empty = CellMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
         let _hidden = self.hidden_rows_guard(sheet);
         formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {

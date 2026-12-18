@@ -3,7 +3,6 @@ use elixcee::formula::eval::evaluate;
 use elixcee::formula::parser::parse as fparse;
 use elixcee::parser::parse;
 use elixcee::vm::{CellContent, Variant, Vm};
-use std::collections::HashMap;
 
 // ── VBA macro benchmarks ───────────────────────────────────────────────────────
 
@@ -179,7 +178,7 @@ fn bench_append_row_5000(c: &mut Criterion) {
 }
 
 fn reference_read_rect(vm: &Vm, r1: u32, c1: u32, r2: u32, c2: u32) -> Vec<Vec<Variant>> {
-    let empty = HashMap::new();
+    let empty = elixcee::CellMap::new();
     let cells = vm.get_sheet_cells("sheet1").unwrap_or(&empty);
     (r1..=r2)
         .map(|row| {
@@ -390,7 +389,7 @@ fn bench_write_rect_threshold_calibration(c: &mut Criterion) {
 
 fn bench_formula_sum(c: &mut Criterion) {
     // SUM(A1:A1000) over 1000 cells
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     for row in 1u32..=1000 {
         cells.insert(
             (row, 1),
@@ -408,7 +407,7 @@ fn bench_formula_sum(c: &mut Criterion) {
 
 fn bench_formula_sumif(c: &mut Criterion) {
     // SUMIF(A1:A1000, ">500", B1:B1000)
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     for row in 1u32..=1000 {
         cells.insert(
             (row, 1),
@@ -433,7 +432,7 @@ fn bench_formula_sumif(c: &mut Criterion) {
 
 fn bench_formula_vlookup(c: &mut Criterion) {
     // VLOOKUP on a 1000-row table
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     for row in 1u32..=1000 {
         cells.insert(
             (row, 1),
@@ -460,7 +459,7 @@ fn bench_formula_dsum(c: &mut Criterion) {
     // DSUM over 1000-row database
     // Col A = category (even/odd), Col B = value
     // Criteria: category = "even"
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     cells.insert(
         (1, 1),
         CellContent {
@@ -515,7 +514,7 @@ fn bench_formula_dsum(c: &mut Criterion) {
 
 fn bench_formula_filter(c: &mut Criterion) {
     // FILTER(A1:A1000, B1:B1000>500)
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     for row in 1u32..=1000 {
         cells.insert(
             (row, 1),
@@ -672,7 +671,7 @@ fn bench_recalculate_dirty_propagation(c: &mut Criterion) {
 
 fn bench_formula_countif_wildcard(c: &mut Criterion) {
     // COUNTIF(A1:A1000,"*son") — suffix wildcard, no DP needed with fast path
-    let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+    let mut cells: elixcee::CellMap = elixcee::CellMap::new();
     let names = [
         "Jackson", "Mason", "Wilson", "Johnson", "Anderson", "Thompson", "Martin", "Cooper",
         "Evans", "Murphy",

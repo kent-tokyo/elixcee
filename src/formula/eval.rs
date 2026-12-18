@@ -1,3 +1,4 @@
+use crate::CellMap;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -253,7 +254,7 @@ pub(crate) struct UsedExtent {
 }
 
 impl UsedExtent {
-    pub(crate) fn of(cells: &HashMap<(u32, u32), CellContent>, stride: u32) -> Self {
+    pub(crate) fn of(cells: &CellMap, stride: u32) -> Self {
         let mut extent = UsedExtent {
             stride: stride.max(1),
             ..Default::default()
@@ -376,10 +377,7 @@ pub(crate) fn clamp_whole_lines(expr: &FormulaExpr, extent: &UsedExtent) -> Form
 /// Evaluates a cell's whole formula (errors become `#VALUE!`, see
 /// `evaluate_cell`), with whole-column/whole-row ranges
 /// clamped to the used area of `cells` first (see `UsedExtent`).
-pub(crate) fn evaluate_formula(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+pub(crate) fn evaluate_formula(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     if !is_whole_line(expr) {
         return evaluate_cell(expr, cells);
     }
@@ -393,7 +391,7 @@ pub(crate) fn evaluate_formula(
 /// at most once per loop (into `extent`), and only if some formula needs it.
 pub(crate) fn evaluate_formula_lazy(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     extent: &std::cell::OnceCell<UsedExtent>,
 ) -> Result<Variant, String> {
     if !is_whole_line(expr) {
@@ -403,10 +401,7 @@ pub(crate) fn evaluate_formula_lazy(
     evaluate_cell(&clamp_whole_lines(expr, extent), cells)
 }
 
-pub fn evaluate(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     if references_another_sheet(expr) {
         return Err("cross-sheet formula evaluation requires a workbook context".into());
     }
@@ -486,10 +481,7 @@ pub fn evaluate(
 /// fails (a type the operation can't use, an unsupported argument shape, a
 /// size limit), that cell becomes `#VALUE!` -- one bad cell never aborts a
 /// whole recalculation, as in Excel. Only cancellation still propagates.
-pub(crate) fn evaluate_cell(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+pub(crate) fn evaluate_cell(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     match evaluate(expr, cells) {
         // A formula never shows a blank: `=A1` on an empty A1 is 0 in Excel.
         Ok(Variant::Empty) => Ok(Variant::Integer(0)),
@@ -504,10 +496,7 @@ pub(crate) fn evaluate_cell(
 /// `{1,2;3,4}` (parsed into `ARRAY_LITERAL_FN` of `ARRAY_ROW_FN` rows): a
 /// flat row-major array; `array_shape_for_expr` reports its real shape. A
 /// 1x1 constant is a plain scalar, as in Excel.
-fn eval_array_literal(
-    rows: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn eval_array_literal(rows: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut values = Vec::new();
     for row in rows {
         let FormulaExpr::FuncCall { args, .. } = row else {
@@ -537,10 +526,7 @@ fn array_literal_shape(expr: &FormulaExpr) -> Option<(usize, usize)> {
 /// Evaluates an operand of an arithmetic/comparison operator: a range is
 /// lifted to its row-major array (Excel's array evaluation, e.g.
 /// `A1:A5*2` or `SUMPRODUCT((A1:A5>2)*A1:A5)`); everything else as usual.
-fn evaluate_operand(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     match expr {
         FormulaExpr::Range { .. } => Ok(Variant::Array(collect_values(expr, cells)?)),
         _ => evaluate(expr, cells),
@@ -553,7 +539,7 @@ fn evaluate_operand(
 fn broadcast_binary(
     lhs: &FormulaExpr,
     rhs: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
 ) -> Result<Variant, String> {
     let l = evaluate_operand(lhs, cells)?;
@@ -621,7 +607,7 @@ fn eval_binop(
     op: &BinOpKind,
     lhs: &FormulaExpr,
     rhs: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     broadcast_binary(lhs, rhs, cells, &|l, r| eval_scalar_binop(op, l, r))
 }
@@ -855,10 +841,7 @@ fn as_f64(v: &Variant) -> Option<f64> {
 
 /// Expand a single formula argument into a flat list of Variant values.
 /// Range → all cells row-major. Scalar → single value.
-fn collect_values(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<Variant>, String> {
+fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<Variant>, String> {
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => {
             let (rmin, rmax) = (r1.min(r2), r1.max(r2));
@@ -897,10 +880,7 @@ fn collect_values(
 /// OFFSET is a reference-producing function.  Keeping the reference expansion
 /// here (rather than returning only its top-left cell) lets aggregators and
 /// dynamic-array consumers share the same height/width semantics.
-fn offset_values(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<Variant>, String> {
+fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<Variant>, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("OFFSET requires 3 to 5 arguments".into());
     }
@@ -972,10 +952,7 @@ fn offset_values(
     Ok(values)
 }
 
-fn collect_all(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<Variant>, String> {
+fn collect_all(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<Variant>, String> {
     let mut out = vec![];
     for a in args {
         out.extend(collect_values(a, cells)?);
@@ -995,7 +972,7 @@ fn flatten_values(values: Vec<Variant>) -> Vec<Variant> {
 /// bounded-array representation.
 fn collect_numeric_values_with_errors(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Vec<f64>, ExcelError> {
     let values = collect_all(args, cells).map_err(|_| ExcelError::Value)?;
     let mut numbers = Vec::new();
@@ -1032,10 +1009,7 @@ fn collect_numeric_values_with_errors(
     Ok(numbers)
 }
 
-fn expression_shape(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<(u64, u64), String> {
+fn expression_shape(expr: &FormulaExpr, cells: &CellMap) -> Result<(u64, u64), String> {
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => Ok((
             (r1.max(r2) - r1.min(r2) + 1) as u64,
@@ -1048,7 +1022,7 @@ fn expression_shape(
 fn ensure_same_shape(
     expected: (u64, u64),
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     function_name: &str,
 ) -> Result<(), String> {
     if expression_shape(expr, cells)? != expected {
@@ -1057,7 +1031,7 @@ fn ensure_same_shape(
     Ok(())
 }
 
-fn cell_val(cells: &HashMap<(u32, u32), CellContent>, row: u32, col: u32) -> Variant {
+fn cell_val(cells: &CellMap, row: u32, col: u32) -> Variant {
     cells
         .get(&(row, col))
         .map(|c| c.value.clone())
@@ -1065,17 +1039,13 @@ fn cell_val(cells: &HashMap<(u32, u32), CellContent>, row: u32, col: u32) -> Var
 }
 
 /// Borrow a cell value without cloning. Returns `None` for missing/empty cells.
-fn cell_ref(cells: &HashMap<(u32, u32), CellContent>, row: u32, col: u32) -> Option<&Variant> {
+fn cell_ref(cells: &CellMap, row: u32, col: u32) -> Option<&Variant> {
     cells.get(&(row, col)).map(|c| &c.value)
 }
 
 // ── Function dispatch ─────────────────────────────────────────────────────────
 
-fn eval_func(
-    name: &str,
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     match name {
         "SUM" => func_sum(args, cells),
         "AVERAGE" => func_average(args, cells),
@@ -1573,10 +1543,7 @@ fn func_external_boundary(name: &str) -> Result<Variant, String> {
     Ok(Variant::Error(ExcelError::NA))
 }
 
-fn func_translate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_translate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Ok(Variant::Error(ExcelError::NA));
     }
@@ -1597,10 +1564,7 @@ fn func_translate(
 
 // ── Arithmetic ────────────────────────────────────────────────────────────────
 
-fn func_sum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     // Fast path: single Range — iterate cell refs without cloning into Vec<Variant>
     if args.len() == 1
         && let FormulaExpr::Range { c1, r1, c2, r2, .. } = &args[0]
@@ -1627,10 +1591,7 @@ fn func_sum(
     Ok(as_integer_if_whole(sum))
 }
 
-fn func_average(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_average(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     // Excel includes numeric text and logical values supplied as direct
     // arguments to AVERAGE, while values of those types inside a reference
     // remain excluded. `collect_direct_numeric_args` applies that distinction
@@ -1652,7 +1613,7 @@ fn func_average(
 /// scalar argument.
 fn collect_direct_numeric_args(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     coerce_direct: bool,
 ) -> Result<Vec<f64>, ExcelError> {
     let mut values = Vec::new();
@@ -1704,10 +1665,7 @@ fn collect_direct_numeric_args(
     Ok(values)
 }
 
-fn func_percentof(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_percentof(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("PERCENTOF requires 2 arguments".into());
     }
@@ -1746,10 +1704,7 @@ fn append_a_value(value: Variant, values: &mut Vec<f64>) -> Result<(), ExcelErro
     Ok(())
 }
 
-fn collect_a_values(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<f64>, ExcelError> {
+fn collect_a_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<f64>, ExcelError> {
     let mut values = Vec::new();
     for value in collect_all(args, cells).map_err(|_| ExcelError::Value)? {
         append_a_value(value, &mut values)?;
@@ -1757,10 +1712,7 @@ fn collect_a_values(
     Ok(values)
 }
 
-fn func_averagea(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_averagea(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match collect_a_values(args, cells) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
@@ -1773,10 +1725,7 @@ fn func_averagea(
     ))
 }
 
-fn func_min(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_min(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     // Excel coerces numeric text and logical values supplied directly to MIN;
     // the same values inside a referenced range remain excluded.
     let values = match collect_direct_numeric_args(args, cells, true) {
@@ -1788,10 +1737,7 @@ fn func_min(
         .ok_or_else(|| "MIN: no numeric values".into())
 }
 
-fn func_max(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_max(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     // Keep direct-argument coercion aligned with Excel while preserving
     // reference semantics for text and logical cells.
     let values = match collect_direct_numeric_args(args, cells, true) {
@@ -1803,10 +1749,7 @@ fn func_max(
         .ok_or_else(|| "MAX: no numeric values".into())
 }
 
-fn func_mina(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mina(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match collect_a_values(args, cells) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
@@ -1816,10 +1759,7 @@ fn func_mina(
     ))
 }
 
-fn func_maxa(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_maxa(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match collect_a_values(args, cells) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
@@ -1829,10 +1769,7 @@ fn func_maxa(
     ))
 }
 
-fn func_count(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_count(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut count = 0usize;
     for arg in args {
         let is_reference = matches!(arg, FormulaExpr::Range { .. })
@@ -1874,10 +1811,7 @@ fn func_count(
     Ok(Variant::Integer(count as i64))
 }
 
-fn func_counta(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_counta(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut count = 0usize;
     for value in collect_all(args, cells)? {
         count += match value {
@@ -1897,11 +1831,7 @@ fn func_counta(
     Ok(Variant::Integer(count as i64))
 }
 
-fn func_parity(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    even: bool,
-) -> Result<Variant, String> {
+fn func_parity(args: &[FormulaExpr], cells: &CellMap, even: bool) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err(format!(
             "{} requires 1 argument",
@@ -1918,10 +1848,7 @@ fn func_parity(
 
 // ── Logical ───────────────────────────────────────────────────────────────────
 
-fn func_if(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("IF requires 2 or 3 arguments".into());
     }
@@ -1984,10 +1911,7 @@ fn func_if(
     }
 }
 
-fn func_and(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_and(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut first_error = None;
     let mut result = true;
     for a in args {
@@ -2024,10 +1948,7 @@ fn func_and(
     Ok(Variant::Boolean(result))
 }
 
-fn func_or(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_or(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut first_error = None;
     let mut result = false;
     for a in args {
@@ -2064,10 +1985,7 @@ fn func_or(
     Ok(Variant::Boolean(result))
 }
 
-fn func_not(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_not(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("NOT requires 1 argument".into());
     }
@@ -2107,10 +2025,7 @@ fn func_boolean_constant(args: &[FormulaExpr], value: bool) -> Result<Variant, S
     Ok(Variant::Boolean(value))
 }
 
-fn func_iferror(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_iferror(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("IFERROR requires 2 arguments".into());
     }
@@ -2133,10 +2048,7 @@ fn func_iferror(
 /// Unlike IFERROR, IFNA must preserve other worksheet errors such as
 /// `#DIV/0!` and `#VALUE!`. The fallback remains lazy so lookup formulas do
 /// not evaluate an unused branch.
-fn func_ifna(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ifna(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("IFNA requires 2 arguments".into());
     }
@@ -2188,10 +2100,7 @@ fn map_error_fallback(
 
 // ── Text ──────────────────────────────────────────────────────────────────────
 
-fn func_left(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_left(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("LEFT requires 1 or 2 arguments".into());
     }
@@ -2204,10 +2113,7 @@ fn func_left(
     Ok(Variant::Str(s.chars().take(n).collect()))
 }
 
-fn func_right(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_right(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("RIGHT requires 1 or 2 arguments".into());
     }
@@ -2223,10 +2129,7 @@ fn func_right(
     ))
 }
 
-fn func_mid(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mid(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("MID requires 3 arguments".into());
     }
@@ -2236,10 +2139,7 @@ fn func_mid(
     Ok(Variant::Str(s.chars().skip(start).take(len).collect()))
 }
 
-fn func_len(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_len(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LEN requires 1 argument".into());
     }
@@ -2257,10 +2157,7 @@ fn str_byte_len(s: &str) -> usize {
     s.chars().map(char_byte_width).sum()
 }
 
-fn func_lenb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lenb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LENB requires 1 argument".into());
     }
@@ -2269,10 +2166,7 @@ fn func_lenb(
     ))
 }
 
-fn func_leftb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_leftb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("LEFTB requires 1 or 2 arguments".into());
     }
@@ -2295,10 +2189,7 @@ fn func_leftb(
     Ok(Variant::Str(result))
 }
 
-fn func_rightb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rightb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("RIGHTB requires 1 or 2 arguments".into());
     }
@@ -2323,10 +2214,7 @@ fn func_rightb(
     Ok(Variant::Str(result.into_iter().collect()))
 }
 
-fn func_midb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_midb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("MIDB requires 3 arguments".into());
     }
@@ -2355,10 +2243,7 @@ fn round_multiplier(num_digits: i32) -> f64 {
     10_f64.powi(num_digits)
 }
 
-fn func_round(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_round(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("ROUND requires 2 arguments".into());
     }
@@ -2368,10 +2253,7 @@ fn func_round(
     Ok(as_integer_if_whole((num * mult).round() / mult))
 }
 
-fn func_roundup(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_roundup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("ROUNDUP requires 2 arguments".into());
     }
@@ -2386,10 +2268,7 @@ fn func_roundup(
     Ok(as_integer_if_whole(result / mult))
 }
 
-fn func_rounddown(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rounddown(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("ROUNDDOWN requires 2 arguments".into());
     }
@@ -2404,10 +2283,7 @@ fn func_rounddown(
     Ok(as_integer_if_whole(result / mult))
 }
 
-fn func_concatenate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_concatenate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut s = String::new();
     for a in args {
         s.push_str(&to_str(&evaluate(a, cells)?));
@@ -2415,10 +2291,7 @@ fn func_concatenate(
     Ok(Variant::Str(s))
 }
 
-fn func_text(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("TEXT requires 2 arguments".into());
     }
@@ -2450,7 +2323,7 @@ fn func_text(
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
 
-type RangeFn = fn(&[FormulaExpr], &HashMap<(u32, u32), CellContent>) -> Result<Variant, String>;
+type RangeFn = fn(&[FormulaExpr], &CellMap) -> Result<Variant, String>;
 
 /// Calls a range-only function `f` with `args[table]` given as an array
 /// constant: the constant is laid out in a private cell map at `A1` and
@@ -2459,7 +2332,7 @@ type RangeFn = fn(&[FormulaExpr], &HashMap<(u32, u32), CellContent>) -> Result<V
 fn with_materialized_table(
     args: &[FormulaExpr],
     table: usize,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     f: RangeFn,
 ) -> Result<Variant, String> {
     let (rows, cols) = array_literal_shape(&args[table]).unwrap_or((1, 1));
@@ -2467,7 +2340,7 @@ fn with_materialized_table(
         Variant::Array(values) => values,
         scalar => vec![scalar],
     };
-    let mut local = HashMap::with_capacity(values.len());
+    let mut local = CellMap::with_capacity(values.len());
     for (index, value) in values.into_iter().enumerate() {
         let (row, col) = (
             (index / cols.max(1)) as u32 + 1,
@@ -2538,10 +2411,7 @@ fn lookup_mode(value: &Variant) -> Result<i32, String> {
     Ok(number as i32)
 }
 
-fn func_vlookup(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("VLOOKUP requires 3 or 4 arguments".into());
     }
@@ -2612,10 +2482,7 @@ fn func_vlookup(
     }
 }
 
-fn func_hlookup(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("HLOOKUP requires 3 or 4 arguments".into());
     }
@@ -2687,10 +2554,7 @@ fn func_hlookup(
     }
 }
 
-fn func_index(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 4 {
         return Err("INDEX requires 2 to 4 arguments".into());
     }
@@ -2803,10 +2667,7 @@ fn func_index(
     }
 }
 
-fn func_match_fn(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("MATCH requires 2 or 3 arguments".into());
     }
@@ -2947,10 +2808,7 @@ fn pivot_data_header_matches(actual: &str, wanted: &str) -> bool {
 /// connections or inventing cache records. The supported shape has a header
 /// row containing the value field, field labels with row/column items, and an
 /// optional `Grand Total` row. Unrecognized PivotTable layouts fail closed.
-fn func_getpivotdata(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_getpivotdata(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 254 || !(args.len() - 2).is_multiple_of(2) {
         return Err("GETPIVOTDATA requires 2 to 254 arguments with field/item pairs".into());
     }
@@ -3324,10 +3182,7 @@ fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
 
 // ── Statistical ───────────────────────────────────────────────────────────────
 
-fn func_countif(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_countif(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("COUNTIF requires 2 arguments".into());
     }
@@ -3343,10 +3198,7 @@ fn func_countif(
     }
 }
 
-fn func_sumif(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("SUMIF requires 2 or 3 arguments".into());
     }
@@ -3384,10 +3236,7 @@ fn func_sumif(
     Ok(as_integer_if_whole(total))
 }
 
-fn func_sumifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("SUMIFS requires sum_range then pairs of (range,criteria)".into());
     }
@@ -3423,10 +3272,7 @@ fn func_sumifs(
     Ok(as_integer_if_whole(total))
 }
 
-fn func_countifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_countifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || !args.len().is_multiple_of(2) {
         return Err("COUNTIFS requires pairs of (range,criteria)".into());
     }
@@ -3486,10 +3332,7 @@ fn func_countifs(
     }
 }
 
-fn func_median(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_median(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("MEDIAN requires at least 1 argument".into());
     }
@@ -3510,11 +3353,7 @@ fn func_median(
     Ok(as_integer_if_whole(result))
 }
 
-fn func_mode_mult(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    spill: bool,
-) -> Result<Variant, String> {
+fn func_mode_mult(args: &[FormulaExpr], cells: &CellMap, spill: bool) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("MODE.MULT requires at least 1 argument".into());
     }
@@ -3553,10 +3392,7 @@ fn func_mode_mult(
     }
 }
 
-fn func_frequency(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_frequency(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("FREQUENCY requires 2 arguments".into());
     }
@@ -3584,10 +3420,7 @@ fn func_frequency(
     ))
 }
 
-fn func_prob(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_prob(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(3..=4).contains(&args.len()) {
         return Err("PROB requires 3 or 4 arguments".into());
     }
@@ -3628,10 +3461,7 @@ fn func_prob(
     ))
 }
 
-fn func_product(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_product(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("PRODUCT requires at least 1 argument".into());
     }
@@ -3645,10 +3475,7 @@ fn func_product(
     Ok(as_integer_if_whole(product))
 }
 
-fn func_rank(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("RANK requires 2 or 3 arguments".into());
     }
@@ -3670,10 +3497,7 @@ fn func_rank(
     Ok(Variant::Integer(rank as i64))
 }
 
-fn func_rank_avg(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rank_avg(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("RANK.AVG requires 2 or 3 arguments".into());
     }
@@ -3706,10 +3530,7 @@ fn func_rank_avg(
 
 // ── Conditional ───────────────────────────────────────────────────────────────
 
-fn func_ifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || !args.len().is_multiple_of(2) {
         return Err("IFS requires an even number of arguments".into());
     }
@@ -3902,10 +3723,7 @@ fn english_month_number(token: &str) -> Option<f64> {
     }
 }
 
-fn func_date(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_date(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("DATE requires 3 arguments".into());
     }
@@ -3915,20 +3733,14 @@ fn func_date(
     normalize_date_components(year_value, month_value, day_value)
 }
 
-fn func_today(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_today(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if !args.is_empty() {
         return Err("TODAY takes no arguments".into());
     }
     Ok(Variant::Date(today_serial()))
 }
 
-fn func_eomonth(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_eomonth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("EOMONTH requires 2 arguments".into());
     }
@@ -3944,10 +3756,7 @@ fn func_eomonth(
     Ok(Variant::Date(date_to_serial(y, m, last_day)))
 }
 
-fn func_networkdays(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_networkdays(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("NETWORKDAYS requires 2 or 3 arguments".into());
     }
@@ -3977,10 +3786,7 @@ fn func_networkdays(
 
 // ── ROW ───────────────────────────────────────────────────────────────────────
 
-fn func_row(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_row(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     match args.first() {
         None => Ok(Variant::Integer(caller_cell().0 as i64)),
         Some(FormulaExpr::CellRef { row, .. }) => Ok(Variant::Integer(sheet_row(*row))),
@@ -3998,10 +3804,7 @@ fn sheet_row(row: u32) -> i64 {
     (row % crate::formula::workbook::SHEET_ROW_STRIDE) as i64
 }
 
-fn func_rows(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rows(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ROWS requires 1 argument".into());
     }
@@ -4015,7 +3818,7 @@ fn func_rows(
 /// ROWS/COLUMNS silently report a false dimension.
 fn formula_array_dimensions(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Option<(u32, u32)>, String> {
     if let Some((rows, cols)) = array_literal_shape(expr) {
         return Ok(Some((rows as u32, cols as u32)));
@@ -4189,10 +3992,7 @@ fn approximate_lookup_index(
     best
 }
 
-fn func_xlookup(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 6 {
         return Err("XLOOKUP requires 3 to 6 arguments".into());
     }
@@ -4290,7 +4090,7 @@ fn is_nested_aggregate_formula(formula: &str) -> bool {
 /// ignored.
 fn collect_aggregate_values(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     ignore_nested: bool,
     skip: RowSkip,
 ) -> Result<Vec<Variant>, String> {
@@ -4336,10 +4136,7 @@ fn collect_aggregate_values(
     Ok(values)
 }
 
-fn aggregate_option(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<u32, String> {
+fn aggregate_option(expr: &FormulaExpr, cells: &CellMap) -> Result<u32, String> {
     let value = to_float(&evaluate(expr, cells)?)?;
     if !value.is_finite() || value.fract() != 0.0 || !(0.0..=7.0).contains(&value) {
         return Err("AGGREGATE: options must be an integer from 0 to 7".into());
@@ -4347,10 +4144,7 @@ fn aggregate_option(
     Ok(value as u32)
 }
 
-fn func_subtotal(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_subtotal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("SUBTOTAL requires at least 2 arguments".into());
     }
@@ -4445,10 +4239,7 @@ fn func_subtotal(
 
 // ── Additional Numerical ─────────────────────────────────────────────────────
 
-fn func_averageif(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_averageif(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("AVERAGEIF requires 2 or 3 arguments".into());
     }
@@ -4476,10 +4267,7 @@ fn func_averageif(
     Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
 }
 
-fn func_averageifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_averageifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("AVERAGEIFS requires avg_range then pairs".into());
     }
@@ -4518,10 +4306,7 @@ fn func_averageifs(
     Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
 }
 
-fn func_int(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_int(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("INT requires 1 argument".into());
     }
@@ -4529,10 +4314,7 @@ fn func_int(
     Ok(as_integer_if_whole(n.floor()))
 }
 
-fn func_large(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("LARGE requires 2 arguments".into());
     }
@@ -4548,10 +4330,7 @@ fn func_large(
     Ok(as_integer_if_whole(nums[k - 1]))
 }
 
-fn func_small(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("SMALL requires 2 arguments".into());
     }
@@ -4567,10 +4346,7 @@ fn func_small(
     Ok(as_integer_if_whole(nums[k - 1]))
 }
 
-fn func_maxifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("MAXIFS requires max_range then pairs".into());
     }
@@ -4607,10 +4383,7 @@ fn func_maxifs(
         .ok_or_else(|| "MAXIFS: no matching values".into())
 }
 
-fn func_minifs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("MINIFS requires min_range then pairs".into());
     }
@@ -4647,10 +4420,7 @@ fn func_minifs(
         .ok_or_else(|| "MINIFS: no matching values".into())
 }
 
-fn func_mod(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mod(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("MOD requires 2 arguments".into());
     }
@@ -4662,10 +4432,7 @@ fn func_mod(
     Ok(as_integer_if_whole(n - d * (n / d).floor()))
 }
 
-fn func_percentile(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_percentile(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("PERCENTILE requires 2 arguments".into());
     }
@@ -4692,10 +4459,7 @@ fn func_percentile(
     Ok(as_integer_if_whole(result))
 }
 
-fn func_percentrank(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_percentrank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("PERCENTRANK requires 2 or 3 arguments".into());
     }
@@ -4764,10 +4528,7 @@ fn percentile_value(mut nums: Vec<f64>, k: f64, exclusive: bool) -> Result<Varia
     Ok(as_integer_if_whole(value))
 }
 
-fn func_percentile_exc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_percentile_exc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("PERCENTILE.EXC requires 2 arguments".into());
     }
@@ -4779,10 +4540,7 @@ fn func_percentile_exc(
     percentile_value(nums, k, true)
 }
 
-fn func_percentrank_exc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_percentrank_exc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("PERCENTRANK.EXC requires 2 or 3 arguments".into());
     }
@@ -4820,7 +4578,7 @@ fn func_percentrank_exc(
 
 fn func_quartile(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     exclusive: bool,
 ) -> Result<Variant, String> {
     if args.len() != 2 {
@@ -4838,11 +4596,7 @@ fn func_quartile(
     percentile_value(nums, quart / 4.0, exclusive)
 }
 
-fn numeric_args(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    name: &str,
-) -> Result<Vec<f64>, String> {
+fn numeric_args(args: &[FormulaExpr], cells: &CellMap, name: &str) -> Result<Vec<f64>, String> {
     let values = collect_all(args, cells)?;
     let mut nums = Vec::with_capacity(values.len());
     for value in values {
@@ -4862,10 +4616,7 @@ fn numeric_args(
     Ok(nums)
 }
 
-fn func_sumsq(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     Ok(as_integer_if_whole(
         numeric_args(args, cells, "SUMSQ")?
             .iter()
@@ -4874,10 +4625,7 @@ fn func_sumsq(
     ))
 }
 
-fn func_geomean(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_geomean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "GEOMEAN")?;
     if nums.iter().any(|v| *v <= 0.0) {
         return Err("GEOMEAN: values must be positive".into());
@@ -4887,10 +4635,7 @@ fn func_geomean(
     ))
 }
 
-fn func_harmean(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_harmean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "HARMEAN")?;
     if nums.iter().any(|v| *v <= 0.0) {
         return Err("HARMEAN: values must be positive".into());
@@ -4900,10 +4645,7 @@ fn func_harmean(
     ))
 }
 
-fn func_devsq(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_devsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "DEVSQ")?;
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(as_integer_if_whole(
@@ -4911,10 +4653,7 @@ fn func_devsq(
     ))
 }
 
-fn func_avedev(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_avedev(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "AVEDEV")?;
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(Variant::Float(
@@ -4922,10 +4661,7 @@ fn func_avedev(
     ))
 }
 
-fn func_trimmean(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_trimmean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("TRIMMEAN requires 2 arguments".into());
     }
@@ -4943,10 +4679,7 @@ fn func_trimmean(
     Ok(Variant::Float(kept.iter().sum::<f64>() / kept.len() as f64))
 }
 
-fn func_skew(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_skew(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "SKEW")?;
     if nums.len() < 3 {
         return Err("SKEW requires at least 3 values".into());
@@ -4963,10 +4696,7 @@ fn func_skew(
     ))
 }
 
-fn func_skew_p(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_skew_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "SKEW.P")?;
     if nums.len() < 2 {
         return Err("SKEW.P requires at least 2 values".into());
@@ -4981,10 +4711,7 @@ fn func_skew_p(
     Ok(Variant::Float(third / second.powf(1.5)))
 }
 
-fn func_kurt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_kurt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "KURT")?;
     if nums.len() < 4 {
         return Err("KURT requires at least 4 values".into());
@@ -5013,20 +4740,14 @@ fn pseudo_rand() -> f64 {
     (x >> 11) as f64 / ((1u64 << 53) as f64)
 }
 
-fn func_rand(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rand(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if !args.is_empty() {
         return Err("RAND takes no arguments".into());
     }
     Ok(Variant::Float(pseudo_rand()))
 }
 
-fn func_randbetween(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_randbetween(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("RANDBETWEEN requires 2 arguments".into());
     }
@@ -5039,10 +4760,7 @@ fn func_randbetween(
     Ok(Variant::Integer(lo + (pseudo_rand() * range) as i64))
 }
 
-fn func_sumproduct(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumproduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("SUMPRODUCT requires at least 1 argument".into());
     }
@@ -5065,10 +4783,7 @@ fn func_sumproduct(
     Ok(as_integer_if_whole(sum))
 }
 
-fn func_trunc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_trunc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("TRUNC requires 1 or 2 arguments".into());
     }
@@ -5084,10 +4799,7 @@ fn func_trunc(
     ))
 }
 
-fn func_aggregate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_aggregate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 {
         return Err("AGGREGATE requires at least 3 arguments".into());
     }
@@ -5326,10 +5038,7 @@ fn func_aggregate(
 
 // ── String functions ──────────────────────────────────────────────────────────
 
-fn func_upper(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_upper(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("UPPER requires 1 argument".into());
     }
@@ -5338,10 +5047,7 @@ fn func_upper(
     ))))
 }
 
-fn func_lower(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LOWER requires 1 argument".into());
     }
@@ -5350,10 +5056,7 @@ fn func_lower(
     ))))
 }
 
-fn func_phonetic(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_phonetic(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("PHONETIC requires 1 argument".into());
     }
@@ -5367,10 +5070,7 @@ fn func_phonetic(
     }
 }
 
-fn func_encodeurl(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_encodeurl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ENCODEURL requires 1 argument".into());
     }
@@ -5392,10 +5092,7 @@ fn func_encodeurl(
 /// translation service. Excel's implementation is service-backed; returning
 /// #N/A for ambiguous text is safer than claiming a language from weak
 /// evidence.
-fn func_detectlanguage(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_detectlanguage(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("DETECTLANGUAGE requires 1 argument".into());
     }
@@ -5484,7 +5181,7 @@ fn func_detectlanguage(
 
 fn regex_from_args(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     pattern_index: usize,
     case_index: Option<usize>,
     name: &str,
@@ -5511,10 +5208,7 @@ fn regex_from_args(
     Regex::new(&source).map_err(|error| format!("{name}: invalid pattern: {error}"))
 }
 
-fn func_regextest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_regextest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(2..=3).contains(&args.len()) {
         return Err("REGEXTEST requires 2 or 3 arguments".into());
     }
@@ -5523,10 +5217,7 @@ fn func_regextest(
     Ok(Variant::Boolean(regex.is_match(&text)))
 }
 
-fn func_regexextract(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_regexextract(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(2..=4).contains(&args.len()) {
         return Err("REGEXEXTRACT requires 2 to 4 arguments".into());
     }
@@ -5573,10 +5264,7 @@ fn func_regexextract(
     ))
 }
 
-fn func_regexreplace(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_regexreplace(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("REGEXREPLACE requires 3 arguments".into());
     }
@@ -5588,10 +5276,7 @@ fn func_regexreplace(
     ))
 }
 
-fn func_proper(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_proper(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("PROPER requires 1 argument".into());
     }
@@ -5612,10 +5297,7 @@ fn func_proper(
     Ok(Variant::Str(result))
 }
 
-fn func_trim(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_trim(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("TRIM requires 1 argument".into());
     }
@@ -5624,10 +5306,7 @@ fn func_trim(
     Ok(Variant::Str(result))
 }
 
-fn func_clean(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_clean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("CLEAN requires 1 argument".into());
     }
@@ -5637,10 +5316,7 @@ fn func_clean(
     ))
 }
 
-fn func_t(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("T requires 1 argument".into());
     }
@@ -5760,10 +5436,7 @@ fn thai_integer(value: u64) -> String {
         .collect()
 }
 
-fn func_bahttext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_bahttext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("BAHTTEXT requires 1 argument".into());
     }
@@ -5789,10 +5462,7 @@ fn func_bahttext(
     Ok(Variant::Str(result))
 }
 
-fn func_fixed(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fixed(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 3 {
         return Err("FIXED requires 1 to 3 arguments".into());
     }
@@ -5806,10 +5476,7 @@ fn func_fixed(
     fixed_number(value, decimals, no_commas).map(Variant::Str)
 }
 
-fn func_dollar(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dollar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("DOLLAR requires 1 or 2 arguments".into());
     }
@@ -5827,10 +5494,7 @@ fn func_dollar(
     }))
 }
 
-fn func_base(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("BASE requires 2 or 3 arguments".into());
     }
@@ -5869,10 +5533,7 @@ fn func_base(
     Ok(Variant::Str(result))
 }
 
-fn func_decimal(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_decimal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("DECIMAL requires 2 arguments".into());
     }
@@ -5887,10 +5548,7 @@ fn func_decimal(
     }
 }
 
-fn func_substitute(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("SUBSTITUTE requires 3 or 4 arguments".into());
     }
@@ -5927,10 +5585,7 @@ fn func_substitute(
     Ok(Variant::Str(result))
 }
 
-fn func_replace(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_replace(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("REPLACE requires 4 arguments".into());
     }
@@ -5953,10 +5608,7 @@ fn func_replace(
     Ok(Variant::Str(result))
 }
 
-fn func_replaceb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_replaceb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("REPLACEB requires 4 arguments".into());
     }
@@ -5991,10 +5643,7 @@ fn func_replaceb(
     Ok(Variant::Str(format!("{prefix}{new}{suffix}")))
 }
 
-fn func_find(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_find(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("FIND requires 2 or 3 arguments".into());
     }
@@ -6031,10 +5680,7 @@ fn func_find(
         .ok_or_else(|| "FIND: value not found".into())
 }
 
-fn func_findb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_findb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("FINDB requires 2 or 3 arguments".into());
     }
@@ -6068,10 +5714,7 @@ fn func_findb(
     Err("FINDB: value not found".into())
 }
 
-fn func_search(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_search(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("SEARCH requires 2 or 3 arguments".into());
     }
@@ -6097,10 +5740,7 @@ fn func_search(
     Err("SEARCH: value not found".into())
 }
 
-fn func_searchb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_searchb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("SEARCHB requires 2 or 3 arguments".into());
     }
@@ -6131,10 +5771,7 @@ fn func_searchb(
     Err("SEARCHB: value not found".into())
 }
 
-fn func_exact(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_exact(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("EXACT requires 2 arguments".into());
     }
@@ -6143,10 +5780,7 @@ fn func_exact(
     Ok(Variant::Boolean(a == b))
 }
 
-fn func_hyperlink(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_hyperlink(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("HYPERLINK requires 1 or 2 arguments".into());
     }
@@ -6159,10 +5793,7 @@ fn func_hyperlink(
     Ok(Variant::Str(friendly_name))
 }
 
-fn func_textjoin(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_textjoin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 {
         return Err("TEXTJOIN requires at least 3 arguments".into());
     }
@@ -6176,10 +5807,7 @@ fn func_textjoin(
     Ok(Variant::Str(parts.join(&delim)))
 }
 
-fn func_value(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_value(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("VALUE requires 1 argument".into());
     }
@@ -6198,10 +5826,7 @@ fn func_value(
         .map_err(|_| format!("VALUE: cannot convert '{}' to number", s))
 }
 
-fn func_rept(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("REPT requires 2 arguments".into());
     }
@@ -6213,10 +5838,7 @@ fn func_rept(
     Ok(Variant::Str(text.repeat(n as usize)))
 }
 
-fn func_numbervalue(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_numbervalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 3 {
         return Err("NUMBERVALUE requires 1 to 3 arguments".into());
     }
@@ -6245,10 +5867,7 @@ fn func_numbervalue(
     }
 }
 
-fn func_char(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_char(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("CHAR requires 1 argument".into());
     }
@@ -6259,10 +5878,7 @@ fn func_char(
         .ok_or_else(|| format!("CHAR: invalid code {}", n))
 }
 
-fn func_code(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_code(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("CODE requires 1 argument".into());
     }
@@ -6278,10 +5894,7 @@ fn func_code(
 /// UNICHAR is deliberately separate from CHAR: CHAR is the legacy character
 /// function, while UNICHAR accepts the full Unicode scalar range and must not
 /// manufacture UTF-16 surrogate code points.
-fn func_unichar(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_unichar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("UNICHAR requires 1 argument".into());
     }
@@ -6299,10 +5912,7 @@ fn func_unichar(
 }
 
 /// Return the Unicode scalar value of the first character in a string.
-fn func_unicode(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_unicode(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("UNICODE requires 1 argument".into());
     }
@@ -6313,10 +5923,7 @@ fn func_unicode(
     }
 }
 
-fn func_asc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_asc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ASC requires 1 argument".into());
     }
@@ -6324,10 +5931,7 @@ fn func_asc(
     Ok(Variant::Str(super::cjk::to_halfwidth(&s)))
 }
 
-fn func_jis(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_jis(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("JIS requires 1 argument".into());
     }
@@ -6337,10 +5941,7 @@ fn func_jis(
 
 // ── Date/Time functions ───────────────────────────────────────────────────────
 
-fn func_year(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_year(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("YEAR requires 1 argument".into());
     }
@@ -6348,10 +5949,7 @@ fn func_year(
     Ok(Variant::Integer(serial_to_ymd(s).0 as i64))
 }
 
-fn func_month(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_month(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("MONTH requires 1 argument".into());
     }
@@ -6359,10 +5957,7 @@ fn func_month(
     Ok(Variant::Integer(serial_to_ymd(s).1 as i64))
 }
 
-fn func_day(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_day(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("DAY requires 1 argument".into());
     }
@@ -6370,10 +5965,7 @@ fn func_day(
     Ok(Variant::Integer(serial_to_ymd(s).2 as i64))
 }
 
-fn func_weekday(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_weekday(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("WEEKDAY requires 1 or 2 arguments".into());
     }
@@ -6419,10 +6011,7 @@ fn iso_weeknum_impl(serial: i64) -> i64 {
     }
 }
 
-fn func_isoweeknum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isoweeknum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISOWEEKNUM requires 1 argument".into());
     }
@@ -6430,10 +6019,7 @@ fn func_isoweeknum(
     Ok(Variant::Integer(iso_weeknum_impl(serial)))
 }
 
-fn func_weeknum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_weeknum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("WEEKNUM requires 1 or 2 arguments".into());
     }
@@ -6463,10 +6049,7 @@ fn func_weeknum(
     Ok(Variant::Integer((doy - 1 + offset as i64) / 7 + 1))
 }
 
-fn func_days(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_days(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("DAYS requires 2 arguments".into());
     }
@@ -6496,10 +6079,7 @@ fn days360_serial(start: i64, end: i64, european: bool) -> i64 {
     (y2 - y1) as i64 * 360 + (m2 as i64 - m1 as i64) * 30 + d2 as i64 - d1 as i64
 }
 
-fn func_days360(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_days360(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("DAYS360 requires 2 or 3 arguments".into());
     }
@@ -6513,10 +6093,7 @@ fn func_days360(
     Ok(Variant::Integer(days360_serial(start, end, method)))
 }
 
-fn func_yearfrac(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_yearfrac(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("YEARFRAC requires 2 or 3 arguments".into());
     }
@@ -6553,10 +6130,7 @@ fn func_yearfrac(
     Ok(Variant::Float(days / denom))
 }
 
-fn func_edate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_edate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("EDATE requires 2 arguments".into());
     }
@@ -6570,10 +6144,7 @@ fn func_edate(
     Ok(Variant::Date(date_to_serial(y, m, d_clamped)))
 }
 
-fn func_datedif(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_datedif(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("DATEDIF requires 3 arguments".into());
     }
@@ -6640,10 +6211,7 @@ fn func_datedif(
     Ok(Variant::Integer(result))
 }
 
-fn func_datevalue(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_datevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("DATEVALUE requires 1 argument".into());
     }
@@ -6715,10 +6283,7 @@ fn func_datevalue(
     }
 }
 
-fn func_now(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_now(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if !args.is_empty() {
         return Err("NOW takes no arguments".into());
     }
@@ -6731,10 +6296,7 @@ fn func_now(
     Ok(Variant::Float(unix_days as f64 + 25569.0 + frac))
 }
 
-fn func_time_fn(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_time_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("TIME requires 3 arguments".into());
     }
@@ -6744,10 +6306,7 @@ fn func_time_fn(
     Ok(Variant::Float((h * 3600.0 + m * 60.0 + s) / 86400.0))
 }
 
-fn func_timevalue(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_timevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("TIMEVALUE requires 1 argument".into());
     }
@@ -6805,10 +6364,7 @@ fn serial_frac(v: f64) -> f64 {
     v.fract().abs()
 }
 
-fn func_hour(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_hour(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("HOUR requires 1 argument".into());
     }
@@ -6816,10 +6372,7 @@ fn func_hour(
     Ok(Variant::Integer((serial_frac(v) * 24.0) as i64))
 }
 
-fn func_minute(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_minute(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("MINUTE requires 1 argument".into());
     }
@@ -6827,10 +6380,7 @@ fn func_minute(
     Ok(Variant::Integer(((serial_frac(v) * 1440.0) % 60.0) as i64))
 }
 
-fn func_second(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_second(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("SECOND requires 1 argument".into());
     }
@@ -6894,10 +6444,7 @@ fn is_weekend_intl(serial: i64, mask: &[bool; 7]) -> bool {
     mask[mask_idx]
 }
 
-fn func_networkdays_intl(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_networkdays_intl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 4 {
         return Err("NETWORKDAYS.INTL requires 2 to 4 arguments".into());
     }
@@ -6927,10 +6474,7 @@ fn func_networkdays_intl(
     Ok(Variant::Integer(count * sign))
 }
 
-fn func_workday_intl(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_workday_intl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 4 {
         return Err("WORKDAY.INTL requires 2 to 4 arguments".into());
     }
@@ -6963,10 +6507,7 @@ fn func_workday_intl(
 
 // ── Logic ─────────────────────────────────────────────────────────────────────
 
-fn func_switch(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_switch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 {
         return Err("SWITCH requires at least 3 arguments".into());
     }
@@ -7068,10 +6609,7 @@ fn func_switch(
     }
 }
 
-fn func_xor(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_xor(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("XOR requires at least 1 argument".into());
     }
@@ -7116,10 +6654,7 @@ fn func_xor(
 
 // ── Lookup ────────────────────────────────────────────────────────────────────
 
-fn func_choose(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_choose(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("CHOOSE requires at least 2 arguments".into());
     }
@@ -7186,10 +6721,7 @@ fn func_choose(
     }
 }
 
-fn func_column(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_column(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     match args.first() {
         None => Ok(Variant::Integer(caller_cell().1 as i64)),
         Some(FormulaExpr::CellRef { col, .. }) => Ok(Variant::Integer(*col as i64)),
@@ -7201,10 +6733,7 @@ fn func_column(
     }
 }
 
-fn func_columns(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_columns(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("COLUMNS requires 1 argument".into());
     }
@@ -7212,10 +6741,7 @@ fn func_columns(
     Ok(Variant::Integer(columns as i64))
 }
 
-fn func_lookup(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("LOOKUP requires 2 or 3 arguments".into());
     }
@@ -7264,10 +6790,7 @@ fn func_lookup(
         .unwrap_or(Ok(Variant::Error(ExcelError::NA)))
 }
 
-fn func_xmatch(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_xmatch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 4 {
         return Err("XMATCH requires 2 to 4 arguments".into());
     }
@@ -7343,10 +6866,7 @@ fn func_xmatch(
 
 // ── Info functions ────────────────────────────────────────────────────────────
 
-fn func_isblank(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isblank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISBLANK requires 1 argument".into());
     }
@@ -7356,10 +6876,7 @@ fn func_isblank(
     )))
 }
 
-fn func_isformula(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isformula(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISFORMULA requires 1 argument".into());
     }
@@ -7398,10 +6915,7 @@ fn func_isformula(
     }
 }
 
-fn func_isomitted(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isomitted(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISOMITTED requires 1 argument".into());
     }
@@ -7411,10 +6925,7 @@ fn func_isomitted(
     ))
 }
 
-fn func_sheet(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sheet(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if args.len() > 1 {
         return Err("SHEET requires 0 or 1 argument".into());
     }
@@ -7435,10 +6946,7 @@ fn func_sheet(
     Ok(Variant::Integer(sheet_number as i64))
 }
 
-fn func_sheets(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sheets(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if args.len() > 1 {
         return Err("SHEETS requires 0 or 1 argument".into());
     }
@@ -7459,10 +6967,7 @@ fn func_sheets(
     Ok(Variant::Integer(sheet_count as i64))
 }
 
-fn func_isref(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isref(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISREF requires 1 argument".into());
     }
@@ -7476,10 +6981,7 @@ fn func_isref(
     Ok(Variant::Boolean(is_reference))
 }
 
-fn func_areas(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_areas(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("AREAS requires 1 argument".into());
     }
@@ -7497,10 +6999,7 @@ fn func_areas(
     }
 }
 
-fn func_info(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_info(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("INFO requires 1 argument".into());
     }
@@ -7524,10 +7023,7 @@ fn func_info(
     }
 }
 
-fn func_iserror(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_iserror(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISERROR requires 1 argument".into());
     }
@@ -7537,10 +7033,7 @@ fn func_iserror(
     )))
 }
 
-fn func_isna(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isna(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISNA requires 1 argument".into());
     }
@@ -7550,10 +7043,7 @@ fn func_isna(
     )))
 }
 
-fn func_isnumber(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isnumber(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISNUMBER requires 1 argument".into());
     }
@@ -7563,10 +7053,7 @@ fn func_isnumber(
     )))
 }
 
-fn func_istext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_istext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISTEXT requires 1 argument".into());
     }
@@ -7576,10 +7063,7 @@ fn func_istext(
     )))
 }
 
-fn func_islogical(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_islogical(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISLOGICAL requires 1 argument".into());
     }
@@ -7589,10 +7073,7 @@ fn func_islogical(
     )))
 }
 
-fn func_isnontext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_isnontext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISNONTEXT requires 1 argument".into());
     }
@@ -7604,20 +7085,14 @@ fn func_isnontext(
 
 // ── N / NA / TYPE / ERROR.TYPE / FORMULATEXT / CELL ──────────────────────────
 
-fn func_na(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_na(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if !args.is_empty() {
         return Err("NA takes no arguments".into());
     }
     Ok(Variant::Error(ExcelError::NA))
 }
 
-fn func_n(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_n(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("N requires 1 argument".into());
     }
@@ -7631,10 +7106,7 @@ fn func_n(
     })
 }
 
-fn func_type_fn(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_type_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("TYPE requires 1 argument".into());
     }
@@ -7653,10 +7125,7 @@ fn func_type_fn(
     Ok(Variant::Integer(code))
 }
 
-fn func_error_type(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_error_type(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ERROR.TYPE requires 1 argument".into());
     }
@@ -7675,10 +7144,7 @@ fn func_error_type(
     Ok(Variant::Integer(code))
 }
 
-fn func_formulatext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_formulatext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("FORMULATEXT requires 1 argument".into());
     }
@@ -7703,10 +7169,7 @@ pub(crate) fn col_to_letter(mut col: u32) -> String {
     s
 }
 
-fn func_cell(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_cell(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("CELL requires 1 or 2 arguments".into());
     }
@@ -7743,20 +7206,14 @@ fn func_cell(
 
 // ── Statistics ────────────────────────────────────────────────────────────────
 
-fn collect_nums(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<f64>, String> {
+fn collect_nums(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<f64>, String> {
     Ok(flatten_values(collect_all(args, cells)?)
         .into_iter()
         .filter_map(|value| as_f64(&value))
         .collect())
 }
 
-fn func_stdev_s(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_stdev_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = collect_nums(args, cells)?;
     if nums.len() < 2 {
         return Err("STDEV requires at least 2 values".into());
@@ -7766,10 +7223,7 @@ fn func_stdev_s(
     Ok(Variant::Float(var.sqrt()))
 }
 
-fn func_stdev_p(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_stdev_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = collect_nums(args, cells)?;
     if nums.is_empty() {
         return Err("STDEVP requires at least 1 value".into());
@@ -7779,10 +7233,7 @@ fn func_stdev_p(
     Ok(Variant::Float(var.sqrt()))
 }
 
-fn func_var_s(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_var_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = collect_nums(args, cells)?;
     if nums.len() < 2 {
         return Err("VAR requires at least 2 values".into());
@@ -7793,10 +7244,7 @@ fn func_var_s(
     ))
 }
 
-fn func_var_p(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_var_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = collect_nums(args, cells)?;
     if nums.is_empty() {
         return Err("VARP requires at least 1 value".into());
@@ -7807,10 +7255,7 @@ fn func_var_p(
     ))
 }
 
-fn func_var_a(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_var_a(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match collect_a_values(args, cells) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
@@ -7824,10 +7269,7 @@ fn func_var_a(
     ))
 }
 
-fn func_var_pa(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_var_pa(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match collect_a_values(args, cells) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
@@ -7841,10 +7283,7 @@ fn func_var_pa(
     ))
 }
 
-fn func_ftest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ftest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("FTEST requires 2 arguments".into());
     }
@@ -7876,10 +7315,7 @@ fn func_ftest(
     Ok(Variant::Float(p))
 }
 
-fn func_chitest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chitest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("CHITEST requires 2 arguments".into());
     }
@@ -7913,17 +7349,11 @@ fn func_chitest(
     Ok(Variant::Float(1.0 - chisq_cdf(statistic, degrees)))
 }
 
-fn func_stdev_a(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_stdev_a(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     Ok(Variant::Float(to_float(&func_var_a(args, cells)?)?.sqrt()))
 }
 
-fn func_stdev_pa(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_stdev_pa(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     Ok(Variant::Float(to_float(&func_var_pa(args, cells)?)?.sqrt()))
 }
 
@@ -7932,7 +7362,7 @@ fn func_stdev_pa(
 /// Collect paired numeric values from two equal-length range arguments.
 fn collect_paired(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     fname: &str,
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
     if args.len() != 2 {
@@ -7952,10 +7382,7 @@ fn collect_paired(
     Ok((a, b))
 }
 
-fn func_correl(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_correl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (a, b) = collect_paired(args, cells, "CORREL")?;
     let n = a.len() as f64;
     let ma = a.iter().sum::<f64>() / n;
@@ -7990,18 +7417,12 @@ fn regression_slope(a: &[f64], b: &[f64]) -> Result<f64, String> {
         / denominator)
 }
 
-fn func_slope(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_slope(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "SLOPE")?;
     regression_slope(&known_y, &known_x).map(Variant::Float)
 }
 
-fn func_intercept(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_intercept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "INTERCEPT")?;
     let slope = regression_slope(&known_y, &known_x)?;
     let my = known_y.iter().sum::<f64>() / known_y.len() as f64;
@@ -8009,10 +7430,7 @@ fn func_intercept(
     Ok(Variant::Float(my - slope * mx))
 }
 
-fn func_rsq(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "RSQ")?;
     let slope = regression_slope(&known_y, &known_x)?;
     let my = known_y.iter().sum::<f64>() / known_y.len() as f64;
@@ -8030,10 +7448,7 @@ fn func_rsq(
     Ok(Variant::Float(1.0 - ss_res / ss_tot))
 }
 
-fn func_forecast_linear(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_forecast_linear(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("FORECAST.LINEAR requires 3 arguments".into());
     }
@@ -8048,7 +7463,7 @@ fn func_forecast_linear(
 fn forecast_ets_series(
     values_expr: &FormulaExpr,
     timeline_expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
     let values: Vec<f64> = collect_values(values_expr, cells)?
@@ -8120,10 +7535,7 @@ fn forecast_ets_seasonality(values: &[f64]) -> usize {
     if best.1 <= variance * 0.2 { best.0 } else { 1 }
 }
 
-fn forecast_ets_optional(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<usize, String> {
+fn forecast_ets_optional(args: &[FormulaExpr], cells: &CellMap) -> Result<usize, String> {
     let seasonality = if let Some(arg) = args.get(3) {
         let value = to_float(&evaluate(arg, cells)?)?;
         if !value.is_finite() || value.fract() != 0.0 || !(0.0..=8760.0).contains(&value) {
@@ -8148,10 +7560,7 @@ fn forecast_ets_optional(
     Ok(seasonality)
 }
 
-fn func_forecast_ets(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_forecast_ets(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(3..=6).contains(&args.len()) {
         return Err("FORECAST.ETS requires 3 to 6 arguments".into());
     }
@@ -8192,10 +7601,7 @@ fn func_forecast_ets(
     Ok(result)
 }
 
-fn func_forecast_ets_seasonality(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_forecast_ets_seasonality(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(2..=4).contains(&args.len()) {
         return Err("FORECAST.ETS.SEASONALITY requires 2 to 4 arguments".into());
     }
@@ -8289,7 +7695,7 @@ fn forecast_ets_metric_residuals(values: &[f64], seasonality: usize) -> Vec<f64>
 
 fn forecast_ets_optional_at(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     seasonality_index: usize,
     completion_index: usize,
     aggregation_index: usize,
@@ -8323,10 +7729,7 @@ fn forecast_ets_optional_at(
     Ok((requested, args.len() > seasonality_index))
 }
 
-fn func_forecast_ets_confint(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_forecast_ets_confint(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(3..=7).contains(&args.len()) {
         return Err("FORECAST.ETS.CONFINT requires 3 to 7 arguments".into());
     }
@@ -8361,10 +7764,7 @@ fn func_forecast_ets_confint(
     ))
 }
 
-fn func_forecast_ets_stat(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_forecast_ets_stat(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(3..=6).contains(&args.len()) {
         return Err("FORECAST.ETS.STAT requires 3 to 6 arguments".into());
     }
@@ -8432,7 +7832,7 @@ struct RegressionInputs {
 
 fn regression_inputs(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<RegressionInputs, String> {
     if !(1..=4).contains(&args.len()) {
@@ -8520,10 +7920,7 @@ fn regression_inputs(
     })
 }
 
-fn func_trend(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_trend(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let inputs = regression_inputs(args, cells, "TREND")?;
     if inputs.known_x_cols > 1 {
         let coefficients = regression_coefficients(
@@ -8571,10 +7968,7 @@ fn func_trend(
     ))
 }
 
-fn func_growth(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_growth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let inputs = regression_inputs(args, cells, "GROWTH")?;
     // Only known_y is logged; x values may be zero or negative.
     if inputs.known_y.iter().any(|value| *value <= 0.0) {
@@ -8872,10 +8266,7 @@ fn multivariate_regression(
     Ok(Variant::Array(output))
 }
 
-fn func_linest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_linest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(1..=4).contains(&args.len()) {
         return Err("LINEST requires 1 to 4 arguments".into());
     }
@@ -9007,10 +8398,7 @@ fn func_linest(
     ))
 }
 
-fn func_logest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_logest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(1..=4).contains(&args.len()) {
         return Err("LOGEST requires 1 to 4 arguments".into());
     }
@@ -9134,10 +8522,7 @@ fn func_logest(
     Ok(Variant::Array(result))
 }
 
-fn func_steyx(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_steyx(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "STEYX")?;
     if known_y.len() < 3 {
         return Ok(Variant::Error(ExcelError::DivZero));
@@ -9156,10 +8541,7 @@ fn func_steyx(
     ))
 }
 
-fn func_fisher(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fisher(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("FISHER requires 1 argument".into());
     }
@@ -9170,10 +8552,7 @@ fn func_fisher(
     Ok(Variant::Float(0.5 * ((1.0 + value) / (1.0 - value)).ln()))
 }
 
-fn func_fisherinv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fisherinv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("FISHERINV requires 1 argument".into());
     }
@@ -9184,10 +8563,7 @@ fn func_fisherinv(
     Ok(Variant::Float(value.tanh()))
 }
 
-fn func_standardize(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_standardize(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("STANDARDIZE requires 3 arguments".into());
     }
@@ -9200,10 +8576,7 @@ fn func_standardize(
     Ok(Variant::Float((value - mean) / standard_dev))
 }
 
-fn func_z_test(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_z_test(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("Z.TEST requires 2 or 3 arguments".into());
     }
@@ -9233,10 +8606,7 @@ fn func_z_test(
     Ok(Variant::Float(1.0 - norm_cdf(z.abs(), 0.0, 1.0)))
 }
 
-fn func_confidence_norm(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_confidence_norm(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("CONFIDENCE.NORM requires 3 arguments".into());
     }
@@ -9257,10 +8627,7 @@ fn func_confidence_norm(
     Ok(Variant::Float(critical * standard_dev / size.sqrt()))
 }
 
-fn func_confidence_t(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_confidence_t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("CONFIDENCE.T requires 3 arguments".into());
     }
@@ -9281,10 +8648,7 @@ fn func_confidence_t(
     Ok(Variant::Float(critical * standard_dev / size.sqrt()))
 }
 
-fn func_covariance_s(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_covariance_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (a, b) = collect_paired(args, cells, "COVARIANCE.S")?;
     if a.len() < 2 {
         return Ok(Variant::Error(ExcelError::DivZero));
@@ -9301,10 +8665,7 @@ fn func_covariance_s(
     Ok(Variant::Float(cov))
 }
 
-fn func_covariance_p(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_covariance_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (a, b) = collect_paired(args, cells, "COVARIANCE.P")?;
     let n = a.len() as f64;
     let ma = a.iter().sum::<f64>() / n;
@@ -9362,10 +8723,7 @@ fn norm_ppf(p: f64) -> f64 {
     z
 }
 
-fn func_norm_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_norm_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("NORM.DIST requires 4 arguments".into());
     }
@@ -9383,10 +8741,7 @@ fn func_norm_dist(
     }))
 }
 
-fn func_norm_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_norm_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("NORM.INV requires 3 arguments".into());
     }
@@ -9399,10 +8754,7 @@ fn func_norm_inv(
     Ok(Variant::Float(mean + std * norm_ppf(p)))
 }
 
-fn func_norm_s_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_norm_s_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("NORM.S.DIST requires 2 arguments".into());
     }
@@ -9415,10 +8767,7 @@ fn func_norm_s_dist(
     }))
 }
 
-fn func_phi(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_phi(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("PHI requires 1 argument".into());
     }
@@ -9426,10 +8775,7 @@ fn func_phi(
     Ok(Variant::Float(norm_pdf(x, 0.0, 1.0)))
 }
 
-fn func_gauss(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gauss(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("GAUSS requires 1 argument".into());
     }
@@ -9437,10 +8783,7 @@ fn func_gauss(
     Ok(Variant::Float(norm_cdf(x, 0.0, 1.0) - 0.5))
 }
 
-fn func_norm_s_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_norm_s_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("NORM.S.INV requires 1 argument".into());
     }
@@ -9459,10 +8802,7 @@ fn binom_coeff(n: i64, k: i64) -> f64 {
     (1..=k).fold(1.0, |value, i| value * (n - k + i) as f64 / i as f64)
 }
 
-fn func_binom_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_binom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("BINOM.DIST requires 4 arguments".into());
     }
@@ -9496,10 +8836,7 @@ fn func_binom_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_binom_dist_range(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_binom_dist_range(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("BINOM.DIST.RANGE requires 3 or 4 arguments".into());
     }
@@ -9539,10 +8876,7 @@ fn func_binom_dist_range(
     Ok(Variant::Float(result))
 }
 
-fn func_binom_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_binom_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("BINOM.INV requires 3 arguments".into());
     }
@@ -9574,10 +8908,7 @@ fn func_binom_inv(
     Ok(Variant::Integer(trials))
 }
 
-fn func_negbinom_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_negbinom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("NEGBINOM.DIST requires 4 arguments".into());
     }
@@ -9611,10 +8942,7 @@ fn func_negbinom_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_hypgeom_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_hypgeom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 5 {
         return Err("HYPGEOM.DIST requires 5 arguments".into());
     }
@@ -9662,10 +8990,7 @@ fn func_hypgeom_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_poisson_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_poisson_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("POISSON.DIST requires 3 arguments".into());
     }
@@ -9688,10 +9013,7 @@ fn func_poisson_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_gamma(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gamma(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("GAMMA requires 1 argument".into());
     }
@@ -9703,10 +9025,7 @@ fn func_gamma(
     Ok(Variant::Float(value))
 }
 
-fn func_gammaln(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gammaln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("GAMMALN requires 1 argument".into());
     }
@@ -9760,10 +9079,7 @@ fn reg_inc_gamma(a: f64, x: f64) -> f64 {
     1.0 - (-x + a * x.ln() - lgamma(a)).exp() * h
 }
 
-fn func_beta_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_beta_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 6 {
         return Err("BETA.DIST requires 4 to 6 arguments".into());
     }
@@ -9796,10 +9112,7 @@ fn func_beta_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_beta_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_beta_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("BETA.INV requires 3 to 5 arguments".into());
     }
@@ -9832,10 +9145,7 @@ fn func_beta_inv(
     Ok(Variant::Float(lower + (upper - lower) * (lo + hi) / 2.0))
 }
 
-fn func_chisq_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chisq_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("CHISQ.DIST requires 3 arguments".into());
     }
@@ -9854,10 +9164,7 @@ fn func_chisq_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_f_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_f_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("F.DIST requires 4 arguments".into());
     }
@@ -9922,10 +9229,7 @@ where
     (lo + hi) / 2.0
 }
 
-fn func_gamma_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gamma_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("GAMMA.DIST requires 4 arguments".into());
     }
@@ -9953,10 +9257,7 @@ fn func_gamma_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_gamma_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gamma_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("GAMMA.INV requires 3 arguments".into());
     }
@@ -9981,10 +9282,7 @@ fn chisq_cdf(x: f64, df: f64) -> f64 {
     reg_inc_gamma(df / 2.0, x / 2.0)
 }
 
-fn func_chisq_dist_rt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chisq_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("CHISQ.DIST.RT requires 2 arguments".into());
     }
@@ -10005,10 +9303,7 @@ fn chisq_inverse(probability: f64, df: f64, right_tail: bool) -> f64 {
     inverse_cdf(lower_probability, |x| chisq_cdf(x, df))
 }
 
-fn func_chisq_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chisq_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("CHISQ.INV requires 2 arguments".into());
     }
@@ -10024,10 +9319,7 @@ fn func_chisq_inv(
     Ok(Variant::Float(chisq_inverse(probability, df, false)))
 }
 
-fn func_chisq_inv_rt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chisq_inv_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("CHISQ.INV.RT requires 2 arguments".into());
     }
@@ -10051,10 +9343,7 @@ fn f_cdf(x: f64, df1: f64, df2: f64) -> f64 {
     reg_inc_beta(z, df1 / 2.0, df2 / 2.0)
 }
 
-fn func_f_dist_rt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_f_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("F.DIST.RT requires 3 arguments".into());
     }
@@ -10068,10 +9357,7 @@ fn func_f_dist_rt(
     Ok(Variant::Float(1.0 - f_cdf(x, df1, df2)))
 }
 
-fn func_f_dist_2t(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_f_dist_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("F.DIST.2T requires 3 arguments".into());
     }
@@ -10094,10 +9380,7 @@ fn f_inverse(probability: f64, df1: f64, df2: f64, right_tail: bool) -> f64 {
     inverse_cdf(lower_probability, |x| f_cdf(x, df1, df2))
 }
 
-fn func_f_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_f_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("F.INV requires 3 arguments".into());
     }
@@ -10116,10 +9399,7 @@ fn func_f_inv(
     Ok(Variant::Float(f_inverse(probability, df1, df2, false)))
 }
 
-fn func_f_inv_rt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_f_inv_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("F.INV.RT requires 3 arguments".into());
     }
@@ -10138,10 +9418,7 @@ fn func_f_inv_rt(
     Ok(Variant::Float(f_inverse(probability, df1, df2, true)))
 }
 
-fn func_weibull_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_weibull_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("WEIBULL.DIST requires 4 arguments".into());
     }
@@ -10172,10 +9449,7 @@ fn func_weibull_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_expon_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_expon_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("EXPON.DIST requires 3 arguments".into());
     }
@@ -10193,10 +9467,7 @@ fn func_expon_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_lognorm_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lognorm_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("LOGNORM.DIST requires 4 arguments".into());
     }
@@ -10216,10 +9487,7 @@ fn func_lognorm_dist(
     Ok(Variant::Float(result))
 }
 
-fn func_lognorm_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lognorm_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("LOGNORM.INV requires 3 arguments".into());
     }
@@ -10311,10 +9579,7 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     bt * h / a
 }
 
-fn func_t_dist(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("T.DIST requires 3 arguments".into());
     }
@@ -10327,10 +9592,7 @@ fn func_t_dist(
     Ok(Variant::Float(t_dist_value(t, v, cum)))
 }
 
-fn func_tdist_legacy(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_tdist_legacy(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("TDIST requires 3 arguments".into());
     }
@@ -10367,10 +9629,7 @@ fn t_dist_value(t: f64, v: f64, cumulative: bool) -> f64 {
     }
 }
 
-fn func_t_dist_2t(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t_dist_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("T.DIST.2T requires 2 arguments".into());
     }
@@ -10382,10 +9641,7 @@ fn func_t_dist_2t(
     Ok(Variant::Float(2.0 * (1.0 - t_dist_value(t.abs(), v, true))))
 }
 
-fn func_t_dist_rt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("T.DIST.RT requires 2 arguments".into());
     }
@@ -10397,10 +9653,7 @@ fn func_t_dist_rt(
     Ok(Variant::Float(1.0 - t_dist_value(t, v, true)))
 }
 
-fn func_ttest(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ttest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("TTEST requires 4 arguments".into());
     }
@@ -10509,10 +9762,7 @@ fn invert_t_probability(probability: f64, v: f64, two_tailed: bool) -> f64 {
     (lo + hi) / 2.0
 }
 
-fn func_t_inv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("T.INV requires 2 arguments".into());
     }
@@ -10524,10 +9774,7 @@ fn func_t_inv(
     Ok(Variant::Float(invert_t_probability(p, v, false)))
 }
 
-fn func_t_inv_2t(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_t_inv_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("T.INV.2T requires 2 arguments".into());
     }
@@ -10541,10 +9788,7 @@ fn func_t_inv_2t(
 
 // ── Rounding ──────────────────────────────────────────────────────────────────
 
-fn func_floor(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_floor(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("FLOOR requires at least 1 argument".into());
     }
@@ -10569,7 +9813,7 @@ fn func_floor(
 /// toward zero (FLOOR.MATH) or away from zero (CEILING.MATH).
 fn func_round_math(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     ceiling: bool,
 ) -> Result<Variant, String> {
     let name = if ceiling {
@@ -10605,10 +9849,7 @@ fn func_round_math(
     ))
 }
 
-fn func_ceiling(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ceiling(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("CEILING requires at least 1 argument".into());
     }
@@ -10627,10 +9868,7 @@ fn func_ceiling(
     Ok(as_integer_if_whole((num / sig).ceil() * sig))
 }
 
-fn func_mround(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("MROUND requires 2 arguments".into());
     }
@@ -10647,7 +9885,7 @@ fn func_mround(
 
 fn func_precise_round(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     ceiling: bool,
 ) -> Result<Variant, String> {
     let name = if ceiling {
@@ -10679,11 +9917,7 @@ fn func_precise_round(
     Ok(as_integer_if_whole(magnitude))
 }
 
-fn func_even_odd(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    even: bool,
-) -> Result<Variant, String> {
+fn func_even_odd(args: &[FormulaExpr], cells: &CellMap, even: bool) -> Result<Variant, String> {
     let name = if even { "EVEN" } else { "ODD" };
     if args.len() != 1 {
         return Err(format!("{name} requires 1 argument"));
@@ -10705,10 +9939,7 @@ fn func_even_odd(
 
 // ── Math ──────────────────────────────────────────────────────────────────────
 
-fn func_abs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_abs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ABS requires 1 argument".into());
     }
@@ -10716,10 +9947,7 @@ fn func_abs(
     Ok(as_integer_if_whole(n.abs()))
 }
 
-fn func_sqrt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("SQRT requires 1 argument".into());
     }
@@ -10730,10 +9958,7 @@ fn func_sqrt(
     Ok(as_integer_if_whole(n.sqrt()))
 }
 
-fn func_sqrtpi(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sqrtpi(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("SQRTPI requires 1 argument".into());
     }
@@ -10744,30 +9969,21 @@ fn func_sqrtpi(
     Ok(as_integer_if_whole((n * std::f64::consts::PI).sqrt()))
 }
 
-fn func_power(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_power(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("POWER requires 2 arguments".into());
     }
     broadcast_binary(&args[0], &args[1], cells, &scalar_power)
 }
 
-fn func_exp(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_exp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("EXP requires 1 argument".into());
     }
     Ok(Variant::Float(to_float(&evaluate(&args[0], cells)?)?.exp()))
 }
 
-fn func_log(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_log(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("LOG requires at least 1 argument".into());
     }
@@ -10786,10 +10002,7 @@ fn func_log(
     Ok(Variant::Float(n.log(base)))
 }
 
-fn func_log10(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_log10(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LOG10 requires 1 argument".into());
     }
@@ -10800,10 +10013,7 @@ fn func_log10(
     Ok(Variant::Float(n.log10()))
 }
 
-fn func_ln(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("LN requires 1 argument".into());
     }
@@ -10838,11 +10048,7 @@ fn bitwise_integer(value: &Variant, name: &str) -> Result<u64, Variant> {
     Ok(result)
 }
 
-fn func_bitwise(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    name: &str,
-) -> Result<Variant, String> {
+fn func_bitwise(args: &[FormulaExpr], cells: &CellMap, name: &str) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err(format!("{name} requires 2 arguments"));
     }
@@ -10863,11 +10069,7 @@ fn func_bitwise(
     Ok(Variant::Integer(result as i64))
 }
 
-fn func_bitshift(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    left: bool,
-) -> Result<Variant, String> {
+fn func_bitshift(args: &[FormulaExpr], cells: &CellMap, left: bool) -> Result<Variant, String> {
     let name = if left { "BITLSHIFT" } else { "BITRSHIFT" };
     if args.len() != 2 {
         return Err(format!("{name} requires 2 arguments"));
@@ -10900,10 +10102,7 @@ fn func_bitshift(
     Ok(Variant::Integer(result as i64))
 }
 
-fn func_delta(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_delta(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("DELTA requires 1 or 2 arguments".into());
     }
@@ -10919,10 +10118,7 @@ fn func_delta(
     Ok(Variant::Integer((left == right) as i64))
 }
 
-fn func_gestep(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gestep(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("GESTEP requires 1 or 2 arguments".into());
     }
@@ -10938,10 +10134,7 @@ fn func_gestep(
     Ok(Variant::Integer((number >= step) as i64))
 }
 
-fn func_erf(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_erf(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("ERF requires 1 or 2 arguments".into());
     }
@@ -10958,10 +10151,7 @@ fn func_erf(
     Ok(Variant::Float(result))
 }
 
-fn func_erfc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_erfc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ERFC requires 1 argument".into());
     }
@@ -10973,11 +10163,7 @@ fn func_erfc(
     Ok(Variant::Float(result))
 }
 
-fn func_bessel(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    modified: bool,
-) -> Result<Variant, String> {
+fn func_bessel(args: &[FormulaExpr], cells: &CellMap, modified: bool) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err(format!(
             "{} requires 2 arguments",
@@ -11020,7 +10206,7 @@ fn bessel_first_kind(x: f64, order: usize, modified: bool) -> Result<f64, String
 
 fn func_bessel_second_kind(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     modified: bool,
 ) -> Result<Variant, String> {
     if args.len() != 2 {
@@ -11229,10 +10415,7 @@ fn format_radix_value(value: i64, base: u32, places: Option<usize>) -> Result<Va
     Ok(Variant::Str(digits))
 }
 
-fn optional_places(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Option<usize>, String> {
+fn optional_places(args: &[FormulaExpr], cells: &CellMap) -> Result<Option<usize>, String> {
     if args.len() < 2 {
         return Ok(None);
     }
@@ -11243,11 +10426,7 @@ fn optional_places(
     Ok(Some(places as usize))
 }
 
-fn func_dec_to_radix(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    base: u32,
-) -> Result<Variant, String> {
+fn func_dec_to_radix(args: &[FormulaExpr], cells: &CellMap, base: u32) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err(format!("DEC2{base} requires 1 or 2 arguments"));
     }
@@ -11264,11 +10443,7 @@ fn func_dec_to_radix(
     format_radix_value(number.trunc() as i64, base, places)
 }
 
-fn func_radix_to_dec(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    base: u32,
-) -> Result<Variant, String> {
+fn func_radix_to_dec(args: &[FormulaExpr], cells: &CellMap, base: u32) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err(format!("{base}2DEC requires 1 argument"));
     }
@@ -11280,7 +10455,7 @@ fn func_radix_to_dec(
 
 fn func_radix_to_radix(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     source_base: u32,
     target_base: u32,
 ) -> Result<Variant, String> {
@@ -11729,10 +10904,7 @@ fn unit_def(unit: &str) -> Option<UnitDef> {
     Some(def)
 }
 
-fn func_convert(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_convert(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("CONVERT requires 3 arguments".into());
     }
@@ -11785,10 +10957,7 @@ fn roman_value(number: i64) -> String {
     result
 }
 
-fn func_roman(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_roman(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("ROMAN requires 1 or 2 arguments".into());
     }
@@ -11818,10 +10987,7 @@ fn roman_digit(value: char) -> Option<i64> {
     }
 }
 
-fn func_arabic(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_arabic(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ARABIC requires 1 argument".into());
     }
@@ -11941,17 +11107,14 @@ fn complex_text(value: ComplexValue, suffix: char) -> String {
 
 fn complex_argument(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<ComplexValue, String> {
     let value = evaluate(expr, cells)?;
     parse_complex(&to_str(&value)).map_err(|error| format!("{name}: {error}"))
 }
 
-fn func_complex(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_complex(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("COMPLEX requires 2 or 3 arguments".into());
     }
@@ -11973,10 +11136,7 @@ fn func_complex(
     Ok(Variant::Str(complex_text(ComplexValue { re, im }, suffix)))
 }
 
-fn func_imreal(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imreal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMREAL requires 1 argument".into());
     }
@@ -11985,10 +11145,7 @@ fn func_imreal(
     ))
 }
 
-fn func_imaginary(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imaginary(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMAGINARY requires 1 argument".into());
     }
@@ -11997,10 +11154,7 @@ fn func_imaginary(
     ))
 }
 
-fn func_imargument(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imargument(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMARGUMENT requires 1 argument".into());
     }
@@ -12011,10 +11165,7 @@ fn func_imargument(
     Ok(Variant::Float(value.im.atan2(value.re)))
 }
 
-fn func_imabs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imabs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMABS requires 1 argument".into());
     }
@@ -12022,10 +11173,7 @@ fn func_imabs(
     Ok(as_integer_if_whole(value.re.hypot(value.im)))
 }
 
-fn complex_suffix(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<char, String> {
+fn complex_suffix(expr: &FormulaExpr, cells: &CellMap) -> Result<char, String> {
     let text = to_str(&evaluate(expr, cells)?);
     Ok(match text.chars().last() {
         Some('j' | 'J') => 'j',
@@ -12033,10 +11181,7 @@ fn complex_suffix(
     })
 }
 
-fn func_imsum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("IMSUM requires at least 1 argument".into());
     }
@@ -12050,10 +11195,7 @@ fn func_imsum(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imsub(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsub(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("IMSUB requires 2 arguments".into());
     }
@@ -12069,10 +11211,7 @@ fn func_imsub(
     )))
 }
 
-fn func_improduct(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_improduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("IMPRODUCT requires at least 1 argument".into());
     }
@@ -12088,10 +11227,7 @@ fn func_improduct(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imdiv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imdiv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("IMDIV requires 2 arguments".into());
     }
@@ -12111,10 +11247,7 @@ fn func_imdiv(
     )))
 }
 
-fn func_imconjugate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imconjugate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCONJUGATE requires 1 argument".into());
     }
@@ -12129,10 +11262,7 @@ fn func_imconjugate(
     )))
 }
 
-fn func_imexp(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imexp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMEXP requires 1 argument".into());
     }
@@ -12148,10 +11278,7 @@ fn func_imexp(
     )))
 }
 
-fn func_imln(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMLN requires 1 argument".into());
     }
@@ -12169,10 +11296,7 @@ fn func_imln(
     )))
 }
 
-fn func_imlog10(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imlog10(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMLOG10 requires 1 argument".into());
     }
@@ -12191,10 +11315,7 @@ fn func_imlog10(
     )))
 }
 
-fn func_imlog2(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imlog2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMLOG2 requires 1 argument".into());
     }
@@ -12211,10 +11332,7 @@ fn func_imlog2(
     )))
 }
 
-fn func_imsqrt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMSQRT requires 1 argument".into());
     }
@@ -12226,10 +11344,7 @@ fn func_imsqrt(
     Ok(Variant::Str(complex_text(ComplexValue { re, im }, suffix)))
 }
 
-fn func_impower(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_impower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("IMPOWER requires 2 arguments".into());
     }
@@ -12271,10 +11386,7 @@ fn complex_div_values(left: ComplexValue, right: ComplexValue) -> Result<Complex
     })
 }
 
-fn func_imsin(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMSIN requires 1 argument".into());
     }
@@ -12289,10 +11401,7 @@ fn func_imsin(
     )))
 }
 
-fn func_imcos(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCOS requires 1 argument".into());
     }
@@ -12307,10 +11416,7 @@ fn func_imcos(
     )))
 }
 
-fn func_imtan(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMTAN requires 1 argument".into());
     }
@@ -12328,10 +11434,7 @@ fn func_imtan(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imsinh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMSINH requires 1 argument".into());
     }
@@ -12346,10 +11449,7 @@ fn func_imsinh(
     )))
 }
 
-fn func_imcosh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCOSH requires 1 argument".into());
     }
@@ -12364,10 +11464,7 @@ fn func_imcosh(
     )))
 }
 
-fn func_imtanh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imtanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMTANH requires 1 argument".into());
     }
@@ -12385,10 +11482,7 @@ fn func_imtanh(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imsec(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMSEC requires 1 argument".into());
     }
@@ -12403,10 +11497,7 @@ fn func_imsec(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imcsc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcsc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCSC requires 1 argument".into());
     }
@@ -12421,10 +11512,7 @@ fn func_imcsc(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imcot(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCOT requires 1 argument".into());
     }
@@ -12467,10 +11555,7 @@ fn complex_mul_values(left: ComplexValue, right: ComplexValue) -> ComplexValue {
     }
 }
 
-fn func_imasin(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imasin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMASIN requires 1 argument".into());
     }
@@ -12495,10 +11580,7 @@ fn func_imasin(
     )))
 }
 
-fn func_imacos(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imacos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMACOS requires 1 argument".into());
     }
@@ -12523,10 +11605,7 @@ fn func_imacos(
     )))
 }
 
-fn func_imatan(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imatan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMATAN requires 1 argument".into());
     }
@@ -12551,10 +11630,7 @@ fn func_imatan(
     )))
 }
 
-fn func_imacot(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imacot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMACOT requires 1 argument".into());
     }
@@ -12579,10 +11655,7 @@ fn func_imacot(
     )))
 }
 
-fn func_imasinh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imasinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMASINH requires 1 argument".into());
     }
@@ -12601,10 +11674,7 @@ fn func_imasinh(
     Ok(Variant::Str(complex_text(logarithm, suffix)))
 }
 
-fn func_imacosh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imacosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMACOSH requires 1 argument".into());
     }
@@ -12627,10 +11697,7 @@ fn func_imacosh(
     Ok(Variant::Str(complex_text(logarithm, suffix)))
 }
 
-fn func_imatanh(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imatanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMATANH requires 1 argument".into());
     }
@@ -12655,10 +11722,7 @@ fn func_imatanh(
     )))
 }
 
-fn func_imsech(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imsech(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMSECH requires 1 argument".into());
     }
@@ -12673,10 +11737,7 @@ fn func_imsech(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imcsch(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcsch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCSCH requires 1 argument".into());
     }
@@ -12691,10 +11752,7 @@ fn func_imcsch(
     Ok(Variant::Str(complex_text(result, suffix)))
 }
 
-fn func_imcoth(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_imcoth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("IMCOTH requires 1 argument".into());
     }
@@ -12714,21 +11772,14 @@ fn func_imcoth(
 
 // ── Trigonometry ──────────────────────────────────────────────────────────────
 
-fn func_pi(
-    args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pi(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     if !args.is_empty() {
         return Err("PI takes no arguments".into());
     }
     Ok(Variant::Float(std::f64::consts::PI))
 }
 
-fn func_trig1(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    f: fn(f64) -> f64,
-) -> Result<Variant, String> {
+fn func_trig1(args: &[FormulaExpr], cells: &CellMap, f: fn(f64) -> f64) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("Trig function requires 1 argument".into());
     }
@@ -12736,10 +11787,7 @@ fn func_trig1(
     Ok(as_integer_if_whole(f(n)))
 }
 
-fn func_atan2(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_atan2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("ATAN2 requires 2 arguments".into());
     }
@@ -12753,7 +11801,7 @@ fn func_atan2(
 
 fn func_extended_trig(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<Variant, String> {
     if args.len() != 1 {
@@ -12796,10 +11844,7 @@ fn func_extended_trig(
 
 // ── Info ──────────────────────────────────────────────────────────────────────
 
-fn func_countblank(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_countblank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let n = collect_all(args, cells)?
         .into_iter()
         .filter(|v| matches!(v, Variant::Empty) || matches!(v, Variant::Str(s) if s.is_empty()))
@@ -12807,10 +11852,7 @@ fn func_countblank(
     Ok(Variant::Integer(n as i64))
 }
 
-fn func_address(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_address(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("ADDRESS requires at least 2 arguments".into());
     }
@@ -12843,10 +11885,7 @@ fn num_to_col_letter(mut col: u32) -> String {
 
 // ── LET ───────────────────────────────────────────────────────────────────────
 
-fn func_let(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_let(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     // =LET(x, val1, y, val2, ..., result_expr)
     // Must have odd number of args: 2*n+1
     if args.len() < 3 || args.len().is_multiple_of(2) {
@@ -12975,10 +12014,7 @@ fn extract_lambda(expr: &FormulaExpr) -> Result<(Vec<String>, &FormulaExpr), Str
 }
 
 /// LAMBDA(...) in expression context just returns a sentinel — use extract_lambda at call sites.
-fn func_lambda(
-    _args: &[FormulaExpr],
-    _cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lambda(_args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
     Ok(Variant::Str("#LAMBDA".into())) // placeholder (not useful as a value by itself)
 }
 
@@ -12986,7 +12022,7 @@ fn func_lambda(
 fn call_lambda(
     lambda_expr: &FormulaExpr,
     arg_vals: Vec<Variant>,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     call_lambda_bindings(
         lambda_expr,
@@ -12998,7 +12034,7 @@ fn call_lambda(
 fn evaluate_lambda_call(
     lambda_expr: &FormulaExpr,
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     if args.iter().any(is_reference_expr) {
         // reference arguments stand for the reference itself, as in LET
@@ -13039,7 +12075,7 @@ fn evaluate_lambda_call(
 fn evaluate_lambda_call_values(
     lambda_expr: &FormulaExpr,
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     let arg_bindings = args
         .iter()
@@ -13054,7 +12090,7 @@ fn evaluate_lambda_call_values(
 fn call_lambda_bindings(
     lambda_expr: &FormulaExpr,
     arg_bindings: Vec<BindingValue>,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     let (params, body) = extract_lambda(lambda_expr)?;
     if arg_bindings.len() > params.len() {
@@ -13083,10 +12119,7 @@ fn call_lambda_bindings(
     result
 }
 
-fn func_makearray(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_makearray(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("MAKEARRAY requires 3 arguments".into());
     }
@@ -13125,10 +12158,7 @@ fn func_makearray(
 
 // ── MAP ───────────────────────────────────────────────────────────────────────
 
-fn func_map(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_map(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("MAP requires at least 2 arguments".into());
     }
@@ -13153,10 +12183,7 @@ fn func_map(
 
 // ── REDUCE ────────────────────────────────────────────────────────────────────
 
-fn func_reduce(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_reduce(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 {
         return Err(
             "REDUCE requires 3 arguments: REDUCE(initial, array, LAMBDA(acc,x,body))".into(),
@@ -13173,10 +12200,7 @@ fn func_reduce(
 
 // ── SCAN ──────────────────────────────────────────────────────────────────────
 
-fn func_scan(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_scan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 {
         return Err("SCAN requires 3 arguments: SCAN(initial, array, LAMBDA(acc,x,body))".into());
     }
@@ -13193,10 +12217,7 @@ fn func_scan(
 
 // ── BYROW / BYCOL ─────────────────────────────────────────────────────────────
 
-fn func_byrow(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_byrow(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("BYROW requires 2 arguments".into());
     }
@@ -13216,10 +12237,7 @@ fn func_byrow(
     }
 }
 
-fn func_bycol(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_bycol(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("BYCOL requires 2 arguments".into());
     }
@@ -13244,7 +12262,7 @@ fn func_bycol(
 fn by_line_of_array(
     expr: &FormulaExpr,
     lambda: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     by_row: bool,
 ) -> Result<Variant, String> {
     let value = evaluate(expr, cells)?;
@@ -13280,10 +12298,7 @@ fn line_arg(mut values: Vec<Variant>) -> Variant {
 
 // ── INDIRECT ──────────────────────────────────────────────────────────────────
 
-fn func_indirect(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("INDIRECT requires 1 or 2 arguments".into());
     }
@@ -13389,10 +12404,7 @@ fn parse_r1c1_range(addr: &str) -> Option<((u32, u32), (u32, u32))> {
 
 // ── OFFSET ────────────────────────────────────────────────────────────────────
 
-fn func_offset(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_offset(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let values = match offset_values(args, cells) {
         Ok(values) => values,
         Err(error) if error.contains("outside the worksheet") => {
@@ -13422,10 +12434,7 @@ fn compare_element(op: &BinOpKind, l: &Variant, r: &Variant) -> bool {
 /// - Range → truthy check on each cell
 /// - BinOp with a Range lhs → element-wise comparison
 /// - Scalar → single-element vec
-fn eval_as_bool_array(
-    expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Vec<bool>, String> {
+fn eval_as_bool_array(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<bool>, String> {
     match expr {
         FormulaExpr::Range { .. } => {
             Ok(collect_values(expr, cells)?.iter().map(is_truthy).collect())
@@ -13542,10 +12551,7 @@ fn filterxml_xpath_match(path: &[String], query: &[&str], descendant: bool) -> b
             .all(|(name, expected)| *expected == "*" || name == expected)
 }
 
-fn func_filterxml(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_filterxml(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("FILTERXML requires 2 arguments".into());
     }
@@ -13687,7 +12693,7 @@ fn groupby_aggregate(name: &str, values: &[Variant]) -> Result<Variant, String> 
 fn groupby_reduce(
     reducer: &FormulaExpr,
     values: &[Variant],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     groupby_reduce_with_total(reducer, values, values, cells)
 }
@@ -13696,7 +12702,7 @@ fn groupby_reduce_with_total(
     reducer: &FormulaExpr,
     values: &[Variant],
     total: &[Variant],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
 ) -> Result<Variant, String> {
     if matches!(reducer, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("LAMBDA"))
     {
@@ -13722,10 +12728,7 @@ fn groupby_reduce_with_total(
     groupby_aggregate(name, values)
 }
 
-fn func_groupby(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_groupby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 8 {
         return Err("GROUPBY requires 3 to 8 arguments".into());
     }
@@ -14015,10 +13018,7 @@ fn func_groupby(
     Ok(wrap_array(result))
 }
 
-fn func_pivotby(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(4..=11).contains(&args.len()) {
         return Err("PIVOTBY requires 4 to 11 arguments".into());
     }
@@ -14690,10 +13690,7 @@ fn func_pivotby(
     Ok(wrap_array(result))
 }
 
-fn func_filter(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_filter(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("FILTER requires at least 2 arguments".into());
     }
@@ -14748,10 +13745,7 @@ fn func_filter(
 
 // ── UNIQUE ────────────────────────────────────────────────────────────────────
 
-fn func_unique(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_unique(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("UNIQUE requires 1 argument".into());
     }
@@ -14852,10 +13846,7 @@ fn func_unique(
 
 // ── SORT ──────────────────────────────────────────────────────────────────────
 
-fn func_sort(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sort(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("SORT requires 1 argument".into());
     }
@@ -14942,10 +13933,7 @@ fn func_sort(
 
 // ── SORTBY ────────────────────────────────────────────────────────────────────
 
-fn func_sortby(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sortby(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("SORTBY requires at least 2 arguments".into());
     }
@@ -15032,10 +14020,7 @@ fn func_sortby(
 
 // ── SEQUENCE ──────────────────────────────────────────────────────────────────
 
-fn func_sequence(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sequence(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("SEQUENCE requires at least 1 argument".into());
     }
@@ -15086,10 +14071,7 @@ fn func_sequence(
 
 // ── TRANSPOSE ─────────────────────────────────────────────────────────────────
 
-fn func_transpose(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_transpose(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("TRANSPOSE requires 1 argument".into());
     }
@@ -15126,7 +14108,7 @@ fn func_transpose(
 
 fn matrix_arg(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(Vec<Variant>, usize, usize), String> {
     let values = flatten_array_vals(collect_values(expr, cells)?);
@@ -15137,10 +14119,7 @@ fn matrix_arg(
     Ok((values, rows, cols))
 }
 
-fn func_munit(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_munit(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("MUNIT requires 1 argument".into());
     }
@@ -15156,10 +14135,7 @@ fn func_munit(
     Ok(wrap_array(result))
 }
 
-fn func_mmult(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mmult(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("MMULT requires 2 arguments".into());
     }
@@ -15183,7 +14159,7 @@ fn func_mmult(
 
 fn matrix_numeric(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(Vec<f64>, usize), String> {
     let (values, rows, cols) = matrix_arg(expr, cells, name)?;
@@ -15196,10 +14172,7 @@ fn matrix_numeric(
     ))
 }
 
-fn func_mdeterm(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mdeterm(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("MDETERM requires 1 argument".into());
     }
@@ -15234,10 +14207,7 @@ fn func_mdeterm(
     Ok(as_integer_if_whole(determinant))
 }
 
-fn func_minverse(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_minverse(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("MINVERSE requires 1 argument".into());
     }
@@ -15366,10 +14336,7 @@ pub(crate) fn vba_randomize(seed: Option<f64>) {
     }
 }
 
-fn func_randarray(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_randarray(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let dimension = |arg: &FormulaExpr| -> Result<usize, String> {
         if matches!(arg, FormulaExpr::Omitted) {
             return Ok(1);
@@ -15436,10 +14403,7 @@ fn func_randarray(
 
 // ── WORKDAY ──────────────────────────────────────────────────────────────────
 
-fn func_workday(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_workday(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("WORKDAY requires 2 or 3 arguments".into());
     }
@@ -15468,10 +14432,7 @@ fn func_workday(
 
 // ── PMT ──────────────────────────────────────────────────────────────────────
 
-fn func_pmt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("PMT requires 3 to 5 arguments".into());
     }
@@ -15525,10 +14486,7 @@ fn compute_pmt(rate: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> f64 {
     }
 }
 
-fn func_fv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("FV requires 3 to 5 arguments".into());
     }
@@ -15548,10 +14506,7 @@ fn func_fv(
     Ok(Variant::Float(annuity_fv(rate, nper, pmt, pv, typ)))
 }
 
-fn func_pv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("PV requires 3 to 5 arguments".into());
     }
@@ -15577,10 +14532,7 @@ fn func_pv(
     Ok(Variant::Float(result))
 }
 
-fn func_nper(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_nper(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("NPER requires 3 to 5 arguments".into());
     }
@@ -15614,10 +14566,7 @@ fn func_nper(
     Ok(Variant::Float(result))
 }
 
-fn func_rate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 6 {
         return Err("RATE requires 3 to 6 arguments".into());
     }
@@ -15656,10 +14605,7 @@ fn func_rate(
     Ok(Variant::Error(ExcelError::Num)) // did not converge
 }
 
-fn func_ispmt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ispmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("ISPMT requires 4 arguments".into());
     }
@@ -15682,10 +14628,7 @@ fn func_ispmt(
     Ok(Variant::Float(pv * rate * (per / nper - 1.0)))
 }
 
-fn func_ipmt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ipmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 6 {
         return Err("IPMT requires 4 to 6 arguments".into());
     }
@@ -15723,10 +14666,7 @@ fn func_ipmt(
     Ok(Variant::Float(ipmt))
 }
 
-fn func_ppmt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ppmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 6 {
         return Err("PPMT requires 4 to 6 arguments".into());
     }
@@ -15765,7 +14705,7 @@ fn func_ppmt(
 
 fn cumulative_period_args(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(f64, f64, f64, i64, i64, f64), String> {
     if args.len() != 6 {
@@ -15799,7 +14739,7 @@ fn cumulative_period_args(
 
 fn cumulative_interest_or_principal(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     principal: bool,
 ) -> Result<Variant, String> {
     let name = if principal { "CUMPRINC" } else { "CUMIPMT" };
@@ -15824,24 +14764,15 @@ fn cumulative_interest_or_principal(
     Ok(Variant::Float(total))
 }
 
-fn func_cumipmt(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_cumipmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     cumulative_interest_or_principal(args, cells, false)
 }
 
-fn func_cumprinc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_cumprinc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     cumulative_interest_or_principal(args, cells, true)
 }
 
-fn func_fvschedule(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fvschedule(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("FVSCHEDULE requires 2 arguments".into());
     }
@@ -15859,10 +14790,7 @@ fn func_fvschedule(
     Ok(Variant::Float(result))
 }
 
-fn func_dollarde(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dollarde(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("DOLLARDE requires 2 arguments".into());
     }
@@ -15878,10 +14806,7 @@ fn func_dollarde(
     Ok(Variant::Float(result))
 }
 
-fn func_dollarfr(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dollarfr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("DOLLARFR requires 2 arguments".into());
     }
@@ -15927,10 +14852,7 @@ fn round_significant(value: f64, digits: i32) -> f64 {
     (value * scale).round() / scale
 }
 
-fn func_euroconvert(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_euroconvert(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("EUROCONVERT requires 3 to 5 arguments".into());
     }
@@ -16022,7 +14944,7 @@ fn coupon_month_shift(serial: i64, months: i32) -> i64 {
 
 fn coupon_arguments(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(i64, i64, i32, i32), String> {
     if args.len() < 3 || args.len() > 4 {
@@ -16086,10 +15008,7 @@ fn coupon_day_count(start: i64, end: i64, basis: i32) -> f64 {
     }
 }
 
-fn func_accrint(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_accrint(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 6 || args.len() > 8 {
         return Err("ACCRINT requires 6 to 8 arguments".into());
     }
@@ -16154,10 +15073,7 @@ fn func_accrint(
     ))
 }
 
-fn func_accrintm(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_accrintm(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("ACCRINTM requires 3 to 5 arguments".into());
     }
@@ -16184,10 +15100,7 @@ fn func_accrintm(
     Ok(Variant::Float(par * rate * year_fraction))
 }
 
-fn func_coupdaybs(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_coupdaybs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYBS")?;
     let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
@@ -16197,10 +15110,7 @@ fn func_coupdaybs(
     )))
 }
 
-fn func_coupdays(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_coupdays(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYS")?;
     let Some((previous, next)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
@@ -16208,10 +15118,7 @@ fn func_coupdays(
     Ok(Variant::Float(coupon_day_count(previous, next, basis)))
 }
 
-fn func_coupdaysnc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_coupdaysnc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYSNC")?;
     let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
@@ -16219,10 +15126,7 @@ fn func_coupdaysnc(
     Ok(Variant::Float(coupon_day_count(settlement, next, basis)))
 }
 
-fn func_coupncd(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_coupncd(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNCD")?;
     let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
@@ -16230,10 +15134,7 @@ fn func_coupncd(
     Ok(Variant::Date(next))
 }
 
-fn func_coupnum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_coupnum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPNUM")?;
     let months = 12 / frequency;
     let Some((_, mut next)) = coupon_boundaries(settlement, maturity, frequency) else {
@@ -16250,10 +15151,7 @@ fn func_coupnum(
     Ok(Variant::Integer(count))
 }
 
-fn func_couppcd(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_couppcd(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, _) = coupon_arguments(args, cells, "COUPPCD")?;
     let Some((previous, _)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
@@ -16263,7 +15161,7 @@ fn func_couppcd(
 
 fn maturity_security_arguments(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(f64, f64, f64, f64, i32), String> {
     if args.len() < 4 || args.len() > 5 {
@@ -16296,10 +15194,7 @@ fn maturity_security_arguments(
     Ok((settlement, maturity, investment, redemption, basis as i32))
 }
 
-fn func_intrate(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_intrate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, investment, redemption, basis) =
         maturity_security_arguments(args, cells, "INTRATE")?;
     let year_fraction = match bond_day_fraction(settlement, maturity, basis as f64) {
@@ -16311,10 +15206,7 @@ fn func_intrate(
     ))
 }
 
-fn func_pricemat(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pricemat(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 5 || args.len() > 6 {
         return Err("PRICEMAT requires 5 or 6 arguments".into());
     }
@@ -16350,10 +15242,7 @@ fn func_pricemat(
     ))
 }
 
-fn func_yieldmat(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_yieldmat(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 5 || args.len() > 6 {
         return Err("YIELDMAT requires 5 or 6 arguments".into());
     }
@@ -16388,11 +15277,7 @@ fn func_yieldmat(
     ))
 }
 
-fn func_duration(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    modified: bool,
-) -> Result<Variant, String> {
+fn func_duration(args: &[FormulaExpr], cells: &CellMap, modified: bool) -> Result<Variant, String> {
     if args.len() < 5 || args.len() > 6 {
         return Err(format!(
             "{} requires 5 or 6 arguments",
@@ -16532,7 +15417,7 @@ fn bond_price_for_yield(
 
 fn bond_pricing_arguments(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
 ) -> Result<(i64, i64, f64, f64, i32, i32), String> {
     if args.len() < 6 || args.len() > 7 {
@@ -16573,10 +15458,7 @@ fn bond_pricing_arguments(
     ))
 }
 
-fn func_price(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_price(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, coupon_rate, yield_rate, frequency, basis) =
         bond_pricing_arguments(args, cells, "PRICE")?;
     let redemption = to_float(&evaluate(&args[4], cells)?)?;
@@ -16594,10 +15476,7 @@ fn func_price(
     }
 }
 
-fn func_yield(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_yield(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 6 || args.len() > 7 {
         return Err("YIELD requires 6 or 7 arguments".into());
     }
@@ -16753,7 +15632,7 @@ fn odd_first_price_for_yield(args: &OddFirstBondArgs, yield_rate: f64) -> Result
 
 fn odd_first_arguments(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
     price_form: bool,
 ) -> Result<OddFirstBondArgs, String> {
@@ -16809,10 +15688,7 @@ fn odd_first_arguments(
     })
 }
 
-fn func_oddfprice(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_oddfprice(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let bond = odd_first_arguments(args, cells, "ODDFPRICE", true)?;
     match odd_first_price_for_yield(&bond, bond.price_or_yield) {
         Ok(value) => Ok(Variant::Float(value)),
@@ -16820,10 +15696,7 @@ fn func_oddfprice(
     }
 }
 
-fn func_oddfyield(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_oddfyield(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let bond = odd_first_arguments(args, cells, "ODDFYIELD", false)?;
     let low = -(bond.frequency as f64) + 1e-10;
     let high = 10.0;
@@ -16859,7 +15732,7 @@ struct OddLastBondArgs {
 
 fn odd_last_arguments(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
     price_form: bool,
 ) -> Result<OddLastBondArgs, String> {
@@ -16955,10 +15828,7 @@ fn odd_last_price_for_yield(args: &OddLastBondArgs, yield_rate: f64) -> Result<f
     }
 }
 
-fn func_oddlprice(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_oddlprice(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let bond = odd_last_arguments(args, cells, "ODDLPRICE", true)?;
     match odd_last_price_for_yield(&bond, bond.price_or_yield) {
         Ok(value) => Ok(Variant::Float(value)),
@@ -16966,10 +15836,7 @@ fn func_oddlprice(
     }
 }
 
-fn func_oddlyield(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_oddlyield(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let bond = odd_last_arguments(args, cells, "ODDLYIELD", false)?;
     let low = -(bond.frequency as f64) + 1e-10;
     let high = 10.0;
@@ -16991,10 +15858,7 @@ fn func_oddlyield(
     Ok(Variant::Float((lo + hi) / 2.0))
 }
 
-fn func_pduration(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pduration(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("PDURATION requires 3 arguments".into());
     }
@@ -17018,10 +15882,7 @@ fn func_pduration(
     Ok(Variant::Float(result))
 }
 
-fn func_pricedisc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_pricedisc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("PRICEDISC requires 4 or 5 arguments".into());
     }
@@ -17050,10 +15911,7 @@ fn func_pricedisc(
     ))
 }
 
-fn func_disc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_disc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("DISC requires 4 or 5 arguments".into());
     }
@@ -17078,10 +15936,7 @@ fn func_disc(
     ))
 }
 
-fn func_received(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_received(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("RECEIVED requires 4 or 5 arguments".into());
     }
@@ -17110,10 +15965,7 @@ fn func_received(
     Ok(Variant::Float(investment / denominator))
 }
 
-fn func_yielddisc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_yielddisc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("YIELDDISC requires 4 or 5 arguments".into());
     }
@@ -17136,10 +15988,7 @@ fn func_yielddisc(
     Ok(Variant::Float((redemption / price - 1.0) / year_fraction))
 }
 
-fn func_tbillprice(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_tbillprice(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("TBILLPRICE requires 3 arguments".into());
     }
@@ -17156,10 +16005,7 @@ fn func_tbillprice(
     Ok(Variant::Float(100.0 * (1.0 - discount * year_fraction)))
 }
 
-fn func_tbillyield(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_tbillyield(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("TBILLYIELD requires 3 arguments".into());
     }
@@ -17176,10 +16022,7 @@ fn func_tbillyield(
     Ok(Variant::Float((100.0 - price) / price / year_fraction))
 }
 
-fn func_tbilleq(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_tbilleq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("TBILLEQ requires 3 arguments".into());
     }
@@ -17197,10 +16040,7 @@ fn func_tbilleq(
     Ok(Variant::Float(365.0 * discount / denominator))
 }
 
-fn func_npv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_npv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("NPV requires at least 2 arguments".into());
     }
@@ -17215,10 +16055,7 @@ fn func_npv(
     Ok(Variant::Float(result))
 }
 
-fn func_irr(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_irr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 2 {
         return Err("IRR requires 1 to 2 arguments".into());
     }
@@ -17258,10 +16095,7 @@ fn func_irr(
     Ok(Variant::Error(ExcelError::Num))
 }
 
-fn func_mirr(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_mirr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("MIRR requires 3 arguments".into());
     }
@@ -17304,10 +16138,7 @@ fn func_mirr(
     Ok(Variant::Float(result))
 }
 
-fn func_xnpv(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_xnpv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("XNPV requires 3 arguments".into());
     }
@@ -17337,10 +16168,7 @@ fn func_xnpv(
     Ok(Variant::Float(result))
 }
 
-fn func_xirr(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_xirr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("XIRR requires 2 to 3 arguments".into());
     }
@@ -17393,10 +16221,7 @@ fn func_xirr(
     Ok(Variant::Error(ExcelError::Num))
 }
 
-fn func_sln(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("SLN requires 3 arguments".into());
     }
@@ -17409,10 +16234,7 @@ fn func_sln(
     Ok(Variant::Float((cost - salvage) / life))
 }
 
-fn func_syd(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_syd(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("SYD requires 4 arguments".into());
     }
@@ -17428,10 +16250,7 @@ fn func_syd(
     ))
 }
 
-fn func_ddb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_ddb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("DDB requires 4 or 5 arguments".into());
     }
@@ -17457,10 +16276,7 @@ fn func_ddb(
     Ok(Variant::Float(depreciation))
 }
 
-fn func_vdb(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_vdb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 5 || args.len() > 7 {
         return Err("VDB requires 5 to 7 arguments".into());
     }
@@ -17534,10 +16350,7 @@ fn func_vdb(
     }
 }
 
-fn func_db(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_db(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 4 || args.len() > 5 {
         return Err("DB requires 4 or 5 arguments".into());
     }
@@ -17565,10 +16378,7 @@ fn func_db(
     Ok(Variant::Float(depreciation))
 }
 
-fn func_amorlinc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_amorlinc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 7 {
         return Err("AMORLINC requires 7 arguments".into());
     }
@@ -17627,10 +16437,7 @@ fn func_amorlinc(
     ))
 }
 
-fn func_amordegrc(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_amordegrc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 7 {
         return Err("AMORDEGRC requires 7 arguments".into());
     }
@@ -17695,10 +16502,7 @@ fn func_amordegrc(
     Ok(Variant::Float(depreciation))
 }
 
-fn func_effect(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_effect(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("EFFECT requires 2 arguments".into());
     }
@@ -17712,10 +16516,7 @@ fn func_effect(
     ))
 }
 
-fn func_nominal(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_nominal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("NOMINAL requires 2 arguments".into());
     }
@@ -17729,10 +16530,7 @@ fn func_nominal(
     ))
 }
 
-fn func_rri(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_rri(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("RRI requires 3 arguments".into());
     }
@@ -17747,10 +16545,7 @@ fn func_rri(
 
 // ── TEXTSPLIT ─────────────────────────────────────────────────────────────────
 
-fn func_textsplit(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_textsplit(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(2..=6).contains(&args.len()) {
         return Err("TEXTSPLIT requires 2 to 6 arguments".into());
     }
@@ -17841,7 +16636,7 @@ fn func_textsplit(
 
 fn textsplit_delimiters(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     allow_empty_placeholder: bool,
 ) -> Result<Vec<String>, String> {
     let values = collect_values(expr, cells)?;
@@ -17878,7 +16673,7 @@ fn find_all_occurrences(haystack: &str, delim: &str) -> Vec<usize> {
 
 fn text_before_after(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     before: bool,
     fname: &str,
 ) -> Result<Variant, String> {
@@ -17990,26 +16785,17 @@ fn text_before_after(
     }
 }
 
-fn func_textbefore(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_textbefore(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     text_before_after(args, cells, true, "TEXTBEFORE")
 }
 
-fn func_textafter(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_textafter(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     text_before_after(args, cells, false, "TEXTAFTER")
 }
 
 // ── VALUETOTEXT ───────────────────────────────────────────────────────────────
 
-fn func_valuetotext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_valuetotext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("VALUETOTEXT requires at least 1 argument".into());
     }
@@ -18054,10 +16840,7 @@ fn arraytotext_atom(value: &Variant, format: i64) -> String {
     }
 }
 
-fn func_arraytotext(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_arraytotext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if !(1..=2).contains(&args.len()) {
         return Err("ARRAYTOTEXT requires 1 or 2 arguments".into());
     }
@@ -18092,10 +16875,7 @@ fn func_arraytotext(
     Ok(Variant::Str(text))
 }
 
-fn func_single(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_single(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("SINGLE requires 1 argument".into());
     }
@@ -18116,10 +16896,7 @@ thread_local! {
 
 /// The formula at the anchor cell of a spill reference, positioned for the
 /// current `cells` map (remapped during workbook recalculation).
-fn anchor_formula(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Option<FormulaExpr> {
+fn anchor_formula(args: &[FormulaExpr], cells: &CellMap) -> Option<FormulaExpr> {
     let [FormulaExpr::CellRef { row, col, .. }] = args else {
         return None;
     };
@@ -18138,10 +16915,7 @@ fn anchor_formula(
     }
 }
 
-fn func_anchorarray(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_anchorarray(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(expr) = anchor_formula(args, cells) else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -18157,10 +16931,7 @@ fn func_anchorarray(
 
 // ── TAKE / DROP ───────────────────────────────────────────────────────────────
 
-fn func_take(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_take(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("TAKE requires 2 or 3 arguments".into());
     }
@@ -18175,10 +16946,7 @@ fn func_take(
     )
 }
 
-fn func_drop(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_drop(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("DROP requires 2 or 3 arguments".into());
     }
@@ -18197,7 +16965,7 @@ fn slice_array(
     values: Vec<Variant>,
     (rows, cols): (usize, usize),
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     take: bool,
 ) -> Result<Variant, String> {
     // an omitted count keeps the whole dimension
@@ -18253,10 +17021,7 @@ fn slice_array(
 
 // ── VSTACK / HSTACK ───────────────────────────────────────────────────────────
 
-fn func_vstack(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_vstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("VSTACK requires at least 1 argument".into());
     }
@@ -18289,7 +17054,7 @@ fn func_vstack(
 /// row, preserving the historical evaluator contract.
 pub(crate) fn array_shape_for_expr(
     expr: &FormulaExpr,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     value_len: usize,
 ) -> (usize, usize) {
     if let Some(shape) = array_literal_shape(expr) {
@@ -18433,10 +17198,7 @@ pub(crate) fn array_shape_for_expr(
     }
 }
 
-fn func_hstack(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_hstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("HSTACK requires at least 1 argument".into());
     }
@@ -18471,11 +17233,7 @@ fn func_hstack(
 
 // ── CHOOSECOLS / CHOOSEROWS ───────────────────────────────────────────────────
 
-fn choose_elements(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-    fname: &str,
-) -> Result<Variant, String> {
+fn choose_elements(args: &[FormulaExpr], cells: &CellMap, fname: &str) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err(format!("{} requires at least 2 arguments", fname));
     }
@@ -18541,24 +17299,15 @@ fn choose_elements(
     Ok(wrap_array(result))
 }
 
-fn func_choosecols(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_choosecols(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     choose_elements(args, cells, "CHOOSECOLS")
 }
 
-fn func_chooserows(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_chooserows(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     choose_elements(args, cells, "CHOOSEROWS")
 }
 
-fn func_expand(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_expand(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 4 {
         return Err("EXPAND requires 2 to 4 arguments".into());
     }
@@ -18600,10 +17349,7 @@ fn func_expand(
     Ok(wrap_array(result))
 }
 
-fn func_trimrange(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_trimrange(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 3 {
         return Err("TRIMRANGE requires 1 to 3 arguments".into());
     }
@@ -18661,10 +17407,7 @@ fn func_trimrange(
 
 // ── COMBIN ───────────────────────────────────────────────────────────────────
 
-fn func_combin(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_combin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("COMBIN requires 2 arguments".into());
     }
@@ -18681,10 +17424,7 @@ fn func_combin(
     Ok(as_integer_if_whole(result.round()))
 }
 
-fn func_combina(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_combina(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("COMBINA requires 2 arguments".into());
     }
@@ -18721,10 +17461,7 @@ fn func_combina(
 
 // ── Math & Combinatorics ──────────────────────────────────────────────────────
 
-fn func_fact(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_fact(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("FACT requires 1 argument".into());
     }
@@ -18742,10 +17479,7 @@ fn func_fact(
     Ok(as_integer_if_whole(result))
 }
 
-fn func_factdouble(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_factdouble(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("FACTDOUBLE requires 1 argument".into());
     }
@@ -18765,10 +17499,7 @@ fn func_factdouble(
     Ok(as_integer_if_whole(result))
 }
 
-fn func_permut(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_permut(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("PERMUT requires 2 arguments".into());
     }
@@ -18784,10 +17515,7 @@ fn func_permut(
     Ok(as_integer_if_whole(result))
 }
 
-fn func_permutationa(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_permutationa(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("PERMUTATIONA requires 2 arguments".into());
     }
@@ -18820,10 +17548,7 @@ fn gcd_two(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
-fn func_gcd(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_gcd(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("GCD requires at least 1 argument".into());
     }
@@ -18839,10 +17564,7 @@ fn func_gcd(
     Ok(Variant::Integer(result as i64))
 }
 
-fn func_lcm(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_lcm(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("LCM requires at least 1 argument".into());
     }
@@ -18870,10 +17592,7 @@ fn func_lcm(
     Ok(Variant::Integer(result as i64))
 }
 
-fn func_quotient(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_quotient(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("QUOTIENT requires 2 arguments".into());
     }
@@ -18885,10 +17604,7 @@ fn func_quotient(
     Ok(Variant::Integer((num / den).trunc() as i64))
 }
 
-fn func_sign(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sign(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("SIGN requires 1 argument".into());
     }
@@ -18902,10 +17618,7 @@ fn func_sign(
     }))
 }
 
-fn func_multinomial(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_multinomial(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("MULTINOMIAL requires at least 1 argument".into());
     }
@@ -18939,7 +17652,7 @@ fn func_multinomial(
 
 fn paired_sum<F>(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     name: &str,
     operation: F,
 ) -> Result<Variant, String>
@@ -18958,31 +17671,19 @@ where
     Ok(as_integer_if_whole(result))
 }
 
-fn func_sumx2my2(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumx2my2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     paired_sum(args, cells, "SUMX2MY2", |a, b| a * a - b * b)
 }
 
-fn func_sumx2py2(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumx2py2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     paired_sum(args, cells, "SUMX2PY2", |a, b| a * a + b * b)
 }
 
-fn func_sumxmy2(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_sumxmy2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     paired_sum(args, cells, "SUMXMY2", |a, b| (a - b) * (a - b))
 }
 
-fn func_seriessum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_seriessum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 4 {
         return Err("SERIESSUM requires 4 arguments".into());
     }
@@ -19017,7 +17718,7 @@ fn func_seriessum(
 /// `field` may be a 1-based column index (Integer/Float) or a header name (Str).
 fn resolve_db_field(
     field_val: &Variant,
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     c1: u32,
     c2: u32,
     header_row: u32,
@@ -19052,7 +17753,7 @@ fn resolve_db_field(
 /// last row -- goes unused here; the caller's own loop bound needs it, this function
 /// doesn't).
 fn db_row_matches_criteria(
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     data_row: u32,
     db_range: (u32, u32, u32, u32),
     criteria_range: (u32, u32, u32, u32),
@@ -19098,10 +17799,7 @@ fn db_row_matches_criteria(
     false
 }
 
-fn func_dget(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dget(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("DGET requires 3 arguments".into());
     }
@@ -19145,7 +17843,7 @@ struct DbCtx {
 
 fn db_resolve_args(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     fname: &str,
 ) -> Result<Option<DbCtx>, String> {
     if args.len() != 3 {
@@ -19206,7 +17904,7 @@ fn db_resolve_args(
     }))
 }
 
-fn db_matched_vals(ctx: &DbCtx, cells: &HashMap<(u32, u32), CellContent>) -> Vec<Variant> {
+fn db_matched_vals(ctx: &DbCtx, cells: &CellMap) -> Vec<Variant> {
     const EMPTY: Variant = Variant::Empty;
     (ctx.db_r1 + 1..=ctx.db_r2)
         .filter(|&row| {
@@ -19220,10 +17918,7 @@ fn db_matched_vals(ctx: &DbCtx, cells: &HashMap<(u32, u32), CellContent>) -> Vec
         .collect()
 }
 
-fn func_dsum(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dsum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DSUM")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19231,10 +17926,7 @@ fn func_dsum(
     Ok(as_integer_if_whole(sum))
 }
 
-fn func_daverage(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_daverage(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DAVERAGE")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19248,10 +17940,7 @@ fn func_daverage(
     Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
 }
 
-fn func_dcount(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dcount(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DCOUNT")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19262,10 +17951,7 @@ fn func_dcount(
     Ok(Variant::Integer(count as i64))
 }
 
-fn func_dcounta(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dcounta(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DCOUNTA")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19276,10 +17962,7 @@ fn func_dcounta(
     Ok(Variant::Integer(count as i64))
 }
 
-fn func_dmax(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dmax(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DMAX")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19290,10 +17973,7 @@ fn func_dmax(
     Ok(as_integer_if_whole(max.unwrap_or(0.0)))
 }
 
-fn func_dmin(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dmin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(ctx) = db_resolve_args(args, cells, "DMIN")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19306,7 +17986,7 @@ fn func_dmin(
 
 fn db_numeric_vals(
     args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
+    cells: &CellMap,
     fname: &str,
 ) -> Result<Option<Vec<f64>>, String> {
     let Some(ctx) = db_resolve_args(args, cells, fname)? else {
@@ -19320,20 +18000,14 @@ fn db_numeric_vals(
     ))
 }
 
-fn func_dproduct(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dproduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(nums) = db_numeric_vals(args, cells, "DPRODUCT")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
     Ok(as_integer_if_whole(nums.into_iter().product::<f64>()))
 }
 
-fn func_dstdev(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dstdev(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(nums) = db_numeric_vals(args, cells, "DSTDEV")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19346,10 +18020,7 @@ fn func_dstdev(
     Ok(Variant::Float(variance.sqrt()))
 }
 
-fn func_dstdevp(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dstdevp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(nums) = db_numeric_vals(args, cells, "DSTDEVP")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19361,10 +18032,7 @@ fn func_dstdevp(
     Ok(Variant::Float(variance.sqrt()))
 }
 
-fn func_dvar(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dvar(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(nums) = db_numeric_vals(args, cells, "DVAR")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19377,10 +18045,7 @@ fn func_dvar(
     ))
 }
 
-fn func_dvarp(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_dvarp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let Some(nums) = db_numeric_vals(args, cells, "DVARP")? else {
         return Ok(Variant::Error(ExcelError::Ref));
     };
@@ -19418,10 +18083,7 @@ fn ignore_filter(vals: Vec<Variant>, ignore: u8) -> Vec<Variant> {
         .collect()
 }
 
-fn func_tocol(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_tocol(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 3 {
         return Err("TOCOL requires 1 to 3 arguments".into());
     }
@@ -19443,10 +18105,7 @@ fn func_tocol(
     )))
 }
 
-fn func_torow(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_torow(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() || args.len() > 3 {
         return Err("TOROW requires 1 to 3 arguments".into());
     }
@@ -19488,10 +18147,7 @@ fn scan_array_values(
 
 // ── WRAPCOLS / WRAPROWS ───────────────────────────────────────────────────────
 
-fn func_wrapcols(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_wrapcols(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("WRAPCOLS requires 2 arguments".into());
     }
@@ -19522,10 +18178,7 @@ fn func_wrapcols(
     Ok(wrap_array(result))
 }
 
-fn func_wraprows(
-    args: &[FormulaExpr],
-    cells: &HashMap<(u32, u32), CellContent>,
-) -> Result<Variant, String> {
+fn func_wraprows(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("WRAPROWS requires 2 arguments".into());
     }
@@ -19568,7 +18221,7 @@ mod tests {
     use crate::formula::parser::parse as fparse;
     use crate::vm::ExcelError;
 
-    fn cells_from(pairs: &[((u32, u32), Variant)]) -> HashMap<(u32, u32), CellContent> {
+    fn cells_from(pairs: &[((u32, u32), Variant)]) -> CellMap {
         pairs
             .iter()
             .map(|(k, v)| {
@@ -19583,13 +18236,13 @@ mod tests {
             .collect()
     }
 
-    fn calc(formula: &str, cells: &HashMap<(u32, u32), CellContent>) -> Variant {
+    fn calc(formula: &str, cells: &CellMap) -> Variant {
         evaluate(&fparse(formula).unwrap(), cells).unwrap()
     }
 
     #[test]
     fn cjk_text_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let text = |f: &str| match calc(f, &c) {
             Variant::Str(s) => s,
             other => panic!("{f}: expected text, got {other:?}"),
@@ -19616,7 +18269,7 @@ mod tests {
 
     #[test]
     fn non_ascii_names_parse_as_names() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=LET(税率,0.1,1000*税率)", &c), Variant::Integer(100));
         assert_eq!(calc("=LET(Tax税率,2,Tax税率*3)", &c), Variant::Integer(6));
         assert_eq!(calc("=LET(세율,5,세율+1)", &c), Variant::Integer(6));
@@ -19624,7 +18277,7 @@ mod tests {
 
     #[test]
     fn test_arithmetic_ops() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=1+2", &c), Variant::Integer(3));
         assert_eq!(calc("=10-3", &c), Variant::Integer(7));
         assert_eq!(calc("=4*5", &c), Variant::Integer(20));
@@ -19634,7 +18287,7 @@ mod tests {
 
     #[test]
     fn test_engineering_bitwise_and_error_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=BITAND(13,7)", &c), Variant::Integer(5));
         assert_eq!(calc("=BITOR(8,3)", &c), Variant::Integer(11));
         assert_eq!(calc("=BITXOR(15,6)", &c), Variant::Integer(9));
@@ -19679,7 +18332,7 @@ mod tests {
 
     #[test]
     fn test_engineering_radix_conversions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=DEC2BIN(10)", &c), Variant::Str("1010".into()));
         assert_eq!(calc("=DEC2BIN(-1)", &c), Variant::Str("1111111111".into()));
         assert_eq!(calc("=BIN2DEC(\"1111111111\")", &c), Variant::Integer(-1));
@@ -19699,7 +18352,7 @@ mod tests {
 
     #[test]
     fn test_complex_number_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=COMPLEX(3,4)", &c), Variant::Str("3+4i".into()));
         assert_eq!(calc("=COMPLEX(3,-1,\"j\")", &c), Variant::Str("3-j".into()));
         assert_eq!(calc("=IMREAL(\"-3-4j\")", &c), Variant::Integer(-3));
@@ -19870,7 +18523,7 @@ mod tests {
 
     #[test]
     fn test_extended_trigonometry() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=SINH(0)", &c), Variant::Integer(0));
         assert_eq!(calc("=COSH(0)", &c), Variant::Integer(1));
         assert_eq!(calc("=TANH(0)", &c), Variant::Integer(0));
@@ -19909,7 +18562,7 @@ mod tests {
 
     #[test]
     fn test_rounding_family() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=EVEN(3.1)", &c), Variant::Integer(4));
         assert_eq!(calc("=EVEN(-3.1)", &c), Variant::Integer(-4));
         assert_eq!(calc("=ODD(2.1)", &c), Variant::Integer(3));
@@ -19946,14 +18599,14 @@ mod tests {
 
     #[test]
     fn a_qualified_ref_nested_inside_a_function_call_still_trips_the_guard() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let expr = fparse("=SUM(Sheet2!A1:A3)").unwrap();
         assert!(evaluate(&expr, &c).is_err());
     }
 
     #[test]
     fn a_qualified_ref_nested_inside_a_binop_still_trips_the_guard() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let expr = fparse("=1+Sheet2!A1").unwrap();
         assert!(evaluate(&expr, &c).is_err());
     }
@@ -20138,7 +18791,7 @@ mod tests {
 
     #[test]
     fn test_unit_and_roman_conversions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=CONVERT(1,\"km\",\"m\")", &c), Variant::Integer(1000));
         assert_eq!(calc("=CONVERT(32,\"F\",\"C\")", &c), Variant::Integer(0));
         assert!(matches!(
@@ -20176,7 +18829,7 @@ mod tests {
 
     #[test]
     fn test_and_or_not() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=TRUE()", &c), Variant::Boolean(true));
         assert_eq!(calc("=FALSE()", &c), Variant::Boolean(false));
         assert_eq!(calc("=AND(TRUE,TRUE)", &c), Variant::Boolean(true));
@@ -20220,7 +18873,7 @@ mod tests {
 
     #[test]
     fn test_detectlanguage_is_local_and_conservative() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=DETECTLANGUAGE(\"Hello world and the test\")", &c),
             Variant::Str("en".into())
@@ -20241,14 +18894,14 @@ mod tests {
 
     #[test]
     fn test_iferror() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=IFERROR(1/0,99)", &c), Variant::Integer(99));
         assert_eq!(calc("=IFERROR(10,99)", &c), Variant::Integer(10));
     }
 
     #[test]
     fn test_ifna_only_handles_na_and_keeps_other_errors() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=IFNA(NA(),99)", &c), Variant::Integer(99));
         assert_eq!(
             calc("=IFNA(1/0,99)", &c),
@@ -20259,7 +18912,7 @@ mod tests {
 
     #[test]
     fn test_iferror_and_ifna_map_array_errors_elementwise() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=IFERROR(CHOOSE(SEQUENCE(2),1/0,NA()),99)", &c),
             Variant::Array(vec![Variant::Integer(99), Variant::Integer(99)])
@@ -20275,7 +18928,7 @@ mod tests {
 
     #[test]
     fn test_string_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=LEFT(\"hello\",3)", &c), Variant::Str("hel".into()));
         assert_eq!(calc("=RIGHT(\"hello\",2)", &c), Variant::Str("lo".into()));
         assert_eq!(calc("=MID(\"hello\",2,3)", &c), Variant::Str("ell".into()));
@@ -20336,7 +18989,7 @@ mod tests {
 
     #[test]
     fn test_concat_operator() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=\"Hello\"&\" \"&\"World\"", &c),
             Variant::Str("Hello World".into())
@@ -20345,7 +18998,7 @@ mod tests {
 
     #[test]
     fn test_text_format() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=TEXT(3.14159,\"0.00\")", &c),
             Variant::Str("3.14".into())
@@ -20534,7 +19187,7 @@ mod tests {
 
     #[test]
     fn test_lenb() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=LENB(\"ABC\")", &c), Variant::Integer(3));
         assert_eq!(calc("=LENB(\"日本語\")", &c), Variant::Integer(6));
         assert_eq!(calc("=LENB(\"A日\")", &c), Variant::Integer(3));
@@ -20543,7 +19196,7 @@ mod tests {
 
     #[test]
     fn test_leftb() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=LEFTB(\"ABC\",2)", &c), Variant::Str("AB".into()));
         assert_eq!(
             calc("=LEFTB(\"日本語\",4)", &c),
@@ -20555,7 +19208,7 @@ mod tests {
 
     #[test]
     fn test_rightb() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=RIGHTB(\"ABC\",2)", &c), Variant::Str("BC".into()));
         assert_eq!(
             calc("=RIGHTB(\"日本語\",4)", &c),
@@ -20567,7 +19220,7 @@ mod tests {
 
     #[test]
     fn test_midb() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=MIDB(\"日本語\",3,2)", &c), Variant::Str("本".into()));
         assert_eq!(calc("=MIDB(\"ABC\",2,2)", &c), Variant::Str("BC".into()));
         assert_eq!(
@@ -20578,7 +19231,7 @@ mod tests {
 
     #[test]
     fn test_round() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ROUND(2.5,0)", &c), Variant::Integer(3));
         assert_eq!(calc("=ROUND(-2.5,0)", &c), Variant::Integer(-3));
         assert_eq!(calc("=ROUND(2.15,1)", &c), Variant::Float(2.2));
@@ -20588,7 +19241,7 @@ mod tests {
 
     #[test]
     fn test_roundup() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ROUNDUP(2.1,0)", &c), Variant::Integer(3));
         assert_eq!(calc("=ROUNDUP(-2.1,0)", &c), Variant::Integer(-3));
         assert_eq!(calc("=ROUNDUP(2.0,0)", &c), Variant::Integer(2));
@@ -20597,7 +19250,7 @@ mod tests {
 
     #[test]
     fn test_rounddown() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ROUNDDOWN(2.9,0)", &c), Variant::Integer(2));
         assert_eq!(calc("=ROUNDDOWN(-2.9,0)", &c), Variant::Integer(-2));
         assert_eq!(calc("=ROUNDDOWN(1.99,1)", &c), Variant::Float(1.9));
@@ -20703,7 +19356,7 @@ mod tests {
 
     #[test]
     fn test_median() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=MEDIAN(1,3,2)", &c), Variant::Integer(2));
         assert_eq!(calc("=MEDIAN(1,2,3,4)", &c), Variant::Float(2.5));
         assert_eq!(
@@ -20714,7 +19367,7 @@ mod tests {
 
     #[test]
     fn test_mode_mult() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=MODE.MULT(1,2,2,3,3)", &c),
             Variant::Array(vec![Variant::Integer(2), Variant::Integer(3)])
@@ -20724,7 +19377,7 @@ mod tests {
 
     #[test]
     fn test_product() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=PRODUCT(2,3,4)", &c), Variant::Integer(24));
         assert_eq!(calc("=PRODUCT(\"2\",TRUE)", &c), Variant::Integer(2));
         assert_eq!(
@@ -20735,7 +19388,7 @@ mod tests {
 
     #[test]
     fn test_row() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ROW(A5)", &c), Variant::Integer(5));
         assert_eq!(calc("=ROW()", &c), Variant::Integer(1));
         assert_eq!(calc("=ROW(B3:C7)", &c), Variant::Integer(3));
@@ -20749,7 +19402,7 @@ mod tests {
 
     #[test]
     fn test_date_serial() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Jan 1 1900 = 1
         assert_eq!(calc("=DATE(1900,1,1)", &c), Variant::Date(1));
         // Jan 1 2000 = 36526
@@ -20779,7 +19432,7 @@ mod tests {
 
     #[test]
     fn test_eomonth() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Jan 1 2000 serial=36526; EOMONTH(36526,0) = Jan 31 2000 = 36556
         assert_eq!(calc("=EOMONTH(DATE(2000,1,1),0)", &c), Variant::Date(36556));
         // EOMONTH(DATE(2000,1,1),1) = Feb 29 2000 (leap) = 36585
@@ -20788,7 +19441,7 @@ mod tests {
 
     #[test]
     fn test_networkdays() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Mon Jan 3 2000 (serial 36528) to Fri Jan 7 2000 (serial 36532) = 5 workdays
         assert_eq!(calc("=NETWORKDAYS(36528,36532)", &c), Variant::Integer(5));
         // Mon Jan 3 to Mon Jan 10 = 6 workdays
@@ -20809,7 +19462,7 @@ mod tests {
 
     #[test]
     fn test_ifs() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=IFS(FALSE,\"a\",TRUE,\"b\")", &c),
             Variant::Str("b".into())
@@ -21000,7 +19653,7 @@ mod tests {
 
     #[test]
     fn test_concat() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=CONCAT(\"Hello\",\" \",\"World\")", &c),
             Variant::Str("Hello World".into())
@@ -21011,20 +19664,20 @@ mod tests {
 
     #[test]
     fn test_div_zero_stored() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=1/0", &c), Variant::Error(ExcelError::DivZero));
     }
 
     #[test]
     fn test_iferror_with_error_variant() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=IFERROR(1/0,99)", &c), Variant::Integer(99));
         assert_eq!(calc("=IFERROR(10,99)", &c), Variant::Integer(10));
     }
 
     #[test]
     fn test_iserror_div_zero() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ISERROR(1/0)", &c), Variant::Boolean(true));
         assert_eq!(calc("=ISERROR(1)", &c), Variant::Boolean(false));
     }
@@ -21047,7 +19700,7 @@ mod tests {
 
     #[test]
     fn test_error_propagates_through_arithmetic() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Error propagates: 1/0 + 5 → #DIV/0!
         assert_eq!(calc("=1/0+5", &c), Variant::Error(ExcelError::DivZero));
     }
@@ -21064,7 +19717,7 @@ mod tests {
 
     #[test]
     fn test_date_variant() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=DATE(2000,1,1)", &c), Variant::Date(36526));
     }
 
@@ -21075,7 +19728,7 @@ mod tests {
 
     #[test]
     fn test_text_date_format() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=TEXT(DATE(2000,6,15),\"YYYY/MM/DD\")", &c),
             Variant::Str("2000/06/15".into())
@@ -21088,7 +19741,7 @@ mod tests {
 
     #[test]
     fn test_year_month_day_on_date_variant() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=YEAR(DATE(2000,6,15))", &c), Variant::Integer(2000));
         assert_eq!(calc("=MONTH(DATE(2000,6,15))", &c), Variant::Integer(6));
         assert_eq!(calc("=DAY(DATE(2000,6,15))", &c), Variant::Integer(15));
@@ -21097,7 +19750,7 @@ mod tests {
     #[test]
     fn test_fictitious_1900_leap_day() {
         // Excel (checked on Excel for Mac 16.108): serial 60 is 1900-02-29.
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=DATE(1900,2,29)", &c), Variant::Date(60));
         assert_eq!(calc("=DATE(1900,2,28)", &c), Variant::Date(59));
         assert_eq!(calc("=DATE(1900,3,1)", &c), Variant::Date(61));
@@ -21146,7 +19799,7 @@ mod tests {
     // 3.14 here is an arbitrary decimal test value for TRUNC/MOD, not an approximation of π.
     #[allow(clippy::approx_constant)]
     fn test_int_trunc_mod() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=INT(3.9)", &c), Variant::Integer(3));
         assert_eq!(calc("=INT(-3.1)", &c), Variant::Integer(-4));
         assert_eq!(calc("=TRUNC(3.9)", &c), Variant::Integer(3));
@@ -21222,7 +19875,7 @@ mod tests {
 
     #[test]
     fn test_rand_randbetween() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         if let Variant::Float(v) = calc("=RAND()", &c) {
             assert!((0.0..1.0).contains(&v));
         } else {
@@ -21237,7 +19890,7 @@ mod tests {
 
     #[test]
     fn test_string_upper_lower_proper_trim() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=UPPER(\"hello\")", &c), Variant::Str("HELLO".into()));
         assert_eq!(calc("=LOWER(\"HELLO\")", &c), Variant::Str("hello".into()));
         // One letter in, one letter out, as in Excel: ß stays ß, İ becomes i.
@@ -21261,7 +19914,7 @@ mod tests {
 
     #[test]
     fn test_unicode_functions_are_not_legacy_aliases() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=UNICHAR(128512)", &c), Variant::Str("😀".into()));
         assert_eq!(calc("=UNICODE(\"😀ok\")", &c), Variant::Integer(128512));
         assert_eq!(calc("=UNICHAR(0)", &c), Variant::Error(ExcelError::Value));
@@ -21281,7 +19934,7 @@ mod tests {
 
     #[test]
     fn test_substitute_replace() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=SUBSTITUTE(\"aabbaa\",\"a\",\"x\")", &c),
             Variant::Str("xxbbxx".into())
@@ -21298,7 +19951,7 @@ mod tests {
 
     #[test]
     fn test_find_search() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=FIND(\"lo\",\"Hello\")", &c), Variant::Integer(4));
         assert_eq!(calc("=SEARCH(\"LO\",\"Hello\")", &c), Variant::Integer(4));
         assert_eq!(calc("=SEARCH(\"h*o\",\"Hello\")", &c), Variant::Integer(1));
@@ -21316,14 +19969,14 @@ mod tests {
         // `.windows(0)` ("window size must be non-zero"). Real Excel
         // matches trivially at the start position -- same convention
         // VBA InStr already uses (src/vm/mod.rs).
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=FIND(\"\",\"abc\")", &c), Variant::Integer(1));
         assert_eq!(calc("=FIND(\"\",\"abc\",3)", &c), Variant::Integer(3));
     }
 
     #[test]
     fn test_find_with_a_start_beyond_the_haystack_errors_instead_of_panicking() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert!(evaluate(&fparse("=FIND(\"a\",\"abc\",10)").unwrap(), &c).is_err());
         assert!(evaluate(&fparse("=FIND(\"\",\"abc\",10)").unwrap(), &c).is_err());
     }
@@ -21339,7 +19992,7 @@ mod tests {
         // that this test and the two above actually fail without it.
         let raw = std::str::from_utf8(&[70, 73, 78, 68, 40, 118, 48, 9, 9, 44, 68, 41]).unwrap();
         assert_eq!(raw, "FIND(v0\t\t,D)");
-        let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let mut cells: CellMap = CellMap::new();
         for r in 1u32..=5 {
             for col in 1u32..=5 {
                 cells.insert(
@@ -21357,7 +20010,7 @@ mod tests {
 
     #[test]
     fn test_textjoin() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=TEXTJOIN(\"-\",TRUE,\"a\",\"\",\"b\")", &c),
             Variant::Str("a-b".into())
@@ -21370,7 +20023,7 @@ mod tests {
 
     #[test]
     fn test_char_code() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=CHAR(65)", &c), Variant::Str("A".into()));
         assert_eq!(calc("=CODE(\"A\")", &c), Variant::Integer(65));
         assert_eq!(calc("=UNICHAR(9786)", &c), Variant::Str("☺".into()));
@@ -21379,7 +20032,7 @@ mod tests {
 
     #[test]
     fn test_exact() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=EXACT(\"Hello\",\"Hello\")", &c),
             Variant::Boolean(true)
@@ -21394,14 +20047,14 @@ mod tests {
     // 3.14 is an arbitrary decimal test value for VALUE()'s string-to-number parsing, not π.
     #[allow(clippy::approx_constant)]
     fn test_value() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=VALUE(\"42\")", &c), Variant::Integer(42));
         assert_eq!(calc("=VALUE(\"3.14\")", &c), Variant::Float(3.14));
     }
 
     #[test]
     fn test_euroconvert() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=EUROCONVERT(1.2,\"DEM\",\"EUR\")", &c),
             Variant::Float(0.61)
@@ -21426,7 +20079,7 @@ mod tests {
 
     #[test]
     fn test_asc_jis() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Full-width A (U+FF21) → half-width A
         assert_eq!(calc("=ASC(\"Ａ\")", &c), Variant::Str("A".into()));
         // Half-width A → full-width A
@@ -21436,7 +20089,7 @@ mod tests {
 
     #[test]
     fn test_year_month_day_weekday() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // DATE(2000,6,15) = June 15 2000
         assert_eq!(calc("=YEAR(DATE(2000,6,15))", &c), Variant::Integer(2000));
         assert_eq!(calc("=MONTH(DATE(2000,6,15))", &c), Variant::Integer(6));
@@ -21479,7 +20132,7 @@ mod tests {
 
     #[test]
     fn test_days_edate() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=DAYS(DATE(2000,2,1),DATE(2000,1,1))", &c),
             Variant::Integer(31)
@@ -21493,7 +20146,7 @@ mod tests {
 
     #[test]
     fn test_datedif() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let s = calc("=DATEDIF(DATE(2000,1,1),DATE(2001,6,15),\"Y\")", &c);
         assert_eq!(s, Variant::Integer(1));
         let m = calc("=DATEDIF(DATE(2000,1,1),DATE(2000,3,1),\"M\")", &c);
@@ -21504,7 +20157,7 @@ mod tests {
 
     #[test]
     fn test_datevalue_timevalue() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=DATEVALUE(\"2000/01/01\")", &c), Variant::Date(36526));
         assert_eq!(calc("=DATEVALUE(\"2000-01-01\")", &c), Variant::Date(36526));
         assert_eq!(
@@ -21542,7 +20195,7 @@ mod tests {
 
     #[test]
     fn test_time_hour_minute_second() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         if let Variant::Float(v) = calc("=TIME(12,30,0)", &c) {
             assert!((v - 0.520833).abs() < 1e-5);
         }
@@ -21553,7 +20206,7 @@ mod tests {
 
     #[test]
     fn test_networkdays_intl() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Mon Jan 3 2000 to Fri Jan 7 2000, default weekend (Sat+Sun) = 5
         assert_eq!(
             calc("=NETWORKDAYS.INTL(36528,36532,1)", &c),
@@ -21572,7 +20225,7 @@ mod tests {
 
     #[test]
     fn test_workday_intl() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // 5 workdays after Mon Jan 3 2000 (serial 36528) = Fri Jan 7 2000 (36532)? no, it's Mon Jan 10 (36535)
         // Actually: Jan 3+1=Tue4, +2=Wed5, +3=Thu6, +4=Fri7, +5=Mon10 = 36535
         assert_eq!(calc("=WORKDAY.INTL(36528,5,1)", &c), Variant::Date(36535));
@@ -21584,7 +20237,7 @@ mod tests {
 
     #[test]
     fn test_switch() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=SWITCH(2,1,\"one\",2,\"two\",3,\"three\")", &c),
             Variant::Str("two".into())
@@ -21615,7 +20268,7 @@ mod tests {
 
     #[test]
     fn test_if_broadcasts_array_conditions_and_branches() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=IF(CHOOSE(SEQUENCE(2),TRUE,FALSE),\"Y\",\"N\")", &c),
             Variant::Array(vec![Variant::Str("Y".into()), Variant::Str("N".into())])
@@ -21632,7 +20285,7 @@ mod tests {
 
     #[test]
     fn test_xor() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=XOR(TRUE,FALSE)", &c), Variant::Boolean(true));
         assert_eq!(calc("=XOR(TRUE,TRUE)", &c), Variant::Boolean(false));
         assert_eq!(calc("=XOR(TRUE,TRUE,TRUE)", &c), Variant::Boolean(true));
@@ -21644,7 +20297,7 @@ mod tests {
 
     #[test]
     fn test_choose_column() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=CHOOSE(2,\"a\",\"b\",\"c\")", &c),
             Variant::Str("b".into())
@@ -21735,7 +20388,7 @@ mod tests {
 
     #[test]
     fn test_is_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ISBLANK(\"\")", &c), Variant::Boolean(false));
         assert_eq!(calc("=ISERROR(1/0)", &c), Variant::Boolean(true));
         assert_eq!(calc("=ISERROR(1)", &c), Variant::Boolean(false));
@@ -21846,7 +20499,7 @@ mod tests {
 
     #[test]
     fn test_stdev_var() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // [2,4,4,4,5,5,7,9]: mean=5, sum_sq_dev=32
         // sample stdev = sqrt(32/7) ≈ 2.138
         approx(calc("=STDEV(2,4,4,4,5,5,7,9)", &c), (32.0f64 / 7.0).sqrt());
@@ -21867,7 +20520,7 @@ mod tests {
 
     #[test]
     fn test_floor_ceiling_mround() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=FLOOR(3.7,1)", &c), Variant::Integer(3));
         approx(calc("=FLOOR(3.7,0.5)", &c), 3.5);
         assert_eq!(calc("=CEILING(3.2,1)", &c), Variant::Integer(4));
@@ -21881,7 +20534,7 @@ mod tests {
     // 3.14 is an arbitrary decimal test value for ABS(), not an approximation of π.
     #[allow(clippy::approx_constant)]
     fn test_math_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ABS(-5)", &c), Variant::Integer(5));
         approx(calc("=ABS(3.14)", &c), 3.14);
         assert_eq!(calc("=SQRT(9)", &c), Variant::Integer(3));
@@ -21899,7 +20552,7 @@ mod tests {
 
     #[test]
     fn test_trig_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let pi = std::f64::consts::PI;
         approx(calc("=PI()", &c), pi);
         approx(calc("=SIN(PI()/2)", &c), 1.0);
@@ -21925,7 +20578,7 @@ mod tests {
 
     #[test]
     fn test_address() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=ADDRESS(1,1)", &c), Variant::Str("$A$1".into()));
         assert_eq!(calc("=ADDRESS(2,3,4)", &c), Variant::Str("C2".into()));
         assert_eq!(calc("=ADDRESS(1,27)", &c), Variant::Str("$AA$1".into()));
@@ -21933,7 +20586,7 @@ mod tests {
 
     #[test]
     fn test_indirect() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -21972,7 +20625,7 @@ mod tests {
 
     #[test]
     fn test_spill_sort() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22066,7 +20719,7 @@ mod tests {
 
     #[test]
     fn test_spill_unique() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22107,7 +20760,7 @@ mod tests {
 
     #[test]
     fn test_spill_sequence() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=SEQUENCE(4)", &c),
             Variant::Array(vec![
@@ -22134,7 +20787,7 @@ mod tests {
     #[test]
     fn test_spill_filter_range_condition() {
         // FILTER(A1:A4, B1:B4) — keep rows where B is truthy
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22200,7 +20853,7 @@ mod tests {
     #[test]
     fn test_spill_filter_inline_comparison() {
         // FILTER(A1:A4, A1:A4>15)
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22245,7 +20898,7 @@ mod tests {
 
     #[test]
     fn test_spill_transpose() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22291,7 +20944,7 @@ mod tests {
 
     #[test]
     fn test_let_basic() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // LET(x, 5, x+1) → 6
         assert_eq!(calc("=LET(x, 5, x+1)", &c), Variant::Integer(6));
         // LET(x, 3, y, 4, x*y) → 12
@@ -22302,7 +20955,7 @@ mod tests {
 
     #[test]
     fn test_isomitted_tracks_missing_lambda_bindings() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         let lambda = fparse("=LAMBDA(value,ISOMITTED(value))").unwrap();
         assert_eq!(
             call_lambda(&lambda, vec![], &c).unwrap(),
@@ -22325,7 +20978,7 @@ mod tests {
 
     #[test]
     fn test_makearray_lambda() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=MAKEARRAY(2,3,LAMBDA(r,c,r*10+c))", &c),
             Variant::Array(vec![
@@ -22342,7 +20995,7 @@ mod tests {
 
     #[test]
     fn test_map_lambda() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22377,7 +21030,7 @@ mod tests {
 
     #[test]
     fn test_reduce_lambda() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22420,7 +21073,7 @@ mod tests {
 
     #[test]
     fn test_scan_lambda() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22455,7 +21108,7 @@ mod tests {
 
     #[test]
     fn test_let_with_map() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22479,7 +21132,7 @@ mod tests {
 
     #[test]
     fn test_offset_negative_ref_error() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22501,7 +21154,7 @@ mod tests {
 
     #[test]
     fn test_vlookup_col_index_bounds() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22598,14 +21251,14 @@ mod tests {
 
     #[test]
     fn test_wildcard_match_many_stars() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Many-star pattern must complete without stack overflow or timeout
         assert_eq!(
             calc("=COUNTIF(A1:A1,\"*****hello\")", &c),
             Variant::Integer(0)
         );
         // Correct wildcard behavior
-        let mut c2 = HashMap::new();
+        let mut c2 = CellMap::new();
         c2.insert(
             (1, 1),
             CellContent {
@@ -22619,7 +21272,7 @@ mod tests {
 
     #[test]
     fn test_offset() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -22678,7 +21331,7 @@ mod tests {
 
     #[test]
     fn test_workday() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // DATE(2024,1,1) = Monday. 5 workdays later = Friday Jan 5
         // DATE(2024,1,1) serial: we use calc which returns Variant::Date; compare via float
         let start = calc("=DATE(2024,1,1)", &c);
@@ -22694,7 +21347,7 @@ mod tests {
 
     #[test]
     fn test_pmt() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // PMT(5%/12, 60 months, $10,000) ≈ -$188.71
         let result = match calc("=PMT(0.05/12,60,10000)", &c) {
             Variant::Float(f) => f,
@@ -22712,7 +21365,7 @@ mod tests {
 
     #[test]
     fn test_ispmt() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         match calc("=ISPMT(0.1,1,3,800000)", &c) {
             Variant::Float(value) => assert!((value + 53333.3333333333).abs() < 1e-8),
             other => panic!("ISPMT: {:?}", other),
@@ -22725,7 +21378,7 @@ mod tests {
 
     #[test]
     fn test_textsplit() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=TEXTSPLIT(\"a,b,c\",\",\")", &c),
             Variant::Array(vec![
@@ -22794,7 +21447,7 @@ mod tests {
 
     #[test]
     fn test_filterxml() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc(
                 "=FILTERXML(\"<root><item id=\"\"a\"\">A</item><item id=\"\"b\"\">B</item></root>\",\"//item\")",
@@ -22828,7 +21481,7 @@ mod tests {
 
     #[test]
     fn test_textbefore_textafter() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=TEXTBEFORE(\"hello world\",\" \")", &c),
             Variant::Str("hello".into())
@@ -22880,7 +21533,7 @@ mod tests {
 
     #[test]
     fn test_valuetotext() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=VALUETOTEXT(42)", &c), Variant::Str("42".into()));
         assert_eq!(calc("=VALUETOTEXT(3.14)", &c), Variant::Str("3.14".into()));
         assert_eq!(calc("=VALUETOTEXT(TRUE)", &c), Variant::Str("TRUE".into()));
@@ -22893,7 +21546,7 @@ mod tests {
 
     #[test]
     fn test_take_drop() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // TAKE first 3 of [1,2,3,4,5]
         assert_eq!(
             calc("=TAKE(SEQUENCE(5),3)", &c),
@@ -22937,7 +21590,7 @@ mod tests {
 
     #[test]
     fn test_aggregate_functions_flatten_formula_arrays() {
-        let mut cells = HashMap::new();
+        let mut cells = CellMap::new();
         cells.insert(
             (1, 1),
             CellContent {
@@ -22965,7 +21618,7 @@ mod tests {
 
     #[test]
     fn test_vstack_hstack() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // VSTACK concatenates arrays
         assert_eq!(
             calc("=VSTACK(SEQUENCE(3),SEQUENCE(2))", &c),
@@ -23793,7 +22446,7 @@ mod tests {
 
     #[test]
     fn test_choosecols_chooserows() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // CHOOSECOLS(SEQUENCE(5), 1, 3, 5) → [1, 3, 5]
         assert_eq!(
             calc("=CHOOSECOLS(SEQUENCE(5),1,3,5)", &c),
@@ -23844,7 +22497,7 @@ mod tests {
 
     #[test]
     fn test_combin() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(calc("=COMBIN(4,2)", &c), Variant::Integer(6));
         assert_eq!(calc("=COMBIN(10,3)", &c), Variant::Integer(120));
         assert_eq!(calc("=COMBIN(0,0)", &c), Variant::Integer(1));
@@ -23865,7 +22518,7 @@ mod tests {
         //   A4=Carol B4=85
         // Criteria (D1:D2):
         //   D1=Name  D2=Alice
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         // headers
         c.insert(
             (1, 1),
@@ -23999,7 +22652,7 @@ mod tests {
         //   A4=Alice B4=80
         //   A5=Carol B5=60
         // Criteria (D1:D2): Name = Alice
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         c.insert(
             (1, 1),
             CellContent {
@@ -24183,7 +22836,7 @@ mod tests {
 
     #[test]
     fn test_statistical_summary_functions() {
-        let mut c = HashMap::new();
+        let mut c = CellMap::new();
         assert_eq!(calc("=SUM(\"2\",TRUE)", &c), Variant::Integer(3));
         assert_eq!(calc("=AVERAGE(\"2\",TRUE)", &c), Variant::Float(1.5));
         assert_eq!(calc("=AVERAGE(3,\"2\")", &c), Variant::Float(2.5));
@@ -24290,7 +22943,7 @@ mod tests {
 
     #[test]
     fn test_financial_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
 
         // FV: invest 1000 at 5%/yr for 3 years, no recurring payment → 1157.625
         match calc("=FV(0.05,3,0,-1000)", &c) {
@@ -24590,7 +23243,7 @@ mod tests {
 
     #[test]
     fn test_weeknum_isoweeknum() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // ISOWEEKNUM
         // Jan 4, 2016 (Mon) = ISO week 1 of 2016
         assert_eq!(calc("=ISOWEEKNUM(DATE(2016,1,4))", &c), Variant::Integer(1));
@@ -24626,7 +23279,7 @@ mod tests {
 
     #[test]
     fn test_rept_numbervalue() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // REPT
         assert_eq!(calc("=REPT(\"ab\",3)", &c), Variant::Str("ababab".into()));
         assert_eq!(calc("=REPT(\"x\",0)", &c), Variant::Str("".into()));
@@ -24666,7 +23319,7 @@ mod tests {
 
     #[test]
     fn test_lookup_info_functions() {
-        let c = HashMap::new();
+        let c = CellMap::new();
 
         // NA
         assert_eq!(calc("=NA()", &c), Variant::Error(ExcelError::NA));
@@ -24748,7 +23401,7 @@ mod tests {
 
     #[test]
     fn test_bug_fixes() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // Fix 1: partial_cmp NaN safety — sort_by now uses unwrap_or(Equal)
         let c_nums = cells_from(&[
             ((1, 1), Variant::Integer(3)),
@@ -24808,7 +23461,7 @@ mod tests {
 
     #[test]
     fn test_math_combinatorics() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // FACT
         assert_eq!(calc("=FACT(0)", &c), Variant::Integer(1));
         assert_eq!(calc("=FACT(5)", &c), Variant::Integer(120));
@@ -25140,7 +23793,7 @@ mod tests {
             other => panic!("COVARIANCE.P: {:?}", other),
         }
         // NORM.DIST (cumulative)
-        let cn = HashMap::new();
+        let cn = CellMap::new();
         match calc("=NORM.DIST(0,0,1,TRUE)", &cn) {
             Variant::Float(f) => assert!((f - 0.5).abs() < 1e-6),
             other => panic!("NORM.DIST CDF: {:?}", other),
@@ -25249,7 +23902,7 @@ mod tests {
 
     #[test]
     fn test_bahttext() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         assert_eq!(
             calc("=BAHTTEXT(1234.56)", &c),
             Variant::Str("หนึ่งพันสองร้อยสามสิบสี่บาทห้าสิบหกสตางค์".into())
@@ -25266,7 +23919,7 @@ mod tests {
 
     #[test]
     fn test_randarray() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // RANDARRAY(3) → 3 floats, all in [0, 1)
         let result = calc("=RANDARRAY(3)", &c);
         if let Variant::Array(arr) = result {
@@ -25311,7 +23964,7 @@ mod tests {
 
     #[test]
     fn test_day_count_functions() {
-        let cells = HashMap::new();
+        let cells = CellMap::new();
         assert_eq!(
             calc("=DAYS360(DATE(2020,1,1),DATE(2020,7,1))", &cells),
             Variant::Integer(180)
@@ -25379,7 +24032,7 @@ mod tests {
 
     #[test]
     fn test_text_and_base_conversion_functions() {
-        let cells = HashMap::new();
+        let cells = CellMap::new();
         assert_eq!(
             calc("=CLEAN(\"a\"&CHAR(10)&\"b\")", &cells),
             Variant::Str("ab".into())
@@ -25405,11 +24058,11 @@ mod tests {
 
     #[test]
     fn test_tocol_torow() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // TOCOL on a literal range of constants (flat sequence)
         assert_eq!(calc("=TOCOL(1)", &c), Variant::Integer(1));
         // with ignore=0 (none): empties pass through
-        let mut c2 = HashMap::new();
+        let mut c2 = CellMap::new();
         c2.insert(
             (1, 1),
             CellContent {
@@ -25441,7 +24094,7 @@ mod tests {
             calc("=TOROW(A1:A3, 1)", &c2),
             Variant::Array(vec![Variant::Integer(10), Variant::Integer(30)])
         );
-        let mut matrix = HashMap::new();
+        let mut matrix = CellMap::new();
         for (row, values) in [(1, [1, 2, 3]), (2, [4, 5, 6])] {
             for (col, value) in values.into_iter().enumerate() {
                 matrix.insert(
@@ -25499,7 +24152,7 @@ mod tests {
 
     #[test]
     fn test_wraprows() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // SEQUENCE(1,6,1,1) → [1,2,3,4,5,6]
         // WRAPROWS([1,2,3,4,5,6], 3) → [[1,2,3],[4,5,6]] → flat: [1,2,3,4,5,6]
         assert_eq!(
@@ -25514,7 +24167,7 @@ mod tests {
             ])
         );
         // WRAPROWS with padding: [1,2,3,4,5] wrap=3 → [[1,2,3],[4,5,0]]
-        let mut c2 = HashMap::new();
+        let mut c2 = CellMap::new();
         for i in 1u32..=5 {
             c2.insert(
                 (i, 1),
@@ -25539,7 +24192,7 @@ mod tests {
 
     #[test]
     fn test_wrapcols() {
-        let c = HashMap::new();
+        let c = CellMap::new();
         // WRAPCOLS(SEQUENCE(6), 2):
         //   vals=[1,2,3,4,5,6], wrap_count=2, n_cols=3
         //   col0=[1,2], col1=[3,4], col2=[5,6]
@@ -25557,7 +24210,7 @@ mod tests {
         );
         // WRAPCOLS([1,2,3,4,5], 2, 0): n_cols=3, last col=[5,0]
         // row-major: [1,3,5, 2,4,0]
-        let mut c2 = HashMap::new();
+        let mut c2 = CellMap::new();
         for i in 1u32..=5 {
             c2.insert(
                 (i, 1),
@@ -25582,7 +24235,7 @@ mod tests {
 
     #[test]
     fn test_unique_and_sort_two_dimensional_arrays() {
-        let mut cells = HashMap::new();
+        let mut cells = CellMap::new();
         for (row, values) in [(1, [2, 20]), (2, [1, 10]), (3, [2, 20])] {
             for (col, value) in values.into_iter().enumerate() {
                 cells.insert(
@@ -25815,7 +24468,7 @@ mod tests {
             calc("=PERCENTRANK.EXC(A1:A4,4)", &cells),
             Variant::Float(0.6)
         );
-        assert!(evaluate(&fparse("=GEOMEAN(A1:A4)").unwrap(), &HashMap::new()).is_err());
+        assert!(evaluate(&fparse("=GEOMEAN(A1:A4)").unwrap(), &CellMap::new()).is_err());
     }
 
     #[test]
@@ -25889,7 +24542,7 @@ mod tests {
 
     #[test]
     fn test_distribution_functions() {
-        let cells = HashMap::new();
+        let cells = CellMap::new();
         assert!(
             matches!(calc("=NORM.S.DIST(0,TRUE)", &cells), Variant::Float(v) if (v - 0.5).abs() < 1e-9)
         );

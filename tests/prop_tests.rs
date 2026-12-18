@@ -7,7 +7,6 @@ use elixcee::{
     vm::{CellContent, Variant, Vm},
 };
 use proptest::prelude::*;
-use std::collections::HashMap;
 
 // ── VBA Parser ────────────────────────────────────────────────────────────────
 
@@ -51,7 +50,7 @@ proptest! {
         s in "[A-Z0-9+\\-*/(),.\"' !=<>:A-Za-z]{0,80}"
     ) {
         if let Ok(expr) = formula::parse(&s) {
-            let cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+            let cells: elixcee::CellMap = elixcee::CellMap::new();
             let _ = formula::evaluate(&expr, &cells);
         }
     }
@@ -60,7 +59,7 @@ proptest! {
     #[test]
     fn prop_formula_numeric_literal(n in -1_000_000i64..=1_000_000i64) {
         let s = format!("={}", n);
-        let cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let cells: elixcee::CellMap = elixcee::CellMap::new();
         if let Ok(expr) = formula::parse(&s) {
             match formula::evaluate(&expr, &cells) {
                 Ok(Variant::Integer(v)) => prop_assert_eq!(v, n),
@@ -75,7 +74,7 @@ proptest! {
     fn prop_sum_matches_manual(
         values in proptest::collection::vec(-1000i64..=1000i64, 1..=10)
     ) {
-        let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let mut cells: elixcee::CellMap = elixcee::CellMap::new();
         let n = values.len() as u32;
         for (i, &v) in values.iter().enumerate() {
             cells.insert(
@@ -101,7 +100,7 @@ proptest! {
         pattern in "[*?a-z]{0,20}",
         values  in proptest::collection::vec("[a-z]{0,10}", 1..=5),
     ) {
-        let mut cells: HashMap<(u32, u32), CellContent> = HashMap::new();
+        let mut cells: elixcee::CellMap = elixcee::CellMap::new();
         let n = values.len() as u32;
         for (i, v) in values.iter().enumerate() {
             cells.insert(

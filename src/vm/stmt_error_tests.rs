@@ -971,9 +971,7 @@ Worksheets(\"Two\").Range(\"C7:C8\").Formula = \"=ROW(A5)+COLUMN(D1)+0*Sheet1!A1
     let mut vm = run(body, "").unwrap_or_else(|e| panic!("{e}"));
     vm.recalculate_all_with_spills().unwrap();
     let first = vm.get_sheet_cells("sheet1").unwrap();
-    let value = |cells: &std::collections::HashMap<(u32, u32), CellContent>, at| {
-        cells.get(&at).map(|cell| cell.value.clone())
-    };
+    let value = |cells: &crate::CellMap, at| cells.get(&at).map(|cell| cell.value.clone());
     assert_eq!(value(first, (1, 1)), Some(Variant::Integer(11)));
     assert_eq!(value(first, (1, 2)), Some(Variant::Integer(12)));
     assert_eq!(value(first, (2, 1)), Some(Variant::Integer(21)));

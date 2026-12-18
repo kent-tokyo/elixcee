@@ -11,7 +11,7 @@ use elixcee::formula::{
 };
 use elixcee::types::{CellContent, Variant};
 
-type Sheet = HashMap<(u32, u32), CellContent>;
+type Sheet = elixcee::CellMap;
 type SheetSpec<'a> = (&'a str, Vec<((u32, u32), CellContent)>);
 
 fn value(v: Variant) -> CellContent {

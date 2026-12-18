@@ -39,10 +39,7 @@ pub use xlfn::to_file_formula;
 /// Return whether a workbook's parsed formula dependency graph is cyclic.
 /// This is a diagnostic signal; it does not change best-effort calculation.
 pub fn workbook_has_formula_cycle(
-    sheets: &std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &std::collections::HashMap<String, crate::CellMap>,
 ) -> bool {
     workbook::has_formula_cycle(sheets, None)
 }
@@ -50,10 +47,7 @@ pub fn workbook_has_formula_cycle(
 /// [`workbook_has_formula_cycle`] for a workbook whose sheet tab order is
 /// known, so 3D references (`Jan:Mar!A1`) contribute their dependency edges.
 pub fn workbook_has_formula_cycle_with_sheet_order(
-    sheets: &std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &std::collections::HashMap<String, crate::CellMap>,
     sheet_order: &[String],
 ) -> bool {
     workbook::has_formula_cycle(sheets, Some(sheet_order))
@@ -67,10 +61,7 @@ pub fn workbook_has_formula_cycle_with_sheet_order(
 /// deterministic full evaluation and can then serialize the updated values in
 /// their own host format.
 pub fn calculate_workbook(
-    sheets: &mut std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &mut std::collections::HashMap<String, crate::CellMap>,
     named_ranges: &std::collections::HashMap<String, String>,
 ) -> Result<bool, String> {
     calculate_workbook_with_scoped_names(sheets, named_ranges, &std::collections::HashMap::new())
@@ -83,10 +74,7 @@ pub fn calculate_workbook(
 /// lets buffer/WASM callers preserve Excel's scope rule without changing the
 /// long-standing two-argument API.
 pub fn calculate_workbook_with_scoped_names(
-    sheets: &mut std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &mut std::collections::HashMap<String, crate::CellMap>,
     named_ranges: &std::collections::HashMap<String, String>,
     scoped_named_ranges: &std::collections::HashMap<
         String,
@@ -110,10 +98,7 @@ pub fn calculate_workbook_with_scoped_names(
 /// sheet (`SUM(Jan:Mar!A1)`) evaluates to `#REF!` here; pass the tab order to
 /// [`calculate_workbook_with_sheet_order`] to resolve it as Excel does.
 pub fn calculate_workbook_with_context(
-    sheets: &mut std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &mut std::collections::HashMap<String, crate::CellMap>,
     named_ranges: &std::collections::HashMap<String, String>,
     scoped_named_ranges: &std::collections::HashMap<
         String,
@@ -136,10 +121,7 @@ pub fn calculate_workbook_with_context(
 /// the first to the last tab of the span, as in Excel. A span that reaches a
 /// sheet missing from `sheet_order` evaluates to `#REF!`.
 pub fn calculate_workbook_with_sheet_order(
-    sheets: &mut std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &mut std::collections::HashMap<String, crate::CellMap>,
     named_ranges: &std::collections::HashMap<String, String>,
     scoped_named_ranges: &std::collections::HashMap<
         String,
@@ -158,10 +140,7 @@ pub fn calculate_workbook_with_sheet_order(
 }
 
 fn calculate_workbook_in_order(
-    sheets: &mut std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, u32), crate::types::CellContent>,
-    >,
+    sheets: &mut std::collections::HashMap<String, crate::CellMap>,
     named_ranges: &std::collections::HashMap<String, String>,
     scoped_named_ranges: &std::collections::HashMap<
         String,
