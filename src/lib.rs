@@ -8364,7 +8364,12 @@ fn carry_over_rels(
         .into_iter()
         .filter(|(ty, _)| !skip_types.contains(&ty.as_str()))
         .filter(|(_, target)| {
-            let resolved = normalize_part_path(&format!("{}{}", target_base, target));
+            // An absolute target ("/xl/chartsheets/sheet1.xml") names the part
+            // from the package root.
+            let resolved = match target.strip_prefix('/') {
+                Some(absolute) => normalize_part_path(absolute),
+                None => normalize_part_path(&format!("{}{}", target_base, target)),
+            };
             passthrough_names.contains(&resolved)
         })
         .collect()
@@ -10109,9 +10114,33 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .as_deref()
             .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
     };
+    // Chart sheets, dialog sheets and Excel 4.0 macro sheets are not loaded
+    // into the Vm, but their parts are carried through: put their `<sheet>`
+    // entries back where they were so tab order, `localSheetId` and
+    // `activeTab` keep pointing at the same sheets.
+    let other_sheets = match (
+        workbook_source_xml.as_deref(),
+        source_workbook_rels_xml.as_deref(),
+    ) {
+        (Some(wb), Some(rels)) => source_non_worksheet_sheets(
+            wb,
+            rels,
+            &worksheet_plans,
+            &vm.worksheet_origins,
+            &carried_rels,
+            worksheet_plans.len() + 3 + usize::from(has_vba),
+        ),
+        _ => Vec::new(),
+    };
+    let sheet_order_out = merged_sheet_order(worksheet_plans.len(), &other_sheets);
     // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
     // / `PrintTitleRows` replace a source name of the same name and scope.
-    let sheet_index = |key: &str| worksheet_plans.iter().position(|p| p.sheet_key == key);
+    let sheet_index = |key: &str| {
+        let plan = worksheet_plans.iter().position(|p| p.sheet_key == key)?;
+        sheet_order_out
+            .iter()
+            .position(|entry| *entry == SheetsEntry::Worksheet(plan))
+    };
     let mut name_edits: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
     for added in &vm.added_names {
         let local = match &added.local_sheet {
@@ -10146,8 +10175,10 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
 
     zip.start_file("xl/workbook.xml", deflated)
         .map_err(|e| e.to_string())?;
-    zip.write_all(build_xlsx_workbook(&worksheet_plans, &workbook_fragments).as_bytes())
-        .map_err(|e| e.to_string())?;
+    zip.write_all(
+        build_xlsx_workbook(&worksheet_plans, &other_sheets, &workbook_fragments).as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     // Every workbook fragment now owns its own extracted text; the original
     // workbook XML no longer needs to remain resident while sheets are written.
     drop(workbook_source_xml);
@@ -11450,8 +11481,136 @@ struct OpaqueWorkbookFragments<'a> {
     ext_lst: Option<&'a str>,
 }
 
+/// A chart sheet, dialog sheet or Excel 4.0 macro sheet of the source
+/// workbook, carried through a save untouched.
+struct OtherSheet {
+    /// Index into the worksheet plans of the worksheet it follows in the
+    /// source `<sheets>` (the nearest one still present), or `None` to put it
+    /// first.
+    after: Option<usize>,
+    /// The `<sheet .../>` element to write, with its new relationship id.
+    element: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SheetsEntry {
+    Worksheet(usize),
+    Other(usize),
+}
+
+/// The output `<sheets>` order: the worksheets in plan order, each
+/// non-worksheet sheet right after the worksheet it followed in the source.
+fn merged_sheet_order(worksheets: usize, others: &[OtherSheet]) -> Vec<SheetsEntry> {
+    let mut order: Vec<SheetsEntry> = others
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.after.is_none())
+        .map(|(i, _)| SheetsEntry::Other(i))
+        .collect();
+    for plan in 0..worksheets {
+        order.push(SheetsEntry::Worksheet(plan));
+        order.extend(
+            others
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.after == Some(plan))
+                .map(|(i, _)| SheetsEntry::Other(i)),
+        );
+    }
+    order
+}
+
+/// The source workbook's chart, dialog and macro sheets whose parts and
+/// relationships survive this save (see `carried_rels`), each with the id its
+/// relationship gets in the new `workbook.xml.rels`.
+fn source_non_worksheet_sheets(
+    workbook_xml: &str,
+    rels_xml: &str,
+    plans: &[WorksheetOutputPlan],
+    origins: &std::collections::HashMap<String, WorksheetOrigin>,
+    carried_rels: &[(String, String)],
+    first_carried_id: usize,
+) -> Vec<OtherSheet> {
+    let others = reader::xlsx_non_worksheet_sheet_rels(rels_xml);
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let source_rels = reader::workbook_rels_decls_with_ids(rels_xml);
+    let plan_for_rel = |rid: &str| {
+        plans.iter().position(|plan| {
+            origins
+                .get(&plan.sheet_key)
+                .and_then(|o| o.original_workbook_rel_id.as_deref())
+                == Some(rid)
+        })
+    };
+    let mut used_ids: std::collections::HashSet<String> =
+        plans.iter().map(|p| p.sheet_id.clone()).collect();
+    let mut used_names: std::collections::HashSet<String> = plans
+        .iter()
+        .map(|p| p.display_name.to_lowercase())
+        .collect();
+    let mut next_id = plans
+        .iter()
+        .filter_map(|p| p.sheet_id.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    let mut after = None;
+    let mut result = Vec::new();
+    for (name, rid, sheet_id, state) in reader::xlsx_workbook_sheets(workbook_xml) {
+        if !others.contains(&rid) {
+            if let Some(plan) = plan_for_rel(&rid) {
+                after = Some(plan);
+            }
+            continue;
+        }
+        let Some((_, ty, target)) = source_rels.iter().find(|(id, ..)| *id == rid) else {
+            continue;
+        };
+        let Some(index) = carried_rels
+            .iter()
+            .position(|(t, tg)| t == ty && tg == target)
+        else {
+            continue;
+        };
+        // A sheet a macro added under the same name wins.
+        if !used_names.insert(name.to_lowercase()) {
+            continue;
+        }
+        let sheet_id = match sheet_id.filter(|id| !used_ids.contains(id)) {
+            Some(id) => id,
+            None => {
+                next_id += 1;
+                while used_ids.contains(&next_id.to_string()) {
+                    next_id += 1;
+                }
+                next_id.to_string()
+            }
+        };
+        used_ids.insert(sheet_id.clone());
+        if let Ok(n) = sheet_id.parse::<u32>() {
+            next_id = next_id.max(n);
+        }
+        let state = state
+            .map(|state| format!(" state=\"{}\"", xml_escape(&state)))
+            .unwrap_or_default();
+        result.push(OtherSheet {
+            after,
+            element: format!(
+                "<sheet name=\"{}\" sheetId=\"{}\"{} r:id=\"rId{}\"/>",
+                xml_escape(&name),
+                sheet_id,
+                state,
+                first_carried_id + index
+            ),
+        });
+    }
+    result
+}
+
 fn build_xlsx_workbook(
     worksheet_plans: &[WorksheetOutputPlan],
+    other_sheets: &[OtherSheet],
     fragments: &OpaqueWorkbookFragments,
 ) -> String {
     let mut out = String::new();
@@ -11476,13 +11635,22 @@ fn build_xlsx_workbook(
         out.push('\n');
     }
     out.push_str("<sheets>\n");
-    for plan in worksheet_plans {
-        out.push_str(&format!(
-            "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"{}\"/>\n",
-            xml_escape(&plan.display_name),
-            plan.sheet_id,
-            plan.workbook_rel_id
-        ));
+    for slot in merged_sheet_order(worksheet_plans.len(), other_sheets) {
+        match slot {
+            SheetsEntry::Worksheet(i) => {
+                let plan = &worksheet_plans[i];
+                out.push_str(&format!(
+                    "<sheet name=\"{}\" sheetId=\"{}\" r:id=\"{}\"/>\n",
+                    xml_escape(&plan.display_name),
+                    plan.sheet_id,
+                    plan.workbook_rel_id
+                ));
+            }
+            SheetsEntry::Other(i) => {
+                out.push_str(&other_sheets[i].element);
+                out.push('\n');
+            }
+        }
     }
     out.push_str("</sheets>\n");
     // CT_Workbook order (§8): ... sheets, functionGroups, externalReferences,
@@ -17719,7 +17887,7 @@ mod tests {
             &origins,
             &[],
         );
-        let xml = build_xlsx_workbook(&plans, &OpaqueWorkbookFragments::default());
+        let xml = build_xlsx_workbook(&plans, &[], &OpaqueWorkbookFragments::default());
 
         assert!(
             xml.contains("<sheet name=\"Sheet1\" sheetId=\"7\" r:id=\"rId1\"/>"),
@@ -17765,7 +17933,7 @@ mod tests {
     fn build_xlsx_workbook_assigns_sequential_ids_when_no_sheet_has_a_known_origin() {
         let origins = std::collections::HashMap::new();
         let plans = plan_worksheet_output(&["a".to_string(), "b".to_string()], &origins, &[]);
-        let xml = build_xlsx_workbook(&plans, &OpaqueWorkbookFragments::default());
+        let xml = build_xlsx_workbook(&plans, &[], &OpaqueWorkbookFragments::default());
         assert!(
             xml.contains("<sheet name=\"a\" sheetId=\"1\" r:id=\"rId1\"/>"),
             "{xml}"

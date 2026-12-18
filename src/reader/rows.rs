@@ -343,6 +343,11 @@ impl RowReader {
         let rels_xml =
             zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
         let rels = xlsx_worksheet_rels(&rels_xml)?;
+        let other_sheets = super::xlsx_non_worksheet_sheet_rels(&rels_xml);
+        let refs: Vec<_> = refs
+            .into_iter()
+            .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
+            .collect();
         let chosen = match sheet {
             Some(name) => refs
                 .iter()
