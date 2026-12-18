@@ -5559,28 +5559,65 @@ fn open_stream(
 
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (path, max_pending_bytes = None, max_rows = None, max_columns = None))]
+#[pyo3(signature = (path, max_pending_bytes = None, max_rows = None, max_columns = None, *, sheet_name = None, column_widths = None, number_formats = None, header_bold = false, freeze_header = false, autofilter = false))]
+#[allow(clippy::too_many_arguments)]
 fn create_stream(
     path: &str,
     max_pending_bytes: Option<usize>,
     max_rows: Option<usize>,
     max_columns: Option<usize>,
+    sheet_name: Option<String>,
+    column_widths: Option<Vec<Option<f64>>>,
+    number_formats: Option<Vec<Option<String>>>,
+    header_bold: bool,
+    freeze_header: bool,
+    autofilter: bool,
 ) -> PyResult<stream::PyStreamWriter> {
-    stream::stream_writer_from_path(path, max_pending_bytes, max_rows, max_columns)
+    let format = stream::WriterFormat {
+        sheet_name,
+        column_widths,
+        number_formats,
+        header_bold,
+        freeze_header,
+        autofilter,
+    };
+    stream::stream_writer_from_path(path, max_pending_bytes, max_rows, max_columns, format)
 }
 
 /// Append-only output with separate per-row and cumulative work admission limits.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (path, *, max_row_bytes = 16_777_216, max_work_bytes = 1_073_741_824, max_rows = 1_048_576, max_columns = 16_384))]
+#[pyo3(signature = (path, *, max_row_bytes = 16_777_216, max_work_bytes = 1_073_741_824, max_rows = 1_048_576, max_columns = 16_384, sheet_name = None, column_widths = None, number_formats = None, header_bold = false, freeze_header = false, autofilter = false))]
+#[allow(clippy::too_many_arguments)]
 fn create_stream_bounded(
     path: &str,
     max_row_bytes: usize,
     max_work_bytes: usize,
     max_rows: usize,
     max_columns: usize,
+    sheet_name: Option<String>,
+    column_widths: Option<Vec<Option<f64>>>,
+    number_formats: Option<Vec<Option<String>>>,
+    header_bold: bool,
+    freeze_header: bool,
+    autofilter: bool,
 ) -> PyResult<stream::PyStreamWriter> {
-    stream::bounded_writer_from_path(path, max_row_bytes, max_work_bytes, max_rows, max_columns)
+    let format = stream::WriterFormat {
+        sheet_name,
+        column_widths,
+        number_formats,
+        header_bold,
+        freeze_header,
+        autofilter,
+    };
+    stream::bounded_writer_from_path(
+        path,
+        max_row_bytes,
+        max_work_bytes,
+        max_rows,
+        max_columns,
+        format,
+    )
 }
 
 fn save_workbook_impl(vm: &Vm, path: &str) -> Result<(), String> {

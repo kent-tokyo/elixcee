@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Python: `create_stream` and `create_stream_bounded` take the stream
+  writer's formatting options (issue #163): `sheet_name` (any language),
+  `column_widths` and `number_formats` per column (`"0.0000"` and the like
+  keep cells numeric), and a styled first row with `header_bold`,
+  `freeze_header` and `autofilter`. All are keyword-only; the defaults write
+  the same file as before, and invalid options raise `ValueError` before the
+  output file is touched.
+
 ## [1.2.0] - 2026-12-18
 
 - `elixcee-types` 0.6.0 (breaking: `Variant::Str` holds `Text`,
