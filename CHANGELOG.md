@@ -10,6 +10,17 @@ All notable changes to this project are documented in this file, following the [
   same results. Building a 1M-cell sheet in a `Vm` and saving it drops from
   about 310 ms to 245 ms (4 cores, median of 3), and its peak memory from
   158 MiB to 143 MiB.
+- Defined names now follow sheet and row/column edits the way Excel does
+  (found while checking openpyxl's open issues, e.g. #2338 and #1273,
+  against elixcee). `move_sheet` and `delete_sheet` no longer drop every
+  defined name on save: each sheet-scoped name's `localSheetId` follows its
+  sheet to its new tab position, a deleted sheet's own names go with it, and
+  workbook names that pointed at it become `#REF!`. Inserting a sheet before
+  others (`set_sheet(name, index)`, VBA `Sheets.Add Before:=`) no longer
+  leaves print areas and print titles on the wrong sheet. Inserting or
+  deleting rows and columns now updates print areas, print titles and named
+  ranges in the saved file; a print area or print-title band that is deleted
+  entirely is removed rather than written as `#REF!`.
 - Text that XML cannot carry as is now round-trips through other readers
   (found while checking openpyxl's open issues against elixcee). A carriage
   return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
@@ -34,6 +45,17 @@ All notable changes to this project are documented in this file, following the [
   differ only in case (`Data` and `data`) now open there; a sheet name picks
   the exact match first, then the first sheet equal ignoring case. The other
   readers still reject such workbooks.
+- Python: `Vm.set_cell`, `set_range`, `append_row` and `StreamWriter.append`
+  (and `create_stream` writers) accept `datetime`, `date`, `time` and
+  `timedelta`, including pandas `Timestamp`/`Timedelta`/`NaT` and numpy
+  `datetime64`/`timedelta64`. They used to raise `TypeError: Unsupported cell
+  value type`; only the openpyxl and pandas layers converted them. Values are
+  written as Excel serials (in the workbook's 1900 or 1904 date system) with
+  a `yyyy-mm-dd h:mm:ss`, `yyyy-mm-dd`, `h:mm:ss` or `[h]:mm:ss` number
+  format; a cell that already shows dates keeps its format, and a stream
+  column's own number format wins. A timezone-aware datetime is written as
+  its wall-clock time, and `NaT` as an empty cell. Found while checking the
+  xlwings issue tracker for date conversion bugs.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
@@ -47,6 +69,13 @@ All notable changes to this project are documented in this file, following the [
   `freeze_header` and `autofilter`. All are keyword-only; the defaults write
   the same file as before, and invalid options raise `ValueError` before the
   output file is touched.
+- VBA: a `Range` object variable now follows row and column inserts and
+  deletes, as in Excel (`Set r = Range("B5")` then `Rows(2).Insert` leaves
+  `r` at `B6`); a range whose cells are all deleted becomes `Nothing`.
+  Methods called on a `Set` range variable (`r.Insert Shift:=xlDown`,
+  `r.Delete`, `r.Select`, `r.AutoFit`, `r.Copy Range("D1")`) now run like the
+  chained `Range("A1").Delete` form instead of failing. Found through the
+  xlwings issue tracker (xlwings #2621, #2811).
 
 ## [1.2.0] - 2026-12-18
 

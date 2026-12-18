@@ -232,6 +232,126 @@ fn vba_array_to_py(py: Python<'_>, arr: &vm::VbaArray, prefix: &mut Vec<i64>) ->
         .unbind()
 }
 
+/// Number formats a cell gets when Python writes a date or time into it
+/// (the same codes the openpyxl and pandas layers use).
+#[cfg(feature = "python")]
+pub(crate) const PY_DATE_FORMAT: &str = "yyyy-mm-dd";
+#[cfg(feature = "python")]
+pub(crate) const PY_DATETIME_FORMAT: &str = "yyyy-mm-dd h:mm:ss";
+#[cfg(feature = "python")]
+pub(crate) const PY_TIME_FORMAT: &str = "h:mm:ss";
+#[cfg(feature = "python")]
+pub(crate) const PY_DURATION_FORMAT: &str = "[h]:mm:ss";
+
+/// A Python `datetime`, `date`, `time` or `timedelta` (pandas `Timestamp`
+/// and `Timedelta` are subclasses; numpy `datetime64`/`timedelta64` are
+/// converted first) as an Excel serial, plus the number format such a cell
+/// gets. `None` for any other value. A timezone-aware datetime is written as
+/// its wall-clock time (Excel has no time zones), and a missing value
+/// (`pandas.NaT`) as an empty cell. `date1904` picks the workbook's date
+/// system.
+#[cfg(feature = "python")]
+pub(crate) fn py_date_cell(
+    obj: &Bound<'_, PyAny>,
+    date1904: bool,
+) -> PyResult<Option<(Variant, Option<&'static str>)>> {
+    use pyo3::types::{PyDate, PyDateTime, PyDelta, PyTime};
+    let is_datetime = obj.is_instance_of::<PyDateTime>();
+    let is_date = !is_datetime && obj.is_instance_of::<PyDate>();
+    let is_time = obj.is_instance_of::<PyTime>();
+    let is_delta = obj.is_instance_of::<PyDelta>();
+    if !(is_datetime || is_date || is_time || is_delta) {
+        // numpy datetime64/timedelta64 scalars: `.item()` at microsecond
+        // precision gives a datetime/timedelta (None for NaT).
+        let kind = obj
+            .getattr("dtype")
+            .and_then(|dtype| dtype.getattr("kind"))
+            .and_then(|kind| kind.extract::<String>());
+        let unit = match kind.as_deref() {
+            Ok("M") => "datetime64[us]",
+            Ok("m") => "timedelta64[us]",
+            _ => return Ok(None),
+        };
+        let item = obj.call_method1("astype", (unit,))?.call_method0("item")?;
+        if item.is_none() {
+            return Ok(Some((Variant::Empty, None)));
+        }
+        if item.is_instance_of::<PyDateTime>() || item.is_instance_of::<PyDelta>() {
+            return py_date_cell(&item, date1904);
+        }
+        // Outside datetime's range numpy returns a plain int.
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            "numpy datetime64/timedelta64 value is outside the range Excel can store",
+        ));
+    }
+    // pandas.NaT is a datetime (and timedelta) that isn't equal to itself.
+    if obj.ne(obj)? {
+        return Ok(Some((Variant::Empty, None)));
+    }
+    let int = |name: &str| -> PyResult<i64> { obj.getattr(name)?.extract::<i64>() };
+    let seconds_of_day = || -> PyResult<f64> {
+        Ok(
+            (int("hour")? * 3600 + int("minute")? * 60 + int("second")?) as f64
+                + int("microsecond")? as f64 / 1e6,
+        )
+    };
+    if is_delta {
+        let seconds: f64 = obj.call_method0("total_seconds")?.extract()?;
+        return Ok(Some((
+            Variant::Float(seconds / 86_400.0),
+            Some(PY_DURATION_FORMAT),
+        )));
+    }
+    if is_time {
+        return Ok(Some((
+            Variant::Float(seconds_of_day()? / 86_400.0),
+            Some(PY_TIME_FORMAT),
+        )));
+    }
+    let (year, month, day) = (int("year")?, int("month")? as u32, int("day")? as u32);
+    let epoch = if date1904 {
+        reader::days_from_civil(1904, 1, 1)
+    } else {
+        reader::days_from_civil(1899, 12, 30)
+    };
+    let days = reader::days_from_civil(year, month, day) - epoch;
+    if days < 0 {
+        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            "{year:04}-{month:02}-{day:02} is before the workbook's first date ({})",
+            if date1904 { "1904-01-01" } else { "1900-01-01" }
+        )));
+    }
+    if is_date {
+        // A whole-day 1900-system serial reads back as a Python `date`.
+        let value = if date1904 {
+            Variant::Float(days as f64)
+        } else {
+            Variant::Date(days)
+        };
+        return Ok(Some((value, Some(PY_DATE_FORMAT))));
+    }
+    Ok(Some((
+        Variant::Float(days as f64 + seconds_of_day()? / 86_400.0),
+        Some(PY_DATETIME_FORMAT),
+    )))
+}
+
+/// [`py_to_variant`] that also takes dates and times ([`py_date_cell`]):
+/// the value, and the number format a date/time cell should get.
+#[cfg(feature = "python")]
+pub(crate) fn py_to_cell(
+    obj: &Bound<'_, PyAny>,
+    date1904: bool,
+) -> PyResult<(Variant, Option<&'static str>)> {
+    match py_to_variant(obj) {
+        Ok(value) => Ok((value, None)),
+        Err(error) => match py_date_cell(obj, date1904)? {
+            Some(cell) => Ok(cell),
+            None => Err(error),
+        },
+    }
+}
+
 #[cfg(feature = "python")]
 fn py_to_variant(obj: &Bound<'_, PyAny>) -> PyResult<Variant> {
     if obj.is_none() {
@@ -801,6 +921,25 @@ fn validate_execution_timeout_ms(timeout_ms: Option<u64>) -> PyResult<()> {
 }
 
 #[cfg(feature = "python")]
+impl PyVm {
+    /// Gives each `(row, col, code)` cell Python just wrote a date or time
+    /// into a date number format, unless it already shows dates (a cell
+    /// formatted `dd/mm/yyyy` keeps that format, as in openpyxl).
+    fn apply_date_formats(&mut self, key: &str, cells: &[(u32, u32, &str)]) {
+        for &(row, col, code) in cells {
+            let shows_dates = self
+                .inner
+                .cell_number_format_on_sheet(key, row, col)
+                .is_some_and(crate::delimited::is_date_format);
+            if !shows_dates {
+                self.inner
+                    .set_number_format_on_sheet(key, row, col, row, col, code);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "python")]
 #[pymethods]
 impl PyVm {
     /// Return the stable category for the most recent Python execution.
@@ -1273,7 +1412,7 @@ impl PyVm {
         value: &Bound<'_, PyAny>,
         trigger_events: bool,
     ) -> PyResult<()> {
-        let v = py_to_variant(value)?;
+        let (v, date_format) = py_to_cell(value, self.inner.workbook_date1904())?;
         self.inner
             .check_variant_budget(&v)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
@@ -1295,6 +1434,13 @@ impl PyVm {
         self.inner
             .set_cell_value(row, col, v)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        if let Some(code) = date_format {
+            let key = self
+                .inner
+                .resolve_sheet_key(None)
+                .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+            self.apply_date_formats(&key, &[(row, col, code)]);
+        }
         if let Some(program) = program {
             let target_address = format!("{}{}", xlsx_col_letters(col), row);
             self.inner.deadline = self
@@ -2567,12 +2713,18 @@ impl PyVm {
         // successfully AND the shape has been confirmed exact. This is what
         // makes "no partial write on validation failure" structurally true,
         // not just tested.
+        let date1904 = self.inner.workbook_date1904();
         let mut grid: Vec<Vec<Variant>> = Vec::new();
         let mut row_lens: Vec<usize> = Vec::new();
-        for row_obj in values.try_iter()? {
+        let mut date_cells: Vec<(u32, u32, &'static str)> = Vec::new();
+        for (r, row_obj) in values.try_iter()?.enumerate() {
             let mut row: Vec<Variant> = Vec::new();
-            for cell_obj in row_obj?.try_iter()? {
-                row.push(py_to_variant(&cell_obj?)?);
+            for (c, cell_obj) in row_obj?.try_iter()?.enumerate() {
+                let (value, date_format) = py_to_cell(&cell_obj?, date1904)?;
+                if let Some(code) = date_format {
+                    date_cells.push((start.0 + r as u32, start.1 + c as u32, code));
+                }
+                row.push(value);
             }
             row_lens.push(row.len());
             grid.push(row);
@@ -2582,6 +2734,7 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
 
         self.inner.write_rect(&key, start, &grid);
+        self.apply_date_formats(&key, &date_cells);
         Ok(())
     }
 
@@ -2601,9 +2754,15 @@ impl PyVm {
     ///     change the active sheet when given.
     #[pyo3(signature = (values, sheet = None))]
     fn append_row(&mut self, values: &Bound<'_, PyAny>, sheet: Option<&str>) -> PyResult<u32> {
+        let date1904 = self.inner.workbook_date1904();
         let mut row: Vec<Variant> = Vec::new();
-        for item in values.try_iter()? {
-            row.push(py_to_variant(&item?)?);
+        let mut date_columns: Vec<(u32, &'static str)> = Vec::new();
+        for (c, item) in values.try_iter()?.enumerate() {
+            let (value, date_format) = py_to_cell(&item?, date1904)?;
+            if let Some(code) = date_format {
+                date_columns.push((c as u32 + 1, code));
+            }
+            row.push(value);
         }
         if row.is_empty() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -2614,7 +2773,13 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        Ok(self.inner.append_row_values(&key, row))
+        let written = self.inner.append_row_values(&key, row);
+        let date_cells: Vec<(u32, u32, &'static str)> = date_columns
+            .into_iter()
+            .map(|(col, code)| (written, col, code))
+            .collect();
+        self.apply_date_formats(&key, &date_cells);
+        Ok(written)
     }
 
     /// Values-only iteration over a rectangular region, 1-based bounds.
@@ -8605,6 +8770,95 @@ fn rewrite_defined_names_xml(
     }
 }
 
+/// Brings a source `<definedNames>` blob in line with the workbook's sheets
+/// as they are now: replays `edits` (row/column inserts and deletes, in
+/// order) over each name's references, points each `localSheetId` at its
+/// sheet's position in `new_positions`, drops a sheet-scoped name whose sheet
+/// is gone, and turns a name referring to a `deleted` sheet into `#REF!`, as
+/// Excel does. `source_keys[i]` is the current key of the sheet that source
+/// `localSheetId="i"` meant. `None` if no name survives.
+fn remap_defined_names_xml(
+    container_xml: &str,
+    source_keys: &[String],
+    new_positions: &std::collections::HashMap<&str, usize>,
+    deleted: &[&str],
+    edits: &[(String, formula::RefAxis, formula::StructuralEdit)],
+) -> Option<String> {
+    let elements = reader::extract_defined_name_elements(container_xml);
+    if elements.is_empty() {
+        return Some(container_xml.to_string());
+    }
+    let mut rebuilt = String::new();
+    for (el, (text_start, text_end)) in &elements {
+        let open_tag = &el[..*text_start];
+        let mut open_tag = open_tag.to_string();
+        if let Some(local) = attr_values(el, "localSheetId")
+            .first()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            let Some(position) = source_keys
+                .get(local)
+                .and_then(|key| new_positions.get(key.as_str()))
+            else {
+                // The sheet this name belongs to was deleted.
+                continue;
+            };
+            if *position != local {
+                open_tag = open_tag.replacen(
+                    &format!("localSheetId=\"{local}\""),
+                    &format!("localSheetId=\"{position}\""),
+                    1,
+                );
+            }
+        }
+        let raw_value = &el[*text_start..*text_end];
+        let mut value = reader::xml_unescape(raw_value);
+        let mut changed = false;
+        for (sheet_key, axis, edit) in edits {
+            if let Some(shifted) =
+                formula::shift_defined_name_value(&value, sheet_key, *axis, *edit)
+            {
+                value = shifted;
+                changed = true;
+            }
+        }
+        if deleted
+            .iter()
+            .any(|key| formula::defined_name_references_sheet(&value, key))
+        {
+            value = "#REF!".to_string();
+            changed = true;
+        }
+        // Excel removes a print area or print-title band that was deleted
+        // rather than keep a `#REF!` one, which it would refuse to load.
+        let built_in = attr_values(el, "name")
+            .first()
+            .is_some_and(|name| name.starts_with("_xlnm."));
+        if built_in && changed && value.contains("#REF!") {
+            let kept: Vec<&str> = value
+                .split(',')
+                .filter(|item| !item.contains("#REF!"))
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            value = kept.join(",");
+        }
+        rebuilt.push_str(&open_tag);
+        if changed {
+            rebuilt.push_str(&xml_escape(&value));
+        } else {
+            rebuilt.push_str(raw_value);
+        }
+        rebuilt.push_str(&el[*text_end..]);
+    }
+    if rebuilt.is_empty() {
+        None
+    } else {
+        Some(format!("<definedNames>{rebuilt}</definedNames>"))
+    }
+}
+
 fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Result<(), String> {
     use std::collections::HashMap;
     use std::io::Read;
@@ -10076,31 +10330,14 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let ext_lst = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "extLst"));
-    // A <definedName>'s localSheetId is a 0-based index into <sheets> -- if any sheet
-    // present at load time is gone now (Sheets(...).Delete ran), every remaining
-    // localSheetId could point at the wrong sheet, so the whole element is dropped
-    // rather than carried through stale. See OpaqueWorkbookFragments' doc comment.
-    // Also dropped if `defined_names_may_be_stale` is set: `move_sheet` reordering
-    // `sheet_order` invalidates a positional `localSheetId` exactly like a deletion
-    // does, even though every sheet is still present. (VBA's `Sheets.Add(before:=...)`
-    // can shift positions the same way without tripping either check -- a narrower,
-    // pre-existing gap this doesn't close; see ROADMAP.md's known gaps.)
-    //
-    // `rename_sheet` no longer forces this wholesale drop -- see
-    // `vm.sheet_renames_since_load` and `rewrite_defined_names_xml` below, which rewrite
-    // a <definedName>'s stale sheet-qualifier TEXT (e.g. "Sheet1!$F$5") in place instead.
-    let no_sheet_was_deleted = vm
-        .worksheet_origins
-        .keys()
-        .all(|original_key| vm.sheet_order.contains(original_key));
-    let defined_names_raw = if no_sheet_was_deleted && !vm.defined_names_may_be_stale {
-        match workbook_source_xml.as_deref() {
-            Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
-            // An .xls source: write the names it was loaded with.
-            None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
-        }
-    } else {
-        None
+    // Source names pass through, with sheet renames applied to their text and
+    // then `remap_defined_names_xml` replaying row/column edits, pointing each
+    // positional `localSheetId` at its sheet's new tab position, dropping a
+    // deleted sheet's own names and turning references to it into `#REF!`.
+    let defined_names_raw = match workbook_source_xml.as_deref() {
+        Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
+        // An .xls source: write the names it was loaded with.
+        None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
     };
     let defined_names = if vm.sheet_renames_since_load.is_empty() {
         defined_names_raw
@@ -10109,6 +10346,39 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             .as_deref()
             .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
     };
+    let defined_names = defined_names.and_then(|xml| {
+        let source_keys: Vec<String> = match workbook_source_xml.as_deref() {
+            Some(wb) => reader::xlsx_workbook_sheet_names(wb)
+                .into_iter()
+                .map(|name| {
+                    let key = name.to_lowercase();
+                    match vm.sheet_renames_since_load.get(&key) {
+                        Some(current) => current.to_lowercase(),
+                        None => key,
+                    }
+                })
+                .collect(),
+            None => vm.binary_source_sheet_order.clone(),
+        };
+        let new_positions: HashMap<&str, usize> = worksheet_plans
+            .iter()
+            .enumerate()
+            .map(|(i, plan)| (plan.sheet_key.as_str(), i))
+            .collect();
+        let deleted: Vec<&str> = vm
+            .worksheet_origins
+            .keys()
+            .filter(|key| !vm.sheet_order.contains(*key))
+            .map(String::as_str)
+            .collect();
+        remap_defined_names_xml(
+            &xml,
+            &source_keys,
+            &new_positions,
+            &deleted,
+            &vm.defined_name_structural_edits,
+        )
+    });
     // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
     // / `PrintTitleRows` replace a source name of the same name and scope.
     let sheet_index = |key: &str| worksheet_plans.iter().position(|p| p.sheet_key == key);
@@ -15846,6 +16116,51 @@ mod tests {
         let out = rewrite_defined_names_xml(xml, &renames).unwrap();
         assert!(!out.contains("Dynamic"));
         assert!(out.contains("<definedName name=\"Plain\">Renamed!$B$1</definedName>"));
+    }
+
+    #[test]
+    fn remap_defined_names_follows_sheet_moves_deletes_and_row_inserts() {
+        let xml = concat!(
+            "<definedNames>",
+            r#"<definedName name="Total">Data!$A$1:$A$2</definedName>"#,
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="1">Data!$A$1:$B$2</definedName>"#,
+            r#"<definedName name="_xlnm.Print_Titles" localSheetId="1">Data!$1:$1</definedName>"#,
+            r#"<definedName name="Local" localSheetId="0">Gone!$A$1</definedName>"#,
+            r#"<definedName name="ToGone">Gone!$B$2</definedName>"#,
+            "</definedNames>"
+        );
+        // Source tabs: Gone, Data. Now: New, Data (Gone deleted, New inserted first).
+        let source_keys = vec!["gone".to_string(), "data".to_string()];
+        let positions: std::collections::HashMap<&str, usize> =
+            [("new", 0), ("data", 1)].into_iter().collect();
+        let edits = vec![(
+            "data".to_string(),
+            formula::RefAxis::Row,
+            formula::StructuralEdit::insert(formula::RefAxis::Row, 1, 2),
+        )];
+        let out =
+            remap_defined_names_xml(xml, &source_keys, &positions, &["gone"], &edits).unwrap();
+        assert_eq!(
+            out,
+            concat!(
+                "<definedNames>",
+                r#"<definedName name="Total">Data!$A$3:$A$4</definedName>"#,
+                r#"<definedName name="_xlnm.Print_Area" localSheetId="1">Data!$A$3:$B$4</definedName>"#,
+                r#"<definedName name="_xlnm.Print_Titles" localSheetId="1">Data!$3:$3</definedName>"#,
+                r#"<definedName name="ToGone">#REF!</definedName>"#,
+                "</definedNames>"
+            )
+        );
+        // Deleting the only print-title row removes the name instead of
+        // writing a `#REF!` print title.
+        let edits = vec![(
+            "data".to_string(),
+            formula::RefAxis::Row,
+            formula::StructuralEdit::Delete { at: 1, count: 1 },
+        )];
+        let out = remap_defined_names_xml(xml, &source_keys, &positions, &[], &edits).unwrap();
+        assert!(!out.contains("Print_Titles"));
+        assert!(out.contains(r#"localSheetId="1">Data!$A$1:$B$1<"#));
     }
 
     #[test]

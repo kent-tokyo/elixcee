@@ -548,7 +548,7 @@ fn strip_literals(code: &str) -> String {
     out
 }
 
-fn is_date_format(code: &str) -> bool {
+pub(crate) fn is_date_format(code: &str) -> bool {
     if code.eq_ignore_ascii_case("general") {
         return false;
     }
