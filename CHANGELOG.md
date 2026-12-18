@@ -55,7 +55,6 @@ All notable changes to this project are documented in this file, following the [
 - Hidden and very hidden sheets stay hidden on save. The writer dropped the
   `state` of every sheet, so a hidden sheet of a loaded file, or one a macro
   hid with `.Visible = False`, came back visible.
-
 - Streaming row reader, issue #166: `RowReader::open` and
   `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
   and open files whose path is not UTF-8, such as Japanese or Chinese names
