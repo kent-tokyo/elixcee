@@ -15,7 +15,13 @@ All notable changes to this project are documented in this file, following the [
   deleting rows and columns now updates print areas, print titles and named
   ranges in the saved file; a print area or print-title band that is deleted
   entirely is removed rather than written as `#REF!`.
-
+- Streaming row reader, issue #166: `RowReader::open` and
+  `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
+  and open files whose path is not UTF-8, such as Japanese or Chinese names
+  left in CP932/GBK by a Windows ZIP. Workbooks with sheets whose names
+  differ only in case (`Data` and `data`) now open there; a sheet name picks
+  the exact match first, then the first sheet equal ignoring case. The other
+  readers still reject such workbooks.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
