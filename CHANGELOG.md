@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Faster bulk writes: a `Vm::write_rect` of more than 65,536 cells no longer
+  records every written cell for the workbook-wide incremental
+  recalculation. The next recalculation rebuilds its plan instead, with the
+  same results. Building a 1M-cell sheet in a `Vm` and saving it drops from
+  about 310 ms to 245 ms (4 cores, median of 3), and its peak memory from
+  158 MiB to 143 MiB.
+
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
