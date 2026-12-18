@@ -14159,7 +14159,7 @@ impl Vm {
                 // The scanner's list is in document order, which is row then
                 // column order for every sheet Excel writes: appended as is.
                 Some(list) => target_cells.extend_sorted(
-                    list.into_iter()
+                    list.into_cells()
                         .map(|(position, cell)| content(position, cell)),
                 ),
                 None => {

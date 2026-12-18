@@ -24,7 +24,7 @@
 //! with the full reader.
 
 use super::{
-    CellList, ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
+    ExcelError, ReadBudget, ReadOptions, SheetCell, XML_MAX_ATTRIBUTE_VALUE_BYTES,
     XML_MAX_TEXT_NODE_BYTES, XlsxSheetData, XlsxStyles, XmlBudgetValidator, XmlIter,
     decode_xstring, num_to_cell, parse_cell_ref, resolve_xlsx_target,
     validate_shared_strings_within, validate_sheet_model_within, validate_workbook_model_count,
@@ -1972,25 +1972,11 @@ pub(super) fn sheet_cells_fast(
         // A list must hold each cell once, with its last value.
         normalise_order(&mut fast_cells);
     }
-    let pairs = fast_cells.into_iter().map(|(row, col, cell)| {
-        let value = match cell {
-            FastCell::Int(n) => SheetCell::Integer(n),
-            FastCell::Float(f) => SheetCell::Float(f),
-            FastCell::Bool(b) => SheetCell::Bool(b),
-            FastCell::Error(e) => SheetCell::Error(e),
-            FastCell::Date(f) => num_to_cell(f),
-            FastCell::Shared(index) => SheetCell::Str(shared[index as usize].clone()),
-            FastCell::Slice { start, end } => {
-                SheetCell::Str(sheet_xml[start as usize..end as usize].to_string().into())
-            }
-            FastCell::Owned(index) => SheetCell::Str(owned[index as usize].clone().into()),
-        };
-        ((row, col), value)
-    });
+    let list = CellList::new(fast_cells, shared, owned, sheet_xml);
     let (cells, list) = if list_cells {
-        (HashMap::new(), Some(pairs.collect::<CellList>()))
+        (HashMap::new(), Some(list))
     } else {
-        (pairs.collect::<HashMap<_, _>>(), None)
+        (list.into_cells().collect::<HashMap<_, _>>(), None)
     };
     let data = XlsxSheetData {
         cells,
@@ -2008,6 +1994,67 @@ pub(super) fn sheet_cells_fast(
         raw_style_indices: full.raw_style_indices,
     };
     Ok(Some((data, outer, list)))
+}
+
+/// A sheet's cells as the scanner found them, unique and sorted, kept in
+/// place of `WorkbookSheet::cells` (see `read_workbook_for_vm`). The VM
+/// turns them into its own cells one by one, so no second full-size list
+/// of converted values is ever built.
+pub(crate) struct CellList {
+    cells: Vec<(u32, u32, FastCell)>,
+    shared: Vec<Text>,
+    owned: Vec<String>,
+}
+
+impl CellList {
+    /// Text held as a slice of `xml` is copied out now, so the worksheet
+    /// text can be freed before the cells are converted.
+    fn new(
+        mut cells: Vec<(u32, u32, FastCell)>,
+        shared: &[Text],
+        mut owned: Vec<String>,
+        xml: &str,
+    ) -> Self {
+        for (_, _, cell) in &mut cells {
+            if let FastCell::Slice { start, end } = *cell {
+                owned.push(xml[start as usize..end as usize].to_string());
+                *cell = FastCell::Owned((owned.len() - 1) as u32);
+            }
+        }
+        CellList {
+            cells,
+            shared: shared.to_vec(),
+            owned,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// The cells with their values, in row, then column order.
+    pub(crate) fn into_cells(self) -> impl Iterator<Item = ((u32, u32), SheetCell)> {
+        let CellList {
+            cells,
+            shared,
+            mut owned,
+        } = self;
+        cells.into_iter().map(move |(row, col, cell)| {
+            let value = match cell {
+                FastCell::Int(n) => SheetCell::Integer(n),
+                FastCell::Float(f) => SheetCell::Float(f),
+                FastCell::Bool(b) => SheetCell::Bool(b),
+                FastCell::Error(e) => SheetCell::Error(e),
+                FastCell::Date(f) => num_to_cell(f),
+                FastCell::Shared(index) => SheetCell::Str(shared[index as usize].clone()),
+                FastCell::Slice { .. } => unreachable!("copied out in CellList::new"),
+                FastCell::Owned(index) => {
+                    SheetCell::Str(Text::from(std::mem::take(&mut owned[index as usize])))
+                }
+            };
+            ((row, col), value)
+        })
+    }
 }
 
 /// One cell of a row from [`scan_row`].
@@ -2364,6 +2411,7 @@ mod tests {
             && let Ok(Some((_, _, Some(list)))) =
                 sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, true)
         {
+            let list: Vec<_> = list.into_cells().collect();
             let mut keys: Vec<_> = list.iter().map(|(k, _)| *k).collect();
             assert!(
                 keys.windows(2).all(|w| w[0] < w[1]),
