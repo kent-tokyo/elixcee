@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Seek};
+use std::path::Path;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -23,7 +24,7 @@ use std::time::Duration;
 use super::fast_values::{FastCell, format_id_is_date, scan_row};
 use super::{
     ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, resolve_xlsx_target,
-    validate_shared_string_refs, validate_workbook_sheet_elements, validate_workbook_sheets,
+    validate_shared_string_refs, validate_workbook_sheet_elements, validate_workbook_sheets_with,
     validate_zip_archive_with_budget, xlsx_shared_strings_each, xlsx_sheet_cells, xlsx_styles,
     xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
     zip_read_text_with_budget,
@@ -218,10 +219,50 @@ impl From<Vec<String>> for SharedStrings {
 
 /// Names of the worksheets of the `.xlsx`/`.xlsm` at `path`, in workbook
 /// order, without reading any worksheet.
-pub fn sheet_names(path: &str) -> Result<Vec<String>, String> {
-    super::foreign::require_zip_package(path)?;
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    sheet_names_from_reader(file)
+///
+/// Names that differ only in case (`Data` and `data`) are allowed here;
+/// exact duplicates are an error.
+pub fn sheet_names(path: impl AsRef<Path>) -> Result<Vec<String>, String> {
+    sheet_names_from_reader(open_package(path.as_ref())?)
+}
+
+/// Open `path` (which need not be UTF-8) after checking that it is a ZIP
+/// package; anything else gets the error naming what the file is.
+fn open_package(path: &Path) -> Result<File, String> {
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut head = Vec::with_capacity(4);
+    (&mut file)
+        .take(4)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    if !super::foreign::ZIP_MAGIC
+        .iter()
+        .any(|magic| head.starts_with(magic))
+    {
+        match path.to_str() {
+            Some(text) => super::foreign::require_zip_package(text)?,
+            None => {
+                return Err(format!(
+                    "{} is not an Office Open XML package (.xlsx/.xlsm)",
+                    path.display()
+                ));
+            }
+        }
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// The sheet `name` picks: the exact (case-sensitive) match, otherwise the
+/// first one equal ignoring case.
+fn pick_sheet<'a, T>(
+    refs: &'a [(String, T, Option<String>, Option<String>)],
+    name: &str,
+) -> Option<&'a (String, T, Option<String>, Option<String>)> {
+    refs.iter().find(|r| r.0 == name).or_else(|| {
+        let folded = name.to_lowercase();
+        refs.iter().find(|r| r.0.to_lowercase() == folded)
+    })
 }
 
 /// [`sheet_names`] for a workbook held in memory or any other reader.
@@ -233,7 +274,7 @@ pub fn sheet_names_from_reader<R: Read + Seek>(reader: R) -> Result<Vec<String>,
     let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
     validate_workbook_sheet_elements(&workbook)?;
     let refs = xlsx_workbook_sheets(&workbook);
-    validate_workbook_sheets(&refs)?;
+    validate_workbook_sheets_with(&refs, false)?;
     Ok(refs.into_iter().map(|r| r.0).collect())
 }
 
@@ -279,18 +320,19 @@ pub struct RowReader {
 }
 
 impl RowReader {
-    /// Open `sheet` (matched case-insensitively; default the first sheet) of
-    /// the `.xlsx`/`.xlsm` at `path`. The workbook, relationships and shared
+    /// Open `sheet` (default the first sheet) of the `.xlsx`/`.xlsm` at
+    /// `path`, which need not be UTF-8. A sheet name picks the exact
+    /// (case-sensitive) match, otherwise the first sheet equal to it ignoring
+    /// case; sheets whose names differ only in case are allowed. The workbook, relationships and shared
     /// strings are read before this returns; rows are decoded as the
     /// iterator is advanced.
     pub fn open(
-        path: &str,
+        path: impl AsRef<Path>,
         sheet: Option<&str>,
         options: RowReaderOptions,
     ) -> Result<Self, String> {
         options.validate()?;
-        super::foreign::require_zip_package(path)?;
-        let file = File::open(path).map_err(|e| e.to_string())?;
+        let file = open_package(path.as_ref())?;
         Self::open_reader(file, sheet, options)
     }
 
@@ -339,15 +381,14 @@ impl RowReader {
         let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
         validate_workbook_sheet_elements(&workbook)?;
         let refs = xlsx_workbook_sheets(&workbook);
-        validate_workbook_sheets(&refs)?;
+        validate_workbook_sheets_with(&refs, false)?;
         let rels_xml =
             zip_read_text_with_budget(&mut archive, "xl/_rels/workbook.xml.rels", &budget)?;
         let rels = xlsx_worksheet_rels(&rels_xml)?;
         let chosen = match sheet {
-            Some(name) => refs
-                .iter()
-                .find(|r| r.0.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("unknown sheet: {name}"))?,
+            Some(name) => {
+                pick_sheet(&refs, name).ok_or_else(|| format!("unknown sheet: {name}"))?
+            }
             None => refs
                 .first()
                 .ok_or_else(|| "Workbook has no sheets".to_string())?,
