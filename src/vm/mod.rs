@@ -21991,6 +21991,14 @@ impl Vm {
     /// caller do the serial-number-to-date conversion itself (rather than this VM
     /// guessing and changing `get_cell`'s return type) matches the reporter's own
     /// stated preference and avoids a breaking change to `get_cell`.
+    /// [`get_cell_number_format`](Self::get_cell_number_format) on sheet `key`.
+    pub fn cell_number_format_on_sheet(&self, key: &str, row: u32, col: u32) -> Option<&str> {
+        self.cell_number_formats
+            .get(key)?
+            .get(&(row, col))
+            .map(String::as_str)
+    }
+
     pub fn get_cell_number_format(&self, row: u32, col: u32) -> Option<&str> {
         self.cell_number_formats
             .get(&self.active_sheet)?
