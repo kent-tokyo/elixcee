@@ -10,6 +10,13 @@ All notable changes to this project are documented in this file, following the [
   (4 cores, median of 3), open-edit-save peaks at about 104 MiB instead of
   158 MiB, and `load_workbook` at 103 MiB instead of 114 MiB, with the same
   run time.
+- Python: `create_stream` and `create_stream_bounded` take the stream
+  writer's formatting options (issue #163): `sheet_name` (any language),
+  `column_widths` and `number_formats` per column (`"0.0000"` and the like
+  keep cells numeric), and a styled first row with `header_bold`,
+  `freeze_header` and `autofilter`. All are keyword-only; the defaults write
+  the same file as before, and invalid options raise `ValueError` before the
+  output file is touched.
 
 ## [1.2.0] - 2026-12-18
 

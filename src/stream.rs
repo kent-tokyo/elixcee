@@ -351,11 +351,64 @@ impl Drop for PyStreamWriter {
     }
 }
 
+/// Python's writer formatting options (`sheet_name`, `column_widths`,
+/// `number_formats`, `header_bold`, `freeze_header`, `autofilter`), as
+/// [`crate::stream_writer::StreamOptions`]. Invalid values are a
+/// `ValueError`, raised before the output file is touched.
+pub(crate) struct WriterFormat {
+    pub sheet_name: Option<String>,
+    pub column_widths: Option<Vec<Option<f64>>>,
+    pub number_formats: Option<Vec<Option<String>>>,
+    pub header_bold: bool,
+    pub freeze_header: bool,
+    pub autofilter: bool,
+}
+
+impl WriterFormat {
+    pub(crate) fn none() -> Self {
+        Self {
+            sheet_name: None,
+            column_widths: None,
+            number_formats: None,
+            header_bold: false,
+            freeze_header: false,
+            autofilter: false,
+        }
+    }
+
+    fn options(self) -> PyResult<crate::stream_writer::StreamOptions> {
+        use crate::stream_writer::{Column, HeaderStyle, StreamOptions};
+        let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let widths = self.column_widths.unwrap_or_default();
+        let formats = self.number_formats.unwrap_or_default();
+        let count = widths.len().max(formats.len());
+        let columns = (0..count)
+            .map(|index| Column {
+                width: widths.get(index).copied().flatten(),
+                number_format: formats.get(index).cloned().flatten(),
+            })
+            .collect();
+        let options = StreamOptions {
+            sheet_name: self.sheet_name.unwrap_or_else(|| "Sheet1".to_string()),
+            font: None,
+            columns,
+            header: HeaderStyle {
+                bold: self.header_bold,
+                freeze: self.freeze_header,
+                autofilter: self.autofilter,
+            },
+        };
+        options.validate().map_err(value_error)?;
+        Ok(options)
+    }
+}
+
 pub(crate) fn stream_writer_from_path(
     path: &str,
     max_pending_bytes: Option<usize>,
     max_rows: Option<usize>,
     max_columns: Option<usize>,
+    format: WriterFormat,
 ) -> PyResult<PyStreamWriter> {
     let max_pending_bytes = max_pending_bytes.unwrap_or(MAX_STREAM_WRITER_BYTES);
     if max_pending_bytes == 0 {
@@ -365,7 +418,8 @@ pub(crate) fn stream_writer_from_path(
     }
     validate_max_writer_rows(max_rows).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
     validate_max_columns(max_columns).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-    let writer = crate::stream_writer::XlsxStreamWriter::create(path)
+    let options = format.options()?;
+    let writer = crate::stream_writer::XlsxStreamWriter::create_with(path, options)
         .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
     Ok(PyStreamWriter {
         writer: Some(writer),
@@ -385,6 +439,7 @@ pub(crate) fn bounded_writer_from_path(
     max_work_bytes: usize,
     max_rows: usize,
     max_columns: usize,
+    format: WriterFormat,
 ) -> PyResult<PyStreamWriter> {
     if max_row_bytes == 0 || max_work_bytes == 0 {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -401,6 +456,7 @@ pub(crate) fn bounded_writer_from_path(
         Some(max_work_bytes),
         Some(max_rows),
         Some(max_columns),
+        format,
     )?;
     writer.max_row_bytes = Some(max_row_bytes);
     Ok(writer)
@@ -416,7 +472,13 @@ impl PyStreamWriter {
         max_rows: Option<usize>,
         max_columns: Option<usize>,
     ) -> PyResult<Self> {
-        stream_writer_from_path(path, max_pending_bytes, max_rows, max_columns)
+        stream_writer_from_path(
+            path,
+            max_pending_bytes,
+            max_rows,
+            max_columns,
+            WriterFormat::none(),
+        )
     }
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
@@ -719,8 +781,14 @@ mod tests {
     #[test]
     fn streaming_writer_lifecycle_is_explicit_and_idempotent() {
         let path = std::env::temp_dir().join("elixcee_stream_writer_lifecycle.xlsx");
-        let mut writer =
-            stream_writer_from_path(path.to_str().unwrap(), Some(1024), Some(3), Some(4)).unwrap();
+        let mut writer = stream_writer_from_path(
+            path.to_str().unwrap(),
+            Some(1024),
+            Some(3),
+            Some(4),
+            super::WriterFormat::none(),
+        )
+        .unwrap();
         assert!(!writer.closed());
         assert_eq!(writer.row_count(), 0);
         assert_eq!(writer.pending_bytes(), 0);
@@ -742,11 +810,16 @@ mod tests {
                 std::process::id()
             ))
             .join("output.xlsx");
-        let error =
-            match stream_writer_from_path(path.to_str().unwrap(), Some(1024), Some(3), Some(4)) {
-                Ok(_) => panic!("missing parent must make opening fail"),
-                Err(error) => error,
-            };
+        let error = match stream_writer_from_path(
+            path.to_str().unwrap(),
+            Some(1024),
+            Some(3),
+            Some(4),
+            super::WriterFormat::none(),
+        ) {
+            Ok(_) => panic!("missing parent must make opening fail"),
+            Err(error) => error,
+        };
         assert!(
             error.to_string().contains("No such file") || error.to_string().contains("not found")
         );

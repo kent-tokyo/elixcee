@@ -108,6 +108,39 @@ pub struct StreamOptions {
     pub header: HeaderStyle,
 }
 
+impl StreamOptions {
+    /// Check the options without writing anything: the errors
+    /// [`XlsxStreamWriter::create_with`] would return for them.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_sheet_name(&self.sheet_name)?;
+        if self.columns.len() > MAX_COLUMNS {
+            return Err(format!("a worksheet holds at most {MAX_COLUMNS} columns"));
+        }
+        for column in &self.columns {
+            if let Some(width) = column.width
+                && !(0.0..=255.0).contains(&width)
+            {
+                return Err(format!("column width must be 0 to 255, got {width}"));
+            }
+            if column.number_format.as_deref() == Some("") {
+                return Err("column number format must not be empty".to_string());
+            }
+        }
+        if let Some(font) = &self.font {
+            if font.name.is_empty() {
+                return Err("font name must not be empty".to_string());
+            }
+            if !(1.0..=409.0).contains(&font.size) {
+                return Err(format!(
+                    "font size must be 1 to 409 points, got {}",
+                    font.size
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Default for StreamOptions {
     fn default() -> Self {
         Self {
@@ -593,31 +626,7 @@ impl XlsxStreamWriter {
     /// [`create`](Self::create) with a sheet name, default font, column
     /// widths and number formats, and a header row style.
     pub fn create_with(path: &str, options: StreamOptions) -> Result<Self, String> {
-        validate_sheet_name(&options.sheet_name)?;
-        if options.columns.len() > MAX_COLUMNS {
-            return Err(format!("a worksheet holds at most {MAX_COLUMNS} columns"));
-        }
-        for column in &options.columns {
-            if let Some(width) = column.width
-                && !(0.0..=255.0).contains(&width)
-            {
-                return Err(format!("column width must be 0 to 255, got {width}"));
-            }
-            if column.number_format.as_deref() == Some("") {
-                return Err("column number format must not be empty".to_string());
-            }
-        }
-        if let Some(font) = &options.font {
-            if font.name.is_empty() {
-                return Err("font name must not be empty".to_string());
-            }
-            if !(1.0..=409.0).contains(&font.size) {
-                return Err(format!(
-                    "font size must be 1 to 409 points, got {}",
-                    font.size
-                ));
-            }
-        }
+        options.validate()?;
         let mut styles = Styles::new();
         let layout = Layout::new(&options, &mut styles);
         let styles_xml = styles.xml(options.font.as_ref());
