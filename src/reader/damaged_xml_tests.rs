@@ -47,7 +47,7 @@ fn part_parsers_never_panic_on_damaged_xml() {
         black_box(xlsx_conditional_format_ranges(&broken));
         black_box(xlsx_conditional_formats(&broken));
         black_box(extract_hyperlinks(&broken, true));
-        black_box(validate_shared_string_refs(&broken, &["a".to_string()]).is_ok());
+        black_box(validate_shared_string_refs(&broken, &["a".into()]).is_ok());
         black_box(validate_xml_budget("sheet", &broken).is_ok());
         runs += 1;
     }

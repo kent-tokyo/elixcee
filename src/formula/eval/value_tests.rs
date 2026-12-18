@@ -380,10 +380,9 @@ fn regression_arrays_have_the_textbook_shape() {
     // y = 2x exactly: slope 2, intercept 0, r2 1, df 3.
     assert_eq!(
         calc("=LINEST(B1:B5)"),
-        Ok(Variant::Array(vec![
-            Variant::Integer(2),
-            Variant::Integer(0)
-        ]))
+        Ok(Variant::Array(
+            vec![Variant::Integer(2), Variant::Integer(0)].into()
+        ))
     );
     let Ok(Variant::Array(stats)) = calc("=LINEST(B1:B5,A1:A5,TRUE,TRUE)") else {
         panic!()

@@ -198,7 +198,7 @@ pub fn convert_field_with(
             }
         }
     }
-    Variant::Str(text.to_string())
+    Variant::Str(text.to_string().into())
 }
 
 /// `text` rewritten with `.` as the decimal point and no grouping, or
@@ -494,7 +494,7 @@ fn push_field(out: &mut String, field: &str, delimiter: char) {
 
 fn format_cell(cell: &SheetCell, number_format: Option<&str>, decimal: char) -> String {
     match cell {
-        SheetCell::Str(s) => s.clone(),
+        SheetCell::Str(s) => s.clone().into(),
         SheetCell::Bool(true) => "TRUE".to_string(),
         SheetCell::Bool(false) => "FALSE".to_string(),
         SheetCell::Error(e) => e.as_str().to_string(),
@@ -607,9 +607,9 @@ mod tests {
         let sheets = reader::read_workbook(path).unwrap();
         let text = |r: u32, c: u32| match sheets[0].cells.get(&(r, c)) {
             Some(SheetCell::Str(s)) => s.clone(),
-            other => format!("{other:?}"),
+            other => format!("{other:?}").into(),
         };
-        (text(1, 1), text(2, 1))
+        (text(1, 1).into(), text(2, 1).into())
     }
 
     #[test]

@@ -74,7 +74,7 @@ fn cell_value_display(c: &SheetCell) -> String {
     match c {
         SheetCell::Integer(n) => n.to_string(),
         SheetCell::Float(f) => f.to_string(),
-        SheetCell::Str(s) => s.clone(),
+        SheetCell::Str(s) => s.clone().into(),
         SheetCell::Bool(b) => {
             if *b {
                 "TRUE".into()
@@ -234,7 +234,7 @@ mod tests {
         let sheets = vec![sheet(
             "Sh\"eet",
             Some("1"),
-            vec![((1, 1), SheetCell::Str("say \"hi\"".to_string()))],
+            vec![((1, 1), SheetCell::Str("say \"hi\"".into()))],
         )];
         let json = to_json("book.xlsx", &sheets);
         assert!(json.contains(r#""name":"Sh\"eet""#));
@@ -275,7 +275,7 @@ mod tests {
         let sheets = vec![sheet(
             "Sheet|One",
             None,
-            vec![((1, 1), SheetCell::Str("line1\nline2".to_string()))],
+            vec![((1, 1), SheetCell::Str("line1\nline2".into()))],
         )];
         let md = to_markdown("book.xlsx", &sheets);
         assert!(md.contains("Sheet\\|One"));

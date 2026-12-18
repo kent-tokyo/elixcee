@@ -445,11 +445,11 @@ fn parse_worksheet(
             BRT_CELL_BOOL => (body.get(8).map(|&b| Some(SheetCell::Bool(b != 0))), None),
             BRT_CELL_REAL => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), None),
             BRT_CELL_ST => (
-                wide_str(body, 8).map(|(s, _)| Some(SheetCell::Str(s))),
+                wide_str(body, 8).map(|(s, _)| Some(SheetCell::Str(s.into()))),
                 None,
             ),
             BRT_CELL_RSTRING => (
-                wide_str(body, 9).map(|(s, _)| Some(SheetCell::Str(s))),
+                wide_str(body, 9).map(|(s, _)| Some(SheetCell::Str(s.into()))),
                 None,
             ),
             BRT_CELL_ISST => {
@@ -457,10 +457,10 @@ fn parse_worksheet(
                 let text = strings
                     .get(index as usize)
                     .ok_or_else(|| format!("xlsb: shared string index {index} is out of range"))?;
-                (Some(Some(SheetCell::Str(text.clone()))), None)
+                (Some(Some(SheetCell::Str(text.clone().into()))), None)
             }
             BRT_FMLA_STRING => match wide_str(body, 8) {
-                Some((s, end)) => (Some(Some(SheetCell::Str(s))), Some(end + 2)),
+                Some((s, end)) => (Some(Some(SheetCell::Str(s.into()))), Some(end + 2)),
                 None => (None, None),
             },
             BRT_FMLA_NUM => (f64_at(body, 8).map(|v| Some(num_to_cell(v))), Some(18)),

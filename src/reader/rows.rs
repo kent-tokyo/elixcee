@@ -8,6 +8,7 @@
 //! strings table is still read whole, as every row may refer to any entry).
 //! Python's `elixcee.open_stream` is built on this reader.
 
+use elixcee_types::Text;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -146,7 +147,7 @@ pub(crate) struct SharedStrings {
     ends: Vec<usize>,
     /// The table as separate strings, built only if a row needs the full
     /// reader.
-    list: OnceLock<Vec<String>>,
+    list: OnceLock<Vec<Text>>,
 }
 
 impl SharedStrings {
@@ -193,9 +194,9 @@ impl SharedStrings {
     }
 
     /// The table as separate strings, for the full reader.
-    fn list(&self) -> &[String] {
+    fn list(&self) -> &[Text] {
         self.list
-            .get_or_init(|| (0..self.len()).map(|i| self.get(i).to_string()).collect())
+            .get_or_init(|| (0..self.len()).map(|i| Text::from(self.get(i))).collect())
     }
 }
 
@@ -210,7 +211,7 @@ impl From<Vec<String>> for SharedStrings {
         Self {
             text,
             ends,
-            list: OnceLock::from(strings),
+            list: OnceLock::from(strings.into_iter().map(Text::from).collect::<Vec<_>>()),
         }
     }
 }
@@ -703,12 +704,12 @@ pub(crate) fn parse_row(
             let value = match scanned.cell {
                 FastCell::Int(n) => SheetCell::Integer(n),
                 FastCell::Float(f) | FastCell::Date(f) => SheetCell::Float(f),
-                FastCell::Shared(index) => SheetCell::Str(shared.get(index as usize).to_string()),
+                FastCell::Shared(index) => SheetCell::Str(Text::from(shared.get(index as usize))),
                 FastCell::Slice { start, end } => {
-                    SheetCell::Str(xml[start as usize..end as usize].to_string())
+                    SheetCell::Str(Text::from(&xml[start as usize..end as usize]))
                 }
                 FastCell::Owned(index) => {
-                    SheetCell::Str(std::mem::take(&mut owned[index as usize]))
+                    SheetCell::Str(Text::from(std::mem::take(&mut owned[index as usize])))
                 }
                 FastCell::Bool(b) => SheetCell::Bool(b),
                 FastCell::Error(e) => SheetCell::Error(e),
@@ -747,7 +748,7 @@ fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
 /// only classic error codes get [`CellMeta::error`].
 fn parse_row_full(
     xml: &str,
-    shared: &[String],
+    shared: &[Text],
     max_columns: usize,
     wrap_in_sheet_data: bool,
     previous_row: u32,
@@ -801,12 +802,12 @@ mod tests {
 
     fn pr(
         buf: &[u8],
-        shared: &[String],
+        shared: &[Text],
         max_columns: usize,
         wrap: bool,
         previous_row: u32,
     ) -> Result<SheetRow, String> {
-        let shared = SharedStrings::from(shared.to_vec());
+        let shared = SharedStrings::from(shared.iter().map(String::from).collect::<Vec<_>>());
         parse_row(
             buf,
             &shared,
@@ -819,7 +820,7 @@ mod tests {
 
     fn full(
         xml: &str,
-        shared: &[String],
+        shared: &[Text],
         max_columns: usize,
         wrap: bool,
         previous_row: u32,
@@ -834,7 +835,7 @@ mod tests {
         )
     }
 
-    fn row(xml: &str, shared: &[String]) -> SheetRow {
+    fn row(xml: &str, shared: &[Text]) -> SheetRow {
         pr(xml.as_bytes(), shared, usize::MAX, true, 0).unwrap()
     }
 
@@ -842,14 +843,14 @@ mod tests {
     fn rows_keep_positions_and_shared_strings() {
         let parsed = row(
             r#"<row r="7"><c r="B7" t="s"><v>0</v></c><c r="D7"><v>42</v></c></row>"#,
-            &["shared".to_string()],
+            &["shared".into()],
         );
         assert_eq!(parsed.row, 7);
         assert_eq!(
             parsed.cells,
             vec![
                 None,
-                Some(SheetCell::Str("shared".to_string())),
+                Some(SheetCell::Str("shared".into())),
                 None,
                 Some(SheetCell::Integer(42)),
             ]
@@ -871,7 +872,7 @@ mod tests {
             parsed.cells,
             vec![
                 Some(SheetCell::Integer(1)),
-                Some(SheetCell::Str("x".to_string()))
+                Some(SheetCell::Str("x".into()))
             ]
         );
         let empty = pr(b"<row/>", &[], usize::MAX, false, 9).unwrap();
@@ -895,7 +896,7 @@ mod tests {
     /// decodes them; rows it doesn't take still decode (by the full reader).
     #[test]
     fn scanned_rows_match_the_full_reader() {
-        let shared = vec!["one".to_string(), "two & three".to_string()];
+        let shared: Vec<Text> = vec!["one".into(), "two & three".into()];
         let plain = [
             r#"<row r="3"><c r="A3"><v>1</v></c><c r="C3" t="s"><v>1</v></c></row>"#,
             r#"<row r="3" spans="1:4" s="2" customFormat="1"><c r="B3" s="1"><v>1.5</v></c><c r="D3" t="b"><v>0</v></c></row>"#,

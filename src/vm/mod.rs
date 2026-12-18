@@ -134,7 +134,7 @@ fn variant_literal_expr(value: &Variant) -> Result<Expr, String> {
     Ok(match value {
         Variant::Integer(value) => Expr::Integer(*value),
         Variant::Float(value) => Expr::Float(*value),
-        Variant::Str(value) => Expr::Str(value.clone()),
+        Variant::Str(value) => Expr::Str(value.clone().into()),
         Variant::Boolean(value) => Expr::Bool(*value),
         other => {
             return Err(format!(
@@ -244,8 +244,8 @@ fn is_blocked_external_effect(reason: &str) -> bool {
 /// 2A) — re-exported here so every existing `vm::X` / `crate::vm::X`
 /// reference across the codebase keeps resolving unchanged.
 pub use crate::types::{
-    ArrayBound, ArrayShape, CellContent, ExcelError, MAX_ARRAY_ELEMENTS, SpillRect, Variant,
-    VbaArray, parse_cell_addr, parse_range_addr, serial_to_display,
+    ArrayBound, ArrayShape, CellContent, ExcelError, MAX_ARRAY_ELEMENTS, SpillRect, Text, ThinVec,
+    Variant, VbaArray, parse_cell_addr, parse_range_addr, serial_to_display,
 };
 
 /// A whole-row / whole-column address: `"2:4"`/`"$2:$4"` -> `(Row, 2, 3)`,
@@ -1282,7 +1282,7 @@ fn coerce_declared_argument(value: Variant, type_name: Option<&str>) -> Result<V
             if matches!(value, Variant::Null) {
                 return Err("Invalid use of Null".into());
             }
-            Ok(Variant::Str(vba_to_str(&value)))
+            Ok(Variant::Str(vba_to_str(&value).into()))
         }
         "boolean" => Ok(Variant::Boolean(match value {
             Variant::Boolean(value) => value,
@@ -7008,7 +7008,7 @@ impl Vm {
                 let value = match v {
                     Variant::Integer(value) => Expr::Integer(value),
                     Variant::Float(value) => Expr::Float(value),
-                    Variant::Str(value) => Expr::Str(value),
+                    Variant::Str(value) => Expr::Str(value.into()),
                     Variant::Boolean(value) => Expr::Bool(value),
                     other => {
                         return Err(format!(
@@ -7447,7 +7447,7 @@ impl Vm {
             "single" | "double" | "currency" | "decimal" => Variant::Float(0.0),
             "date" => Variant::Date(0),
             "boolean" => Variant::Boolean(false),
-            "string" => Variant::Str(String::new()),
+            "string" => Variant::Str(String::new().into()),
             _ => Variant::Empty,
         }
     }
@@ -7749,17 +7749,21 @@ impl Vm {
         });
         let name = self.loaded_workbook_name.clone().unwrap_or_default();
         match field {
-            "name" => Ok(Variant::Str(name)),
+            "name" => Ok(Variant::Str(name.into())),
             "path" => Ok(Variant::Str(
-                path.as_ref()
+                (path
+                    .as_ref()
                     .and_then(|path| path.parent())
                     .map(|dir| dir.display().to_string())
-                    .unwrap_or_default(),
+                    .unwrap_or_default())
+                .into(),
             )),
             "fullname" => Ok(Variant::Str(
-                path.map(|path| path.display().to_string()).unwrap_or(name),
+                path.map(|path| path.display().to_string())
+                    .unwrap_or(name)
+                    .into(),
             )),
-            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string())),
+            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string().into())),
             _ => Err(format!("Workbook property '{}' is not implemented", field)),
         }
     }
@@ -8218,7 +8222,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest)));
+                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
                 targets.push(None);
                 arg_index = args.len();
                 continue;
@@ -8415,7 +8419,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest)));
+                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
                 targets.push(None);
                 object_targets.push(None);
                 arg_index = args.len();
@@ -9373,7 +9377,7 @@ impl Vm {
 
     fn dictionary_key(value: Variant, compare_mode: i64) -> Result<String, String> {
         let (kind, key) = match value {
-            Variant::Str(key) => ("s", key),
+            Variant::Str(key) => ("s", key.into()),
             Variant::Integer(value) => ("i", value.to_string()),
             Variant::Float(value) => ("f", value.to_string()),
             Variant::Boolean(value) => ("b", value.to_string()),
@@ -9523,12 +9527,12 @@ impl Vm {
     fn collection_key(value: Variant) -> Result<String, String> {
         let key = match value {
             Variant::Str(value) => value,
-            other => vba_to_str(&other),
+            other => vba_to_str(&other).into(),
         };
         if key.is_empty() {
             return Err(COLLECTION_INVALID_INDEX.to_string());
         }
-        Ok(key)
+        Ok(key.into())
     }
 
     fn check_collection_capacity(&self, current_len: usize) -> Result<(), String> {
@@ -10032,7 +10036,7 @@ impl Vm {
         let (key, display) = self.resolve_sheet_expr(sheet)?;
         self.require_sheet_exists(&display, &key)?;
         match property {
-            "name" => Ok(Variant::Str(self.sheet_display_name(&key))),
+            "name" => Ok(Variant::Str(self.sheet_display_name(&key).into())),
             "index" => match self.host_of_key(&key) {
                 Some(index) => self.host_workbooks[index].sheet_keys.iter(),
                 None => self.sheet_order.iter(),
@@ -10047,7 +10051,7 @@ impl Vm {
                     SheetState::VeryHidden => 2,
                 },
             )),
-            "codename" => Ok(Variant::Str(self.sheet_code_name(&key))),
+            "codename" => Ok(Variant::Str(self.sheet_code_name(&key).into())),
             "listobjects_count" => Ok(Variant::Integer(
                 self.tables.get(&key).map_or(0, Vec::len) as i64
             )),
@@ -15853,7 +15857,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(Variant::Array(rest));
+                values.push(Variant::Array(rest.into()));
                 targets.push(None);
                 arg_index = args.len();
                 continue;
@@ -16008,7 +16012,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest)));
+                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
                 scalar_targets.push(None);
                 object_targets.push(None);
                 arg_index = args.len();
@@ -16353,7 +16357,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest)));
+                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
                 scalar_targets.push(None);
                 object_targets.push(None);
                 arg_index = args.len();
@@ -16616,7 +16620,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(Variant::Array(rest));
+                values.push(Variant::Array(rest.into()));
                 targets.push(None);
                 arg_index = args.len();
                 continue;
@@ -16771,7 +16775,7 @@ impl Vm {
                     .iter()
                     .map(|expr| self.eval_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest)));
+                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
                 scalar_targets.push(None);
                 object_targets.push(None);
                 arg_index = args.len();
@@ -17722,7 +17726,7 @@ impl Vm {
                         .collect::<Vec<_>>();
                     let values = keys
                         .into_iter()
-                        .map(|key| CollectionValue::Scalar(Variant::Str(key)))
+                        .map(|key| CollectionValue::Scalar(Variant::Str(key.into())))
                         .collect();
                     self.run_dictionary_for_each(var, values, body)?;
                 }
@@ -18713,7 +18717,10 @@ impl Vm {
                 {
                     let display = self.sheet_display_name(sheet_name);
                     host_key = self
-                        .resolve_sheet_in_scope(WorkbookScope::Host(index), Variant::Str(display))?
+                        .resolve_sheet_in_scope(
+                            WorkbookScope::Host(index),
+                            Variant::Str(display.into()),
+                        )?
                         .0;
                     &host_key
                 } else {
@@ -19082,7 +19089,7 @@ impl Vm {
                 } else {
                     Variant::Empty
                 };
-                let value = Variant::Array(vec![element; len]);
+                let value = Variant::Array(vec![element; len].into());
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
             }
@@ -19351,12 +19358,12 @@ impl Vm {
         match expr {
             Expr::Integer(n) => Ok(Variant::Integer(*n)),
             Expr::Float(f) => Ok(Variant::Float(*f)),
-            Expr::Str(s) => Ok(Variant::Str(s.clone())),
+            Expr::Str(s) => Ok(Variant::Str(s.clone().into())),
             Expr::Bool(b) => Ok(Variant::Boolean(*b)),
             Expr::ErrNumber => Ok(Variant::Integer(self.err_number)),
-            Expr::ErrDescription => Ok(Variant::Str(self.err_description.clone())),
-            Expr::ErrSource => Ok(Variant::Str(self.err_source.clone())),
-            Expr::ErrHelpFile => Ok(Variant::Str(self.err_help_file.clone())),
+            Expr::ErrDescription => Ok(Variant::Str(self.err_description.clone().into())),
+            Expr::ErrSource => Ok(Variant::Str(self.err_source.clone().into())),
+            Expr::ErrHelpFile => Ok(Variant::Str(self.err_help_file.clone().into())),
             Expr::ErrHelpContext => Ok(Variant::Integer(self.err_help_context)),
             Expr::Var(name) => {
                 if let Some(v) = self.variables.get(name) {
@@ -19477,7 +19484,7 @@ impl Vm {
                     "vblf" => Variant::Str("\n".into()),
                     "vbcr" => Variant::Str("\r".into()),
                     "vbtab" => Variant::Str("\t".into()),
-                    "vbnullstring" => Variant::Str(String::new()),
+                    "vbnullstring" => Variant::Str(String::new().into()),
                     "vbnullchar" => Variant::Str("\0".into()),
                     // Compare modes
                     "vbbinarycompare" => Variant::Integer(0),
@@ -19719,7 +19726,7 @@ impl Vm {
                     };
                     let r = to_cell_index(self.eval_expr(row)?, "row")?;
                     let c = to_cell_index(self.eval_expr(col)?, "col")?;
-                    return Ok(Variant::Str(format!("{}{}", column_letters(c), r)));
+                    return Ok(Variant::Str(format!("{}{}", column_letters(c), r).into()));
                 }
                 if name == "__columns_address" || name == "__rows_address" {
                     let [index] = args.as_slice() else {
@@ -19729,14 +19736,16 @@ impl Vm {
                     return Ok(Variant::Str(match (name.as_str(), &index) {
                         // `Columns("B")`, `Columns("B:D")`, `Rows("2:5")`
                         (_, Variant::Str(text)) if text.contains(':') => text.clone(),
-                        ("__columns_address", Variant::Str(text)) => format!("{text}:{text}"),
+                        ("__columns_address", Variant::Str(text)) => {
+                            format!("{text}:{text}").into()
+                        }
                         ("__columns_address", other) => {
                             let col = column_letters(to_cell_index(other.clone(), "col")?);
-                            format!("{col}:{col}")
+                            format!("{col}:{col}").into()
                         }
                         (_, other) => {
                             let row = to_cell_index(other.clone(), "row")?;
-                            format!("{row}:{row}")
+                            format!("{row}:{row}").into()
                         }
                     }));
                 }
@@ -19751,7 +19760,7 @@ impl Vm {
                         return self.host_workbook_property(index, "name");
                     }
                     return Ok(Variant::Str(
-                        self.loaded_workbook_name.clone().unwrap_or_default(),
+                        self.loaded_workbook_name.clone().unwrap_or_default().into(),
                     ));
                 }
                 if let Some(func) = name.strip_prefix("wsf_")
@@ -19806,7 +19815,7 @@ impl Vm {
                         }
                     }
                     return Ok(Variant::Str(
-                        self.loaded_workbook_name.clone().unwrap_or_default(),
+                        self.loaded_workbook_name.clone().unwrap_or_default().into(),
                     ));
                 }
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(name.as_str()) {
@@ -20016,13 +20025,13 @@ impl Vm {
             // as `WorkbookQualifiedSheet` above — `resolve_sheet_expr`
             // intercepts `ActiveSheetRef` before it ever reaches here, for
             // every use the parser actually produces (Milestone B7c item 6).
-            Expr::ActiveSheetRef => Ok(Variant::Str(self.active_sheet.clone())),
+            Expr::ActiveSheetRef => Ok(Variant::Str(self.active_sheet.clone().into())),
             // Same "only meaningful wrapped inside a sheet-access node"
             // story as `ActiveSheetRef` above — `resolve_sheet_expr`
             // intercepts `ObjectVarSheet` before it ever reaches here, for
             // every use the parser actually produces (Phase 2C items 7/8).
             Expr::ObjectVarSheet(name) => match self.resolve_object_name(name) {
-                Ok(ObjectRef::Worksheet(key)) => Ok(Variant::Str(key)),
+                Ok(ObjectRef::Worksheet(key)) => Ok(Variant::Str(key.into())),
                 Ok(_) => Err(format!("'{}' is not a Worksheet object variable", name)),
                 Err(_) => Err(format!("'{}' is not a Worksheet object variable", name)),
             },
@@ -20352,7 +20361,7 @@ impl Vm {
                 if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
                     return match field.as_str() {
                         "value" | "value2" => self.read_range_ref_value(&r),
-                        "address" => Ok(Variant::Str(range_address(&r))),
+                        "address" => Ok(Variant::Str(range_address(&r).into())),
                         "row" => Ok(Variant::Integer(
                             r.single_rect().map_or(0, |area| area.start_row) as i64,
                         )),
@@ -20426,7 +20435,7 @@ impl Vm {
                         return self.range_format_read(&r, &path);
                     }
                     if fields.as_slice() == ["parent", "name"] {
-                        return Ok(Variant::Str(self.sheet_display_name(&r.sheet)));
+                        return Ok(Variant::Str(self.sheet_display_name(&r.sheet).into()));
                     }
                     if fields.len() == 2 && fields[1] == "count" {
                         return match fields[0].as_str() {
@@ -20596,7 +20605,7 @@ impl Vm {
             && let [arg] = args
             && let Some(type_name) = self.object_type_name(arg)?
         {
-            return Ok(Variant::Str(type_name));
+            return Ok(Variant::Str(type_name.into()));
         }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()
@@ -20747,7 +20756,7 @@ impl Vm {
             }
             "cstr" => {
                 let s = vals.first().ok_or("CStr requires 1 argument")?.to_string();
-                Ok(Variant::Str(s))
+                Ok(Variant::Str(s.into()))
             }
             "str" => {
                 // Unlike CStr, real VBA's Str() reserves a leading space
@@ -20765,7 +20774,7 @@ impl Vm {
                 } else {
                     v.to_string()
                 };
-                Ok(Variant::Str(s))
+                Ok(Variant::Str(s.into()))
             }
             "val" => {
                 // Real VBA's Val() parses a leading numeric prefix and
@@ -20776,7 +20785,7 @@ impl Vm {
                 // character silently zero out the entire value.
                 let s = match vals.first().ok_or("Val requires 1 argument")? {
                     Variant::Str(s) => s.clone(),
-                    v => v.to_string(),
+                    v => v.to_string().into(),
                 };
                 Ok(as_int_if_whole(parse_vba_val_prefix(&s)))
             }
@@ -20821,23 +20830,29 @@ impl Vm {
                 };
                 Ok(Variant::Str(s.chars().skip(start).take(len).collect()))
             }
-            "ucase" => Ok(Variant::Str(crate::formula::cjk::excel_upper(&vba_to_str(
-                vals.first().ok_or("UCase requires 1 argument")?,
-            )))),
-            "lcase" => Ok(Variant::Str(crate::formula::cjk::excel_lower(&vba_to_str(
-                vals.first().ok_or("LCase requires 1 argument")?,
-            )))),
+            "ucase" => Ok(Variant::Str(
+                crate::formula::cjk::excel_upper(&vba_to_str(
+                    vals.first().ok_or("UCase requires 1 argument")?,
+                ))
+                .into(),
+            )),
+            "lcase" => Ok(Variant::Str(
+                crate::formula::cjk::excel_lower(&vba_to_str(
+                    vals.first().ok_or("LCase requires 1 argument")?,
+                ))
+                .into(),
+            )),
             "trim" => {
                 let s = vba_to_str(vals.first().ok_or("Trim requires 1 argument")?);
-                Ok(Variant::Str(s.trim().to_string()))
+                Ok(Variant::Str(s.trim().to_string().into()))
             }
             "ltrim" => {
                 let s = vba_to_str(vals.first().ok_or("LTrim requires 1 argument")?);
-                Ok(Variant::Str(s.trim_start().to_string()))
+                Ok(Variant::Str(s.trim_start().to_string().into()))
             }
             "rtrim" => {
                 let s = vba_to_str(vals.first().ok_or("RTrim requires 1 argument")?);
-                Ok(Variant::Str(s.trim_end().to_string()))
+                Ok(Variant::Str(s.trim_end().to_string().into()))
             }
             "abs" => {
                 // Abs(Null) is Null in VBA (checked in Excel for Mac 16.108)
@@ -20900,7 +20915,7 @@ impl Vm {
             "chr" => {
                 let n = to_f64(vals.first().ok_or("Chr requires 1 argument")?)? as u32;
                 char::from_u32(n)
-                    .map(|c| Variant::Str(c.to_string()))
+                    .map(|c| Variant::Str(c.to_string().into()))
                     .ok_or_else(|| format!("Chr: invalid code {}", n))
             }
             "chrw" => {
@@ -20916,7 +20931,7 @@ impl Vm {
                     return Err("Invalid procedure call or argument".into());
                 }
                 char::from_u32(code as u32)
-                    .map(|c| Variant::Str(c.to_string()))
+                    .map(|c| Variant::Str(c.to_string().into()))
                     .ok_or_else(|| "Invalid procedure call or argument".into())
             }
             "ascw" => {
@@ -21041,15 +21056,11 @@ impl Vm {
                 };
                 let chars: Vec<char> = s.chars().collect();
                 if start > chars.len() {
-                    return Ok(Variant::Str(String::new()));
+                    return Ok(Variant::Str(String::new().into()));
                 }
-                Ok(Variant::Str(vba_replace(
-                    &chars[start - 1..],
-                    &old,
-                    &new,
-                    count,
-                    compare,
-                )))
+                Ok(Variant::Str(
+                    vba_replace(&chars[start - 1..], &old, &new, count, compare).into(),
+                ))
             }
             // Real VBA's `Now`/`Date`/`Time` all return a Date-typed value —
             // Excel's own epoch-serial number, split into a whole-day part
@@ -21113,9 +21124,9 @@ impl Vm {
                 ][month as usize - 1];
                 let abbreviate = vals.get(1).is_some_and(is_truthy);
                 Ok(Variant::Str(if abbreviate {
-                    full[..3].to_string()
+                    full[..3].to_string().into()
                 } else {
-                    full.to_string()
+                    full.to_string().into()
                 }))
             }
             // WeekdayName(weekday [, abbreviate [, firstdayofweek]])
@@ -21142,9 +21153,9 @@ impl Vm {
                 let full = names[((weekday - 1 + first - 1) % 7) as usize];
                 let abbreviate = vals.get(1).is_some_and(is_truthy);
                 Ok(Variant::Str(if abbreviate {
-                    full[..3].to_string()
+                    full[..3].to_string().into()
                 } else {
-                    full.to_string()
+                    full.to_string().into()
                 }))
             }
             // DatePart(interval, date [, firstdayofweek])
@@ -21243,7 +21254,7 @@ impl Vm {
                 } else {
                     String::new()
                 };
-                Ok(Variant::Str(format_vba(v, &fmt)))
+                Ok(Variant::Str(format_vba(v, &fmt).into()))
             }
             // ── Type inspection ──────────────────────────────────────────────
             "typename" => {
@@ -21448,7 +21459,7 @@ impl Vm {
             }
             "space" => {
                 let n = vba_repeat_count(vals.first().ok_or("Space requires 1 argument")?)?;
-                Ok(Variant::Str(" ".repeat(n)))
+                Ok(Variant::Str(" ".repeat(n).into()))
             }
             "string" => {
                 if vals.len() < 2 {
@@ -21487,9 +21498,9 @@ impl Vm {
                     n as u64
                 };
                 Ok(Variant::Str(if name == "hex" {
-                    format!("{bits:X}")
+                    format!("{bits:X}").into()
                 } else {
-                    format!("{bits:o}")
+                    format!("{bits:o}").into()
                 }))
             }
             "exp" => {
@@ -21533,10 +21544,10 @@ impl Vm {
                     s = crate::formula::cjk::to_halfwidth(&s);
                 }
                 Ok(Variant::Str(match conversion & 3 {
-                    1 => crate::formula::cjk::excel_upper(&s),
-                    2 => crate::formula::cjk::excel_lower(&s),
-                    3 => proper_case(&s),
-                    _ => s,
+                    1 => crate::formula::cjk::excel_upper(&s).into(),
+                    2 => crate::formula::cjk::excel_lower(&s).into(),
+                    3 => proper_case(&s).into(),
+                    _ => s.into(),
                 }))
             }
             "cverr" => {
@@ -21578,14 +21589,14 @@ impl Vm {
                 let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
                     Vec::new()
                 } else if delim.is_empty() {
-                    vec![Variant::Str(s)]
+                    vec![Variant::Str(s.into())]
                 } else if limit > 0 {
                     s.splitn(limit as usize, delim.as_str())
-                        .map(|p| Variant::Str(p.to_string()))
+                        .map(|p| Variant::Str(p.to_string().into()))
                         .collect()
                 } else {
                     s.split(delim.as_str())
-                        .map(|p| Variant::Str(p.to_string()))
+                        .map(|p| Variant::Str(p.to_string().into()))
                         .collect()
                 };
                 Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
@@ -21604,7 +21615,7 @@ impl Vm {
                 } else {
                     " ".to_string()
                 };
-                Ok(Variant::Str(parts.join(&delim)))
+                Ok(Variant::Str(parts.join(&delim).into()))
             }
             "ubound" => {
                 match vals.first().ok_or("UBound requires 1 argument")? {
@@ -21781,7 +21792,7 @@ impl Vm {
         let spread;
         let value = match value {
             Variant::VbaArray(array) => {
-                spread = Variant::Array(vba_array_cells(array, area)?);
+                spread = Variant::Array((vba_array_cells(array, area)?).into());
                 &spread
             }
             _ => value,
@@ -23596,7 +23607,7 @@ pub(crate) fn object_method_noop_reason(target: &ObjectTarget, method: &str) -> 
 /// its first subscript varying fastest; `None` when `value` is not an array.
 fn for_each_array_values(value: &Variant) -> Option<Vec<Variant>> {
     match value {
-        Variant::Array(items) => Some(items.clone()),
+        Variant::Array(items) => Some(items.to_vec()),
         Variant::VbaArray(array) if array.bounds.len() <= 1 => Some(array.elements.clone()),
         Variant::VbaArray(array) => {
             let lens: Vec<usize> = array.bounds.iter().map(|b| b.len() as usize).collect();
@@ -23635,7 +23646,7 @@ fn make_record_default(
                 "integer" | "long" | "longlong" | "byte" => Variant::Integer(0),
                 "single" | "double" | "currency" | "decimal" => Variant::Float(0.0),
                 "boolean" => Variant::Boolean(false),
-                "string" => Variant::Str(String::new()),
+                "string" => Variant::Str(String::new().into()),
                 other => {
                     let nested = module_scope
                         .and_then(|module| type_defs.get(&format!("{module}.{other}")))
@@ -23895,7 +23906,7 @@ fn spill_source_value(expr: &formula::FormulaExpr, cells: &CellMap) -> Option<Va
                     );
                 }
             }
-            Some(Variant::Array(values))
+            Some(Variant::Array(values.into()))
         }
         _ => formula::evaluate(expr, cells).ok(),
     }
@@ -24651,7 +24662,7 @@ fn value_len(value: &Variant) -> usize {
 
 fn spill_text_scalar(value: &Variant) -> Option<String> {
     match value {
-        Variant::Str(value) => Some(value.clone()),
+        Variant::Str(value) => Some(value.clone().into()),
         Variant::Integer(value) => Some(value.to_string()),
         Variant::Float(value) if value.is_finite() => Some(value.to_string()),
         Variant::Boolean(value) => Some(if *value { "TRUE" } else { "FALSE" }.to_string()),
@@ -24749,7 +24760,7 @@ fn redim_preserve(old: &VbaArray, new_bounds: &[ArrayBound]) -> Result<VbaArray,
 
 fn vba_to_str(v: &Variant) -> String {
     match v {
-        Variant::Str(s) => s.clone(),
+        Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => f.to_string(),
         Variant::Boolean(b) => {
@@ -24798,8 +24809,8 @@ fn flat_all(vals: &[Variant]) -> Vec<Variant> {
     vals.iter()
         .flat_map(|v| match v {
             Variant::Array(a) => a.clone(),
-            Variant::VbaArray(a) => a.elements.clone(),
-            other => vec![other.clone()],
+            Variant::VbaArray(a) => a.elements.clone().into(),
+            other => vec![other.clone()].into(),
         })
         .collect()
 }
@@ -24923,7 +24934,7 @@ fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> {
                 .map(|value| vba_to_str(&value))
                 .filter(|value| !ignore_empty || !value.is_empty())
                 .collect::<Vec<_>>();
-            Ok(Variant::Str(parts.join(&delimiter)))
+            Ok(Variant::Str(parts.join(&delimiter).into()))
         }
         "xlookup" => {
             if !(3..=6).contains(&vals.len()) {
@@ -25376,11 +25387,11 @@ fn vba_cmp_with_compare(
         _ => {
             let sa = match a {
                 Variant::Str(s) => s.clone(),
-                _ => format!("{:?}", a),
+                _ => format!("{:?}", a).into(),
             };
             let sb = match b {
                 Variant::Str(s) => s.clone(),
-                _ => format!("{:?}", b),
+                _ => format!("{:?}", b).into(),
             };
             Ok(match compare {
                 OptionCompare::Binary => sa.cmp(&sb),
@@ -25885,7 +25896,7 @@ fn eval_binop_with_compare(
         VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul | VbaBinOp::Div | VbaBinOp::Pow => {
             // `+` on two strings concatenates in VBA ("34" + "6" is "346")
             if let (VbaBinOp::Add, Variant::Str(a), Variant::Str(b)) = (op, &l, &r) {
-                return Ok(Variant::Str(format!("{a}{b}")));
+                return Ok(Variant::Str(format!("{a}{b}").into()));
             }
             let lf = arith_to_f64(&l)?;
             let rf = arith_to_f64(&r)?;
@@ -25962,7 +25973,7 @@ fn eval_binop_with_compare(
             } else {
                 r
             };
-            Ok(Variant::Str(format!("{}{}", l, r)))
+            Ok(Variant::Str(format!("{}{}", l, r).into()))
         }
         VbaBinOp::Eq => Ok(Variant::Boolean(vba_eq_with_compare(&l, &r, compare))),
         VbaBinOp::Ne => Ok(Variant::Boolean(!vba_eq_with_compare(&l, &r, compare))),
@@ -26581,7 +26592,7 @@ mod tests {
         ));
         let expected_serial = unix_epoch_days() as i64 + 25569;
         assert_eq!(vm.variables["d"], Variant::Date(expected_serial));
-        assert_eq!(vm.variables["dt"], Variant::Str("Date".to_string()));
+        assert_eq!(vm.variables["dt"], Variant::Str("Date".into()));
         match vm.variables["t"] {
             Variant::Float(f) => assert!((0.0..1.0).contains(&f), "Time() out of range: {f}"),
             ref other => panic!("expected Variant::Float, got {other:?}"),
@@ -26609,7 +26620,7 @@ mod tests {
         ));
         let expected_serial = unix_epoch_days() as i64 + 25569;
         assert_eq!(vm.variables["d"], Variant::Date(expected_serial));
-        assert_eq!(vm.variables["dt"], Variant::Str("Date".to_string()));
+        assert_eq!(vm.variables["dt"], Variant::Str("Date".into()));
         assert!(matches!(vm.variables["t"], Variant::Float(_)));
         assert!(matches!(vm.variables["n"], Variant::Float(_)));
     }
@@ -26644,7 +26655,7 @@ mod tests {
         assert_eq!(vm.variables["b"], Variant::Boolean(false));
         assert_eq!(vm.variables["c"], Variant::Boolean(true));
         assert_eq!(vm.variables["d"], Variant::Boolean(false));
-        assert_eq!(vm.variables["t"], Variant::Str("Boolean".to_string()));
+        assert_eq!(vm.variables["t"], Variant::Str("Boolean".into()));
     }
 
     #[test]
@@ -26667,10 +26678,10 @@ mod tests {
             "    d = Str(0)\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["a"], Variant::Str(" 459".to_string()));
-        assert_eq!(vm.variables["b"], Variant::Str("-459".to_string()));
-        assert_eq!(vm.variables["c"], Variant::Str("459".to_string()));
-        assert_eq!(vm.variables["d"], Variant::Str(" 0".to_string()));
+        assert_eq!(vm.variables["a"], Variant::Str(" 459".into()));
+        assert_eq!(vm.variables["b"], Variant::Str("-459".into()));
+        assert_eq!(vm.variables["c"], Variant::Str("459".into()));
+        assert_eq!(vm.variables["d"], Variant::Str(" 0".into()));
     }
 
     #[test]
@@ -26961,7 +26972,7 @@ mod tests {
     fn err_number_is_zero_before_any_error() {
         let vm = run("Sub MySub()\n    n = Err.Number\n    d = Err.Description\nEnd Sub\n");
         assert_eq!(vm.variables["n"], Variant::Integer(0));
-        assert_eq!(vm.variables["d"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["d"], Variant::Str(String::new().into()));
     }
 
     #[test]
@@ -26994,9 +27005,9 @@ mod tests {
             "End Sub\n",
         ));
         assert_eq!(vm.variables["n"], Variant::Integer(0));
-        assert_eq!(vm.variables["d"], Variant::Str(String::new()));
-        assert_eq!(vm.variables["s"], Variant::Str(String::new()));
-        assert_eq!(vm.variables["h"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["d"], Variant::Str(String::new().into()));
+        assert_eq!(vm.variables["s"], Variant::Str(String::new().into()));
+        assert_eq!(vm.variables["h"], Variant::Str(String::new().into()));
         assert_eq!(vm.variables["c"], Variant::Integer(0));
     }
 
@@ -27014,8 +27025,8 @@ mod tests {
             "    c = Err.HelpContext\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["s"], Variant::Str(String::new()));
-        assert_eq!(vm.variables["h"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["s"], Variant::Str(String::new().into()));
+        assert_eq!(vm.variables["h"], Variant::Str(String::new().into()));
         assert_eq!(vm.variables["c"], Variant::Integer(0));
     }
 
@@ -27099,7 +27110,7 @@ mod tests {
             "    c = Err.HelpContext\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["h"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["h"], Variant::Str(String::new().into()));
         assert_eq!(vm.variables["c"], Variant::Integer(100));
     }
 
@@ -27775,7 +27786,7 @@ mod tests {
             "Sub Capture(number As Integer, text As String, flag As Boolean)\n    Cells(1, 1).Value = number\n    Cells(2, 1).Value = text\n    Cells(3, 1).Value = flag\nEnd Sub\nSub MySub()\n    Call Capture(3.8, 42, 1)\nEnd Sub\n",
         );
         assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
-        assert_eq!(vm.get_cell(2, 1), Variant::Str("42".to_string()));
+        assert_eq!(vm.get_cell(2, 1), Variant::Str("42".into()));
         assert_eq!(vm.get_cell(3, 1), Variant::Boolean(true));
     }
 
@@ -32331,7 +32342,7 @@ mod tests {
     fn plan_spill_for_value_reports_footprint_without_mutating_the_sheet() {
         let vm = Vm::new();
         let before = vm.cells().len();
-        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]);
+        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into());
         let plan = vm.plan_spill_for_value(2, 3, &value).unwrap().unwrap();
         assert_eq!(plan.shape, ArrayShape::new(1, 2));
         assert_eq!(plan.cell_at(0, 1), Some((2, 4)));
@@ -32342,7 +32353,7 @@ mod tests {
     fn plan_spill_for_value_rejects_nonempty_targets_but_allows_empty_cells() {
         let mut vm = Vm::new();
         vm.write_rect("sheet1", (2, 4), &[vec![Variant::Integer(99)]]);
-        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]);
+        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into());
         let error = vm.plan_spill_for_value(2, 3, &value).unwrap_err();
         assert!(error.contains("#SPILL!"));
         assert!(error.contains("2:4"));
@@ -32360,7 +32371,7 @@ mod tests {
     fn apply_spill_for_value_is_atomic_and_preserves_the_anchor_formula() {
         let mut vm = Vm::new();
         vm.set_cell_formula(2, 3, "=SEQUENCE(1,2)").unwrap();
-        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]);
+        let value = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into());
         let rect = vm.apply_spill_for_value(2, 3, &value).unwrap();
         assert_eq!(rect.shape, ArrayShape::new(1, 2));
         assert_eq!(vm.get_cell(2, 3), Variant::Integer(10));
@@ -32374,11 +32385,14 @@ mod tests {
 
         vm.write_rect("sheet1", (2, 5), &[vec![Variant::Integer(99)]]);
         let before = vm.read_rect("sheet1", 2, 3, 2, 5);
-        let larger = Variant::Array(vec![
-            Variant::Integer(10),
-            Variant::Integer(20),
-            Variant::Integer(30),
-        ]);
+        let larger = Variant::Array(
+            vec![
+                Variant::Integer(10),
+                Variant::Integer(20),
+                Variant::Integer(30),
+            ]
+            .into(),
+        );
         assert!(vm.apply_spill_for_value(2, 3, &larger).is_err());
         assert_eq!(vm.read_rect("sheet1", 2, 3, 2, 5), before);
     }
@@ -32386,9 +32400,9 @@ mod tests {
     #[test]
     fn applying_a_new_spill_reclaims_only_the_previous_spill_cells() {
         let mut vm = Vm::new();
-        let first = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]);
+        let first = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into());
         vm.apply_spill_for_value(2, 3, &first).unwrap();
-        let second = Variant::Array(vec![Variant::Integer(30)]);
+        let second = Variant::Array(vec![Variant::Integer(30)].into());
         vm.apply_spill_for_value(2, 3, &second).unwrap();
         assert_eq!(vm.get_cell(2, 3), Variant::Integer(30));
         assert_eq!(vm.get_cell(2, 4), Variant::Empty);
@@ -32398,13 +32412,13 @@ mod tests {
     #[test]
     fn spill_ownership_is_restored_by_edit_undo() {
         let mut vm = Vm::new();
-        let first = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]);
+        let first = Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into());
         vm.apply_spill_for_value(2, 3, &first).unwrap();
-        vm.apply_spill_for_value(2, 3, &Variant::Array(vec![Variant::Integer(30)]))
+        vm.apply_spill_for_value(2, 3, &Variant::Array(vec![Variant::Integer(30)].into()))
             .unwrap();
         assert!(vm.undo_edit());
         assert_eq!(vm.get_cell(2, 4), Variant::Integer(20));
-        vm.apply_spill_for_value(2, 3, &Variant::Array(vec![Variant::Integer(40)]))
+        vm.apply_spill_for_value(2, 3, &Variant::Array(vec![Variant::Integer(40)].into()))
             .unwrap();
         assert_eq!(vm.get_cell(2, 4), Variant::Empty);
     }
@@ -32415,7 +32429,7 @@ mod tests {
         vm.apply_spill_for_value(
             2,
             3,
-            &Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]),
+            &Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into()),
         )
         .unwrap();
         vm.write_rect("sheet1", (2, 4), &[vec![Variant::Integer(99)]]);
@@ -32425,7 +32439,7 @@ mod tests {
             vm.plan_spill_for_value(
                 2,
                 3,
-                &Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)])
+                &Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)].into())
             )
             .is_err()
         );
@@ -32438,7 +32452,7 @@ mod tests {
         vm.apply_spill_for_value(
             2,
             3,
-            &Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)]),
+            &Variant::Array(vec![Variant::Integer(10), Variant::Integer(20)].into()),
         )
         .unwrap();
         vm.set_cell_formula(2, 3, "=1").unwrap();
@@ -33426,7 +33440,7 @@ mod tests {
         // rollback contract is that only the derived spill cells disappear.
         assert_eq!(
             vm.get_cell(1, 1),
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)])
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)].into())
         );
         assert_eq!(vm.get_cell(1, 2), Variant::Empty);
         assert_eq!(
@@ -34242,7 +34256,7 @@ mod tests {
         ));
         assert_eq!(vm.variables["xi"], Variant::Integer(0));
         assert_eq!(vm.variables["yi"], Variant::Integer(0));
-        assert_eq!(vm.variables["lbl"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["lbl"], Variant::Str(String::new().into()));
         assert_eq!(vm.variables["act"], Variant::Boolean(false));
     }
 
@@ -34320,7 +34334,7 @@ mod tests {
             "    y = o.Pt.Y\n",
             "End Sub\n",
         ));
-        assert_eq!(vm.variables["s"], Variant::Str(String::new()));
+        assert_eq!(vm.variables["s"], Variant::Str(String::new().into()));
         assert_eq!(vm.variables["x"], Variant::Integer(0));
         assert_eq!(vm.variables["y"], Variant::Integer(0));
     }
@@ -37259,7 +37273,7 @@ End Sub
         assert_eq!(vm.variables["b"], Variant::Integer(20));
         assert_eq!(vm.variables["e"], Variant::Boolean(false));
         assert_eq!(vm.variables["n"], Variant::Integer(2));
-        assert_eq!(vm.variables["last"], Variant::Str("B".to_string()));
+        assert_eq!(vm.variables["last"], Variant::Str("B".into()));
         assert_eq!(vm.variables["after_remove"], Variant::Integer(1));
         assert_eq!(vm.variables["after_clear"], Variant::Integer(0));
     }
@@ -37306,9 +37320,9 @@ End Sub
             End Sub\n");
         assert_eq!(
             vm.variables["numeric_value"],
-            Variant::Str("numeric".to_string())
+            Variant::Str("numeric".into())
         );
-        assert_eq!(vm.variables["text_value"], Variant::Str("text".to_string()));
+        assert_eq!(vm.variables["text_value"], Variant::Str("text".into()));
         assert_eq!(vm.variables["n"], Variant::Integer(2));
     }
 
@@ -37914,7 +37928,7 @@ End Sub
         let mut vm = Vm::new();
         vm.run_sub(&program, "Main").unwrap();
         vm.run_sub(&program, "Main").unwrap();
-        assert_eq!(vm.variables["result"], Variant::Str("sheet1".to_string()));
+        assert_eq!(vm.variables["result"], Variant::Str("sheet1".into()));
     }
 
     #[test]
@@ -38267,32 +38281,26 @@ End Sub
         vm.loaded_workbook_name = Some("Book.xlsm".to_string());
         vm.run_sub(&program, "MySub").unwrap();
 
-        assert_eq!(vm.variables["directname"], Variant::Str("Data".to_string()));
+        assert_eq!(vm.variables["directname"], Variant::Str("Data".into()));
         assert_eq!(vm.variables["directindex"], Variant::Integer(2));
         assert_eq!(vm.variables["directcount"], Variant::Integer(2));
         assert_eq!(vm.variables["qualifiedcount"], Variant::Integer(2));
         assert_eq!(
             vm.variables["workbookname"],
-            Variant::Str("Book.xlsm".to_string())
+            Variant::Str("Book.xlsm".into())
         );
         assert_eq!(vm.variables["objectbookname"], vm.variables["workbookname"]);
         assert_eq!(vm.variables["objectcount"], Variant::Integer(2));
-        assert_eq!(
-            vm.variables["viabookname"],
-            Variant::Str("Data".to_string())
-        );
+        assert_eq!(vm.variables["viabookname"], Variant::Str("Data".into()));
         assert_eq!(vm.variables["usedvalue"], Variant::Integer(41));
         assert_eq!(vm.variables["visiblebefore"], Variant::Integer(-1));
-        assert_eq!(vm.variables["activename"], Variant::Str("Data".to_string()));
+        assert_eq!(vm.variables["activename"], Variant::Str("Data".into()));
         assert_eq!(vm.variables["dynamicusedvalue"], Variant::Integer(41));
         assert_eq!(vm.variables["activeindex"], Variant::Integer(2));
         assert_eq!(vm.variables["hiddenvalue"], Variant::Integer(2));
-        assert_eq!(vm.variables["withname"], Variant::Str("Data".to_string()));
+        assert_eq!(vm.variables["withname"], Variant::Str("Data".into()));
         assert_eq!(vm.variables["withhiddenvalue"], Variant::Integer(0));
-        assert_eq!(
-            vm.variables["renamedname"],
-            Variant::Str("Renamed".to_string())
-        );
+        assert_eq!(vm.variables["renamedname"], Variant::Str("Renamed".into()));
         assert_eq!(vm.variables["referencename"], vm.variables["renamedname"]);
         assert_eq!(
             vm.variables["activereferencename"],
@@ -39455,7 +39463,7 @@ End Sub
                 (2, 2),
                 CellContent {
                     formula: None,
-                    value: Variant::Str("b-value".to_string()),
+                    value: Variant::Str("b-value".into()),
                 },
             );
             cells.insert(
@@ -39519,7 +39527,7 @@ End Sub
                 (2, 4),
                 CellContent {
                     formula: None,
-                    value: Variant::Str("d-value".to_string()),
+                    value: Variant::Str("d-value".into()),
                 },
             );
         }
@@ -39538,7 +39546,7 @@ End Sub
         // D's value must still reach column 3 (its new slot) despite C being blank.
         assert_eq!(
             cells.get(&(2, 3)).unwrap().value,
-            Variant::Str("d-value".to_string())
+            Variant::Str("d-value".into())
         );
         assert!(cells.get(&(2, 4)).is_none());
     }
@@ -39574,11 +39582,8 @@ End Sub
             "sheet1",
             (1, 1),
             &[
-                vec![
-                    Variant::Str("Name".to_string()),
-                    Variant::Str("Qty".to_string()),
-                ],
-                vec![Variant::Str("Widget".to_string()), Variant::Integer(5)],
+                vec![Variant::Str("Name".into()), Variant::Str("Qty".into())],
+                vec![Variant::Str("Widget".into()), Variant::Integer(5)],
             ],
         );
         vm.create_table_on_sheet("sheet1", ((1, 1), (2, 2)), Some("Table1"), None, None)
@@ -39603,7 +39608,7 @@ End Sub
     #[test]
     fn create_table_on_sheet_defaults_name_from_display_name_when_only_display_name_given() {
         let mut vm = Vm::new();
-        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("Col".to_string())]]);
+        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("Col".into())]]);
         vm.create_table_on_sheet("sheet1", ((1, 1), (1, 1)), None, Some("Shown"), None)
             .unwrap();
         let t = &vm.tables.get("sheet1").unwrap()[0];
@@ -39614,7 +39619,7 @@ End Sub
     #[test]
     fn create_table_on_sheet_rejects_when_neither_name_nor_display_name_is_given() {
         let mut vm = Vm::new();
-        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("Col".to_string())]]);
+        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("Col".into())]]);
         let err = vm
             .create_table_on_sheet("sheet1", ((1, 1), (1, 1)), None, None, None)
             .unwrap_err();
@@ -39628,7 +39633,7 @@ End Sub
         vm.write_rect(
             "sheet1",
             (1, 1),
-            &[vec![Variant::Str("Name".to_string()), Variant::Empty]],
+            &[vec![Variant::Str("Name".into()), Variant::Empty]],
         );
         let err = vm
             .create_table_on_sheet("sheet1", ((1, 1), (2, 2)), Some("T"), None, None)
@@ -39642,7 +39647,7 @@ End Sub
         let mut vm = Vm::new();
         vm.tables
             .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
-        vm.write_rect("sheet1", (2, 5), &[vec![Variant::Str("X".to_string())]]);
+        vm.write_rect("sheet1", (2, 5), &[vec![Variant::Str("X".into())]]);
         let err = vm
             .create_table_on_sheet("sheet1", ((2, 2), (2, 5)), Some("T2"), None, None)
             .unwrap_err();
@@ -39656,7 +39661,7 @@ End Sub
         let mut vm = Vm::new();
         vm.tables
             .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
-        vm.write_rect("sheet1", (1, 5), &[vec![Variant::Str("X".to_string())]]);
+        vm.write_rect("sheet1", (1, 5), &[vec![Variant::Str("X".into())]]);
         vm.create_table_on_sheet("sheet1", ((1, 5), (1, 5)), Some("T2"), None, None)
             .unwrap();
         assert_eq!(vm.tables.get("sheet1").unwrap().len(), 2);
@@ -40174,7 +40179,7 @@ End Sub
                 (row, 1),
                 CellContent {
                     formula: None,
-                    value: Variant::Str(val.to_string()),
+                    value: Variant::Str(val.to_string().into()),
                 },
             );
         }
@@ -40200,7 +40205,7 @@ End Sub
                 (row, 1),
                 CellContent {
                     formula: None,
-                    value: Variant::Str(val.to_string()),
+                    value: Variant::Str(val.to_string().into()),
                 },
             );
         }
@@ -40265,7 +40270,7 @@ End Sub
                 (row, 1),
                 CellContent {
                     formula: None,
-                    value: Variant::Str(val.to_string()),
+                    value: Variant::Str(val.to_string().into()),
                 },
             );
         }
@@ -40292,7 +40297,7 @@ End Sub
                 (row, 1),
                 CellContent {
                     formula: None,
-                    value: Variant::Str(name.to_string()),
+                    value: Variant::Str(name.to_string().into()),
                 },
             );
             vm.cells_mut().insert(
@@ -40336,8 +40341,8 @@ End Sub
     #[test]
     fn filter_column_matches_values_is_exact_text_match_against_any_entry() {
         let c = FilterCriteria::Values(vec!["A".to_string(), "B".to_string()]);
-        assert!(filter_column_matches(&c, &Variant::Str("A".to_string())));
-        assert!(!filter_column_matches(&c, &Variant::Str("C".to_string())));
+        assert!(filter_column_matches(&c, &Variant::Str("A".into())));
+        assert!(!filter_column_matches(&c, &Variant::Str("C".into())));
     }
 
     #[test]
@@ -40348,11 +40353,11 @@ End Sub
         ));
         assert!(filter_column_matches(
             &FilterCriteria::Blank,
-            &Variant::Str(String::new())
+            &Variant::Str(String::new().into())
         ));
         assert!(!filter_column_matches(
             &FilterCriteria::Blank,
-            &Variant::Str("x".to_string())
+            &Variant::Str("x".into())
         ));
     }
 
@@ -40378,14 +40383,8 @@ End Sub
             op2: None,
             val2: None,
         };
-        assert!(filter_column_matches(
-            &c,
-            &Variant::Str("apple".to_string())
-        ));
-        assert!(!filter_column_matches(
-            &c,
-            &Variant::Str("pear".to_string())
-        ));
+        assert!(filter_column_matches(&c, &Variant::Str("apple".into())));
+        assert!(!filter_column_matches(&c, &Variant::Str("pear".into())));
     }
 
     #[test]

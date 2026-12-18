@@ -380,7 +380,7 @@ fn typed_text_cell(text: &str) -> Option<SheetCell> {
     {
         return Some(num_to_cell(value));
     }
-    Some(SheetCell::Str(text.to_string()))
+    Some(SheetCell::Str(text.to_string().into()))
 }
 
 fn check_cells(
@@ -407,7 +407,7 @@ pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
     let mut push = |row: u32, col: u32, field: &mut String, quoted_field: bool| {
         let value = std::mem::take(field);
         let cell = if quoted_field {
-            (!value.is_empty()).then_some(SheetCell::Str(value))
+            (!value.is_empty()).then_some(SheetCell::Str(value.into()))
         } else {
             typed_text_cell(&value)
         };
@@ -537,10 +537,10 @@ fn parse_html_tables(
         let text = collapse_whitespace(&text);
         let value = match x_num.and_then(|n| n.trim().parse::<f64>().ok()) {
             Some(number) => Some(num_to_cell(number)),
-            None if text_format => (!text.is_empty()).then(|| SheetCell::Str(text.clone())),
+            None if text_format => (!text.is_empty()).then(|| SheetCell::Str(text.clone().into())),
             None => typed_text_cell(&text.replace(',', "").replace('\u{a0}', " "))
                 .filter(|value| !matches!(value, SheetCell::Str(_)))
-                .or_else(|| (!text.trim().is_empty()).then(|| SheetCell::Str(text.clone()))),
+                .or_else(|| (!text.trim().is_empty()).then(|| SheetCell::Str(text.clone().into()))),
         };
         if let Some(value) = value {
             cells.insert((r, c), value);
@@ -872,7 +872,7 @@ fn parse_spreadsheetml(xml: &str) -> Vec<WorkbookSheet> {
                                 }
                                 serial.map(num_to_cell)
                             }
-                            _ => (!text.is_empty()).then_some(SheetCell::Str(text)),
+                            _ => (!text.is_empty()).then_some(SheetCell::Str(text.into())),
                         };
                         if let Some(value) = value {
                             if matches!(value, SheetCell::Integer(_) | SheetCell::Float(_))
@@ -923,12 +923,9 @@ mod tests {
         assert_eq!(typed_text_cell("TRUE"), Some(SheetCell::Bool(true)));
         assert_eq!(
             typed_text_cell("00123"),
-            Some(SheetCell::Str("00123".to_string()))
+            Some(SheetCell::Str("00123".into()))
         );
-        assert_eq!(
-            typed_text_cell("1e5x"),
-            Some(SheetCell::Str("1e5x".to_string()))
-        );
+        assert_eq!(typed_text_cell("1e5x"), Some(SheetCell::Str("1e5x".into())));
         assert_eq!(typed_text_cell("  "), None);
     }
 
@@ -941,13 +938,13 @@ mod tests {
 </table></body></html>"#;
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let (cells, merges) = parse_html_tables(html, &budget).unwrap();
-        assert_eq!(cells[&(1, 1)], SheetCell::Str("名前".to_string()));
-        assert_eq!(cells[&(1, 2)], SheetCell::Str("点数".to_string()));
-        assert_eq!(cells[&(2, 1)], SheetCell::Str("A&B".to_string()));
+        assert_eq!(cells[&(1, 1)], SheetCell::Str("名前".into()));
+        assert_eq!(cells[&(1, 2)], SheetCell::Str("点数".into()));
+        assert_eq!(cells[&(2, 1)], SheetCell::Str("A&B".into()));
         assert_eq!(cells[&(2, 2)], SheetCell::Integer(1234));
         assert_eq!(cells[&(2, 3)], SheetCell::Float(0.5));
-        assert_eq!(cells[&(3, 2)], SheetCell::Str("007".to_string()));
-        assert_eq!(cells[&(3, 3)], SheetCell::Str("a\nb".to_string()));
+        assert_eq!(cells[&(3, 2)], SheetCell::Str("007".into()));
+        assert_eq!(cells[&(3, 3)], SheetCell::Str("a\nb".into()));
         assert_eq!(merges, vec![((1, 2), (1, 3)), ((2, 1), (3, 1))]);
     }
 
@@ -967,7 +964,7 @@ mod tests {
         assert_eq!(sheets.len(), 2);
         let sheet = &sheets[0];
         assert_eq!(sheet.name, "Data");
-        assert_eq!(sheet.cells[&(1, 1)], SheetCell::Str("Title".to_string()));
+        assert_eq!(sheet.cells[&(1, 1)], SheetCell::Str("Title".into()));
         assert_eq!(sheet.cells[&(1, 3)], SheetCell::Integer(3));
         assert_eq!(sheet.cells[&(3, 2)], SheetCell::Integer(46327));
         assert_eq!(sheet.cells[&(3, 3)], SheetCell::Float(46327.5));

@@ -6,3 +6,9 @@ license = "MIT"
 repository = "https://github.com/kent-tokyo/elixcee"
 homepage = "https://github.com/kent-tokyo/elixcee"
 description = "Shared value types for elixcee (Variant, ExcelError, CellContent, date-serial math)."
+
+[dependencies]
+# Small-string storage for `Text`: 16 bytes, strings up to 15 bytes inline.
+ecow = "0.2"
+# One-pointer array storage for `Variant::Array`, so `Variant` stays 24 bytes.
+thin-vec = "0.2.21"

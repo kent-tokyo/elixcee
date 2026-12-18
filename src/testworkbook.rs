@@ -81,7 +81,7 @@ fn parse_equals_value(rule: &str) -> Result<Variant, String> {
             } else if let Ok(number) = value.parse::<f64>() {
                 Ok(Variant::Float(number))
             } else {
-                Ok(Variant::Str(value.to_string()))
+                Ok(Variant::Str(value.to_string().into()))
             }
         }
     }
@@ -465,9 +465,9 @@ fn boundary_numeric_pool() -> Vec<Variant> {
 
 fn boundary_string_pool() -> Vec<Variant> {
     vec![
-        Variant::Str(String::new()),
-        Variant::Str("test".to_string()),
-        Variant::Str("a".repeat(1000)),
+        Variant::Str(String::new().into()),
+        Variant::Str("test".into()),
+        Variant::Str("a".repeat(1000).into()),
     ]
 }
 
@@ -905,8 +905,8 @@ rule = "no_excel_errors"
     #[test]
     fn boundary_string_pool_has_the_documented_values() {
         let pool = boundary_string_pool();
-        assert!(pool.contains(&Variant::Str(String::new())));
-        assert!(pool.contains(&Variant::Str("test".to_string())));
+        assert!(pool.contains(&Variant::Str(String::new().into())));
+        assert!(pool.contains(&Variant::Str("test".into())));
         assert!(
             pool.iter()
                 .any(|v| matches!(v, Variant::Str(s) if s.len() == 1000))

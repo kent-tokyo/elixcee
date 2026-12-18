@@ -316,6 +316,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecow"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78e4f79b296fbaab6ce2e22d52cb4c7f010fe0ebe7a32e34fa25885fd797bd02"
+
+[[package]]
 name = "elixcee"
 version = "1.1.1"
 dependencies = [
@@ -343,6 +349,10 @@ dependencies = [
 [[package]]
 name = "elixcee-types"
 version = "0.5.0"
+dependencies = [
+ "ecow",
+ "thin-vec",
+]
 
 [[package]]
 name = "encoding_rs"
@@ -959,6 +969,12 @@ dependencies = [
  "rustix",
  "windows-sys",
 ]
+
+[[package]]
+name = "thin-vec"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thousands"

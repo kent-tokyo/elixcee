@@ -33,6 +33,7 @@ use super::{
     xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
     xlsx_worksheet_rels, xml_unescape_cow, zip_part_name, zip_read_text_with_budget,
 };
+use elixcee_types::Text;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use zip::ZipArchive;
@@ -148,7 +149,7 @@ impl ExcelDateTime {
 /// Returned by [`read_values`]. Cells are 1-based; empty cells are not stored.
 pub struct SheetValues {
     xml: String,
-    pub(crate) shared: Vec<String>,
+    pub(crate) shared: Vec<Text>,
     owned: Vec<String>,
     /// `(row, col, value)`, 1-based, sorted, unique.
     pub(crate) cells: Vec<(u32, u32, FastCell)>,
@@ -244,7 +245,7 @@ impl SheetValues {
     /// `is_date(row, col)` marks the numbers shown as dates (typed reads).
     fn from_sheet_cells(
         cells: HashMap<(u32, u32), SheetCell>,
-        shared: Vec<String>,
+        shared: Vec<Text>,
         is_date: impl Fn(u32, u32) -> bool,
     ) -> Self {
         let mut owned = Vec::new();
@@ -259,7 +260,7 @@ impl SheetValues {
                     SheetCell::Bool(b) => FastCell::Bool(b),
                     SheetCell::Error(e) => FastCell::Error(e),
                     SheetCell::Str(s) => {
-                        owned.push(s);
+                        owned.push(s.into());
                         FastCell::Owned((owned.len() - 1) as u32)
                     }
                 };
@@ -423,7 +424,7 @@ fn read_values_impl(
         return Err(format!("worksheet part is missing: {zip_path}"));
     };
 
-    let shared: Vec<String> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
+    let shared: Vec<Text> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
@@ -1922,7 +1923,7 @@ pub(super) fn sheet_cells_fast(
     name: &str,
     xml: &str,
     prescan: Option<Prescan>,
-    shared: &[String],
+    shared: &[Text],
     cell_xfs: &[Option<u32>],
     budget: &ReadBudget,
     list_cells: bool,
@@ -1980,9 +1981,9 @@ pub(super) fn sheet_cells_fast(
             FastCell::Date(f) => num_to_cell(f),
             FastCell::Shared(index) => SheetCell::Str(shared[index as usize].clone()),
             FastCell::Slice { start, end } => {
-                SheetCell::Str(sheet_xml[start as usize..end as usize].to_string())
+                SheetCell::Str(sheet_xml[start as usize..end as usize].to_string().into())
             }
-            FastCell::Owned(index) => SheetCell::Str(owned[index as usize].clone()),
+            FastCell::Owned(index) => SheetCell::Str(owned[index as usize].clone().into()),
         };
         ((row, col), value)
     });
@@ -2123,7 +2124,7 @@ mod tests {
     use super::*;
     use crate::reader::xlsx_sheet_cells;
 
-    fn scan(xml: &str, shared: &[String]) -> Option<SheetValues> {
+    fn scan(xml: &str, shared: &[Text]) -> Option<SheetValues> {
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let scan = scan_worksheet("sheet.xml", xml, None, shared.len(), &budget, &[]).unwrap()?;
         let mut values = SheetValues {
@@ -2154,7 +2155,7 @@ mod tests {
                     FastCell::Bool(b) => SheetCell::Bool(*b),
                     FastCell::Error(e) => SheetCell::Error(e.clone()),
                     FastCell::Date(f) => num_to_cell(*f),
-                    other => SheetCell::Str(values.text(other).to_string()),
+                    other => SheetCell::Str(values.text(other).to_string().into()),
                 };
                 ((*row, *col), v)
             })
@@ -2184,7 +2185,7 @@ mod tests {
         )
     }
 
-    fn assert_same(body: &str, shared: &[String]) {
+    fn assert_same(body: &str, shared: &[Text]) {
         let xml = wrap(body);
         let fast = scan(&xml, shared).unwrap_or_else(|| panic!("fell back for {body}"));
         let full = full_map(xlsx_sheet_cells(&xml, shared, &[]).cells);
@@ -2193,7 +2194,7 @@ mod tests {
 
     #[test]
     fn plain_shapes_match_the_full_reader() {
-        let shared = vec!["zero".to_string(), "one &amp; two".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one &amp; two".into()];
         assert_same(
             r#"<row r="1" spans="1:3"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>1.5</v></c><c r="C1" s="3"><v>42</v></c></row>"#,
             &shared,
@@ -2230,7 +2231,7 @@ mod tests {
 
     #[test]
     fn a_large_sheet_scanned_in_chunks_matches_the_full_reader() {
-        let shared = vec!["zero".to_string(), "one".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one".into()];
         let body = large_body(1..=40_000, false);
         assert!(body.len() > 4 << 20);
         assert_same(&body, &shared);
@@ -2242,7 +2243,7 @@ mod tests {
 
     #[test]
     fn chunks_out_of_order_or_repeating_cells_keep_the_last_value() {
-        let shared = vec!["zero".to_string(), "one".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one".into()];
         assert_same(&large_body(1..=40_000, true), &shared);
         let mut body = large_body(1..=40_000, false);
         body.push_str(r#"<row r="1"><c r="A1"><v>-1</v></c></row>"#);
@@ -2354,7 +2355,7 @@ mod tests {
 
     /// `Some(true)` when the fast path handled `xml` and matched the full
     /// reader; `Some(false)` when it fell back; panics on a mismatch.
-    fn compare_full(xml: &str, shared: &[String], cell_xfs: &[Option<u32>]) -> bool {
+    fn compare_full(xml: &str, shared: &[Text], cell_xfs: &[Option<u32>]) -> bool {
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let full = xlsx_sheet_cells_validated("sheet.xml", xml, shared, cell_xfs, &budget);
         // The list form must hold the same cells as the map form.
@@ -2396,7 +2397,7 @@ mod tests {
 
     #[test]
     fn load_path_scan_matches_the_full_reader() {
-        let shared = vec!["zero".to_string(), "one".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one".into()];
         let cell_xfs = vec![None, Some(14), Some(0), None];
         let outer_before = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:F9"/><cols><col min="1" max="2" width="12.5" customWidth="1"/><col min="3" max="3" hidden="1" style="2"/></cols>"#;
         let outer_after = r#"<mergeCells count="1"><mergeCell ref="A8:B9"/></mergeCells><pageMargins left="0.7"/></worksheet>"#;
@@ -2461,7 +2462,7 @@ mod tests {
 
     #[test]
     fn a_large_sheet_with_row_properties_scanned_in_chunks_matches_the_full_reader() {
-        let shared = vec!["zero".to_string(), "one".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one".into()];
         let cell_xfs = vec![None, Some(14), Some(0), Some(49)];
         for (row_numbers, rev) in [(true, false), (true, true), (false, false)] {
             let body = large_full_body(50_000, row_numbers, rev);
@@ -2498,7 +2499,7 @@ mod tests {
 
     #[test]
     fn a_worksheet_scanned_while_it_decompresses_matches_a_scan_afterwards() {
-        let shared = ["zero".to_string(), "one".to_string()];
+        let shared: [Text; 2] = ["zero".into(), "one".into()];
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let setup = ScanSetup {
@@ -2555,7 +2556,7 @@ mod tests {
 
     #[test]
     fn the_load_scan_while_decompressing_matches_the_full_reader() {
-        let shared = vec!["zero".to_string(), "one".to_string()];
+        let shared: Vec<Text> = vec!["zero".into(), "one".into()];
         let cell_xfs = vec![None, Some(14), Some(0), Some(49)];
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let setup = ScanSetup {

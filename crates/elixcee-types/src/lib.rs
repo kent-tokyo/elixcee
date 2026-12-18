@@ -2,6 +2,12 @@
 //! XLSX-only or WASM build) can depend on them without pulling in the full
 //! VBA parser/VM. std-only: no dependency on any other elixcee crate.
 
+mod text;
+pub use text::Text;
+/// Growable array storage behind [`Variant::Array`]: one pointer wide, so
+/// the enum stays small.
+pub use thin_vec::ThinVec;
+
 /// Excel worksheet error values (#DIV/0!, #N/A, etc.)
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExcelError {
@@ -78,7 +84,7 @@ impl std::str::FromStr for ExcelError {
 pub enum Variant {
     Integer(i64),
     Float(f64),
-    Str(String),
+    Str(Text),
     Boolean(bool),
     Date(i64),         // Excel serial date — displays as "YYYY-MM-DD"
     Error(ExcelError), // Excel error value (#DIV/0!, #N/A, …)
@@ -96,7 +102,7 @@ pub enum Variant {
     /// array-constant results, and `DimArrayRecord`/`ArrayRecordSet`'s
     /// record-array storage. None of these are VBA `Dim`-declared arrays —
     /// see `VbaArray` below for those.
-    Array(Vec<Variant>),
+    Array(ThinVec<Variant>),
     /// A real (possibly multi-dimensional) VBA array: `Dim arr(3, 2)`,
     /// `Dim arr(1 To 3, -2 To 2)`, `ReDim`, `Array(...)`, `Split(...)`.
     /// Deliberately a separate variant from `Array` above rather than a
@@ -104,8 +110,8 @@ pub enum Variant {
     /// reads, formula-engine array results, record arrays) aren't VBA
     /// `Dim`-declared arrays and have no per-dimension bounds to track.
     ///
-    /// Boxed (as is `Record`) so that `Variant`, and every worksheet cell
-    /// holding one, stays 32 bytes.
+    /// Boxed (as are `Array` and `Record`) so that `Variant`, and every
+    /// worksheet cell holding one, stays 24 bytes.
     VbaArray(Box<VbaArray>),
     Record(Box<std::collections::HashMap<String, Variant>>), // UDT instance (p.x, p.y, …)
 }
@@ -554,7 +560,7 @@ mod tests {
         assert_eq!(Variant::Empty.to_string(), "");
         assert_eq!(Variant::Error(ExcelError::NA).to_string(), "#N/A");
         assert_eq!(
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)]).to_string(),
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)].into()).to_string(),
             "[1, 2]"
         );
     }
@@ -568,11 +574,11 @@ mod tests {
     #[test]
     fn flat_formula_arrays_expose_a_row_shape_and_empty_arrays_have_no_footprint() {
         assert_eq!(
-            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)]).array_shape(),
+            Variant::Array(vec![Variant::Integer(1), Variant::Integer(2)].into()).array_shape(),
             Some(ArrayShape::new(1, 2))
         );
         assert_eq!(
-            Variant::Array(Vec::new()).array_shape(),
+            Variant::Array(Vec::new().into()).array_shape(),
             Some(ArrayShape::new(0, 0))
         );
         assert_eq!(ArrayShape::new(2, 3).cell_count(), 6);
@@ -613,8 +619,8 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn variant_and_cell_stay_small() {
-        assert_eq!(std::mem::size_of::<Variant>(), 32);
-        assert_eq!(std::mem::size_of::<CellContent>(), 56);
+        assert_eq!(std::mem::size_of::<Variant>(), 24);
+        assert_eq!(std::mem::size_of::<CellContent>(), 48);
     }
 
     #[test]

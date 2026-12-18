@@ -894,13 +894,13 @@ fn parse_sheet(
                     .strings
                     .get(index as usize)
                     .ok_or_else(|| format!("xls: shared string index {index} is out of range"))?;
-                put(&mut data, row, col, xf, SheetCell::Str(text.clone()));
+                put(&mut data, row, col, xf, SheetCell::Str(text.clone().into()));
             }
             LABEL | RSTRING => {
                 let (row, col, xf) = head()?;
                 // A damaged string drops its cell, not the workbook.
                 if let Ok(text) = cell_string(&record, 6, globals) {
-                    put(&mut data, row, col, xf, SheetCell::Str(text));
+                    put(&mut data, row, col, xf, SheetCell::Str(text.into()));
                 }
             }
             BOOLERR => {
@@ -927,7 +927,7 @@ fn parse_sheet(
                         }
                         1 => Some(SheetCell::Bool(value[2] != 0)),
                         2 => Some(error_cell(value[2])),
-                        _ => Some(SheetCell::Str(String::new())),
+                        _ => Some(SheetCell::Str(String::new().into())),
                     }
                 } else {
                     Some(num_to_cell(f64::from_le_bytes(
@@ -957,7 +957,8 @@ fn parse_sheet(
                     let Ok(text) = cell_string(&record, 0, globals) else {
                         continue;
                     };
-                    data.cells.insert((row + 1, col + 1), SheetCell::Str(text));
+                    data.cells
+                        .insert((row + 1, col + 1), SheetCell::Str(text.into()));
                 }
             }
             SHRFMLA | ARRAY => {

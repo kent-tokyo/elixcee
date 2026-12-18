@@ -248,7 +248,7 @@ fn py_to_variant(obj: &Bound<'_, PyAny>) -> PyResult<Variant> {
         return Ok(Variant::Float(f));
     }
     if let Ok(s) = obj.extract::<String>() {
-        return Ok(Variant::Str(s));
+        return Ok(Variant::Str(s.into()));
     }
     if let Ok(e) = obj.extract::<PyExcelError>() {
         return Ok(Variant::Error(match e.code.as_str() {
@@ -6128,7 +6128,7 @@ fn chart_cache_value(value: &Variant) -> String {
     match value {
         Variant::Integer(value) => value.to_string(),
         Variant::Float(value) => value.to_string(),
-        Variant::Str(value) => value.clone(),
+        Variant::Str(value) => value.clone().into(),
         Variant::Boolean(value) => value.to_string(),
         Variant::Date(value) => value.to_string(),
         Variant::Error(value) => value.as_str().to_string(),
@@ -12145,8 +12145,8 @@ enum SheetSlot<'a> {
 enum PlainValue<'a> {
     Integer(i64),
     Float(f64),
-    /// `&String`, not `&str`: a thin pointer keeps the slot at 16 bytes.
-    Str(&'a String),
+    /// `&Text`, not `&str`: a thin pointer keeps the slot at 16 bytes.
+    Str(&'a elixcee_types::Text),
     Boolean(bool),
 }
 
@@ -15762,7 +15762,7 @@ mod tests {
             (1, 1),
             CellContent {
                 formula: None,
-                value: Variant::Str("header".to_string()),
+                value: Variant::Str("header".into()),
             },
         );
         vm.set_freeze_panes_on_sheet("sheet1", Some((2, 2)));
@@ -16085,7 +16085,7 @@ mod tests {
                 (1, col),
                 CellContent {
                     formula: None,
-                    value: Variant::Str(format!("link{col}")),
+                    value: Variant::Str(format!("link{col}").into()),
                 },
             );
         }
@@ -16361,11 +16361,8 @@ mod tests {
             "sheet1",
             (1, 1),
             &[
-                vec![
-                    Variant::Str("Name".to_string()),
-                    Variant::Str("Qty".to_string()),
-                ],
-                vec![Variant::Str("Widget".to_string()), Variant::Integer(5)],
+                vec![Variant::Str("Name".into()), Variant::Str("Qty".into())],
+                vec![Variant::Str("Widget".into()), Variant::Integer(5)],
             ],
         );
         vm.create_table_on_sheet("sheet1", ((1, 1), (2, 2)), Some("Table1"), None, None)
@@ -16439,7 +16436,7 @@ mod tests {
     #[test]
     fn create_table_alongside_an_existing_table_merges_rather_than_replaces() {
         let mut vm = Vm::new();
-        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("A".to_string())]]);
+        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("A".into())]]);
         vm.create_table_on_sheet("sheet1", ((1, 1), (1, 1)), Some("First"), None, None)
             .unwrap();
         let path = "/tmp/elixcee_test_create_table_first.xlsx";
@@ -16450,7 +16447,7 @@ mod tests {
             .load_workbook_file(path)
             .expect("reload should succeed");
         let key = loaded.resolve_sheet_key(None).unwrap();
-        loaded.write_rect(&key, (1, 3), &[vec![Variant::Str("B".to_string())]]);
+        loaded.write_rect(&key, (1, 3), &[vec![Variant::Str("B".into())]]);
         loaded
             .create_table_on_sheet(&key, ((1, 3), (1, 3)), Some("Second"), None, None)
             .unwrap();
@@ -16499,7 +16496,7 @@ mod tests {
         // computation itself stays correct: a from-scratch Vm() has no source at all,
         // so `plan.is_existing` is false regardless, and `rels_survived` must stay false.
         let mut vm = Vm::new();
-        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("A".to_string())]]);
+        vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("A".into())]]);
         vm.create_table_on_sheet("sheet1", ((1, 1), (1, 1)), Some("T"), None, None)
             .unwrap();
         let path = "/tmp/elixcee_test_create_table_no_prior_rels.xlsx";
@@ -17274,14 +17271,14 @@ mod tests {
             (1, 1),
             CellContent {
                 formula: None,
-                value: Variant::Str("styled".to_string()),
+                value: Variant::Str("styled".into()),
             },
         );
         vm.cells_mut().insert(
             (2, 2),
             CellContent {
                 formula: None,
-                value: Variant::Str("plain".to_string()),
+                value: Variant::Str("plain".into()),
             },
         );
         vm.set_style_on_sheet(
@@ -17347,7 +17344,7 @@ mod tests {
             (1, 1),
             CellContent {
                 formula: None,
-                value: Variant::Str("hi".to_string()),
+                value: Variant::Str("hi".into()),
             },
         );
         vm.set_style_on_sheet(
@@ -17444,7 +17441,7 @@ mod tests {
             (3, 1),
             CellContent {
                 formula: None,
-                value: Variant::Str("own style".to_string()),
+                value: Variant::Str("own style".into()),
             },
         );
         vm.set_style_on_sheet(
@@ -17820,7 +17817,7 @@ mod diff_reader_tests {
 
     fn calamine_cell_to_variant(d: &Data) -> Option<Variant> {
         match d {
-            Data::String(s) => Some(Variant::Str(s.clone())),
+            Data::String(s) => Some(Variant::Str(s.clone().into())),
             Data::Float(f) => {
                 if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
                     Some(Variant::Integer(*f as i64))

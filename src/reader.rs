@@ -12,7 +12,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use elixcee_types::ExcelError;
+use elixcee_types::{ExcelError, Text};
 use zip::ZipArchive;
 
 mod biff_ftab;
@@ -1316,7 +1316,7 @@ pub(crate) fn render_table_xml(table: &TableDef, table_id: u32) -> String {
 pub enum SheetCell {
     Integer(i64),
     Float(f64),
-    Str(String),
+    Str(Text),
     Bool(bool),
     Error(ExcelError),
 }
@@ -1893,11 +1893,14 @@ fn validate_workbook_model_count(sheet_count: usize) -> Result<(), String> {
 }
 
 #[cfg(test)]
-fn validate_shared_strings(strings: &[String]) -> Result<(), String> {
+fn validate_shared_strings(strings: &[impl AsRef<str>]) -> Result<(), String> {
     validate_shared_strings_within(strings, &ReadLimits::default())
 }
 
-fn validate_shared_strings_within(strings: &[String], limits: &ReadLimits) -> Result<(), String> {
+fn validate_shared_strings_within(
+    strings: &[impl AsRef<str>],
+    limits: &ReadLimits,
+) -> Result<(), String> {
     if strings.len() > limits.max_shared_strings {
         return Err(format!(
             "shared strings table is too large ({}; maximum is {})",
@@ -1905,9 +1908,9 @@ fn validate_shared_strings_within(strings: &[String], limits: &ReadLimits) -> Re
             limits.max_shared_strings
         ));
     }
-    let total_bytes = strings
-        .iter()
-        .try_fold(0usize, |total, value| total.checked_add(value.len()));
+    let total_bytes = strings.iter().try_fold(0usize, |total, value| {
+        total.checked_add(value.as_ref().len())
+    });
     let Some(total_bytes) = total_bytes else {
         return Err("shared strings size overflows usize".to_string());
     };
@@ -1921,7 +1924,7 @@ fn validate_shared_strings_within(strings: &[String], limits: &ReadLimits) -> Re
 }
 
 #[cfg(any(test, feature = "python", not(target_family = "wasm")))]
-fn validate_shared_string_refs(xml: &str, shared: &[String]) -> Result<(), String> {
+fn validate_shared_string_refs(xml: &str, shared: &[Text]) -> Result<(), String> {
     let mut iter = XmlIter::new(xml);
     let mut cell_type: Option<String> = None;
     let mut in_value = false;
@@ -2399,6 +2402,9 @@ pub(crate) fn strip_utf8_bom(s: &mut String) {
 
 pub(crate) fn xlsx_shared_strings_for_stream(xml: &str) -> Vec<String> {
     xlsx_shared_strings(xml)
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 /// Shared strings that carry furigana (`<rPh>` readings), keyed by their
@@ -2422,7 +2428,8 @@ pub(crate) fn xlsx_phonetic_shared_strings(xml: &str) -> HashMap<String, String>
             .into_iter()
             .next()
             .unwrap_or_default();
-        out.entry(text).or_insert_with(|| element.to_string());
+        out.entry(text.into())
+            .or_insert_with(|| element.to_string());
     }
     out
 }
@@ -4199,7 +4206,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     }
     let rels = xlsx_worksheet_rels(&rels_xml)?;
 
-    let shared: Vec<String> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
+    let shared: Vec<Text> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
@@ -4995,9 +5002,9 @@ fn xlsx_worksheet_rels(xml: &str) -> Result<HashMap<String, String>, String> {
 }
 
 /// Builds the shared-strings table.
-fn xlsx_shared_strings(xml: &str) -> Vec<String> {
+fn xlsx_shared_strings(xml: &str) -> Vec<Text> {
     let mut strings = vec![];
-    xlsx_shared_strings_each(xml, |text| strings.push(text.into_owned()));
+    xlsx_shared_strings_each(xml, |text| strings.push(Text::from(text)));
     strings
 }
 
@@ -5980,7 +5987,7 @@ pub(crate) struct XlsxSheetData {
 }
 
 #[cfg(any(test, feature = "python", not(target_family = "wasm")))]
-fn xlsx_sheet_cells(xml: &str, shared: &[String], cell_xfs: &[Option<u32>]) -> XlsxSheetData {
+fn xlsx_sheet_cells(xml: &str, shared: &[Text], cell_xfs: &[Option<u32>]) -> XlsxSheetData {
     xlsx_sheet_cells_impl(xml, shared, cell_xfs, None, None)
         .expect("worksheet parsing without validation cannot fail")
 }
@@ -5988,7 +5995,7 @@ fn xlsx_sheet_cells(xml: &str, shared: &[String], cell_xfs: &[Option<u32>]) -> X
 fn xlsx_sheet_cells_validated(
     name: &str,
     xml: &str,
-    shared: &[String],
+    shared: &[Text],
     cell_xfs: &[Option<u32>],
     budget: &ReadBudget,
 ) -> Result<XlsxSheetData, String> {
@@ -5997,7 +6004,7 @@ fn xlsx_sheet_cells_validated(
 
 fn xlsx_sheet_cells_impl(
     xml: &str,
-    shared: &[String],
+    shared: &[Text],
     cell_xfs: &[Option<u32>],
     validation_name: Option<&str>,
     validation_budget: Option<&ReadBudget>,
@@ -6294,7 +6301,7 @@ fn xlsx_sheet_cells_impl(
             if cur_type == "inlineStr" && !is_text.is_empty() && cur_row > 0 && cur_col > 0 {
                 cells.insert(
                     (cur_row, cur_col),
-                    SheetCell::Str(decode_xstring(&is_text).into_owned()),
+                    SheetCell::Str(decode_xstring(&is_text).into_owned().into()),
                 );
                 is_text.clear();
             }
@@ -6370,20 +6377,20 @@ fn charge_shared_text(
     }
 }
 
-fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
+fn xlsx_parse_cell(v: &str, t: &str, shared: &[Text]) -> Option<SheetCell> {
     match t {
         "s" => {
             let idx: usize = v.parse().ok()?;
             Some(SheetCell::Str(shared.get(idx)?.clone()))
         }
         "b" => Some(SheetCell::Bool(v == "1")),
-        "str" => Some(SheetCell::Str(decode_xstring(v).into_owned())),
+        "str" => Some(SheetCell::Str(decode_xstring(v).into_owned().into())),
         // One of the 7 classic error strings -> a real error-typed cell; anything else
         // (a newer dynamic-array error like #SPILL!, or malformed input) falls back to a
         // plain string rather than guessing -- see ExcelError::from_str's doc comment.
         "e" => Some(match ExcelError::from_str(v) {
             Ok(err) => SheetCell::Error(err),
-            Err(()) => SheetCell::Str(v.to_string()),
+            Err(()) => SheetCell::Str(v.to_string().into()),
         }),
         _ => match v.parse::<f64>() {
             // Numeric (default, no type attr)
@@ -6391,7 +6398,7 @@ fn xlsx_parse_cell(v: &str, t: &str, shared: &[String]) -> Option<SheetCell> {
             // Text in a number cell is invalid, but dropping it would lose
             // data: keep it as text, as other readers do.
             Err(_) if !v.is_empty() && matches!(t, "" | "n") => {
-                Some(SheetCell::Str(decode_xstring(v).into_owned()))
+                Some(SheetCell::Str(decode_xstring(v).into_owned().into()))
             }
             Err(_) => None,
         },
@@ -7555,7 +7562,7 @@ fn ods_make_cell(s: &OdsCellState) -> Option<SheetCell> {
             if s.text.is_empty() {
                 None
             } else {
-                Some(SheetCell::Str(s.text.clone()))
+                Some(SheetCell::Str(s.text.clone().into()))
             }
         }
         "boolean" => Some(SheetCell::Bool(s.bool_attr == "true")),
@@ -8176,13 +8183,13 @@ mod merge_tests {
             r#"</row></sheetData></worksheet>"#
         );
         let cells = xlsx_sheet_cells(xml, &[], &[]).cells;
-        assert_eq!(cells[&(1, 1)], SheetCell::Str("得意先".to_string()));
-        assert_eq!(cells[&(1, 2)], SheetCell::Str("ab".to_string()));
+        assert_eq!(cells[&(1, 1)], SheetCell::Str("得意先".into()));
+        assert_eq!(cells[&(1, 2)], SheetCell::Str("ab".into()));
     }
 
     #[test]
     fn cells_and_rows_without_references_are_placed_by_position() {
-        let shared = vec!["Name".to_string(), "Date".to_string()];
+        let shared: Vec<Text> = vec!["Name".into(), "Date".into()];
         let xml = concat!(
             r#"<worksheet><sheetData>"#,
             r#"<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>"#,
@@ -8199,10 +8206,10 @@ mod merge_tests {
         assert_eq!(
             cells,
             vec![
-                ((1, 1), SheetCell::Str("Name".to_string())),
-                ((1, 2), SheetCell::Str("Date".to_string())),
+                ((1, 1), SheetCell::Str("Name".into())),
+                ((1, 2), SheetCell::Str("Date".into())),
                 ((2, 1), SheetCell::Integer(46327)),
-                ((2, 2), SheetCell::Str("x".to_string())),
+                ((2, 2), SheetCell::Str("x".into())),
                 ((5, 1), SheetCell::Integer(5)),
                 ((5, 4), SheetCell::Integer(7)),
                 ((5, 5), SheetCell::Integer(8)),
@@ -8390,7 +8397,7 @@ mod merge_tests {
         assert_eq!(data.cells.get(&(1, 2)), Some(&SheetCell::Integer(42)));
         assert_eq!(
             data.cells.get(&(1, 3)),
-            Some(&SheetCell::Str("  not preserved  ".to_string()))
+            Some(&SheetCell::Str("  not preserved  ".into()))
         );
     }
 
@@ -9297,10 +9304,10 @@ mod from_bytes_tests {
     #[test]
     fn shared_string_refs_reject_missing_indices() {
         let valid = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#;
-        validate_shared_string_refs(valid, &["ok".to_string()]).unwrap();
+        validate_shared_string_refs(valid, &["ok".into()]).unwrap();
 
         let invalid = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>"#;
-        let error = validate_shared_string_refs(invalid, &["ok".to_string()]).unwrap_err();
+        let error = validate_shared_string_refs(invalid, &["ok".into()]).unwrap_err();
         assert!(error.contains("invalid index"));
     }
 

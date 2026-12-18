@@ -480,7 +480,7 @@ impl Vm {
                 count(self.table_layout(sheet, name)?.columns() as usize)
             }
             (TableRef::ListObject { sheet, name }, "name" | "displayname") => Ok(Variant::Str(
-                self.table_def(sheet, name)?.display_name.clone(),
+                (self.table_def(sheet, name)?.display_name.clone()).into(),
             )),
             (TableRef::ListObject { sheet, name }, "showtotals") => Ok(Variant::Boolean(
                 self.table_layout(sheet, name)?.totals_rows > 0,
@@ -493,7 +493,7 @@ impl Vm {
                 table
                     .columns
                     .get(*index as usize - 1)
-                    .map(|c| Variant::Str(c.name.clone()))
+                    .map(|c| Variant::Str(c.name.clone().into()))
                     .ok_or_else(|| "ListColumn no longer exists".to_string())
             }
             (TableRef::ListRow { index, .. } | TableRef::ListColumn { index, .. }, "index") => {

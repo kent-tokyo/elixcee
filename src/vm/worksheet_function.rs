@@ -363,7 +363,7 @@ mod tests {
         );
         assert_eq!(
             value("Range(\"B1\").Value = Application.IfError(CVErr(2007), \"x\")"),
-            Variant::Str("x".to_string())
+            Variant::Str("x".into())
         );
     }
 

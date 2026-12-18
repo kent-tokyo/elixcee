@@ -43,7 +43,7 @@ fn from_elixcee(cell: &SheetCell) -> Value {
     match cell {
         SheetCell::Integer(v) => Value::Number(*v as f64),
         SheetCell::Float(v) => Value::Number(*v),
-        SheetCell::Str(s) => Value::Text(s.clone()),
+        SheetCell::Str(s) => Value::Text(s.clone().into()),
         SheetCell::Bool(b) => Value::Bool(*b),
         SheetCell::Error(_) => Value::Error,
     }

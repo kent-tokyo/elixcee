@@ -277,7 +277,7 @@ fn every_conditional_format_kind_saves_as_a_valid_package() {
     let mut vm = Vm::new();
     for r in 1..=5 {
         vm.set_cell_value(r, 1, Variant::Integer(r as i64)).unwrap();
-        vm.set_cell_value(r, 2, Variant::Str(format!("item {r}")))
+        vm.set_cell_value(r, 2, Variant::Str(format!("item {r}").into()))
             .unwrap();
     }
     let style = Some(crate::reader::ConditionalFormatStyle {
@@ -552,7 +552,7 @@ fn large_sheets_are_written_through_the_pipelined_writer() {
             let value = match (r + c) % 4 {
                 0 => Variant::Integer((r * c) as i64),
                 1 => Variant::Float(r as f64 / 8.0),
-                2 => Variant::Str(format!("r{r}c{c}")),
+                2 => Variant::Str(format!("r{r}c{c}").into()),
                 _ => Variant::Boolean(r % 2 == 0),
             };
             vm.set_cell_value(r, c, value).unwrap();
@@ -615,7 +615,7 @@ fn a_large_sheet_saves_the_same_with_or_without_the_shell_kept_at_load() {
     let mut vm = Vm::new();
     for r in 1..=300u32 {
         for c in 1..=200u32 {
-            vm.set_cell_value(r, c, Variant::Str(format!("r{r}c{c}")))
+            vm.set_cell_value(r, c, Variant::Str(format!("r{r}c{c}").into()))
                 .unwrap();
         }
     }
