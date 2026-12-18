@@ -45,6 +45,7 @@ What you gain over openpyxl:
 | `ws.insert_rows/delete_rows/insert_cols/delete_cols` | Yes, with formula references updated |
 | `ws.merge_cells/unmerge_cells`, `ws.merged_cells` | Yes |
 | `ws.freeze_panes`, `column_dimensions[..].width/hidden`, `row_dimensions[..].height/hidden` | Yes |
+| `ws.row_dimensions.group(2, 5, outline_level=1, hidden=True)`, `ws.column_dimensions.group("B", "D")`, `.outline_level` | Yes. A hidden group also marks the next row/column collapsed, as Excel does |
 | `ws.page_setup.orientation/paperSize/scale/fitToWidth/fitToHeight/firstPageNumber/pageOrder`, `ws.sheet_properties.pageSetUpPr.fitToPage` | Yes. Setting `fitToWidth`/`fitToHeight` also turns fit-to-page on |
 | `ws.page_margins` (attributes, or `= PageMargins(...)`), `ws.print_options` | Yes |
 | `ws.oddHeader/oddFooter.left/center/right.text`, `ws.header_footer.oddHeader...` | Yes (text with Excel codes; `size`/`font`/`color` are ignored, put `&"Arial,Bold"&14` in the text). Even/first-page headers of a loaded file are kept |

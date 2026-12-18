@@ -18,6 +18,7 @@ mod filters;
 mod formatting;
 mod host_io;
 mod merge;
+pub mod outline;
 pub(crate) mod page_setup;
 pub mod protection;
 mod range_ops;
@@ -2485,6 +2486,10 @@ pub struct Vm {
     /// Workbook protection set through the host API (`None` = keep the
     /// source's own, `Some(None)` = remove it).
     pub(crate) workbook_protection: Option<Option<protection::WorkbookProtectionSpec>>,
+    /// Row/column outline levels by sheet key (see `outline.rs`). A key is
+    /// present once the levels are authoritative; absent means "whatever the
+    /// loaded sheet's XML has", which the writer reads at save.
+    pub(crate) outlines: HashMap<String, outline::SheetOutline>,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -2872,6 +2877,7 @@ impl Vm {
             added_names: Vec::new(),
             removed_names: Vec::new(),
             sheet_protections: HashMap::new(),
+            outlines: HashMap::new(),
             workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),
@@ -4652,6 +4658,7 @@ impl Vm {
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Row, edit);
+        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_row_heights_for_structural_edit(key, edit);
         self.shift_row_styles_for_structural_edit(key, edit);
@@ -4715,6 +4722,7 @@ impl Vm {
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Row, edit);
+        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_row_heights_for_structural_edit(key, edit);
         self.shift_row_styles_for_structural_edit(key, edit);
@@ -4822,6 +4830,7 @@ impl Vm {
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Col, edit);
+        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_column_widths_for_structural_edit(key, edit);
         self.shift_column_styles_for_structural_edit(key, edit);
@@ -4871,6 +4880,7 @@ impl Vm {
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Col, edit);
+        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_column_widths_for_structural_edit(key, edit);
         self.shift_column_styles_for_structural_edit(key, edit);
@@ -10378,6 +10388,7 @@ impl Vm {
             self.page_setups.remove(key);
             self.tab_colors.remove(key);
             self.sheet_protections.remove(key);
+            self.outlines.remove(key);
             self.added_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.removed_names
@@ -10619,6 +10630,9 @@ impl Vm {
         }
         if let Some(v) = self.sheet_protections.remove(&old_key) {
             self.sheet_protections.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.outlines.remove(&old_key) {
+            self.outlines.insert(new_key.clone(), v);
         }
         for name in self
             .added_names
@@ -12464,6 +12478,12 @@ impl Vm {
         if let Some(v) = self.row_heights.get(&source_key).cloned() {
             self.row_heights.insert(new_key.clone(), v);
         }
+        // The copy has no source XML of its own, so its outline is copied now.
+        if self.ensure_outline_loaded(&source_key).is_ok()
+            && let Some(v) = self.outlines.get(&source_key).cloned()
+        {
+            self.outlines.insert(new_key.clone(), v);
+        }
         if let Some(v) = self.column_widths.get(&source_key).cloned() {
             self.column_widths.insert(new_key.clone(), v);
         }
@@ -13960,6 +13980,7 @@ impl Vm {
         let (sheets, date1904, defined_names) =
             (workbook.sheets, workbook.date1904, workbook.defined_names);
         self.loaded_sheet_shells = workbook.sheet_shells;
+        self.set_loaded_outlines(workbook.sheet_outlines);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }

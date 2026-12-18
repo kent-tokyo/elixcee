@@ -472,9 +472,42 @@ fn clone_pending_cell_style_sheets(
 }
 
 /// `<cols>` emission's merge-by-exact-range accumulator (`write_xlsx_sheet`) --
-/// `(hidden, width, style)`, one entry per exact `(min,max)` range.
-type ColAttrs = (bool, Option<f64>, Option<u32>);
+/// `(hidden, width, style, outline)`, one entry per exact `(min,max)` range.
+type ColAttrs = (
+    bool,
+    Option<f64>,
+    Option<u32>,
+    Option<vm::outline::OutlineEntry>,
+);
 type ColAttrsMap = std::collections::BTreeMap<(u32, u32), ColAttrs>;
+
+/// ` outlineLevel="n"` / ` collapsed="1"` for a `<row>` or `<col>`.
+fn outline_attrs(entry: Option<vm::outline::OutlineEntry>) -> String {
+    let Some(entry) = entry else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if entry.level > 0 {
+        out.push_str(&format!(" outlineLevel=\"{}\"", entry.level));
+    }
+    if entry.collapsed {
+        out.push_str(" collapsed=\"1\"");
+    }
+    out
+}
+
+/// Removes attribute `attr` from an element's opening tag.
+fn remove_xml_attr(xml: &str, attr: &str) -> String {
+    let needle = format!(" {attr}=\"");
+    let Some(start) = xml.find(&needle) else {
+        return xml.to_string();
+    };
+    let value_start = start + needle.len();
+    let Some(len) = xml[value_start..].find('"') else {
+        return xml.to_string();
+    };
+    format!("{}{}", &xml[..start], &xml[value_start + len + 1..])
+}
 
 /// Turns `ColAttrsMap`'s possibly-overlapping exact ranges into disjoint
 /// `<col>` ranges. Excel rejects a worksheet whose `<col>` elements overlap
@@ -497,13 +530,14 @@ fn disjoint_col_attrs(map: ColAttrsMap) -> Vec<((u32, u32), ColAttrs)> {
     for pair in points.windows(2) {
         let (start, end) = (pair[0], pair[1] - 1);
         let mut covered = false;
-        let mut attrs: ColAttrs = (false, None, None);
-        for &((min, max), (hidden, width, style)) in &entries {
+        let mut attrs: ColAttrs = (false, None, None, None);
+        for &((min, max), (hidden, width, style, outline)) in &entries {
             if min <= start && end <= max {
                 covered = true;
                 attrs.0 |= hidden;
                 attrs.1 = width.or(attrs.1);
                 attrs.2 = style.or(attrs.2);
+                attrs.3 = outline.or(attrs.3);
             }
         }
         if !covered {
@@ -5139,6 +5173,125 @@ impl PyVm {
         Ok(Some(out.into_any().unbind()))
     }
 
+    /// Groups rows *start* to *end* (openpyxl's
+    /// ``ws.row_dimensions.group(start, end, outline_level, hidden)``):
+    /// they get outline level *outline_level* (1-7; 0 removes them from the
+    /// outline). With *hidden*, the rows are hidden and the group shows as
+    /// collapsed. *end* defaults to *start*.
+    ///
+    /// Raises ``ValueError`` on an invalid row, level or sheet.
+    #[pyo3(signature = (start, end = None, outline_level = 1, hidden = false, sheet = None))]
+    fn group_rows(
+        &mut self,
+        start: u32,
+        end: Option<u32>,
+        outline_level: u8,
+        hidden: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(
+                &key,
+                false,
+                start,
+                end.unwrap_or(start),
+                outline_level,
+                hidden.then_some(true),
+            )
+            .map_err(value_err)
+    }
+
+    /// Groups columns *start* to *end* (openpyxl's
+    /// ``ws.column_dimensions.group("B", "D", ...)``). Columns are 1-based
+    /// ints or letters; *start* may also be a span such as ``"B:D"``.
+    #[pyo3(signature = (start, end = None, outline_level = 1, hidden = false, sheet = None))]
+    fn group_columns(
+        &mut self,
+        start: &Bound<'_, PyAny>,
+        end: Option<&Bound<'_, PyAny>>,
+        outline_level: u8,
+        hidden: bool,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let (first, mut last) = parse_column_span(start)?;
+        if let Some(end) = end {
+            last = parse_column_span(end)?.1;
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(
+                &key,
+                true,
+                first,
+                last,
+                outline_level,
+                hidden.then_some(true),
+            )
+            .map_err(value_err)
+    }
+
+    /// Removes rows *start* to *end* from the outline and shows them.
+    #[pyo3(signature = (start, end = None, sheet = None))]
+    fn ungroup_rows(&mut self, start: u32, end: Option<u32>, sheet: Option<&str>) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(&key, false, start, end.unwrap_or(start), 0, Some(false))
+            .map_err(value_err)
+    }
+
+    /// Removes columns *start* to *end* from the outline and shows them.
+    #[pyo3(signature = (start, end = None, sheet = None))]
+    fn ungroup_columns(
+        &mut self,
+        start: &Bound<'_, PyAny>,
+        end: Option<&Bound<'_, PyAny>>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_err = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let (first, mut last) = parse_column_span(start)?;
+        if let Some(end) = end {
+            last = parse_column_span(end)?.1;
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_err)?;
+        self.inner
+            .set_outline_level(&key, true, first, last, 0, Some(false))
+            .map_err(value_err)
+    }
+
+    /// The outline level (0-7) of *row* (openpyxl's
+    /// ``ws.row_dimensions[row].outline_level``), including a loaded file's.
+    #[pyo3(signature = (row, sheet = None))]
+    fn row_outline_level(&mut self, row: u32, sheet: Option<&str>) -> PyResult<u8> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .outline_level(&key, false, row)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
+    /// The outline level (0-7) of column *col* (int or letter).
+    #[pyo3(signature = (col, sheet = None))]
+    fn column_outline_level(
+        &mut self,
+        col: &Bound<'_, PyAny>,
+        sheet: Option<&str>,
+    ) -> PyResult<u8> {
+        let (first, _) = parse_column_span(col)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner
+            .outline_level(&key, true, first)
+            .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
+    }
+
     /// Adds a hyperlink to *cell* (openpyxl's ``cell.hyperlink``), replacing any
     /// link already covering it. Give exactly one of *url* (an external address
     /// such as ``"https://example.com"`` or ``"mailto:a@example.com"``, saved as
@@ -5967,6 +6120,7 @@ fn load_workbook(
         }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.loaded_sheet_shells = workbook.sheet_shells;
+        vm.set_loaded_outlines(workbook.sheet_outlines);
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
         vm.load_simple_defined_names(path)
@@ -10904,8 +11058,37 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
             None => sheet_views,
         };
-        let sheet_format_pr =
+        let mut sheet_format_pr =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetFormatPr"));
+        // Outline levels: the Vm's when it holds them (it read or edited them),
+        // else the source's own, re-read from its XML.
+        let source_outline;
+        let outline: Option<&vm::outline::SheetOutline> = match vm.outlines.get(&plan.sheet_key) {
+            Some(outline) => {
+                // `outlineLevelRow/Col` size Excel's outline bar; keep them in step.
+                if !outline.is_empty() || sheet_format_pr.is_some() {
+                    let mut xml = sheet_format_pr
+                        .take()
+                        .unwrap_or_else(|| "<sheetFormatPr defaultRowHeight=\"15\"/>".to_string());
+                    for (attr, level) in [
+                        ("outlineLevelRow", outline.max_row_level()),
+                        ("outlineLevelCol", outline.max_col_level()),
+                    ] {
+                        xml = if level > 0 {
+                            vm::page_setup::set_attr(&xml, attr, &level.to_string())
+                        } else {
+                            remove_xml_attr(&xml, attr)
+                        };
+                    }
+                    sheet_format_pr = Some(xml);
+                }
+                Some(outline)
+            }
+            None => {
+                source_outline = source_xml.and_then(vm::outline::SheetOutline::from_sheet_xml);
+                source_outline.as_ref()
+            }
+        };
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
         let sheet_protection = match vm.sheet_protections.get(&plan.sheet_key) {
             Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
@@ -11101,6 +11284,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             sheet_pr: sheet_pr.as_deref(),
             sheet_views: sheet_views.as_deref(),
             sheet_format_pr: sheet_format_pr.as_deref(),
+            outline,
             sheet_protection: sheet_protection.as_deref(),
             auto_filter: auto_filter.as_deref(),
             phonetic_pr: phonetic_pr.as_deref(),
@@ -12228,6 +12412,8 @@ struct OpaqueWorksheetFragments<'a> {
     /// `<sheetViews>` (freeze panes via `<pane>`, active-cell `<selection>`).
     sheet_views: Option<&'a str>,
     sheet_format_pr: Option<&'a str>,
+    /// Row/column outline levels to write on `<row>` / `<col>`.
+    outline: Option<&'a vm::outline::SheetOutline>,
     /// `<sheetProtection>`: the source's own, or the one set through the API.
     sheet_protection: Option<&'a str>,
     /// `<autoFilter ref="..."><filterColumn .../>...</autoFilter>` -- unlike
@@ -12477,16 +12663,22 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
             col_attrs.entry((min, max)).or_default().2 = Some(style);
         }
     }
+    if let Some(outline) = fragments.outline {
+        for (&col, &entry) in &outline.cols {
+            col_attrs.entry((col, col)).or_default().3 = Some(entry);
+        }
+    }
     if !col_attrs.is_empty() {
         out.xml_str("<cols>\n")?;
-        for ((min, max), (hidden, width, style)) in disjoint_col_attrs(col_attrs) {
+        for ((min, max), (hidden, width, style, outline)) in disjoint_col_attrs(col_attrs) {
             let width_attr = width
                 .map(|w| format!(" customWidth=\"1\" width=\"{w}\""))
                 .unwrap_or_default();
             let style_attr = style.map(|s| format!(" style=\"{s}\"")).unwrap_or_default();
             let hidden_attr = if hidden { " hidden=\"1\"" } else { "" };
+            let outline_attr = outline_attrs(outline);
             out.xml_fmt(format_args!(
-                "<col min=\"{min}\" max=\"{max}\"{width_attr}{style_attr}{hidden_attr}/>\n"
+                "<col min=\"{min}\" max=\"{max}\"{width_attr}{style_attr}{hidden_attr}{outline_attr}/>\n"
             ))?;
         }
         out.xml_str("</cols>\n")?;
@@ -12551,6 +12743,12 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
                 ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
             }
         }
+        let row_outline = fragments.outline.map(|o| &o.rows);
+        if let Some(rows) = row_outline {
+            for &r in rows.keys() {
+                ordered_cells.push(((r as u64) << 32, SheetSlot::Empty));
+            }
+        }
         if ordered_cells.len() > from_map {
             sort_packed_cells(&mut ordered_cells);
         }
@@ -12586,6 +12784,9 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
             out.push_str(&height_attr);
             out.push_str(&style_attr);
             out.push_str(hidden_attr);
+            if let Some(entry) = row_outline.and_then(|rows| rows.get(&row)) {
+                out.push_str(&outline_attrs(Some(*entry)));
+            }
             out.push_str(">\n");
             for &(position, content) in row_cells {
                 let c = position as u32;
@@ -16837,19 +17038,19 @@ mod tests {
     #[test]
     fn disjoint_col_attrs_splits_overlapping_ranges() {
         let mut map: ColAttrsMap = std::collections::BTreeMap::new();
-        map.insert((1, 5), (false, Some(10.0), None));
-        map.insert((3, 3), (true, None, None));
+        map.insert((1, 5), (false, Some(10.0), None, None));
+        map.insert((3, 3), (true, None, None, None));
         assert_eq!(
             disjoint_col_attrs(map),
             vec![
-                ((1, 2), (false, Some(10.0), None)),
-                ((3, 3), (true, Some(10.0), None)),
-                ((4, 5), (false, Some(10.0), None)),
+                ((1, 2), (false, Some(10.0), None, None)),
+                ((3, 3), (true, Some(10.0), None, None)),
+                ((4, 5), (false, Some(10.0), None, None)),
             ]
         );
         let mut plain: ColAttrsMap = std::collections::BTreeMap::new();
-        plain.insert((1, 1), (false, Some(5.0), None));
-        plain.insert((2, 2), (false, Some(5.0), None));
+        plain.insert((1, 1), (false, Some(5.0), None, None));
+        plain.insert((2, 2), (false, Some(5.0), None, None));
         assert_eq!(disjoint_col_attrs(plain).len(), 2);
     }
 

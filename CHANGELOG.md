@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Row and column grouping (outline levels) is kept on save. The writer
+  dropped `outlineLevel` / `collapsed` from every `<row>` and `<col>`, so
+  grouped rows and columns lost their outline after any edit. Levels now
+  also move with inserted and deleted rows and columns, and copy with
+  `copy_sheet`.
+- Python: `group_rows`, `group_columns`, `ungroup_rows`, `ungroup_columns`,
+  `row_outline_level` and `column_outline_level`. `elixcee.openpyxl` maps
+  them to `ws.row_dimensions.group(...)`, `ws.column_dimensions.group(...)`
+  and `.outline_level`.
+
 - Sheet and workbook protection are kept on save. The writer dropped a
   loaded file's `<sheetProtection>` and `<workbookProtection>`, so a
   protected workbook came back unprotected after any edit.

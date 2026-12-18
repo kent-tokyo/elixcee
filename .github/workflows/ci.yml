@@ -145,6 +145,7 @@ jobs:
           python -I tests/python/test_workbooks.py
           python -I tests/python/test_print_settings.py
           python -I tests/python/test_protection.py
+          python -I tests/python/test_outline.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 
       # compat/corpus/ (581 scenarios) and compat/vba-semantics/ (387 cases) need a

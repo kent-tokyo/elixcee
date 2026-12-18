@@ -4093,6 +4093,10 @@ pub(crate) struct VmWorkbook {
     pub(crate) defined_names: Vec<XlsxDefinedName>,
     /// Large worksheets' XML without their cells, for a later save.
     pub(crate) sheet_shells: SheetShells,
+    /// Row/column outline levels by sheet name, for every `.xlsx`/`.xlsm`
+    /// sheet (empty when it has none). The save path reads worksheets
+    /// without their `<sheetData>`, where row levels live.
+    pub(crate) sheet_outlines: Vec<(String, crate::vm::outline::SheetOutline)>,
 }
 
 /// A large worksheet's XML with its `<sheetData>` body dropped, exactly as
@@ -4155,11 +4159,13 @@ pub(crate) fn read_workbook_for_vm(
             date1904: legacy && xlsx_date1904_for_path(path)?,
             defined_names,
             sheet_shells: SheetShells::new(),
+            sheet_outlines: Vec::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists, sheet_shells) = read_workbook_from_archive_impl(archive, options, true)?;
+    let (workbook, lists, sheet_shells, sheet_outlines) =
+        read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
             .sheets
@@ -4170,8 +4176,18 @@ pub(crate) fn read_workbook_for_vm(
         date1904: workbook.date1904,
         defined_names: workbook.defined_names,
         sheet_shells,
+        sheet_outlines,
     })
 }
+
+/// What `read_workbook_from_archive_impl` returns: the workbook, fast-path
+/// cell lists, sheet shells and outline levels.
+type ArchiveRead = (
+    BufferWorkbook,
+    Vec<Option<CellList>>,
+    SheetShells,
+    Vec<(String, crate::vm::outline::SheetOutline)>,
+);
 
 /// `read_workbook_from_archive`, optionally returning fast-path cells as
 /// lists (`list_cells`), one entry per sheet.
@@ -4179,9 +4195,10 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     mut archive: ZipArchive<R>,
     options: &ReadOptions,
     list_cells: bool,
-) -> Result<(BufferWorkbook, Vec<Option<CellList>>, SheetShells), String> {
+) -> Result<ArchiveRead, String> {
     let mut lists = Vec::new();
     let mut sheet_shells = SheetShells::new();
+    let mut sheet_outlines = Vec::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -4247,6 +4264,12 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         let keep_shell = list_cells
             && entry_id.1 >= SHEET_SHELL_MIN_BYTES
             && !sheet_data_tag_self_closes(&sheet_xml);
+        if list_cells {
+            sheet_outlines.push((
+                name.clone(),
+                crate::vm::outline::SheetOutline::from_sheet_xml(&sheet_xml).unwrap_or_default(),
+            ));
+        }
         budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
@@ -4490,7 +4513,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             Vec::new()
         },
     };
-    Ok((workbook, lists, sheet_shells))
+    Ok((workbook, lists, sheet_shells, sheet_outlines))
 }
 
 /// Whether `xl/workbook.xml` declares `<workbookPr date1904="1"/>` (the 1904 date

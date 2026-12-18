@@ -1533,6 +1533,47 @@ class Vm:
         """``{"password_hash": ..., "structure": bool, "windows": bool}`` or ``None``."""
         ...
 
+    def group_rows(
+        self,
+        start: int,
+        end: int | None = None,
+        outline_level: int = 1,
+        hidden: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Group rows *start*..*end* at *outline_level* (1-7, 0 ungroups);
+        *hidden* collapses the group (openpyxl's ``row_dimensions.group``)."""
+        ...
+
+    def group_columns(
+        self,
+        start: int | str,
+        end: int | str | None = None,
+        outline_level: int = 1,
+        hidden: bool = False,
+        sheet: str | None = None,
+    ) -> None:
+        """Group columns (ints, letters, or a ``"B:D"`` span)."""
+        ...
+
+    def ungroup_rows(self, start: int, end: int | None = None, sheet: str | None = None) -> None:
+        """Remove rows from the outline and show them."""
+        ...
+
+    def ungroup_columns(
+        self, start: int | str, end: int | str | None = None, sheet: str | None = None
+    ) -> None:
+        """Remove columns from the outline and show them."""
+        ...
+
+    def row_outline_level(self, row: int, sheet: str | None = None) -> int:
+        """The row's outline level (0-7), including a loaded file's."""
+        ...
+
+    def column_outline_level(self, col: int | str, sheet: str | None = None) -> int:
+        """The column's outline level (0-7), including a loaded file's."""
+        ...
+
     def sort_range(
         self,
         addr: str,

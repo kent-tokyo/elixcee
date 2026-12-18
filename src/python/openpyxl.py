@@ -19,7 +19,7 @@ worksheets, cells, values, formulas, number formats, merges, freeze panes,
 row/column dimensions, hyperlinks, notes (``cell.comment``), row/column
 insertion, page setup / margins / print options / headers and footers, print
 area and titles, tab colour, sheet visibility, defined names, and sheet /
-workbook protection. Anything else is
+workbook protection, and row/column grouping. Anything else is
 available on the underlying :class:`elixcee.Vm` through ``wb.vm``.
 
 Differences from openpyxl, by design:
@@ -725,6 +725,19 @@ class _Dimension:
         self._ws._vm.set_row_height(self._key, value, sheet=self._ws.title)
 
     @property
+    def outline_level(self) -> int:
+        if self._axis == "row":
+            return self._ws._vm.row_outline_level(self._key, sheet=self._ws.title)
+        return self._ws._vm.column_outline_level(self._key, sheet=self._ws.title)
+
+    @outline_level.setter
+    def outline_level(self, level: int) -> None:
+        if self._axis == "row":
+            self._ws._vm.group_rows(self._key, outline_level=int(level), sheet=self._ws.title)
+        else:
+            self._ws._vm.group_columns(self._key, outline_level=int(level), sheet=self._ws.title)
+
+    @property
     def hidden(self) -> bool:
         if self._axis == "row":
             return self._key in self._ws._vm.hidden_rows(sheet=self._ws.title)
@@ -743,6 +756,17 @@ class _Dimension:
 class _Dimensions:
     def __init__(self, ws: "Worksheet", axis: str) -> None:
         self._ws, self._axis = ws, axis
+
+    def group(self, start: Any, end: Any = None, outline_level: int = 1, hidden: bool = False) -> None:
+        """Group rows / columns *start* to *end* (openpyxl's
+        ``ws.row_dimensions.group(2, 5, hidden=True)`` /
+        ``ws.column_dimensions.group("B", "D")``)."""
+        if self._axis == "row":
+            self._ws._vm.group_rows(start, end, outline_level=outline_level, hidden=hidden,
+                                    sheet=self._ws.title)
+        else:
+            self._ws._vm.group_columns(start, end, outline_level=outline_level, hidden=hidden,
+                                       sheet=self._ws.title)
 
     def __getitem__(self, key: Any) -> _Dimension:
         if self._axis == "column":
