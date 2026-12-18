@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+- Rich text in cells keeps its formatting when a workbook is saved after an
+  edit (found while checking openpyxl's open issues, e.g. #2243 and #2298,
+  against elixcee). When the shared-string table had to be rebuilt, a cell
+  with several runs (bold words, colors, a whitespace-only run between bold
+  runs) was written back as plain text; the source `<si>` element with its
+  runs is now reused, the same way furigana readings already were. A cell
+  given a new value is written as plain text as before.
 - Streaming row reader, issue #166: `RowReader::open` and
   `rows::sheet_names` take any `AsRef<Path>` (so `&str` callers still work),
   and open files whose path is not UTF-8, such as Japanese or Chinese names
