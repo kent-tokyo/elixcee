@@ -2446,12 +2446,14 @@ pub(crate) fn decode_xml_part(bytes: Vec<u8>) -> Result<String, String> {
             _ => &bytes[..],
         };
         let units: Vec<u16> = body
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| {
                 if big_endian {
-                    u16::from_be_bytes([b[0], b[1]])
+                    u16::from_be_bytes(*b)
                 } else {
-                    u16::from_le_bytes([b[0], b[1]])
+                    u16::from_le_bytes(*b)
                 }
             })
             .collect();
