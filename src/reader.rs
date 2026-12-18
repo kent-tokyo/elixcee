@@ -990,7 +990,7 @@ pub(crate) fn xlsx_comment_notes(comments_xml: &str) -> Vec<CommentNote> {
                     author_text.push_str(&text);
                 }
                 if in_text && let Some((_, _, current_text)) = current.as_mut() {
-                    current_text.push_str(&text);
+                    current_text.push_str(&decode_xstring(&text));
                 }
             }
         }
@@ -4540,6 +4540,15 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
 /// `<sheet state="...">` attribute's raw value (`None` when absent, the default
 /// meaning visible) -- see `WorkbookSheet::sheet_state`'s doc comment for why this
 /// stays a raw string here rather than a resolved type.
+/// The `name` of every `<sheet>` in `workbook.xml`, in tab order -- the
+/// positions a `<definedName localSheetId>` counts.
+pub(crate) fn xlsx_workbook_sheet_names(xml: &str) -> Vec<String> {
+    xlsx_workbook_sheets(xml)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
+}
+
 pub(crate) fn xlsx_workbook_sheets(
     xml: &str,
 ) -> Vec<(String, String, Option<String>, Option<String>)> {
@@ -7297,6 +7306,12 @@ mod data_validation_parsing_tests {
     }
 
     #[test]
+    fn xlsx_comment_notes_decode_excel_escapes() {
+        let xml = r#"<comments><authors><author>A</author></authors><commentList><comment ref="A1" authorId="0"><text><t>a_x0001_b&#13;c_x005F_x0041_</t></text></comment></commentList></comments>"#;
+        assert_eq!(xlsx_comment_notes(xml)[0].text, "a\u{1}b\rc_x0041_");
+    }
+
+    #[test]
     fn real_fixture_threads_conditional_format_and_comment_membership_into_sheet_model() {
         let path = format!(
             "{}/compat/oracle-excel-com/fixtures/pristine/fixture4_hyperlink_comment_name.xlsm",
@@ -7679,7 +7694,7 @@ fn ods_date_number_format(cell_type: &str, cell: &SheetCell) -> Option<&'static 
 
 /// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
 /// `days_from_civil`).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year - era * 400;

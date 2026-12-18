@@ -2818,25 +2818,14 @@ fn real_excel_defined_names_survive_a_save_when_no_sheet_is_deleted() {
     let _ = std::fs::remove_file(&output_path);
 }
 
-/// The delete-triggers-a-drop branch: a `<definedName>`'s `localSheetId` is a 0-based
-/// index into `<sheets>`, so once `Sheets(...).Delete` runs, every remaining
-/// localSheetId could point at a different sheet than it originally meant --
-/// `<definedNames>` must be dropped entirely rather than carried through stale. No real
-/// fixture has more than one sheet with a defined name, so this is a hand-built
-/// synthetic fixture (two sheets, one workbook-scoped name, one sheet-scoped name
-/// pointing at the sheet that gets deleted), matching this file's established pattern
-/// for shapes no real fixture demonstrates (see e.g.
-/// `passthrough_part_referenced_only_by_a_non_writer_owned_relationship_type_keeps_its_relationship`).
+/// Deleting a sheet removes its own sheet-scoped names and turns workbook
+/// names that pointed at it into `#REF!`, as Excel does; names on surviving
+/// sheets keep pointing at the right sheet.
 ///
 /// Deletes "Sheet2", not "Sheet1" -- `load_workbook_file` sets the *first* sheet
-/// (Sheet1) active, and `Stmt::SheetsDelete`'s handler silently no-ops when the target
-/// is the active sheet (`if key != self.active_sheet`). Deleting Sheet1 here would
-/// still make this test pass (no-op delete -> defined_names correctly survives -- a
-/// coincidentally-right result reached for the wrong reason), so it would silently stop
-/// exercising the actual drop path this test exists to cover. Keep the target off the
-/// active sheet if this ever changes.
+/// (Sheet1) active; keep the target off the active sheet.
 #[test]
-fn defined_names_are_dropped_entirely_once_a_sheet_is_deleted() {
+fn deleting_a_sheet_drops_its_own_names_and_keeps_the_rest() {
     const WORKBOOK_XML: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
         "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" ",
@@ -2920,9 +2909,12 @@ fn defined_names_are_dropped_entirely_once_a_sheet_is_deleted() {
     let delete_entries = read_all_zip_entries(&delete_bytes);
     let delete_wb = String::from_utf8(delete_entries["xl/workbook.xml"].clone()).unwrap();
     assert!(
-        !delete_wb.contains("<definedNames>"),
-        "definedNames must be dropped entirely once a sheet is deleted, not carried \
-         through with a stale localSheetId: {delete_wb}"
+        delete_wb.contains(r#"<definedName name="test">Sheet1!$F$5</definedName>"#),
+        "a name on a surviving sheet must be kept: {delete_wb}"
+    );
+    assert!(
+        !delete_wb.contains("_xlnm.Print_Area"),
+        "the deleted sheet's own print area must go with it: {delete_wb}"
     );
 
     let _ = std::fs::remove_file(&source_path);
@@ -3058,13 +3050,10 @@ fn move_sheet_reorders_tabs_in_a_synthetic_three_sheet_workbook() {
     let _ = std::fs::remove_file(&output_path);
 }
 
-/// Pins the src/lib.rs `<definedNames>`-gate fix: a `<definedName localSheetId="N">`
-/// is positional, so `move_sheet` reordering `sheet_order` must drop any surviving
-/// `<definedNames>` passthrough exactly like a sheet deletion already does --
-/// otherwise a saved workbook could carry a defined name silently pointing at the
-/// wrong sheet after a reorder.
+/// A `<definedName localSheetId="N">` is positional: after `move_sheet` the
+/// index must follow its sheet to the new tab position.
 #[test]
-fn move_sheet_drops_defined_names_that_would_have_stale_positional_indices() {
+fn move_sheet_repoints_sheet_scoped_defined_names() {
     let source_path = synthetic_three_sheet_workbook(
         "synthetic_three_sheet_source_move_defined_names.xlsx",
         concat!(
@@ -3086,10 +3075,12 @@ fn move_sheet_drops_defined_names_that_would_have_stale_positional_indices() {
     let output_entries = read_all_zip_entries(&output_bytes);
     let out_wb = String::from_utf8(output_entries["xl/workbook.xml"].clone()).unwrap();
     assert!(
-        !out_wb.contains("<definedNames>"),
-        "definedNames must be dropped entirely once move_sheet has reordered sheet_order, \
-         not carried through with a stale localSheetId: {out_wb}"
+        out_wb.contains(
+            r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Sheet3!$E$3</definedName>"#
+        ),
+        "Sheet3's print area must follow it to position 0: {out_wb}"
     );
+    assert!(out_wb.contains(r#"<definedName name="test">Sheet1!$F$5</definedName>"#));
 
     let _ = std::fs::remove_file(&source_path);
     let _ = std::fs::remove_file(&output_path);

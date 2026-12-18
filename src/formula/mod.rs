@@ -190,4 +190,7 @@ pub(crate) use rewrite::{CellShift, shift_bound_high, shift_bound_low, shift_cel
 // `pub(crate)`, not `pub` -- internal to `save_xlsx_impl`'s `<definedNames>`
 // rename-preservation pass (`src/lib.rs`), see
 // internal_docs/defined-names-rename-preservation-scoping.md.
-pub(crate) use rewrite::{DefinedNameRewrite, rewrite_defined_name_for_renames};
+pub(crate) use rewrite::{
+    DefinedNameRewrite, defined_name_references_sheet, rewrite_defined_name_for_renames,
+    shift_defined_name_value,
+};

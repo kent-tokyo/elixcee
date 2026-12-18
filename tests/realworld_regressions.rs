@@ -345,6 +345,7 @@ fn mixed_sheet_workbook(path: &Path) {
          <sheet name=\"After\" sheetId=\"2\" r:id=\"rId2\"/>\
          </sheets><definedNames>\
          <definedName name=\"Loc\" localSheetId=\"3\">After!$A$1</definedName>\
+         <definedName name=\"ChartLocal\" localSheetId=\"0\">Data!$A$1</definedName>\
          </definedNames></workbook>"
     );
     let rels = format!(
@@ -440,6 +441,10 @@ fn chart_and_macro_sheets_survive_a_save() {
         .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{workbook}");
     assert!(workbook.contains("localSheetId=\"3\""), "{workbook}");
+    assert!(
+        workbook.contains("name=\"ChartLocal\" localSheetId=\"0\""),
+        "{workbook}"
+    );
     assert!(workbook.contains("state=\"hidden\""), "{workbook}");
     let rels = read_part(&out, "xl/_rels/workbook.xml.rels");
     assert!(rels.contains("/chartsheet\""), "{rels}");
@@ -458,4 +463,33 @@ fn chart_and_macro_sheets_survive_a_save() {
     again.recalculate_all().unwrap();
     let after = again.get_sheet_cells("after").unwrap();
     assert_eq!(number(&after.get(&(1, 2)).unwrap().value), 14.0);
+}
+
+#[test]
+fn sheet_local_names_count_chart_sheets_after_a_worksheet_is_deleted() {
+    let dir = temp_dir("mixed-sheets-delete");
+    let path = dir.join("mixed.xlsm");
+    let out = dir.join("out.xlsm");
+    mixed_sheet_workbook(&path);
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path.to_str().unwrap()).unwrap();
+    vm.delete_sheet("Data").unwrap();
+    save_workbook(&vm, out.to_str().unwrap()).unwrap();
+
+    // Written order: Chart1, Macro1, After.
+    let workbook = read_part(&out, "xl/workbook.xml");
+    let order: Vec<_> = ["Chart1", "Macro1", "After"]
+        .iter()
+        .map(|name| workbook.find(&format!("name=\"{name}\"")).unwrap())
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{workbook}");
+    assert!(!workbook.contains("name=\"Data\""), "{workbook}");
+    assert!(
+        workbook.contains("name=\"Loc\" localSheetId=\"2\""),
+        "{workbook}"
+    );
+    assert!(
+        workbook.contains("name=\"ChartLocal\" localSheetId=\"0\""),
+        "{workbook}"
+    );
 }

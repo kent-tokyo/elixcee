@@ -1249,3 +1249,73 @@ fn every_built_in_constant_evaluates_to_its_value() {
         assert_eq!(&got, expected, "{name}");
     }
 }
+
+#[track_caller]
+fn text_at(vm: &Vm, row: u32, col: u32) -> String {
+    vba_to_str(&vm.get_cell(row, col))
+}
+
+/// xlwings #2621/#2811: a `Range` object keeps pointing at the same cells
+/// when rows or columns are inserted or deleted around it.
+#[test]
+fn range_variables_follow_row_and_column_edits() {
+    let vm = run(
+        "Dim r As Range, q As Range, s As Range, w As Range, gone As Range\n\
+         Set r = Range(\"B5:C6\")\n\
+         Set q = Range(\"B5:C6\")\n\
+         Set s = Range(\"D10:E11\")\n\
+         Set w = Range(\"A3:A8\")\n\
+         Set gone = Range(\"A2\")\n\
+         Rows(2).Insert\n\
+         Columns(1).Insert\n\
+         Range(\"D10\").EntireRow.Insert\n\
+         Rows(\"4:5\").Delete\n\
+         Cells(1, 26).Value = r.Address & \"|\" & r.Row\n\
+         Cells(1, 27).Value = q.Address & \"|\" & q.Rows.Count & \"|\" & q.Columns.Count\n\
+         Cells(1, 28).Value = s.Address\n\
+         Cells(1, 29).Value = w.Address\n\
+         Cells(1, 30).Value = gone.Address\n\
+         Rows(3).Delete\n\
+         Cells(1, 31).Value = (gone Is Nothing)",
+        "",
+    )
+    .unwrap();
+    // B5:C6 -> row insert at 2 -> B6:C7 -> column insert at A -> C6:D7 ->
+    // delete rows 4:5 -> C4:D5.
+    assert_eq!(text_at(&vm, 1, 26), "$C$4:$D$5|4");
+    assert_eq!(text_at(&vm, 1, 27), "$C$4:$D$5|2|2");
+    // D10:E11 -> E11:F12 -> row insert at 10 -> E12:F13 -> E10:F11.
+    assert_eq!(text_at(&vm, 1, 28), "$E$10:$F$11");
+    // A3:A8 -> A4:A9 -> B4:B9 -> (row 10 is below it) -> rows 4:5 go -> B4:B7.
+    assert_eq!(text_at(&vm, 1, 29), "$B$4:$B$7");
+    assert_eq!(text_at(&vm, 1, 30), "$B$3");
+    assert_eq!(text_at(&vm, 1, 31), "True");
+}
+
+/// Methods on a `Set` Range variable run like the chained form.
+#[test]
+fn range_variable_methods_run_like_chained_ranges() {
+    let vm = run(
+        "Dim s As Range, t As Range\n\
+         Range(\"A1\").Value = 1\n\
+         Range(\"A2\").Value = 2\n\
+         Range(\"A3\").Value = 3\n\
+         Set s = Range(\"A2\")\n\
+         s.Insert Shift:=xlDown\n\
+         Range(\"B1\").Value = s.Address\n\
+         Set t = Range(\"A1\")\n\
+         t.Copy Range(\"C1\")\n\
+         t.Copy Destination:=Cells(2, 3)\n\
+         Set t = Range(\"A4\")\n\
+         t.Delete Shift:=xlUp\n\
+         s.Select",
+        "",
+    )
+    .unwrap();
+    assert_eq!(text_at(&vm, 1, 2), "$A$3");
+    assert_eq!(text_at(&vm, 2, 1), "");
+    assert_eq!(text_at(&vm, 3, 1), "2");
+    assert_eq!(text_at(&vm, 4, 1), "");
+    assert_eq!(text_at(&vm, 1, 3), "1");
+    assert_eq!(text_at(&vm, 2, 3), "1");
+}

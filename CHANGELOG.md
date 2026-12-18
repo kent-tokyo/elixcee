@@ -13,6 +13,27 @@ All notable changes to this project are documented in this file, following the [
   save puts the chart, dialog and macro sheets back in their places, so
   Excel shows the same tabs as before. A workbook relationship with an
   absolute target (`/xl/chartsheets/sheet1.xml`) is now kept on save too.
+- Defined names now follow sheet and row/column edits the way Excel does
+  (found while checking openpyxl's open issues, e.g. #2338 and #1273,
+  against elixcee). `move_sheet` and `delete_sheet` no longer drop every
+  defined name on save: each sheet-scoped name's `localSheetId` follows its
+  sheet to its new tab position, a deleted sheet's own names go with it, and
+  workbook names that pointed at it become `#REF!`. Inserting a sheet before
+  others (`set_sheet(name, index)`, VBA `Sheets.Add Before:=`) no longer
+  leaves print areas and print titles on the wrong sheet. Inserting or
+  deleting rows and columns now updates print areas, print titles and named
+  ranges in the saved file; a print area or print-title band that is deleted
+  entirely is removed rather than written as `#REF!`.
+- Text that XML cannot carry as is now round-trips through other readers
+  (found while checking openpyxl's open issues against elixcee). A carriage
+  return is written as `&#13;`, not raw, so Excel, openpyxl and other XML
+  readers no longer turn it into a line feed. U+FFFE and U+FFFF are written
+  as `_xFFFE_`/`_xFFFF_` instead of making the part invalid XML. Line breaks
+  and tabs in data-validation messages and hyperlink tooltips are written as
+  character references, so they are no longer flattened to spaces. The
+  stream writer (`create_stream`) now escapes control characters and protects
+  a literal `_xHHHH_` the same way `save_workbook` does, and comment text is
+  read with `_xHHHH_` escapes decoded.
 - Rich text in cells keeps its formatting when a workbook is saved after an
   edit (found while checking openpyxl's open issues, e.g. #2243 and #2298,
   against elixcee). When the shared-string table had to be rebuilt, a cell
@@ -27,6 +48,17 @@ All notable changes to this project are documented in this file, following the [
   differ only in case (`Data` and `data`) now open there; a sheet name picks
   the exact match first, then the first sheet equal ignoring case. The other
   readers still reject such workbooks.
+- Python: `Vm.set_cell`, `set_range`, `append_row` and `StreamWriter.append`
+  (and `create_stream` writers) accept `datetime`, `date`, `time` and
+  `timedelta`, including pandas `Timestamp`/`Timedelta`/`NaT` and numpy
+  `datetime64`/`timedelta64`. They used to raise `TypeError: Unsupported cell
+  value type`; only the openpyxl and pandas layers converted them. Values are
+  written as Excel serials (in the workbook's 1900 or 1904 date system) with
+  a `yyyy-mm-dd h:mm:ss`, `yyyy-mm-dd`, `h:mm:ss` or `[h]:mm:ss` number
+  format; a cell that already shows dates keeps its format, and a stream
+  column's own number format wins. A timezone-aware datetime is written as
+  its wall-clock time, and `NaT` as an empty cell. Found while checking the
+  xlwings issue tracker for date conversion bugs.
 - Lower peak memory when opening a workbook: the loader no longer builds a
   second full-size list of converted cell values before filling the sheet.
   The cells go straight from the scanner's list into the sheet. On 1M cells
@@ -40,6 +72,13 @@ All notable changes to this project are documented in this file, following the [
   `freeze_header` and `autofilter`. All are keyword-only; the defaults write
   the same file as before, and invalid options raise `ValueError` before the
   output file is touched.
+- VBA: a `Range` object variable now follows row and column inserts and
+  deletes, as in Excel (`Set r = Range("B5")` then `Rows(2).Insert` leaves
+  `r` at `B6`); a range whose cells are all deleted becomes `Nothing`.
+  Methods called on a `Set` range variable (`r.Insert Shift:=xlDown`,
+  `r.Delete`, `r.Select`, `r.AutoFit`, `r.Copy Range("D1")`) now run like the
+  chained `Range("A1").Delete` form instead of failing. Found through the
+  xlwings issue tracker (xlwings #2621, #2811).
 
 ## [1.2.0] - 2026-12-18
 
