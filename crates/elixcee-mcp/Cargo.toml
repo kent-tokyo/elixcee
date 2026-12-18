@@ -1,6 +1,6 @@
 [package]
 name = "elixcee-mcp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -20,7 +20,7 @@ path = "src/main.rs"
 legacy-formats = ["elixcee/legacy-formats"]
 
 [dependencies]
-elixcee = { path = "../..", version = "1.1.1" }
+elixcee = { path = "../..", version = "1.2.0" }
 # JSON-RPC framing for the MCP stdio transport. Only this binary depends on it;
 # the core `elixcee` crate keeps its hand-rolled JSON writer and no serde.
 serde_json = "1"

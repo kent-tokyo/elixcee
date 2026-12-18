@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
+- `elixcee-types` 0.6.0 (breaking: `Variant::Str` holds `Text`,
+  `Variant::Array` a `ThinVec`), `elixcee-wasm` 0.1.11 and `elixcee-mcp` 0.1.1
+  track `elixcee` 1.2.0. `@elixcee/xlsx` stays at 0.1.3. 1.2.0 has breaking
+  Rust API changes (below); the Python and JavaScript APIs are unchanged.
+
 - Reader fixes found by comparing the streaming row reader with Calamine
   (issue #157):
   - A text formula's cached value (`t="str"`) keeps its leading and

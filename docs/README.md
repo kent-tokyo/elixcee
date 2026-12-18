@@ -1,12 +1,16 @@
 # Documentation map
 
-Documentation version: **1.1.1**. API/coverage pages describe this version;
+Documentation version: **1.2.0**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.1.1
-contract ends at the `[1.1.1]` section of the changelog.
-1.1.1 makes large workbooks faster to read, load and save (worksheets are
+The current branch may contain unreleased changes; the published 1.2.0
+contract ends at the `[1.2.0]` section of the changelog.
+1.2.0 stores a sheet's cells row by row (`CellMap`) and cell text as a
+small shared string (`Text`), which cuts load/edit/save time and memory on
+large workbooks; both change the Rust API (see the changelog), not Python or
+JavaScript. It also fixes reader issues found against Calamine (#157).
+1.1.1 made large workbooks faster to read, load and save (worksheets are
 scanned while they decompress, grouping/sorting cells runs on threads, and
 numbers are written as text faster),
 and extends the streaming `RowReader` with styles, number formats, `date1904`,
