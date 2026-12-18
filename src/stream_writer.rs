@@ -850,6 +850,15 @@ fn cell_reference(row: u32, mut col: u32, buffer: &mut [u8; 20]) -> &[u8] {
 /// `crate::xml_escape`), copying unescaped runs in one go.
 fn push_escaped(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
+    // Control characters, a carriage return, U+FFFE/U+FFFF (UTF-8 EF BF BE/BF)
+    // and a literal `_xHHHH_` need `crate::xml_escape`'s full treatment.
+    if bytes
+        .iter()
+        .any(|&b| (b < 0x20 && b != b'\t' && b != b'\n') || b == b'_' || b == 0xEF)
+    {
+        out.extend_from_slice(crate::xml_escape(text).as_bytes());
+        return;
+    }
     let mut run = 0;
     for (index, &byte) in bytes.iter().enumerate() {
         let entity: &[u8] = match byte {
@@ -967,6 +976,18 @@ mod tests {
                 "<c r=\"B7\" t=\"e\"><v>#DIV/0!</v></c>"
             );
         }
+    }
+
+    #[test]
+    fn strings_escape_what_xml_cannot_carry_like_the_workbook_writer() {
+        assert_eq!(
+            cell_xml(&Variant::Str("x\ry\u{1}\u{FFFF}_x0041_".into())),
+            "<c r=\"B7\" t=\"inlineStr\"><is><t xml:space=\"preserve\">x&#13;y_x0001__xFFFF__x005F_x0041_</t></is></c>"
+        );
+        assert_eq!(
+            cell_xml(&Variant::Str("tab\tline\n_plain_".into())),
+            "<c r=\"B7\" t=\"inlineStr\"><is><t xml:space=\"preserve\">tab\tline\n_plain_</t></is></c>"
+        );
     }
 
     #[test]
