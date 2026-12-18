@@ -26,6 +26,7 @@ use super::{
 
 // Record types ([MS-XLSB] 2.3.2) this reader acts on.
 const BRT_ROW_HDR: u16 = 0x0000;
+const BRT_CELL_BLANK: u16 = 0x0001;
 const BRT_CELL_RK: u16 = 0x0002;
 const BRT_CELL_ERROR: u16 = 0x0003;
 const BRT_CELL_BOOL: u16 = 0x0004;
@@ -36,6 +37,8 @@ const BRT_FMLA_STRING: u16 = 0x0008;
 const BRT_FMLA_NUM: u16 = 0x0009;
 const BRT_FMLA_BOOL: u16 = 0x000A;
 const BRT_FMLA_ERROR: u16 = 0x000B;
+const BRT_SHORT_BLANK: u16 = 0x000C;
+const BRT_SHORT_ISST: u16 = 0x0012;
 const BRT_SST_ITEM: u16 = 0x0013;
 const BRT_FMT: u16 = 0x002C;
 const BRT_XF: u16 = 0x002F;
@@ -430,10 +433,30 @@ fn parse_worksheet(
     // shared or array formula record that follows the first such cell.
     let mut pending: Vec<(u32, u32)> = Vec::new();
     let mut ranges: Vec<FormulaRange> = Vec::new();
+    // Column of the previous cell record in the row, for the short cell
+    // records that leave it out.
+    let mut last_col: Option<u32> = None;
+    let mut widened = Vec::new();
     let mut records = Records::new(bytes);
     while let Some((typ, body)) = records.next_record()? {
+        // BrtShortBlank..BrtShortIsst (record types 12 to 18, [MS-XLSB] 2.4) are BrtCellBlank..
+        // BrtCellIsst without the column: the cell is the one after the
+        // previous cell in the row. SheetJS writes most cells this way.
+        let (typ, body) = if (BRT_SHORT_BLANK..=BRT_SHORT_ISST).contains(&typ) {
+            let col = last_col.map_or(0, |c| c.saturating_add(1));
+            widened.clear();
+            widened.extend_from_slice(&col.to_le_bytes());
+            widened.extend_from_slice(body);
+            (typ - (BRT_SHORT_BLANK - BRT_CELL_BLANK), widened.as_slice())
+        } else {
+            (typ, body)
+        };
+        if (BRT_CELL_BLANK..=BRT_FMLA_ERROR).contains(&typ) {
+            last_col = u32_at(body, 0);
+        }
         let (value, formula_at) = match typ {
             BRT_ROW_HDR => {
+                last_col = None;
                 row = u32_at(body, 0).ok_or_else(|| malformed("BrtRowHdr"))?;
                 if row > MAX_ROW {
                     return Err(format!("xlsb: row index {row} is out of range"));

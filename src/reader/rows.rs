@@ -375,6 +375,7 @@ impl RowReader {
         let worker_stop = Arc::clone(&stop);
         let cancellation = options.cancellation.clone();
         let (max_row_bytes, max_columns) = (options.max_row_bytes, options.max_columns);
+        let max_entry_bytes = read_options.limits.max_zip_entry_bytes;
         let (tx, rx) = mpsc::sync_channel(2);
         std::thread::spawn(move || {
             let worker_tx = tx.clone();
@@ -386,8 +387,25 @@ impl RowReader {
                             .is_some_and(|flag| flag.load(Ordering::Relaxed))
                 };
                 let entry = archive.by_name(&zip_path).map_err(|e| e.to_string())?;
+                let mut input = BufReader::with_capacity(STREAM_BUFFER_BYTES, entry);
+                // A UTF-16 or legacy-encoded worksheet (calamine #821) is
+                // decoded whole; UTF-8 ones, all but a handful, stream.
+                let head = input.fill_buf().map_err(|e| e.to_string())?;
+                let input = if super::xml_looks_utf16(head)
+                    || super::xml_declared_encoding(head).is_some_and(|label| {
+                        !label.eq_ignore_ascii_case("utf-8") && !label.eq_ignore_ascii_case("utf8")
+                    }) {
+                    let mut bytes = Vec::new();
+                    input
+                        .take(max_entry_bytes)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    RowInput::Decoded(Cursor::new(super::decode_xml_part(bytes)?.into_bytes()))
+                } else {
+                    RowInput::Stream(input)
+                };
                 let mut scanner = RowScanner {
-                    input: BufReader::with_capacity(STREAM_BUFFER_BYTES, entry),
+                    input,
                     max_row_bytes,
                 };
                 // Rows go to the caller in batches: one channel message per
@@ -585,6 +603,36 @@ impl Drop for RowReader {
 }
 
 /// Splits a worksheet's XML into `<row>` elements.
+/// A worksheet streamed from its ZIP entry, or held decoded in memory.
+enum RowInput<S> {
+    Stream(S),
+    Decoded(Cursor<Vec<u8>>),
+}
+
+impl<S: BufRead> Read for RowInput<S> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Stream(input) => input.read(out),
+            Self::Decoded(input) => input.read(out),
+        }
+    }
+}
+
+impl<S: BufRead> BufRead for RowInput<S> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        match self {
+            Self::Stream(input) => input.fill_buf(),
+            Self::Decoded(input) => input.fill_buf(),
+        }
+    }
+    fn consume(&mut self, amount: usize) {
+        match self {
+            Self::Stream(input) => input.consume(amount),
+            Self::Decoded(input) => input.consume(amount),
+        }
+    }
+}
+
 struct RowScanner<R: BufRead> {
     input: R,
     max_row_bytes: usize,
@@ -627,11 +675,7 @@ impl<R: BufRead> RowScanner<R> {
                 let token = &row_buf[start..];
                 let skip = token.len() - token.trim_ascii_start().len();
                 let trimmed = &token[skip..];
-                if trimmed.starts_with(b"<row")
-                    && trimmed
-                        .get(4)
-                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
-                {
+                if is_row_open(trimmed) {
                     in_row = true;
                     let self_close = trimmed.ends_with(b"/>");
                     row_buf.drain(row_start..start + skip);
@@ -673,11 +717,40 @@ pub(crate) fn append_row_token(
     Ok(())
 }
 
-fn is_row_close(token: &[u8]) -> bool {
-    let token = token.trim_ascii_start();
-    let Some(rest) = token.strip_prefix(b"</row") else {
+/// `name` without a namespace prefix (`x:row` is `row`): SpreadsheetML
+/// written by the Open XML SDK often binds the main namespace to `x`.
+fn local_name(name: &[u8]) -> &[u8] {
+    match name.iter().position(|&b| b == b':') {
+        Some(colon) => &name[colon + 1..],
+        None => name,
+    }
+}
+
+/// Whether `token` (trimmed, starting with `<`) opens a `<row>` element.
+fn is_row_open(token: &[u8]) -> bool {
+    let Some(rest) = token.strip_prefix(b"<") else {
         return false;
     };
+    let end = rest
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        .unwrap_or(rest.len());
+    end < rest.len() && local_name(&rest[..end]) == b"row"
+}
+
+fn is_row_close(token: &[u8]) -> bool {
+    let token = token.trim_ascii_start();
+    let Some(name) = token.strip_prefix(b"</") else {
+        return false;
+    };
+    let end = name
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || *b == b'>')
+        .unwrap_or(name.len());
+    if local_name(&name[..end]) != b"row" {
+        return false;
+    }
+    let rest = &name[end..];
     rest.iter().all(|b| b.is_ascii_whitespace() || *b == b'>') && rest.contains(&b'>')
 }
 

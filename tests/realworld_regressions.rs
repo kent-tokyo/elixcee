@@ -318,3 +318,207 @@ End Sub\n";
     assert_eq!(cell(&json, "B11"), "#REF!");
     assert_eq!(cell(&json, "B12"), 12);
 }
+
+fn write_zip_bytes(path: &Path, parts: &[(&str, Vec<u8>)]) {
+    let file = fs::File::create(path).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, body) in parts {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(body).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// The parts of a one-sheet workbook with a shared string and an inline
+/// string; `encode` turns each part's text into the bytes stored.
+fn encoded_workbook(path: &Path, encode: impl Fn(&str, &str) -> Vec<u8>) {
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let parts = [
+        ("[Content_Types].xml", CONTENT_TYPES.to_string()),
+        ("_rels/.rels", ROOT_RELS.to_string()),
+        (
+            "xl/workbook.xml",
+            format!(
+                "<workbook xmlns=\"{ns}\" xmlns:r=\"{r}\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                 <Relationship Id=\"rId1\" Type=\"{r}/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
+                 <Relationship Id=\"rId2\" Type=\"{r}/sharedStrings\" Target=\"sharedStrings.xml\"/>\
+                 </Relationships>"
+            ),
+        ),
+        (
+            "xl/sharedStrings.xml",
+            format!(
+                "<sst xmlns=\"{ns}\" count=\"1\" uniqueCount=\"1\"><si><t>공유 문자열</t></si></sst>"
+            ),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            format!(
+                "<worksheet xmlns=\"{ns}\"><sheetData><row r=\"1\">\
+                 <c r=\"A1\" t=\"s\"><v>0</v></c>\
+                 <c r=\"B1\" t=\"inlineStr\"><is><t>인라인 문자열</t></is></c>\
+                 </row></sheetData></worksheet>"
+            ),
+        ),
+    ];
+    let parts: Vec<(&str, Vec<u8>)> = parts
+        .iter()
+        .map(|(name, body)| (*name, encode(name, body)))
+        .collect();
+    write_zip_bytes(path, &parts);
+}
+
+fn utf16le(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    out
+}
+
+fn first_row(path: &str) -> Vec<String> {
+    let sheets = reader::read_workbook(path).unwrap();
+    let mut cells: Vec<_> = sheets[0].cells.iter().collect();
+    cells.sort_by_key(|(k, _)| **k);
+    cells.iter().map(|(_, v)| format!("{v:?}")).collect()
+}
+
+#[test]
+fn utf16_xml_parts_are_read() {
+    // XML 1.0 and ECMA-376 Part 2 allow UTF-16 parts (calamine #821).
+    let dir = temp_dir("utf16-parts");
+    for part in [
+        "xl/worksheets/sheet1.xml",
+        "_rels/.rels",
+        "xl/sharedStrings.xml",
+    ] {
+        let path = dir.join("utf16.xlsx");
+        encoded_workbook(&path, |name, body| {
+            let text = format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>{body}");
+            if name == part {
+                utf16le(&text)
+            } else {
+                body.as_bytes().to_vec()
+            }
+        });
+        let path = path.to_str().unwrap();
+        assert_eq!(
+            first_row(path),
+            ["Str(\"공유 문자열\")", "Str(\"인라인 문자열\")"],
+            "{part}"
+        );
+        assert_eq!(reader::read_values(path, None).unwrap().len(), 2, "{part}");
+        let row = reader::rows::RowReader::open(path, None, Default::default())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.cells.len(), 2, "{part}");
+        let out = dir.join("out.xlsx");
+        let mut vm = Vm::new();
+        vm.load_workbook_file(path).unwrap();
+        save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        assert_eq!(
+            first_row(out.to_str().unwrap()),
+            ["Str(\"공유 문자열\")", "Str(\"인라인 문자열\")"],
+            "{part}"
+        );
+    }
+}
+
+#[test]
+fn legacy_encoded_xml_parts() {
+    let dir = temp_dir("euc-kr-parts");
+    let path = dir.join("euckr.xlsx");
+    // "공유 문자열" and "인라인 문자열" in EUC-KR.
+    let euc_kr = |text: &str| -> Vec<u8> {
+        let table: &[(char, [u8; 2])] = &[
+            ('공', [0xB0, 0xF8]),
+            ('유', [0xC0, 0xAF]),
+            ('문', [0xB9, 0xAE]),
+            ('자', [0xC0, 0xDA]),
+            ('열', [0xBF, 0xAD]),
+            ('인', [0xC0, 0xCE]),
+            ('라', [0xB6, 0xF3]),
+        ];
+        let mut out = Vec::new();
+        for c in text.chars() {
+            match table.iter().find(|(k, _)| *k == c) {
+                Some((_, bytes)) => out.extend_from_slice(bytes),
+                None => out.push(c as u8),
+            }
+        }
+        out
+    };
+    encoded_workbook(&path, |name, body| {
+        if name == "xl/sharedStrings.xml" || name == "xl/worksheets/sheet1.xml" {
+            euc_kr(&format!(
+                "<?xml version=\"1.0\" encoding=\"EUC-KR\"?>{body}"
+            ))
+        } else {
+            body.as_bytes().to_vec()
+        }
+    });
+    let path = path.to_str().unwrap();
+    if cfg!(feature = "legacy-formats") {
+        assert_eq!(
+            first_row(path),
+            ["Str(\"공유 문자열\")", "Str(\"인라인 문자열\")"]
+        );
+        let out = dir.join("out.xlsx");
+        let mut vm = Vm::new();
+        vm.load_workbook_file(path).unwrap();
+        save_workbook(&vm, out.to_str().unwrap()).unwrap();
+        assert_eq!(
+            first_row(out.to_str().unwrap()),
+            ["Str(\"공유 문자열\")", "Str(\"인라인 문자열\")"]
+        );
+    } else {
+        let Err(error) = reader::read_workbook(path) else {
+            panic!("EUC-KR parts need legacy-formats");
+        };
+        assert!(
+            error.contains("EUC-KR") && error.contains("legacy-formats"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn prefixed_spreadsheetml_streams_and_saves_in_its_namespace() {
+    // The Open XML SDK often binds the main namespace to `x:` and declares no
+    // default namespace.
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let dir = temp_dir("x-prefix");
+    let path = dir.join("x.xlsx");
+    let workbook = format!(
+        "<x:workbook xmlns:x=\"{ns}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+         <x:sheets><x:sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></x:sheets></x:workbook>"
+    );
+    let sheet = format!(
+        "<x:worksheet xmlns:x=\"{ns}\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\"><x:v>5</x:v></x:c></x:row>\
+         <x:row r=\"2\"><x:c r=\"A2\"><x:f>A1*2</x:f><x:v>10</x:v></x:c></x:row></x:sheetData></x:worksheet>"
+    );
+    minimal_xlsx(&path, &workbook, &sheet, false);
+    let rows: Vec<_> =
+        reader::rows::RowReader::open(path.to_str().unwrap(), None, Default::default())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+    assert_eq!(rows.len(), 2);
+
+    let out = dir.join("out.xlsx");
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path.to_str().unwrap()).unwrap();
+    save_workbook(&vm, out.to_str().unwrap()).unwrap();
+    for part in ["xl/workbook.xml", "xl/worksheets/sheet1.xml"] {
+        let xml = read_part(&out, part);
+        assert!(xml.contains(&format!("xmlns=\"{ns}\"")), "{part}: {xml}");
+    }
+}

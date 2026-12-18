@@ -155,3 +155,20 @@ fn array_formula_is_kept_on_its_top_left_cell_only() {
     assert_eq!(formulas.get(&(2, 6)), None);
     assert_eq!(formulas.get(&(3, 6)), None);
 }
+
+#[test]
+fn short_cell_records_are_read() {
+    // SheetJS writes BrtShortRk/BrtShortSt/BrtShortBool/... records, which
+    // leave out the column (calamine #832). They read as empty before.
+    let sheets = read_workbook(&fixture("sheetjs_short_cells.xlsb")).unwrap();
+    let cells = &sheets[0].cells;
+    let cell = |r: u32, c: u32| cells.get(&(r, c)).map(|v| format!("{v:?}"));
+    assert_eq!(cell(1, 2).as_deref(), Some("Str(\"Value\")"));
+    assert_eq!(cell(2, 2).as_deref(), Some("Float(1.5)"));
+    assert_eq!(cell(2, 3).as_deref(), Some("Bool(true)"));
+    assert_eq!(cell(3, 3).as_deref(), Some("Bool(false)"));
+    assert_eq!(cell(4, 2), None);
+    assert_eq!(cell(4, 3).as_deref(), Some("Bool(true)"));
+    assert_eq!(cell(5, 1).as_deref(), Some("Str(\"日本\")"));
+    assert_eq!(cell(5, 2).as_deref(), Some("Float(-3.25)"));
+}

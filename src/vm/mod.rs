@@ -13980,7 +13980,7 @@ impl Vm {
         else {
             return Ok(());
         };
-        let Ok(xml) = String::from_utf8(bytes) else {
+        let Ok(xml) = reader::decode_xml_part(bytes) else {
             return Ok(());
         };
         let declarations = reader::xlsx_defined_name_decls(&xml)?;
@@ -14074,7 +14074,7 @@ impl Vm {
         else {
             return Ok(HashMap::new());
         };
-        let Ok(xml) = String::from_utf8(bytes) else {
+        let Ok(xml) = reader::decode_xml_part(bytes) else {
             return Ok(HashMap::new());
         };
         Ok(reader::xlsx_defined_names(&xml)?.into_iter().collect())

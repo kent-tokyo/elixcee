@@ -2381,15 +2381,116 @@ fn zip_read_text_unvalidated_with_budget<R: Read + Seek>(
     // (per-entry cap and compression-ratio limit); reserving it up front
     // avoids repeatedly regrowing and copying a large worksheet buffer.
     let max_bytes = budget.limits.max_zip_entry_bytes;
-    let mut s = String::with_capacity(entry.size().min(max_bytes) as usize);
+    let mut bytes = Vec::with_capacity(entry.size().min(max_bytes) as usize);
     BudgetedRead {
         inner: entry.take(max_bytes),
         budget,
     }
-    .read_to_string(&mut s)
+    .read_to_end(&mut bytes)
     .map_err(|e| e.to_string())?;
-    strip_utf8_bom(&mut s);
-    Ok(s)
+    decode_xml_part(bytes)
+}
+
+/// Whether an XML part starts as UTF-16 (a byte order mark, or `<` stored as
+/// two bytes). NUL bytes are valid UTF-8, so this is checked before UTF-8.
+pub(crate) fn xml_looks_utf16(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(b"<\0")
+        || bytes.starts_with(b"\0<")
+}
+
+/// The `encoding` named by the XML declaration at the start of `bytes`.
+pub(crate) fn xml_declared_encoding(bytes: &[u8]) -> Option<&str> {
+    let head = &bytes[..bytes.len().min(256)];
+    let head = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
+    if !head.starts_with(b"<?xml") {
+        return None;
+    }
+    let end = head.windows(2).position(|w| w == b"?>")?;
+    let decl = std::str::from_utf8(&head[..end]).ok()?;
+    let at = decl.find("encoding")? + "encoding".len();
+    let rest = decl[at..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let rest = &rest[1..];
+    Some(&rest[..rest.find(quote)?])
+}
+
+/// `xml` with the declaration's `encoding` changed to UTF-8, once the text
+/// has been decoded from another encoding.
+fn relabel_xml_utf8(mut xml: String) -> String {
+    if xml.starts_with("<?xml")
+        && let Some(end) = xml.find("?>")
+        && let Some(at) = xml[..end].find("encoding")
+        && let Some(open) = xml[at..end].find(['"', '\''])
+    {
+        let open = at + open;
+        let quote = xml.as_bytes()[open] as char;
+        if let Some(close) = xml[open + 1..end].find(quote) {
+            xml.replace_range(open + 1..open + 1 + close, "UTF-8");
+        }
+    }
+    xml
+}
+
+/// Decode an XML part to text. Parts are UTF-8 in practice, which costs one
+/// validation pass and no copy. XML 1.0 (and ECMA-376 Part 2) also allows
+/// UTF-16, and a declaration may name a legacy encoding such as EUC-KR or
+/// Shift_JIS (calamine #821); those are decoded here, and the declaration is
+/// relabelled UTF-8 so the text can be written back as it is.
+pub(crate) fn decode_xml_part(bytes: Vec<u8>) -> Result<String, String> {
+    if xml_looks_utf16(&bytes) {
+        let big_endian = bytes.starts_with(&[0xFE, 0xFF]) || bytes.starts_with(b"\0<");
+        let body = match bytes.get(..2) {
+            Some([0xFF, 0xFE] | [0xFE, 0xFF]) => &bytes[2..],
+            _ => &bytes[..],
+        };
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|b| {
+                if big_endian {
+                    u16::from_be_bytes([b[0], b[1]])
+                } else {
+                    u16::from_le_bytes([b[0], b[1]])
+                }
+            })
+            .collect();
+        let text = String::from_utf16(&units)
+            .map_err(|_| "stream did not contain valid UTF-16".to_string())?;
+        return Ok(relabel_xml_utf8(text));
+    }
+    match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            strip_utf8_bom(&mut text);
+            Ok(text)
+        }
+        Err(error) => decode_legacy_xml(error.into_bytes()),
+    }
+}
+
+#[cfg(feature = "legacy-formats")]
+fn decode_legacy_xml(bytes: Vec<u8>) -> Result<String, String> {
+    let Some(label) = xml_declared_encoding(&bytes) else {
+        return Err("stream did not contain valid UTF-8".to_string());
+    };
+    let encoding = encoding_rs::Encoding::for_label(label.trim().as_bytes())
+        .filter(|e| *e != encoding_rs::UTF_8)
+        .ok_or_else(|| format!("stream did not contain valid UTF-8 (declared encoding {label})"))?;
+    let (text, _, had_errors) = encoding.decode(&bytes);
+    if had_errors {
+        return Err(format!("stream is not valid {label}"));
+    }
+    Ok(relabel_xml_utf8(text.into_owned()))
+}
+
+#[cfg(not(feature = "legacy-formats"))]
+fn decode_legacy_xml(bytes: Vec<u8>) -> Result<String, String> {
+    Err(match xml_declared_encoding(&bytes) {
+        Some(label) => format!(
+            "XML part is encoded as {label}; build elixcee with the `legacy-formats` feature to read it"
+        ),
+        None => "stream did not contain valid UTF-8".to_string(),
+    })
 }
 
 /// Drop a leading UTF-8 byte order mark. Excel accepts XML parts that start
@@ -2901,6 +3002,17 @@ pub(crate) fn transitional_root_attrs(attrs: &str) -> String {
     out
 }
 
+/// `attrs` with a default namespace declaration. A source that binds the
+/// SpreadsheetML namespace to a prefix only (`<x:worksheet xmlns:x=...>`,
+/// common from the Open XML SDK) has none, and the writer's own unprefixed
+/// elements would otherwise land in no namespace, which Excel rejects.
+pub(crate) fn ensure_default_ns_bound(attrs: String) -> String {
+    if parse_attrs(&attrs).iter().any(|a| a.name == "xmlns") {
+        return attrs;
+    }
+    format!("xmlns=\"{SPREADSHEETML_MAIN_NS}\" {attrs}")
+}
+
 fn xml_attr_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -3202,6 +3314,54 @@ mod opaque_fragment_tests {
         assert_eq!(decode_xstring("_x005F_x0041_"), "_x0041_");
         assert_eq!(decode_xstring("_x00G1_ and _x12"), "_x00G1_ and _x12");
         assert_eq!(decode_xstring("日本_x0009_語"), "日本\t語");
+    }
+
+    #[test]
+    fn shared_style_records_are_parsed_once_and_long_values_dropped() {
+        let long = "F".repeat(1000);
+        let xml = format!(
+            "<styleSheet><fonts count=\"2\"><font><b/><color rgb=\"FFFF0000\"/></font>\
+             <font><color rgb=\"{long}\"/></font></fonts>\
+             <fills count=\"1\"><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF00FF00\"/></patternFill></fill></fills>\
+             <borders count=\"1\"><border><left style=\"thin\"><color rgb=\"FF0000FF\"/></left></border></borders>\
+             <cellXfs count=\"3\"><xf fontId=\"0\" fillId=\"0\" borderId=\"0\"/>\
+             <xf fontId=\"1\"/><xf fontId=\"0\"><alignment horizontal=\"center\"/></xf></cellXfs></styleSheet>"
+        );
+        let styles = xlsx_styles(&xml);
+        let first = &styles.cell_styles[0];
+        assert!(first.bold);
+        assert_eq!(first.font_color.as_deref(), Some("FFFF0000"));
+        assert_eq!(first.fill_color.as_deref(), Some("FF00FF00"));
+        assert_eq!(first.border_left.as_deref(), Some("thin"));
+        assert_eq!(first.border_left_color.as_deref(), Some("FF0000FF"));
+        assert_eq!(styles.cell_styles[1].font_color, None);
+        assert_eq!(styles.cell_styles[2].horizontal.as_deref(), Some("center"));
+        assert!(styles.cell_styles[2].bold);
+    }
+
+    #[test]
+    fn xml_parts_in_utf16_are_decoded_and_relabelled() {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>日本</a>";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        let no_bom: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for bytes in [le, be, no_bom] {
+            assert_eq!(
+                decode_xml_part(bytes).unwrap(),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><a>日本</a>"
+            );
+        }
+        assert_eq!(
+            decode_xml_part(b"\xEF\xBB\xBF<a/>".to_vec()).unwrap(),
+            "<a/>"
+        );
+        assert_eq!(
+            xml_declared_encoding(b"<?xml version='1.0' encoding='EUC-KR'?><a/>"),
+            Some("EUC-KR")
+        );
+        assert_eq!(xml_declared_encoding(b"<a/>"), None);
     }
 
     #[test]
@@ -4523,7 +4683,7 @@ pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
     let Some(bytes) = read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {
         return Ok(false);
     };
-    let Ok(xml) = String::from_utf8(bytes) else {
+    let Ok(xml) = decode_xml_part(bytes) else {
         return Ok(false);
     };
     Ok(xlsx_workbook_date1904(&xml))
@@ -5114,11 +5274,81 @@ fn xlsx_dxf_style(xml: &str) -> ConditionalFormatStyle {
     style
 }
 
+/// A value from a shared record that goes into every `<xf>` using it. Real
+/// values are short (`FF0000FF`, `thin`); a long one is dropped so a small
+/// file cannot multiply it into gigabytes.
+fn shared_style_value(value: Option<String>) -> Option<String> {
+    value.filter(|v| v.len() <= 64)
+}
+
+/// The `<font>`, `<fill>` and `<border>` records of `styles.xml` are parsed
+/// once each. Many `<xf>` entries share one record, and parsing it again for
+/// every entry made the cost the product of the two counts (calamine #782
+/// is the same shape).
+fn xlsx_font_record(xml: &str) -> CellStyleDef {
+    let font = xlsx_dxf_style(xml);
+    CellStyleDef {
+        bold: font.bold,
+        italic: font.italic,
+        underline: font.underline,
+        font_color: shared_style_value(font.font_color),
+        ..CellStyleDef::default()
+    }
+}
+
+fn xlsx_fill_record(xml: &str) -> CellStyleDef {
+    CellStyleDef {
+        fill_color: shared_style_value(xlsx_dxf_style(xml).fill_color),
+        ..CellStyleDef::default()
+    }
+}
+
+fn xlsx_border_record(border_xml: &str) -> CellStyleDef {
+    let mut style = CellStyleDef::default();
+    let mut iter = XmlIter::new(border_xml);
+    let mut active_side: Option<&str> = None;
+    while let Some(ev) = iter.next_ev() {
+        match ev {
+            Ev::Open(tag, attrs) | Ev::SelfClose(tag, attrs) => match tag.split(':').next_back() {
+                Some(side @ ("bottom" | "left" | "right" | "top")) => {
+                    active_side = Some(side);
+                    let value = shared_style_value(attr_get(&attrs, "style").map(str::to_string));
+                    match side {
+                        "bottom" => style.border_bottom = value,
+                        "left" => style.border_left = value,
+                        "right" => style.border_right = value,
+                        "top" => style.border_top = value,
+                        _ => {}
+                    }
+                }
+                Some("color") if active_side.is_some() => {
+                    let value = shared_style_value(attr_get(&attrs, "rgb").map(str::to_string));
+                    match active_side {
+                        Some("bottom") => style.border_bottom_color = value,
+                        Some("left") => style.border_left_color = value,
+                        Some("right") => style.border_right_color = value,
+                        Some("top") => style.border_top_color = value,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            },
+            Ev::Close(tag) => {
+                if let Some("bottom" | "left" | "right" | "top") = tag.split(':').next_back() {
+                    active_side = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    style
+}
+
 fn xlsx_cell_style(
     xml: &str,
-    fonts: &[String],
-    fills: &[String],
-    borders: &[String],
+    fonts: &[CellStyleDef],
+    fills: &[CellStyleDef],
+    borders: &[CellStyleDef],
 ) -> CellStyleDef {
     let mut style = CellStyleDef::default();
     let mut font_id = None;
@@ -5143,60 +5373,25 @@ fn xlsx_cell_style(
             _ => {}
         }
     }
-    if let Some(font) = font_id
-        .and_then(|id| fonts.get(id))
-        .map(|xml| xlsx_dxf_style(xml))
-    {
+    if let Some(font) = font_id.and_then(|id| fonts.get(id)) {
         style.bold = font.bold;
         style.italic = font.italic;
         style.underline = font.underline;
-        style.font_color = font.font_color;
+        style.font_color = font.font_color.clone();
     }
-    if let Some(fill) = fill_id
-        .and_then(|id| fills.get(id))
-        .map(|xml| xlsx_dxf_style(xml))
-    {
-        style.fill_color = fill.fill_color;
+    if let Some(fill) = fill_id.and_then(|id| fills.get(id)) {
+        style.fill_color = fill.fill_color.clone();
     }
-    if let Some(border_xml) = border_id.and_then(|id| borders.get(id)) {
-        let mut iter = XmlIter::new(border_xml);
-        let mut active_side: Option<&str> = None;
-        while let Some(ev) = iter.next_ev() {
-            match ev {
-                Ev::Open(tag, attrs) | Ev::SelfClose(tag, attrs) => {
-                    match tag.split(':').next_back() {
-                        Some(side @ ("bottom" | "left" | "right" | "top")) => {
-                            active_side = Some(side);
-                            let value = attr_get(&attrs, "style").map(str::to_string);
-                            match side {
-                                "bottom" => style.border_bottom = value,
-                                "left" => style.border_left = value,
-                                "right" => style.border_right = value,
-                                "top" => style.border_top = value,
-                                _ => {}
-                            }
-                        }
-                        Some("color") if active_side.is_some() => {
-                            let value = attr_get(&attrs, "rgb").map(str::to_string);
-                            match active_side {
-                                Some("bottom") => style.border_bottom_color = value,
-                                Some("left") => style.border_left_color = value,
-                                Some("right") => style.border_right_color = value,
-                                Some("top") => style.border_top_color = value,
-                                _ => {}
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ev::Close(tag) => {
-                    if let Some("bottom" | "left" | "right" | "top") = tag.split(':').next_back() {
-                        active_side = None;
-                    }
-                }
-                _ => {}
-            }
-        }
+    if let Some(border) = border_id.and_then(|id| borders.get(id)) {
+        let b = border;
+        style.border_bottom = b.border_bottom.clone();
+        style.border_left = b.border_left.clone();
+        style.border_right = b.border_right.clone();
+        style.border_top = b.border_top.clone();
+        style.border_bottom_color = b.border_bottom_color.clone();
+        style.border_left_color = b.border_left_color.clone();
+        style.border_right_color = b.border_right_color.clone();
+        style.border_top_color = b.border_top_color.clone();
     }
     style
 }
@@ -5209,9 +5404,18 @@ fn xlsx_styles(xml: &str) -> XlsxStyles {
         .iter()
         .map(|span| xlsx_dxf_style(span))
         .collect();
-    let fonts = extract_records(xml, "fonts", "font");
-    let fills = extract_records(xml, "fills", "fill");
-    let borders = extract_records(xml, "borders", "border");
+    let fonts: Vec<_> = extract_records(xml, "fonts", "font")
+        .iter()
+        .map(|span| xlsx_font_record(span))
+        .collect();
+    let fills: Vec<_> = extract_records(xml, "fills", "fill")
+        .iter()
+        .map(|span| xlsx_fill_record(span))
+        .collect();
+    let borders: Vec<_> = extract_records(xml, "borders", "border")
+        .iter()
+        .map(|span| xlsx_border_record(span))
+        .collect();
     let cell_styles = extract_records(xml, "cellXfs", "xf")
         .iter()
         .map(|span| xlsx_cell_style(span, &fonts, &fills, &borders))
