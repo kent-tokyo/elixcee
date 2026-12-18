@@ -775,3 +775,69 @@ fn row_reader_keeps_text_formula_spaces_odd_numbers_and_flags_errors() {
         ]
     );
 }
+
+#[test]
+fn row_reader_opens_case_duplicate_sheets_and_non_utf8_paths() {
+    use elixcee::reader::SheetCell;
+    use elixcee::reader::rows::{RowReader, RowReaderOptions, sheet_names};
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="data" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let sheet1 = worksheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+    let sheet2 = worksheet(r#"<row r="1"><c r="A1"><v>2</v></c></row>"#);
+    let parts = [
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels),
+        ("xl/worksheets/sheet1.xml", sheet1.as_str()),
+        ("xl/worksheets/sheet2.xml", sheet2.as_str()),
+    ];
+    let path = temp_path("dupcase.xlsx");
+    write_zip(&path, &parts);
+    assert_eq!(sheet_names(&path).unwrap(), ["Data", "data"]);
+    let first = |sheet: &str| {
+        RowReader::open(&path, Some(sheet), RowReaderOptions::default())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .cells
+    };
+    assert_eq!(first("Data"), vec![Some(SheetCell::Integer(1))]);
+    assert_eq!(first("data"), vec![Some(SheetCell::Integer(2))]);
+    // No exact match: the first sheet equal ignoring case.
+    assert_eq!(first("DATA"), vec![Some(SheetCell::Integer(1))]);
+    // The editable workbook still rejects them (it keys sheets by folded name).
+    assert!(
+        elixcee::reader::read_values(path.to_str().unwrap(), None)
+            .err()
+            .unwrap()
+            .contains("duplicate worksheet name")
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // "売上.xlsx" in CP932, as unzip leaves a Windows file name.
+        let name = std::ffi::OsStr::from_bytes(b"\x94\x84\x8f\xe3.xlsx");
+        let odd = temp_path("odd").with_file_name(name);
+        assert!(odd.to_str().is_none());
+        write_zip(&odd, &parts);
+        assert_eq!(sheet_names(&odd).unwrap(), ["Data", "data"]);
+        let rows: Vec<_> = RowReader::open(&odd, None, RowReaderOptions::default())
+            .unwrap()
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let text =
+            temp_path("odd-text").with_file_name(std::ffi::OsStr::from_bytes(b"\x94\x84.xlsx"));
+        std::fs::write(&text, "a,b\n").unwrap();
+        assert!(
+            RowReader::open(&text, None, RowReaderOptions::default())
+                .err()
+                .unwrap()
+                .contains("not an Office Open XML package")
+        );
+        let _ = std::fs::remove_file(&odd);
+        let _ = std::fs::remove_file(&text);
+    }
+}
