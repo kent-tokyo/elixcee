@@ -3974,6 +3974,21 @@ impl Parser {
                     args,
                 });
             }
+            // `r.Copy Range("D1")`, `r.Copy Destination:=Cells(1, 4)`,
+            // `r.Copy ws.Range("A1")`: any other destination is an ordinary
+            // argument list, run by the Range object's own `Copy`.
+            let literal_destination = self.is_ident("destination")
+                && *self.peek_at(1) == Tok::ColonEq
+                && self.is_ident_at(2, "range")
+                && *self.peek_at(3) == Tok::LParen;
+            if !self.is_stmt_end() && !literal_destination {
+                let args = self.parse_method_call_args()?;
+                return Ok(Stmt::ObjectMethodCall {
+                    target: ObjectTarget::Variable(name),
+                    method: "copy".to_string(),
+                    args,
+                });
+            }
             let dst = if self.is_ident("destination") {
                 self.advance();
                 self.expect_tok(Tok::ColonEq)?;

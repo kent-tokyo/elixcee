@@ -957,6 +957,17 @@ impl Vm {
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err(format!("Object method '{}' is not implemented", method)),
         };
+        self.range_object_method(range, method, args)
+    }
+
+    /// `<range>.<method> args` for a Range however it was reached: a chain
+    /// (`Range("A1").Offset(1).Delete`) or a `Set` variable (`r.Delete`).
+    pub(super) fn range_object_method(
+        &mut self,
+        range: RangeRef,
+        method: &str,
+        args: &[Expr],
+    ) -> Result<(), String> {
         match method {
             "clearcontents" | "clear" => {
                 for area in range.areas.clone() {
