@@ -25,6 +25,7 @@ pub mod protection;
 mod range_ops;
 #[cfg(test)]
 mod report_macro_tests;
+pub mod rich_text;
 mod sheet_ops;
 mod sheet_settings;
 pub mod sheet_view;
@@ -2496,6 +2497,12 @@ pub struct Vm {
     /// Manual page breaks by sheet key, once read or edited (absent keeps
     /// the source's `<rowBreaks>` / `<colBreaks>` as they are).
     pub(crate) page_breaks: HashMap<String, sheet_view::PageBreaks>,
+    /// Rich text (per-run fonts) set through the API, by sheet key and
+    /// 1-based `(row, col)`; see `rich_text.rs`.
+    pub(crate) rich_text_cells: HashMap<String, HashMap<(u32, u32), rich_text::RichTextCell>>,
+    /// The loaded file's rich shared strings (text -> `<si>`), read on the
+    /// first `rich_text_on_sheet` and kept per (path, modified time).
+    pub(crate) loaded_rich_strings: rich_text::LoadedRichStrings,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -2888,6 +2895,8 @@ impl Vm {
             document_property_edits: BTreeMap::new(),
             sheet_view_edits: HashMap::new(),
             page_breaks: HashMap::new(),
+            rich_text_cells: HashMap::new(),
+            loaded_rich_strings: Default::default(),
             workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),
@@ -4083,6 +4092,7 @@ impl Vm {
             let shifted = shift_style_copy_map(pending, axis, edit);
             self.pending_style_copies.insert(key.to_string(), shifted);
         }
+        self.shift_rich_text_for_structural_edit(key, axis, edit);
     }
 
     /// Shifts `key`'s explicit row heights for a row-axis structural edit
@@ -5554,6 +5564,16 @@ impl Vm {
                     end_row: r1.saturating_add(values.len() as u32 - 1),
                     end_col: c1.saturating_add(width - 1),
                 },
+            );
+        }
+        if width > 0 {
+            self.drop_rich_text_in(
+                &sheet_key,
+                (r1, c1),
+                (
+                    r1.saturating_add(values.len() as u32 - 1),
+                    c1.saturating_add(width - 1),
+                ),
             );
         }
         let mut changed = values
@@ -10484,6 +10504,7 @@ impl Vm {
             self.outlines.remove(key);
             self.sheet_view_edits.remove(key);
             self.page_breaks.remove(key);
+            self.rich_text_cells.remove(key);
             self.added_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
             self.removed_names
@@ -10731,6 +10752,9 @@ impl Vm {
         }
         if let Some(v) = self.sheet_view_edits.remove(&old_key) {
             self.sheet_view_edits.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.rich_text_cells.remove(&old_key) {
+            self.rich_text_cells.insert(new_key.clone(), v);
         }
         if let Some(v) = self.page_breaks.remove(&old_key) {
             self.page_breaks.insert(new_key.clone(), v);
@@ -12605,6 +12629,9 @@ impl Vm {
         if let Some(v) = self.hyperlink_edits.get(&source_key).cloned() {
             self.hyperlink_edits.insert(new_key.clone(), v);
         }
+        if let Some(v) = self.rich_text_cells.get(&source_key).cloned() {
+            self.rich_text_cells.insert(new_key.clone(), v);
+        }
         // Only rules created through the API travel with a copy; the source
         // sheet's own `<conditionalFormatting>` XML does not (unchanged).
         if let Some(v) = self.new_conditional_formats.get(&source_key).cloned() {
@@ -14091,6 +14118,7 @@ impl Vm {
             (workbook.sheets, workbook.date1904, workbook.defined_names);
         self.loaded_sheet_shells = workbook.sheet_shells;
         self.set_loaded_outlines(workbook.sheet_outlines);
+        self.set_loaded_inline_rich_text(workbook.sheet_inline_rich);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
@@ -21913,6 +21941,7 @@ impl Vm {
                 end_col: col,
             },
         );
+        self.drop_rich_text_in(sheet, (row, col), (row, col));
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);

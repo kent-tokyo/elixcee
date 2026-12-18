@@ -5846,6 +5846,71 @@ impl PyVm {
             .transpose()
     }
 
+    /// Writes rich text into *cell*: text whose runs have their own fonts,
+    /// like openpyxl's ``CellRichText``. The cell's value becomes the runs'
+    /// joined text.
+    ///
+    /// *runs* is a string or a list whose items are strings (in the cell's
+    /// own font) or dicts with ``"text"`` and any of ``"bold"``, ``"italic"``,
+    /// ``"strike"``, ``"underline"`` (``True``/``"single"``, ``"double"``,
+    /// ``"singleAccounting"``, ``"doubleAccounting"``), ``"color"``
+    /// (``"FF0000"``/``"#FF0000"``/ARGB), ``"theme_color"``, ``"size"``,
+    /// ``"font"`` (name), ``"vert_align"`` (``"superscript"``, ``"subscript"``,
+    /// ``"baseline"``), ``"family"``, ``"charset"``, ``"scheme"``.
+    ///
+    /// Writing a plain value into the cell later drops the runs.
+    ///
+    /// Raises ``ValueError`` for an unknown key or bad value, an address that
+    /// is not a single cell, or an unknown *sheet*.
+    #[pyo3(signature = (cell, runs, sheet = None))]
+    fn set_rich_text(
+        &mut self,
+        cell: &str,
+        runs: &Bound<'_, PyAny>,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let runs = py_text_runs(runs)?;
+        self.inner
+            .set_rich_text_on_sheet(&key, row, col, runs)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// The rich-text runs of *cell* as a list of dicts (``"text"`` plus the
+    /// font keys :meth:`set_rich_text` takes that are set), or ``None`` when
+    /// the cell holds no rich text. Reads runs set in this session, and with
+    /// *loaded* (the default) those of the loaded file.
+    #[pyo3(signature = (cell, sheet = None, loaded = true))]
+    fn get_rich_text<'py>(
+        &self,
+        py: Python<'py>,
+        cell: &str,
+        sheet: Option<&str>,
+        loaded: bool,
+    ) -> PyResult<Option<Bound<'py, PyList>>> {
+        let (row, col) = single_cell_addr(cell)?;
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let Some(runs) = self
+            .inner
+            .rich_text_on_sheet(&key, row, col, loaded)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?
+        else {
+            return Ok(None);
+        };
+        let list = PyList::empty(py);
+        for run in runs {
+            list.append(text_run_dict(py, &run)?)?;
+        }
+        Ok(Some(list))
+    }
+
     /// Adds a conditional-format rule to *sqref* (``"A1:A10"`` or several
     /// space-separated areas), like openpyxl's ``ws.conditional_formatting.add``.
     /// The loaded file's own rules are kept byte for byte.
@@ -6544,6 +6609,7 @@ fn load_workbook(
         vm.loaded_workbook_path = Some(path.to_string());
         vm.loaded_sheet_shells = workbook.sheet_shells;
         vm.set_loaded_outlines(workbook.sheet_outlines);
+        vm.set_loaded_inline_rich_text(workbook.sheet_inline_rich);
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
         vm.load_simple_defined_names(path)
@@ -13376,6 +13442,7 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
     }
 
     let sheet_key = sheet_name.to_lowercase();
+    let rich_text_cells = vm.rich_text_cells.get(&sheet_key).filter(|m| !m.is_empty());
     // `style_override` contains only sheets participating in a pending cell-style
     // operation. A missing sheet falls back to the unchanged VM map below.
     let style_indices = style_override.or_else(|| vm.cell_style_indices.get(&sheet_key));
@@ -13556,6 +13623,25 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
                 }
                 let cell_ref = xlsx_cell_ref(row, c, &mut cell_ref_buffer);
                 let style_idx = style_indices.and_then(|m| m.get(&(row, c)).copied());
+                if let Some(rich) = rich_text_cells.and_then(|m| m.get(&(row, c)))
+                    && slot_holds_plain_text(&content, &rich.text)
+                {
+                    // Rich text gets its own shared-string entry: the `<si>`
+                    // with its runs, keyed apart from the plain text.
+                    let idx = shared_string_index(str_index, &rich.sst_key);
+                    out.push_str("<c r=\"");
+                    out.push_str(cell_ref);
+                    out.push('"');
+                    if let Some(idx) = style_idx {
+                        out.push_str(" s=\"");
+                        push_u64(out, u64::from(idx));
+                        out.push('"');
+                    }
+                    out.push_str(" t=\"s\"><v>");
+                    push_u64(out, idx as u64);
+                    out.push_str("</v></c>\n");
+                    continue;
+                }
                 match content {
                     SheetSlot::Plain(value) => {
                         push_plain_cell_xml(out, cell_ref, value, str_index, style_idx);
@@ -13846,6 +13932,122 @@ fn push_plain_cell_xml<'a>(
     out.push_str("</v></c>");
 }
 
+/// `set_rich_text`'s *runs*: a string, or a list of strings and run dicts.
+#[cfg(feature = "python")]
+fn py_text_runs(runs: &Bound<'_, PyAny>) -> PyResult<Vec<vm::rich_text::TextRun>> {
+    use vm::rich_text::{RunFont, TextRun};
+    let bad = |msg: String| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg);
+    if let Ok(text) = runs.extract::<String>() {
+        return Ok(vec![TextRun { text, font: None }]);
+    }
+    let mut out = Vec::new();
+    for item in runs.try_iter()? {
+        let item = item?;
+        if let Ok(text) = item.extract::<String>() {
+            out.push(TextRun { text, font: None });
+            continue;
+        }
+        let dict = item
+            .cast::<PyDict>()
+            .map_err(|_| bad("each run must be a str or a dict".to_string()))?;
+        let mut text = None;
+        let mut font = RunFont::default();
+        for (k, v) in dict.iter() {
+            let k: String = k.extract()?;
+            if v.is_none() {
+                continue;
+            }
+            match k.as_str() {
+                "text" => text = Some(v.extract::<String>()?),
+                "bold" => font.bold = Some(v.extract()?),
+                "italic" => font.italic = Some(v.extract()?),
+                "strike" => font.strike = Some(v.extract()?),
+                "underline" => {
+                    font.underline = if let Ok(flag) = v.extract::<bool>() {
+                        flag.then(|| "single".to_string())
+                    } else {
+                        Some(v.extract::<String>()?)
+                    }
+                }
+                "color" => font.color = Some(v.extract()?),
+                "theme_color" => font.theme_color = Some(v.extract()?),
+                "size" => font.size = Some(v.extract()?),
+                "font" => font.name = Some(v.extract()?),
+                "vert_align" => font.vert_align = Some(v.extract()?),
+                "family" => font.family = Some(v.extract()?),
+                "charset" => font.charset = Some(v.extract()?),
+                "scheme" => font.scheme = Some(v.extract()?),
+                other => return Err(bad(format!("unknown rich-text run key '{other}'"))),
+            }
+        }
+        let text = text.ok_or_else(|| bad("a run dict needs \"text\"".to_string()))?;
+        let font = (font != RunFont::default()).then_some(font);
+        out.push(TextRun { text, font });
+    }
+    Ok(out)
+}
+
+/// `get_rich_text`'s dict for one run: `"text"` plus the font keys set.
+#[cfg(feature = "python")]
+fn text_run_dict<'py>(
+    py: Python<'py>,
+    run: &vm::rich_text::TextRun,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("text", &run.text)?;
+    if let Some(f) = &run.font {
+        if let Some(v) = &f.name {
+            d.set_item("font", v)?;
+        }
+        if let Some(v) = f.charset {
+            d.set_item("charset", v)?;
+        }
+        if let Some(v) = f.family {
+            d.set_item("family", v)?;
+        }
+        if let Some(v) = f.bold {
+            d.set_item("bold", v)?;
+        }
+        if let Some(v) = f.italic {
+            d.set_item("italic", v)?;
+        }
+        if let Some(v) = f.strike {
+            d.set_item("strike", v)?;
+        }
+        if let Some(v) = &f.color {
+            d.set_item("color", v)?;
+        }
+        if let Some(v) = f.theme_color {
+            d.set_item("theme_color", v)?;
+        }
+        if let Some(v) = f.size {
+            d.set_item("size", v)?;
+        }
+        if let Some(v) = &f.underline {
+            d.set_item("underline", v)?;
+        }
+        if let Some(v) = &f.vert_align {
+            d.set_item("vert_align", v)?;
+        }
+        if let Some(v) = &f.scheme {
+            d.set_item("scheme", v)?;
+        }
+    }
+    Ok(d)
+}
+
+/// Whether a cell slot holds exactly the plain string `text` (no formula),
+/// so rich-text runs made for that text still belong to it.
+fn slot_holds_plain_text(slot: &SheetSlot<'_>, text: &str) -> bool {
+    match slot {
+        SheetSlot::Plain(PlainValue::Str(s)) => &***s == text,
+        SheetSlot::Cell(content) => {
+            content.formula.is_none() && matches!(&content.value, Variant::Str(s) if &**s == text)
+        }
+        _ => false,
+    }
+}
+
 /// Sort `(row << 32 | col, _)` keys ascending. Large sheets are bucketed by
 /// row first (a counting sort, linear and cache friendly), then each row's
 /// handful of cells is sorted by column; small inputs use a plain sort.
@@ -14111,7 +14313,10 @@ fn write_xlsx_shared_strings_from_index<W: std::io::Write>(
         .collect();
     ordered.sort_unstable_by_key(|(_, position)| *position);
     for (s, _) in ordered {
-        if let Some(element) = phonetic.get(s) {
+        if let Some(element) = s.strip_prefix('\0') {
+            // Rich text set through the API: the key is its `<si>` element.
+            writeln!(out, "{element}")?;
+        } else if let Some(element) = phonetic.get(s) {
             // The source `<si>` with its furigana (`<rPh>`) readings or
             // rich-text runs.
             writeln!(out, "{element}")?;

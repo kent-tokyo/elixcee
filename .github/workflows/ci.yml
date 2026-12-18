@@ -149,6 +149,7 @@ jobs:
           python -I tests/python/test_outline.py
           python -I tests/python/test_doc_properties.py
           python -I tests/python/test_sheet_view.py
+          python -I tests/python/test_rich_text.py
           python -I tests/python/test_python_dates.py
           python -I compat/oracle-excel-mac/test_runner.py --require-elixcee
 

@@ -4099,6 +4099,55 @@ pub(crate) struct VmWorkbook {
     /// sheet (empty when it has none). The save path reads worksheets
     /// without their `<sheetData>`, where row levels live.
     pub(crate) sheet_outlines: Vec<(String, crate::vm::outline::SheetOutline)>,
+    /// Inline strings with rich-text runs (`<c t="inlineStr"><is><r>..`), as
+    /// `<si>` elements by sheet name and 1-based `(row, col)`; openpyxl
+    /// writes rich text this way. Sheets without any are left out.
+    pub(crate) sheet_inline_rich: Vec<(String, InlineRichStrings)>,
+}
+
+/// A sheet's rich inline strings: `(row, col)` -> `<si>` element.
+pub(crate) type InlineRichStrings = HashMap<(u32, u32), String>;
+
+/// The rich inline strings of worksheet `xml`, as `<si>` elements.
+pub(crate) fn inline_rich_strings(xml: &str) -> InlineRichStrings {
+    let mut out = HashMap::new();
+    if !xml.contains("inlineStr") || !xml.contains("<rPr") {
+        return out;
+    }
+    let mut rest = xml;
+    while let Some(i) = rest.find("<c ") {
+        let tail = &rest[i..];
+        let Some(open_end) = tail.find('>') else {
+            break;
+        };
+        let attrs = &tail[3..open_end];
+        if tail.as_bytes()[open_end - 1] == b'/' || !attrs.contains("inlineStr") {
+            rest = &tail[open_end + 1..];
+            continue;
+        }
+        let Some(close) = tail.find("</c>") else {
+            break;
+        };
+        let body = &tail[open_end + 1..close];
+        rest = &tail[close + "</c>".len()..];
+        let is_inline = attrs
+            .split_whitespace()
+            .any(|a| a == "t=\"inlineStr\"" || a == "t='inlineStr'");
+        if !is_inline || !body.contains("<rPr") {
+            continue;
+        }
+        let (Some(start), Some(end)) = (body.find("<is>"), body.rfind("</is>")) else {
+            continue;
+        };
+        let reference = attrs.split_whitespace().find_map(|a| {
+            a.strip_prefix("r=")
+                .map(|v| v.trim_matches(|c| c == '"' || c == '\''))
+        });
+        if let Some(cell) = reference.and_then(parse_cell_ref) {
+            out.insert(cell, format!("<si>{}</si>", &body[start + 4..end]));
+        }
+    }
+    out
 }
 
 /// A large worksheet's XML with its `<sheetData>` body dropped, exactly as
@@ -4162,11 +4211,12 @@ pub(crate) fn read_workbook_for_vm(
             defined_names,
             sheet_shells: SheetShells::new(),
             sheet_outlines: Vec::new(),
+            sheet_inline_rich: Vec::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists, sheet_shells, sheet_outlines) =
+    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich) =
         read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
@@ -4179,6 +4229,7 @@ pub(crate) fn read_workbook_for_vm(
         defined_names: workbook.defined_names,
         sheet_shells,
         sheet_outlines,
+        sheet_inline_rich,
     })
 }
 
@@ -4189,6 +4240,7 @@ type ArchiveRead = (
     Vec<Option<CellList>>,
     SheetShells,
     Vec<(String, crate::vm::outline::SheetOutline)>,
+    Vec<(String, InlineRichStrings)>,
 );
 
 /// `read_workbook_from_archive`, optionally returning fast-path cells as
@@ -4201,6 +4253,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     let mut lists = Vec::new();
     let mut sheet_shells = SheetShells::new();
     let mut sheet_outlines = Vec::new();
+    let mut sheet_inline_rich = Vec::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -4276,6 +4329,10 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
                 name.clone(),
                 crate::vm::outline::SheetOutline::from_sheet_xml(&sheet_xml).unwrap_or_default(),
             ));
+            let rich = inline_rich_strings(&sheet_xml);
+            if !rich.is_empty() {
+                sheet_inline_rich.push((name.clone(), rich));
+            }
         }
         budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
@@ -4520,7 +4577,13 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             Vec::new()
         },
     };
-    Ok((workbook, lists, sheet_shells, sheet_outlines))
+    Ok((
+        workbook,
+        lists,
+        sheet_shells,
+        sheet_outlines,
+        sheet_inline_rich,
+    ))
 }
 
 /// Whether `xl/workbook.xml` declares `<workbookPr date1904="1"/>` (the 1904 date
