@@ -944,7 +944,9 @@ class Vm:
 
         *values* must be a strictly rectangular (non-ragged) nested sequence
         whose shape exactly matches *addr*'s row×col shape. ``None`` means an
-        empty cell. A string value starting with ``"="`` is stored literally,
+        empty cell. A ``datetime``/``date``/``time``/``timedelta`` (pandas
+        and numpy ones too) is written as an Excel serial and its cell gets a
+        date or time number format, unless it already has a date format. A string value starting with ``"="`` is stored literally,
         never promoted to a formula — use :meth:`set_cell_formula`/
         :meth:`set_cell_formula_batch` for that. Every value is converted and
         the shape is checked **before** any cell is touched: a validation
