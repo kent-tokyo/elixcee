@@ -899,7 +899,12 @@ fn push_cell(out: &mut Vec<u8>, reference: &[u8], style: u32, value: &Variant) {
         }
         Variant::Float(f) => {
             open(out, b"");
-            let _ = write!(out, "{f}");
+            match crate::float_text::FloatText::default().display(*f) {
+                Some(text) => out.extend_from_slice(text.as_bytes()),
+                None => {
+                    let _ = write!(out, "{f}");
+                }
+            }
             out.extend_from_slice(b"</v></c>");
         }
         Variant::Boolean(b) => {

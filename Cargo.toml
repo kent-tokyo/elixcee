@@ -70,6 +70,12 @@ crc32fast = "1.5"
 # Excel 5.0/95 workbooks) under `legacy-formats`.
 encoding_rs = { version = "0.8", optional = true }
 
+# Shortest-digit float text for saved cell values (several times faster than
+# `Display`; src/float_text.rs keeps the text identical). Native only: the
+# WASM build keeps `Display` and its size.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+zmij = "1"
+
 [dev-dependencies]
 # Test oracle only: the native .xlsx/.xls/.xlsb readers are checked against it.
 calamine   = "0.39"

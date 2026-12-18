@@ -38,6 +38,11 @@ All notable changes to this project are documented in this file, following the [
   (1 MiB+) worksheet of the source again to copy the parts around its cells:
   those parts are kept from loading and used when the source entry is still
   the same (same CRC-32 and sizes). Saves 20-25 ms per 1M-cell sheet.
+- Faster writing of decimal numbers: `XlsxStreamWriter` and saves format
+  `f64` cell values with a shortest-digits formatter (`zmij`, native builds
+  only), falling back to Rust's own formatting wherever the two could
+  differ, so files are byte-identical. Stream writing 1M cells (a third of
+  them decimals) takes about 20% less time.
 
 ## [1.1.0] - 2026-12-17
 

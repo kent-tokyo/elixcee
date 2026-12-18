@@ -4,6 +4,7 @@ pub mod delimited;
 pub mod diagnose;
 pub mod diagnoseworkbook;
 pub mod diagnostics;
+mod float_text;
 pub mod formula;
 mod par;
 pub mod parser;
@@ -12174,10 +12175,16 @@ fn push_plain_cell_xml<'a>(
 ) {
     let (type_attr, write_value): (&str, &dyn Fn(&mut String)) = match v {
         PlainValue::Integer(n) => ("", &move |out: &mut String| push_i64(out, n)),
-        PlainValue::Float(f) => ("", &move |out: &mut String| {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{f}");
-        }),
+        PlainValue::Float(f) => (
+            "",
+            &move |out: &mut String| match float_text::FloatText::default().display(f) {
+                Some(text) => out.push_str(text),
+                None => {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "{f}");
+                }
+            },
+        ),
         PlainValue::Str(text) => {
             let idx = shared_string_index(str_index, text);
             (" t=\"s\"", &move |out: &mut String| {

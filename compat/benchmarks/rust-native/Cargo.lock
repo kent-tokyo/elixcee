@@ -326,6 +326,7 @@ dependencies = [
  "memchr",
  "regex",
  "zip 9.9.0",
+ "zmij",
 ]
 
 [[package]]
