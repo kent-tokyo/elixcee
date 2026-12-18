@@ -4,24 +4,6 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
-- `.xlsb` cells stored as short records (`BrtShortRk`, `BrtShortSt`,
-  `BrtShortBool` and the rest, which leave out the column) were read as
-  empty. SheetJS writes most cells this way (calamine #832).
-- XML parts in UTF-16, which XML and ECMA-376 allow, now read in every
-  build; parts whose declaration names a legacy encoding such as EUC-KR or
-  Shift_JIS read with the `legacy-formats` feature (the Python wheel has it)
-  and give a clear error without it (calamine #821). A save writes them back
-  as UTF-8.
-- SpreadsheetML that binds the main namespace to a prefix only
-  (`<x:worksheet xmlns:x=...>`, common from the Open XML SDK): `RowReader`
-  found no rows, and a save copied the root attributes without a default
-  namespace, so its unprefixed elements were in no namespace and Excel
-  could not open the file. Both fixed.
-- `styles.xml` with many cell formats sharing one font, fill or border
-  re-parsed that record for every format: a crafted 18 KB file took about
-  8 seconds to open. Each record is now parsed once (0.3 s), and very long
-  values from a shared record are dropped instead of being copied into
-  every format (the same shape as calamine #782).
 - Defined names now follow sheet and row/column edits the way Excel does
   (found while checking openpyxl's open issues, e.g. #2338 and #1273,
   against elixcee). `move_sheet` and `delete_sheet` no longer drop every
