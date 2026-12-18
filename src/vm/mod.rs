@@ -3275,6 +3275,68 @@ impl Vm {
         self.merged_ranges.insert(key.to_string(), shifted);
     }
 
+    /// Moves every `Range` object the macro still holds -- `Set r = ...`
+    /// variables (local, suspended caller frames and module level) and open
+    /// `With` targets -- along with a row/column insert or delete on `key`,
+    /// the way Excel keeps a `Range` object pointing at the same cells. A
+    /// range whose cells are all deleted becomes `Nothing` (Excel's "object
+    /// required" on the next use).
+    fn shift_range_objects_for_structural_edit(
+        &mut self,
+        key: &str,
+        axis: formula::RefAxis,
+        edit: formula::StructuralEdit,
+    ) {
+        let shift = |range: &mut RangeRef| -> bool {
+            if range.sheet != key {
+                return true;
+            }
+            range.areas = range
+                .areas
+                .iter()
+                .filter_map(|area| {
+                    let rect = (
+                        (area.start_row, area.start_col),
+                        (area.end_row, area.end_col),
+                    );
+                    let ((r1, c1), (r2, c2)) = shift_table_rect(rect, axis, edit)?;
+                    Some(Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    })
+                })
+                .collect();
+            !range.areas.is_empty()
+        };
+        let shift_object = |object: &mut ObjectRef| {
+            if let ObjectRef::Range(range) = object
+                && !shift(range)
+            {
+                *object = ObjectRef::Nothing;
+            }
+        };
+        self.object_variables.values_mut().for_each(shift_object);
+        self.module_object_variables
+            .values_mut()
+            .for_each(shift_object);
+        for frame in &mut self.suspended_frames {
+            frame.object_variables.values_mut().for_each(shift_object);
+        }
+        for value in &mut self.with_stack {
+            match value {
+                WithValue::Range(range) | WithValue::Format(range, _) => {
+                    if !shift(range) {
+                        *value = WithValue::Unmodeled;
+                    }
+                }
+                WithValue::Object(object) => shift_object(object),
+                _ => {}
+            }
+        }
+    }
+
     /// Shifts every table's `ref` on `key` for a row/col structural edit (0.16.0-A1) --
     /// `shift_table_rect`, same 2D-rect shape as `shift_merged_ranges_for_structural_edit`
     /// above but WITHOUT that function's merge-specific single-cell-collapse rule (a
@@ -4634,6 +4696,7 @@ impl Vm {
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_tables_for_structural_edit(key, formula::RefAxis::Row, edit);
+        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
@@ -4697,6 +4760,7 @@ impl Vm {
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_tables_for_structural_edit(key, formula::RefAxis::Row, edit);
+        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
@@ -4804,6 +4868,7 @@ impl Vm {
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_tables_for_structural_edit(key, formula::RefAxis::Col, edit);
+        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
@@ -4853,6 +4918,7 @@ impl Vm {
         self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_tables_for_structural_edit(key, formula::RefAxis::Col, edit);
+        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
         self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
@@ -18012,14 +18078,23 @@ impl Vm {
                             format!("Range.{}: multi-area range cannot be cleared", method)
                         })?;
                         self.clear_range_on_sheet(&range.sheet, area, method == "clearcontents")?;
-                    } else if matches!(target, ObjectTarget::CurrentWith) && args.is_empty() {
-                        // `.Select`, `.AutoFit`, ... inside `With r`.
-                        return self.skip_unsupported(&format!(
-                            "Range method '{}' is not implemented",
-                            method
-                        ));
                     } else {
-                        return Err(format!("Range method '{}' is not implemented", method));
+                        // `r.Delete`, `r.Insert Shift:=xlDown`, `r.Copy dst`,
+                        // `r.Select`, ...: the same methods a chained
+                        // `Range("A1").Offset(1).Delete` runs.
+                        let result = self.range_object_method(range, method, args);
+                        if result.is_err()
+                            && matches!(target, ObjectTarget::CurrentWith)
+                            && args.is_empty()
+                        {
+                            // An unmodeled `.Method` inside `With r` stays a
+                            // reported no-op, as before.
+                            return self.skip_unsupported(&format!(
+                                "Range method '{}' is not implemented",
+                                method
+                            ));
+                        }
+                        return result;
                     }
                 } else if let Some(ObjectRef::Class(id)) = reference {
                     let static_type = self.object_target_static_type(target);
