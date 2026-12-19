@@ -17,8 +17,8 @@
 //! before errors; text compares without case unless `MatchCase` is set
 //! (then lower case sorts first); blank cells go last in both directions;
 //! equal keys keep their original order. Formulas move with their rows,
-//! their relative references adjusted as Excel does. Cell formatting stays
-//! where it is.
+//! their relative references adjusted as Excel does. Direct cell formatting
+//! moves with its cell.
 
 use super::*;
 
@@ -299,7 +299,69 @@ fn transpose(grid: Vec<Vec<Variant>>) -> Vec<Vec<Variant>> {
     out
 }
 
+/// The new line offset for each source line in a sort, including the header.
+#[derive(Clone)]
+pub(super) struct SortPermutation {
+    rect: Rect,
+    left_to_right: bool,
+    destination: Vec<u32>,
+}
+
+impl SortPermutation {
+    fn position(&self, (row, col): (u32, u32)) -> (u32, u32) {
+        if !rect_has_cell(self.rect, row, col) {
+            return (row, col);
+        }
+        if self.left_to_right {
+            let base = self.rect.start_col;
+            (row, base + self.destination[(col - base) as usize])
+        } else {
+            let base = self.rect.start_row;
+            (base + self.destination[(row - base) as usize], col)
+        }
+    }
+
+    pub(super) fn inverse(&self) -> Self {
+        let mut destination = vec![0; self.destination.len()];
+        for (from, &to) in self.destination.iter().enumerate() {
+            destination[to as usize] = from as u32;
+        }
+        Self {
+            destination,
+            ..self.clone()
+        }
+    }
+
+    fn move_keys<T>(&self, map: Option<&mut HashMap<(u32, u32), T>>) {
+        if let Some(map) = map {
+            // Remove all moved entries first, including those whose destination
+            // is occupied by another entry in the same permutation.
+            let moved: Vec<_> = map
+                .extract_if(|&(row, col), _| rect_has_cell(self.rect, row, col))
+                .collect();
+            map.extend(
+                moved
+                    .into_iter()
+                    .map(|(pos, value)| (self.position(pos), value)),
+            );
+        }
+    }
+}
+
 impl Vm {
+    pub(super) fn permute_sort_styles(&mut self, sheet: &str, order: &SortPermutation) {
+        order.move_keys(self.cell_style_indices.get_mut(sheet));
+        order.move_keys(self.cell_number_formats.get_mut(sheet));
+        order.move_keys(self.pending_number_formats.get_mut(sheet));
+        order.move_keys(self.pending_style_attrs.get_mut(sheet));
+        if let Some(copies) = self.pending_style_copies.get_mut(sheet) {
+            *copies = std::mem::take(copies)
+                .into_iter()
+                .map(|(dest, source)| (order.position(dest), order.position(source)))
+                .collect();
+        }
+    }
+
     /// Sorts the block `rect` on sheet `key` in place by `keys` (most
     /// significant first). `header` keeps the first row (first column for
     /// `left_to_right`) where it is; `None` guesses it like `xlGuess`.
@@ -341,6 +403,28 @@ impl Vm {
         if order.iter().copied().eq(skip..lines.len()) {
             return; // already in order: nothing moves
         }
+        let mut destination: Vec<u32> = (0..lines.len() as u32).collect();
+        for (new_index, &old_index) in order.iter().enumerate() {
+            destination[old_index] = (skip + new_index) as u32;
+        }
+        let permutation = SortPermutation {
+            rect,
+            left_to_right,
+            destination,
+        };
+        let errors: Vec<_> = self
+            .sheets
+            .get(&sheet)
+            .into_iter()
+            .flat_map(|cells| {
+                cells
+                    .opaque_errors
+                    .iter()
+                    .copied()
+                    .filter(|&(row, col)| rect_has_cell(rect, row, col))
+                    .map(|pos| permutation.position(pos))
+            })
+            .collect();
         // Each cell's formula, by its position inside the block.
         let formulas: Vec<((u32, u32), String)> = self
             .sheets
@@ -360,37 +444,26 @@ impl Vm {
         } else {
             self.write_rect(&sheet, (start, c1), &data);
         }
-        if formulas.is_empty() {
-            return;
+        // The write registered its undo entry before replacing the cells.
+        if self.edit_transaction.is_none()
+            && let Some(EditHistoryEntry::Cells(delta)) = self.edit_undo.last_mut()
+        {
+            delta.sort_permutation = Some(permutation.inverse());
         }
-        // Where each source line went.
-        let mut destination = vec![0u32; lines.len()];
-        for (new_index, &old_index) in order.iter().enumerate() {
-            destination[old_index] = (skip + new_index) as u32;
-        }
-        let first_line = if left_to_right { c1 } else { r1 };
+        self.permute_sort_styles(&sheet, &permutation);
         let Some(cells) = self.sheets.get_mut(&sheet) else {
             return;
         };
+        if formulas.is_empty() {
+            cells.opaque_errors.extend(errors);
+            return;
+        }
         let cache = self.formula_ast_cache.get_mut(&sheet);
         let mut moved = Vec::with_capacity(formulas.len());
         for ((row, col), formula) in formulas {
-            let line = if left_to_right { col } else { row } - first_line;
-            if (line as usize) < skip {
-                moved.push(((row, col), formula)); // header: stays, rewritten below
-                continue;
-            }
-            let delta = i64::from(destination[line as usize]) - i64::from(line);
-            let (d_row, d_col) = if left_to_right {
-                (0, delta)
-            } else {
-                (delta, 0)
-            };
-            let target = if left_to_right {
-                (row, (col as i64 + delta) as u32)
-            } else {
-                ((row as i64 + delta) as u32, col)
-            };
+            let target = permutation.position((row, col));
+            let d_row = i64::from(target.0) - i64::from(row);
+            let d_col = i64::from(target.1) - i64::from(col);
             let formula = match formula::offset_relative_references(&formula, d_row, d_col) {
                 Ok(Some(rewritten)) => rewritten,
                 Ok(None) | Err(_) => formula,
@@ -415,6 +488,7 @@ impl Vm {
                         .is_some_and(|c| c.formula.is_some())
             });
         }
+        cells.opaque_errors.extend(errors);
         self.formula_plan.remove(&sheet);
         self.formula_dirty_cells.remove(&sheet);
         self.workbook_formula_structure_dirty = true;

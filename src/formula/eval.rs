@@ -9188,21 +9188,26 @@ fn func_f_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     let df1 = to_float(&evaluate(&args[1], cells)?)?;
     let df2 = to_float(&evaluate(&args[2], cells)?)?;
     let cumulative = is_truthy(&evaluate(&args[3], cells)?);
-    if x < 0.0 || df1 <= 0.0 || df2 <= 0.0 || !x.is_finite() {
+    if x < 0.0 || !x.is_finite() || df1 < 1.0 || df2 < 1.0 || !df1.is_finite() || !df2.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let z = df1 * x / (df1 * x + df2);
+    let (df1, df2) = (df1.trunc(), df2.trunc());
     let result = if cumulative {
+        let z = 1.0 / (1.0 + (df2 / df1) / x);
         reg_inc_beta(z, df1 / 2.0, df2 / 2.0)
+    } else if x == 0.0 {
+        if df1 < 2.0 {
+            return Ok(Variant::Error(ExcelError::Num));
+        }
+        if df1 == 2.0 { 1.0 } else { 0.0 }
     } else {
         let a = df1 / 2.0;
         let b = df2 / 2.0;
-        (a * df1.ln() + b * df2.ln() + (a - 1.0) * x.ln() - (a + b) * (df2 + df1 * x).ln()
+        (a * (df1 / df2).ln() + (a - 1.0) * x.ln() - (a + b) * ((df1 / df2) * x).ln_1p()
             + lgamma(a + b)
             - lgamma(a)
             - lgamma(b))
         .exp()
-            * df1
     };
     Ok(Variant::Float(result))
 }
@@ -18307,6 +18312,41 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn f_dist_density_and_boundaries() {
+        let cells = CellMap::new();
+        for (formula, expected) in [
+            ("=F.DIST(1,2,2,FALSE)", 0.25),
+            ("=F.DIST(3,2,2,FALSE)", 0.0625),
+            ("=F.DIST(0.25,2,2,FALSE)", 0.64),
+            ("=F.DIST(1,1,1,FALSE)", 0.5 / std::f64::consts::PI),
+            ("=F.DIST(1,4,2,FALSE)", 8.0 / 27.0),
+            ("=F.DIST(3,2,2,TRUE)", 0.75),
+            ("=F.DIST(1,2.9,2.9,FALSE)", 0.25),
+            ("=F.DIST(0,2,8,FALSE)", 1.0),
+            ("=F.DIST(0,4,8,FALSE)", 0.0),
+            ("=F.DIST(0,1,8,TRUE)", 0.0),
+        ] {
+            let result = calc(formula, &cells);
+            assert!(
+                matches!(result, Variant::Float(v) if (v - expected).abs() < 1e-9),
+                "{formula}: expected {expected}, got {result:?}"
+            );
+        }
+        assert_eq!(
+            calc("=F.DIST(-1,2,2,FALSE)", &cells),
+            Variant::Error(ExcelError::Num)
+        );
+        assert_eq!(
+            calc("=F.DIST(1,0.5,2,TRUE)", &cells),
+            Variant::Error(ExcelError::Num)
+        );
+        assert_eq!(
+            calc("=F.DIST(0,1,8,FALSE)", &cells),
+            Variant::Error(ExcelError::Num)
+        );
     }
 
     fn calc(formula: &str, cells: &CellMap) -> Variant {

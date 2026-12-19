@@ -4265,7 +4265,11 @@ pub(crate) struct VmWorkbook {
     /// `<si>` elements by sheet name and 1-based `(row, col)`; openpyxl
     /// writes rich text this way. Sheets without any are left out.
     pub(crate) sheet_inline_rich: Vec<(String, InlineRichStrings)>,
+    pub(crate) opaque_errors: SheetErrorCells,
 }
+
+/// Cells explicitly marked as errors whose codes are opaque to the VM.
+pub(crate) type SheetErrorCells = Vec<(String, HashSet<(u32, u32)>)>;
 
 /// A sheet's rich inline strings: `(row, col)` -> `<si>` element.
 pub(crate) type InlineRichStrings = HashMap<(u32, u32), String>;
@@ -4374,11 +4378,12 @@ pub(crate) fn read_workbook_for_vm(
             sheet_shells: SheetShells::new(),
             sheet_outlines: Vec::new(),
             sheet_inline_rich: Vec::new(),
+            opaque_errors: Vec::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich) =
+    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich, opaque_errors) =
         read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
@@ -4392,6 +4397,7 @@ pub(crate) fn read_workbook_for_vm(
         sheet_shells,
         sheet_outlines,
         sheet_inline_rich,
+        opaque_errors,
     })
 }
 
@@ -4403,6 +4409,7 @@ type ArchiveRead = (
     SheetShells,
     Vec<(String, crate::vm::outline::SheetOutline)>,
     Vec<(String, InlineRichStrings)>,
+    SheetErrorCells,
 );
 
 /// `read_workbook_from_archive`, optionally returning fast-path cells as
@@ -4416,6 +4423,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
     let mut sheet_shells = SheetShells::new();
     let mut sheet_outlines = Vec::new();
     let mut sheet_inline_rich = Vec::new();
+    let mut opaque_errors = Vec::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -4690,6 +4698,9 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
             None
         };
         let freeze_pane = xlsx_freeze_pane(&sheet_xml);
+        if list_cells && !sheet_data.opaque_errors.is_empty() {
+            opaque_errors.push((name.to_lowercase(), sheet_data.opaque_errors));
+        }
         sheets.push(BufferSheet {
             sheet: WorkbookSheet {
                 name,
@@ -4745,6 +4756,7 @@ fn read_workbook_from_archive_impl<R: Read + Seek>(
         sheet_shells,
         sheet_outlines,
         sheet_inline_rich,
+        opaque_errors,
     ))
 }
 
@@ -6382,6 +6394,7 @@ pub(crate) struct XlsxSheetData {
     style_ids: HashMap<(u32, u32), u32>,
     /// Per-cell raw `s="N"` index — see `WorkbookSheet::raw_style_indices`.
     raw_style_indices: HashMap<(u32, u32), u32>,
+    opaque_errors: HashSet<(u32, u32)>,
 }
 
 #[cfg(any(test, feature = "python", not(target_family = "wasm")))]
@@ -6419,6 +6432,7 @@ fn xlsx_sheet_cells_impl(
         .transpose()?;
     let validate_shared_refs = validation_name.is_some();
     let mut cells: HashMap<(u32, u32), SheetCell> = HashMap::new();
+    let mut opaque_errors = HashSet::new();
     let mut merged_ranges: Vec<MergeRect> = Vec::new();
     let mut hidden_rows: Vec<(u32, u32)> = Vec::new();
     let mut hidden_columns: Vec<(u32, u32)> = Vec::new();
@@ -6649,7 +6663,13 @@ fn xlsx_sheet_cells_impl(
                             && let Some(c) = xlsx_parse_cell("", &cur_type, shared)
                         {
                             charge_shared_text(&mut text_budget, &cur_type, &c)?;
-                            cells.insert((cur_row, cur_col), c);
+                            let pos = (cur_row, cur_col);
+                            if cur_type == "e" {
+                                opaque_errors.insert(pos);
+                            } else {
+                                opaque_errors.remove(&pos);
+                            }
+                            cells.insert(pos, c);
                         }
                         in_v = false;
                     }
@@ -6681,7 +6701,13 @@ fn xlsx_sheet_cells_impl(
                     let cell = xlsx_parse_cell(raw, &cur_type, shared);
                     if let Some(c) = cell {
                         charge_shared_text(&mut text_budget, &cur_type, &c)?;
-                        cells.insert((cur_row, cur_col), c);
+                        let pos = (cur_row, cur_col);
+                        if cur_type == "e" && matches!(c, SheetCell::Str(_)) {
+                            opaque_errors.insert(pos);
+                        } else {
+                            opaque_errors.remove(&pos);
+                        }
+                        cells.insert(pos, c);
                     }
                     in_v = false;
                 } else if in_is_t {
@@ -6697,6 +6723,7 @@ fn xlsx_sheet_cells_impl(
             && tag.split(':').next_back() == Some("c")
         {
             if cur_type == "inlineStr" && !is_text.is_empty() && cur_row > 0 && cur_col > 0 {
+                opaque_errors.remove(&(cur_row, cur_col));
                 cells.insert(
                     (cur_row, cur_col),
                     SheetCell::Str(decode_xstring(&is_text).into_owned().into()),
@@ -6728,6 +6755,7 @@ fn xlsx_sheet_cells_impl(
         dimension,
         style_ids,
         raw_style_indices,
+        opaque_errors,
     })
 }
 

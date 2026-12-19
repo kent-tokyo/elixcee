@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-19
+
+- Corrected `F.DIST` probability density, including zero-input boundaries
+  and Excel’s truncation of fractional degrees of freedom.
+- Editing and saving an XLSX workbook preserves imported error types such
+  as `#SPILL!`, `#CALC!` and `#BUSY!`, including formula caches and
+  unrecognized codes explicitly marked as errors in the source.
+- Row and column sorts move direct cell formatting, including styled
+  blanks and pending number formats, together with the cell contents.
+- Python: added rich-text authoring, more openpyxl-compatible sheet
+  properties, and preservation of rich inline strings.
+- Read workbooks containing chart, dialog and Excel 4.0 macro sheets.
+  Fixed XLSB short-cell and XML encoding handling, wrote non-finite
+  numbers as Excel errors, and reduced bulk range-write overhead.
+- The WASM bridge (0.1.12) and MCP server (0.1.2) track elixcee 1.2.1.
+  The shared types crate remains at 0.6.0.
+
 - Defined names now follow sheet and row/column edits the way Excel does
   (found while checking openpyxl's open issues, e.g. #2338 and #1273,
   against elixcee). `move_sheet` and `delete_sheet` no longer drop every

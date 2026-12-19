@@ -6603,6 +6603,7 @@ fn load_workbook(
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,
         );
         vm.populate_from_loaded(sheets);
+        vm.set_loaded_opaque_errors(workbook.opaque_errors);
         if reader::is_legacy_path(path) {
             vm.queue_loaded_number_formats_for_save();
         }
@@ -13527,7 +13528,11 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
             if r > 0 && c > 0 {
                 ordered_cells.push((
                     ((r as u64) << 32) | c as u64,
-                    PlainValue::of(v).map_or(SheetSlot::Cell(v), SheetSlot::Plain),
+                    if cells.opaque_errors.contains(&(r, c)) {
+                        SheetSlot::Cell(v)
+                    } else {
+                        PlainValue::of(v).map_or(SheetSlot::Cell(v), SheetSlot::Plain)
+                    },
                 ));
             }
         }
@@ -13650,6 +13655,21 @@ fn write_xlsx_sheet<'a, W: XmlSink>(
                         out.push('\n');
                     }
                     SheetSlot::Cell(content) => {
+                        if let Variant::Str(code) = &content.value
+                            && cells.opaque_errors.contains(&(row, c))
+                        {
+                            let style = style_idx.map(|idx| format!(" s=\"{idx}\""));
+                            let formula = content.formula.as_deref().map(xlsx_formula_text);
+                            xlsx_error_xml(
+                                out,
+                                cell_ref,
+                                style.as_deref(),
+                                formula.as_deref(),
+                                code,
+                            )?;
+                            out.xml_char('\n')?;
+                            continue;
+                        }
                         if xlsx_cell_xml(
                             out,
                             cell_ref,
@@ -14131,6 +14151,32 @@ fn sort_packed_cells<T: Copy + Send + Sync>(cells: &mut Vec<(u64, T)>) {
     *cells = sorted;
 }
 
+fn xlsx_formula_text(formula: &str) -> String {
+    xml_escape(&crate::formula::to_file_formula(
+        formula.trim().trim_start_matches('='),
+    ))
+}
+
+fn xlsx_error_xml<W: XmlSink>(
+    out: &mut W,
+    cell_ref: &str,
+    style: Option<&str>,
+    formula: Option<&str>,
+    code: &str,
+) -> std::io::Result<()> {
+    out.xml_fmt(format_args!(
+        "<c r=\"{cell_ref}\"{} t=\"e\">",
+        style.unwrap_or_default()
+    ))?;
+    write_formula_tag(out, formula)?;
+    // Error codes use XML text escaping, without OOXML string-value escapes.
+    let code = code
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    out.xml_fmt(format_args!("<v>{code}</v></c>"))
+}
+
 fn xlsx_cell_xml<'a, W: XmlSink>(
     out: &mut W,
     cell_ref: &str,
@@ -14144,11 +14190,7 @@ fn xlsx_cell_xml<'a, W: XmlSink>(
     // file -- see WorkbookSheet::formulas' doc comment); a VBA-assigned formula
     // (Vm::set_cell_formula) may still carry one, so it's stripped here too rather than
     // trusting the source. Emitted before <v>, matching real Excel's own element order.
-    let f_tag = formula.map(|f| {
-        xml_escape(&crate::formula::to_file_formula(
-            f.trim().trim_start_matches('='),
-        ))
-    });
+    let f_tag = formula.map(xlsx_formula_text);
     match v {
         Variant::Integer(n) => {
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), n)?;
@@ -14193,13 +14235,13 @@ fn xlsx_cell_xml<'a, W: XmlSink>(
         // print.xlsm's D8, a real #VALUE! cell). Writing this as t="s" (the pre-fix
         // behavior) round-tripped the cell as an ordinary string, not an error.
         Variant::Error(e) => {
-            out.xml_fmt(format_args!(
-                "<c r=\"{}\"{} t=\"e\">",
+            xlsx_error_xml(
+                out,
                 cell_ref,
-                s_attr.as_deref().unwrap_or_default()
-            ))?;
-            write_formula_tag(out, f_tag.as_deref())?;
-            out.xml_fmt(format_args!("<v>{}</v></c>", e.as_str()))?;
+                s_attr.as_deref(),
+                f_tag.as_deref(),
+                e.as_str(),
+            )?;
             Ok(true)
         }
         Variant::Boolean(b) => {
@@ -14212,8 +14254,7 @@ fn xlsx_cell_xml<'a, W: XmlSink>(
             out.xml_fmt(format_args!("<v>{}</v></c>", if *b { 1 } else { 0 }))?;
             Ok(true)
         }
-        // A cell with no formula and no value carries no information worth writing --
-        // omitted (`formula.map` -> `None`), as before. A FORMULA cell whose cached
+        // An empty, styled cell still needs its <c> tag. A formula whose cached
         // value just happens to be Empty (freshly typed and not yet recalculated, or
         // -- 0.14.0-A2 -- a cross-sheet reference this engine doesn't evaluate) is NOT
         // the same as an empty cell and must never be silently dropped: "no cached
@@ -14224,6 +14265,10 @@ fn xlsx_cell_xml<'a, W: XmlSink>(
         // formula-only cell now round-trips correctly on reload too, not just on save.
         Variant::Empty => {
             let Some(formula) = f_tag.as_deref() else {
+                if let Some(style) = s_attr {
+                    out.xml_fmt(format_args!("<c r=\"{cell_ref}\"{style}/>"))?;
+                    return Ok(true);
+                }
                 return Ok(false);
             };
             out.xml_fmt(format_args!(
@@ -20201,6 +20246,188 @@ mod diff_reader_tests {
             .read_to_string(&mut sheet)
             .unwrap();
         sheet
+    }
+
+    #[test]
+    fn corrected_f_dist_density_survives_recalculation_and_reload() {
+        let mut vm = Vm::new();
+        vm.set_cell_formula(1, 1, "=F.DIST(0.25,2,2,FALSE)")
+            .unwrap();
+        vm.recalculate_all().unwrap();
+        let path = std::env::temp_dir().join(format!("elixcee-f-dist-{}.xlsx", std::process::id()));
+        save_workbook(&vm, path.to_str().unwrap()).unwrap();
+        let mut reloaded = Vm::new();
+        reloaded.load_workbook_file(path.to_str().unwrap()).unwrap();
+        assert!(matches!(reloaded.get_cell(1, 1), Variant::Float(v) if (v - 0.64).abs() < 1e-9));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sort_moves_direct_styles_and_pending_formats_through_save_and_reload() {
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+        let empty = single_sheet_xlsx(sheet, "sort-style-roundtrip");
+        let dir = empty.parent().unwrap();
+        let original = dir.join("styled.xlsx");
+        let mut seed = Vm::new();
+        seed.write_rect(
+            "sheet1",
+            (1, 1),
+            &[
+                vec![Variant::Str("Amount".into())],
+                vec![Variant::Integer(200)],
+                vec![Variant::Integer(100)],
+                vec![Variant::Integer(300)],
+                vec![Variant::Integer(300)],
+            ],
+        );
+        seed.set_cell_formula(2, 2, "=A2+1").unwrap();
+        seed.set_cell_value(3, 3, Variant::Str("outside".into()))
+            .unwrap();
+        let bold = vm::StyleAttrEdit {
+            font: Some(reader::FontEdit {
+                bold: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (row, col) in [(1, 1), (2, 1), (3, 3), (5, 2)] {
+            seed.set_style_on_sheet("sheet1", row, col, row, col, &bold);
+        }
+        seed.recalculate_all().unwrap();
+        save_workbook(&seed, original.to_str().unwrap()).unwrap();
+
+        let mut vm = Vm::new();
+        vm.load_workbook_file(original.to_str().unwrap()).unwrap();
+        let bold_index = vm.cell_style_indices["sheet1"][&(2, 1)];
+        vm.set_number_format_on_sheet("sheet1", 3, 1, 3, 1, "0.000");
+        vm.sort_range_on_sheet("sheet1", 1, 1, 5, 2, 1, false, true);
+        assert_eq!(vm.get_cell(2, 1), Variant::Integer(100));
+        assert_eq!(
+            vm.cell_style_indices["sheet1"].get(&(3, 1)),
+            Some(&bold_index)
+        );
+        assert_eq!(
+            vm.cell_number_format_on_sheet("sheet1", 2, 1),
+            Some("0.000")
+        );
+        assert!(vm.undo_edit());
+        assert_eq!(vm.get_cell(2, 1), Variant::Integer(200));
+        assert_eq!(
+            vm.cell_style_indices["sheet1"].get(&(2, 1)),
+            Some(&bold_index)
+        );
+        assert_eq!(
+            vm.cell_number_format_on_sheet("sheet1", 3, 1),
+            Some("0.000")
+        );
+        assert!(vm.redo_edit());
+
+        let output = dir.join("sorted.xlsx");
+        let saved = saved_sheet1(&vm, &output);
+        assert!(saved.contains("<f>A3+1</f>"), "{saved}");
+        let mut reloaded = Vm::new();
+        reloaded
+            .load_workbook_file(output.to_str().unwrap())
+            .unwrap();
+        let styles = &reloaded.cell_style_indices["sheet1"];
+        for pos in [(1, 1), (3, 1), (3, 3), (5, 2)] {
+            assert_eq!(styles.get(&pos), Some(&bold_index), "{pos:?}");
+        }
+        for pos in [(2, 1), (4, 1), (5, 1), (4, 2)] {
+            assert_ne!(styles.get(&pos), Some(&bold_index), "{pos:?}");
+        }
+        assert_eq!(reloaded.get_cell(3, 1), Variant::Integer(200));
+        assert_eq!(reloaded.get_cell(3, 2), Variant::Integer(201));
+        assert_eq!(
+            reloaded.cell_number_format_on_sheet("sheet1", 2, 1),
+            Some("0.000")
+        );
+        assert_eq!(reloaded.get_cell(3, 3), Variant::Str("outside".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sort_left_to_right_moves_styles_with_columns() {
+        let mut vm = Vm::new();
+        vm.write_rect(
+            "sheet1",
+            (1, 1),
+            &[vec![
+                Variant::Str("Header".into()),
+                Variant::Integer(2),
+                Variant::Integer(1),
+            ]],
+        );
+        vm.set_number_format_on_sheet("sheet1", 1, 2, 1, 2, "0.000");
+        let program = parser::parse(
+            "Sub Main()
+Range(\"A1:C1\").Sort Key1:=Range(\"B1\"), Header:=xlYes, Orientation:=xlLeftToRight
+End Sub",
+        )
+        .unwrap();
+        vm.run_sub(&program, "main").unwrap();
+        assert_eq!(vm.get_cell(1, 2), Variant::Integer(1));
+        assert_eq!(vm.get_cell(1, 3), Variant::Integer(2));
+        assert_eq!(
+            vm.cell_number_format_on_sheet("sheet1", 1, 3),
+            Some("0.000")
+        );
+    }
+
+    #[test]
+    fn saves_and_reloads_error_codes_outside_the_public_enum() {
+        let sheet = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData><row r="1">"#,
+            r#"<c r="A1" t="e"><v>#SPILL!</v></c>"#,
+            r#"<c r="B1" t="e"><v>#CALC!</v></c>"#,
+            r#"<c r="C1" t="e"><v>#BUSY!</v></c>"#,
+            r#"<c r="D1" t="e"><v>#N/A</v></c>"#,
+            r#"<c r="E1" t="e"><v>#REF!</v></c>"#,
+            r#"<c r="F1" t="str"><v>#SPILL!</v></c>"#,
+            r#"<c r="G1" t="e"><f>A1</f><v>#SPILL!</v></c>"#,
+            r#"<c r="H1" t="e"><v>#FUTURE&amp;TEST!</v></c>"#,
+            r#"<c r="I1" t="e"><v>#SPILL!</v></c>"#,
+            r#"</row></sheetData></worksheet>"#,
+        );
+        let source = single_sheet_xlsx(sheet, "opaque-error-roundtrip");
+        let dir = source.parent().unwrap();
+        let output = dir.join("edited.xlsx");
+        let mut vm = Vm::new();
+        vm.load_workbook_file(source.to_str().unwrap()).unwrap();
+        vm.set_cell_value(2, 7, Variant::Integer(42)).unwrap();
+        // Replacing an error with ordinary text of the same spelling changes its type.
+        vm.set_cell_value(1, 9, Variant::Str("#SPILL!".into()))
+            .unwrap();
+        let edited = saved_sheet1(&vm, &output);
+        for cell in ["A1", "B1", "C1", "D1", "E1", "G1", "H1"] {
+            assert!(
+                edited.contains(&format!(r#"<c r="{cell}" t="e">"#)),
+                "{edited}"
+            );
+        }
+        for cell in ["F1", "I1"] {
+            assert!(
+                edited.contains(&format!(r#"<c r="{cell}" t="s">"#)),
+                "{edited}"
+            );
+        }
+        assert!(edited.contains("<f>A1</f><v>#SPILL!</v>"));
+        assert!(edited.contains("<v>#FUTURE&amp;TEST!</v>"));
+
+        let mut reloaded = Vm::new();
+        reloaded
+            .load_workbook_file(output.to_str().unwrap())
+            .unwrap();
+        assert_eq!(reloaded.get_cell(2, 7), Variant::Integer(42));
+        assert_eq!(reloaded.get_cell(1, 4), Variant::Error(vm::ExcelError::NA));
+        assert_eq!(
+            reloaded.get_cell(1, 8),
+            Variant::Str("#FUTURE&TEST!".into())
+        );
+        let saved_again = saved_sheet1(&reloaded, &dir.join("resaved.xlsx"));
+        assert_eq!(edited, saved_again);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Removing one loaded data-validation rule and shifting another by a row
