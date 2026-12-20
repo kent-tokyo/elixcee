@@ -98,8 +98,28 @@ tests ran concurrently with part of this measurement. The tested wheel
 SHA-256 was `56864eaf031a89817c869a71701c9452994e848bef6980e7024c9985f2285e12`.
 Samples are in `tabular-parquet-2026-12-20-v6.json`.
 After this measurement, the reader's EOF handling was changed to close the
-source archive before reporting completion. That later change has not been
-included in a separate performance run.
+source archive before reporting completion. The following run includes that
+change.
+
+## Final reader EOF handling
+
+The final implementation was measured with the same dataset, warmups and
+20-process sample count, using debug-profile wheel SHA-256
+`47f4cf7b89d1bfe82de8ae8473af05e0793c9511e40117385c926dd9275786ac`.
+Brief CI status checks and a Python dependency-guidance check ran concurrently;
+no local build ran during the measurement.
+
+| Data rows | Method | Median seconds | p95 seconds | Peak RSS MiB |
+|---:|---|---:|---:|---:|
+| 10,000 | List | 0.475 | 0.509 | 121.7 |
+| 10,000 | Batch | 0.473 | 0.501 | 118.8 |
+| 100,000 | List | 3.236 | 3.315 | 168.7 |
+| 100,000 | Batch | 3.384 | 3.565 | 120.3 |
+
+At 100,000 rows, batch peak RSS was 71.3% of the list baseline and p95 was
+107.6% of baseline, meeting both initial targets on this machine. Raw samples
+are in `tabular-parquet-2026-12-20-v7.json`. As above, this data has no
+formulas, and the results do not establish performance on other platforms.
 
 ## Recalculation path
 
