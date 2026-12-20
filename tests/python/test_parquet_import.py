@@ -21,6 +21,28 @@ from elixcee.jsonl import xlsx_to_jsonl
 
 
 class ParquetImport(unittest.TestCase):
+    def test_pre_cancelled_conversions_preserve_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.parquet"
+            workbook = Path(directory) / "book.xlsx"
+            output = Path(directory) / "output.parquet"
+            pq.write_table(pa.table({"value": [1]}), source)
+            book = openpyxl.Workbook()
+            book.active.append(["value"])
+            book.active.append([1])
+            book.save(workbook)
+            original = workbook.read_bytes()
+            output.write_bytes(b"previous")
+            cancellation = elixcee.ReadCancellation()
+            cancellation.cancel()
+            with self.assertRaises(InterruptedError):
+                parquet_to_xlsx(source, workbook, columns=["value"], cancellation=cancellation)
+            self.assertEqual(workbook.read_bytes(), original)
+            with self.assertRaises(InterruptedError):
+                xlsx_to_parquet(workbook, output, sheet="Sheet", cell_range="A1:A2",
+                                schema={"value": "int64"}, cancellation=cancellation)
+            self.assertEqual(output.read_bytes(), b"previous")
+
     def test_large_float_as_integer_has_cell_location_and_preserves_output(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input.xlsx"

@@ -13,6 +13,41 @@ from elixcee.jsonl import jsonl_to_xlsx, xlsx_to_jsonl
 
 
 class JsonlImport(unittest.TestCase):
+    def test_cancellation_during_import_preserves_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.jsonl"
+            dest = Path(directory) / "output.xlsx"
+            source.write_text('{"value":1}\n{"value":2}\n', encoding="utf-8")
+            dest.write_bytes(b"previous")
+            cancellation = elixcee.ReadCancellation()
+            parse_object = jsonl._object
+            calls = []
+
+            def cancel_on_second_record(pairs):
+                calls.append(1)
+                if len(calls) == 2:
+                    cancellation.cancel()
+                return parse_object(pairs)
+
+            with patch.object(jsonl, "_object", side_effect=cancel_on_second_record):
+                with self.assertRaises(InterruptedError):
+                    jsonl_to_xlsx(source, dest, columns=["value"], cancellation=cancellation)
+            self.assertEqual(dest.read_bytes(), b"previous")
+
+    def test_pre_cancelled_export_preserves_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            dest = Path(directory) / "output.jsonl"
+            with elixcee.create_stream_bounded(str(source)) as writer:
+                writer.append(["value"])
+                writer.append([1])
+            dest.write_bytes(b"previous")
+            cancellation = elixcee.ReadCancellation()
+            cancellation.cancel()
+            with self.assertRaises(InterruptedError):
+                xlsx_to_jsonl(source, dest, sheet="Sheet1", cell_range="A1:A2", cancellation=cancellation)
+            self.assertEqual(dest.read_bytes(), b"previous")
+
     def test_float_overflow_and_underflow_fail_without_changing_output(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input.jsonl"

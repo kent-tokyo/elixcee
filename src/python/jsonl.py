@@ -16,6 +16,11 @@ import zipfile
 _native = None
 
 
+def _check_cancellation(cancellation):
+    if cancellation is not None and cancellation.cancelled:
+        raise InterruptedError("table conversion was canceled")
+
+
 def _excel_date(value, date1904, location):
     if type(value) not in (int, float) or not float(value).is_integer():
         raise ValueError(f"{location}: expected whole-day Excel date")
@@ -51,7 +56,7 @@ def _rectangle(address):
     return left.upper(), top, right.upper(), bottom, first, last
 
 
-def _formula_cache_gaps(source, sheet, recalculate):
+def _formula_cache_gaps(source, sheet, recalculate, cancellation):
     """Identify formula cells that the editable workbook cannot distinguish.
 
     Read worksheet metadata separately because shared formula followers can
@@ -119,6 +124,7 @@ def _formula_cache_gaps(source, sheet, recalculate):
                             missing.add(address)
                     element.clear()
                 elif element.tag == f"{main}row":
+                    _check_cancellation(cancellation)
                     try:
                         current_row = int(element.get("r", ""))
                     except ValueError:
@@ -139,11 +145,17 @@ def _formula_cache_gaps(source, sheet, recalculate):
     return missing, shared if recalculate else set(), errors, merges, date1904, stream_compatible, iso_dates, has_formulas
 
 
-def _stream_workbook_rows(source, sheet, cell_range):
+def _stream_workbook_rows(source, sheet, cell_range, cancellation):
     left, top, right, bottom, first, last = _rectangle(cell_range)
-    reader = _native.open_stream(os.fspath(source), sheet=sheet, include_row_numbers=True)
+    _check_cancellation(cancellation)
     try:
-        missing, _, errors, merges, date1904, compatible, iso_dates, has_formulas = _formula_cache_gaps(source, sheet, False)
+        reader = _native.open_stream(os.fspath(source), sheet=sheet, include_row_numbers=True,
+                                     cancellation=cancellation)
+    except OSError:
+        _check_cancellation(cancellation)
+        raise
+    try:
+        missing, _, errors, merges, date1904, compatible, iso_dates, has_formulas = _formula_cache_gaps(source, sheet, False, cancellation)
         if has_formulas:
             reader._enable_formula_metadata()
         if reader._date1904 != date1904:
@@ -179,10 +191,12 @@ def _stream_workbook_rows(source, sheet, cell_range):
             need_metadata = has_formulas or bool(iso_positions)
             try:
                 for row_number, cells in reader:
+                    _check_cancellation(cancellation)
                     metadata = reader._row_metadata if need_metadata else ()
                     if row_number < top:
                         continue
                     while expected < min(row_number, bottom + 1):
+                        _check_cancellation(cancellation)
                         yield [None] * (last - first + 1)
                         expected += 1
                     if row_number > bottom:
@@ -226,6 +240,7 @@ def _stream_workbook_rows(source, sheet, cell_range):
                 if reader.termination_reason != "eof":
                     raise IOError(f"worksheet read stopped: {reader.termination_reason}")
                 while expected <= bottom:
+                    _check_cancellation(cancellation)
                     yield [None] * (last - first + 1)
                     expected += 1
             finally:
@@ -242,14 +257,19 @@ def _stream_workbook_rows(source, sheet, cell_range):
         raise
 
 
-def _workbook_rows(source, sheet, cell_range, recalculate):
+def _workbook_rows(source, sheet, cell_range, recalculate, cancellation=None):
     if not recalculate:
-        streamed = _stream_workbook_rows(source, sheet, cell_range)
+        streamed = _stream_workbook_rows(source, sheet, cell_range, cancellation)
         if streamed is not None:
             return streamed
     left, top, right, bottom, first, last = _rectangle(cell_range)
-    workbook = _native.load_workbook(os.fspath(source), sheet=sheet)
-    missing_cache, unrecalculable, _, _, _, _, iso_dates, _ = _formula_cache_gaps(source, sheet, recalculate)
+    _check_cancellation(cancellation)
+    try:
+        workbook = _native.load_workbook(os.fspath(source), sheet=sheet, cancellation=cancellation)
+    except OSError:
+        _check_cancellation(cancellation)
+        raise
+    missing_cache, unrecalculable, _, _, _, _, iso_dates, _ = _formula_cache_gaps(source, sheet, recalculate, cancellation)
     for address in iso_dates:
         _, row, _, _, col, _ = _rectangle(f"{address}:{address}")
         if top <= row <= bottom and first <= col <= last:
@@ -268,7 +288,13 @@ def _workbook_rows(source, sheet, cell_range, recalculate):
         if first <= merge_right and merge_left <= last and top <= merge_bottom and merge_top <= bottom:
             raise ValueError(f"cell_range intersects merged range {merged}")
     if recalculate:
-        workbook.recalculate()
+        workbook.set_cancellation(cancellation)
+        try:
+            workbook.recalculate()
+        except RuntimeError:
+            _check_cancellation(cancellation)
+            raise
+        _check_cancellation(cancellation)
     opaque_errors = set(workbook._opaque_error_cells(sheet))
     def validate_row(row, values, formulas):
         for index, (value, formula) in enumerate(zip(values, formulas), first):
@@ -288,6 +314,7 @@ def _workbook_rows(source, sheet, cell_range, recalculate):
         return values
     def read_rows(start, end):
         for batch_start in range(start, end + 1, 512):
+            _check_cancellation(cancellation)
             batch_end = min(batch_start + 511, end)
             address = f"{left}{batch_start}:{right}{batch_end}"
             values = workbook.get_range(address, sheet=sheet)
@@ -300,13 +327,13 @@ def _workbook_rows(source, sheet, cell_range, recalculate):
     return headers, read_rows(top + 1, bottom), workbook.workbook_date1904, top
 
 
-def xlsx_to_jsonl(source, dest, *, sheet, cell_range, recalculate=False, date_columns=()):
+def xlsx_to_jsonl(source, dest, *, sheet, cell_range, recalculate=False, date_columns=(), cancellation=None):
     """Export a rectangular worksheet range as UTF-8 JSON Lines.
 
     The first row supplies unique column names. Formula cells use cached values
     unless recalculate is true. A missing cache or Excel error stops export.
     """
-    headers, rows, date1904, top = _workbook_rows(source, sheet, cell_range, recalculate)
+    headers, rows, date1904, top = _workbook_rows(source, sheet, cell_range, recalculate, cancellation)
     temporary = None
     try:
         date_columns = set(date_columns)
@@ -316,11 +343,13 @@ def xlsx_to_jsonl(source, dest, *, sheet, cell_range, recalculate=False, date_co
         descriptor, temporary = tempfile.mkstemp(prefix=".elixcee-", suffix=".jsonl", dir=os.path.dirname(destination))
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
             for row_number, row in enumerate(rows, top + 1):
+                _check_cancellation(cancellation)
                 record = dict(zip(headers, row))
                 for name in date_columns:
                     if record[name] is not None:
                         record[name] = _excel_date(record[name], date1904, f"row {row_number}, column {name!r}").isoformat()
                 output.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
+        _check_cancellation(cancellation)
         os.replace(temporary, destination)
     finally:
         rows.close()
@@ -355,7 +384,7 @@ def _json_float(value):
     return result
 
 
-def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=()):
+def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=(), cancellation=None):
     """Write flat JSON objects to a new XLSX file, preserving column order.
 
     Missing keys produce empty cells. Invalid records abort the output, leaving
@@ -369,6 +398,7 @@ def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=()):
     if len(set(columns)) != len(columns):
         raise ValueError("column names must be unique")
     allowed = set(columns)
+    _check_cancellation(cancellation)
     date_columns = set(date_columns)
     if not date_columns.issubset(allowed):
         raise ValueError("date_columns must name columns in columns")
@@ -376,10 +406,12 @@ def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=()):
         with open(os.fspath(source), encoding="utf-8") as input_file:
             writer.append(columns)
             for line_number, line in enumerate(input_file, 1):
+                _check_cancellation(cancellation)
                 try:
                     record = json.loads(line, object_pairs_hook=_object,
                                         parse_constant=_invalid_number,
                                         parse_float=_json_float)
+                    _check_cancellation(cancellation)
                     if not isinstance(record, dict):
                         raise ValueError("expected a JSON object")
                     unknown = record.keys() - allowed
@@ -404,3 +436,4 @@ def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=()):
                     writer.append(row)
                 except (ValueError, TypeError, OverflowError) as error:
                     raise ValueError(f"line {line_number}: {error}") from error
+            _check_cancellation(cancellation)

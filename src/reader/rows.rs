@@ -626,15 +626,15 @@ impl RowReader {
             &mut self.meta,
         ) {
             Ok(row) => {
-                if self.collect_formula_metadata {
-                    if let Err(error) = annotate_formulas(
+                if self.collect_formula_metadata
+                    && let Err(error) = annotate_formulas(
                         &self.pending.xml[start..end],
                         &mut self.meta,
                         self.max_columns,
-                    ) {
-                        self.close();
-                        return Ok(Some(RowEvent::Error(error)));
-                    }
+                    )
+                {
+                    self.close();
+                    return Ok(Some(RowEvent::Error(error)));
                 }
                 self.previous_row = row.row;
                 self.rows_read += 1;

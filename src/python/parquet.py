@@ -8,7 +8,7 @@ import math
 import os
 import tempfile
 
-from elixcee.jsonl import _excel_date, _workbook_rows
+from elixcee.jsonl import _check_cancellation, _excel_date, _workbook_rows
 
 _native = None
 
@@ -23,7 +23,7 @@ def _arrow():
 
 
 def xlsx_to_parquet(source, dest, *, sheet, cell_range, schema, recalculate=False,
-                    batch_size=4096):
+                    batch_size=4096, cancellation=None):
     """Write a worksheet range to Parquet using explicit column types.
 
     Supported type names are string, bool, int64, float64 and date. The first
@@ -38,7 +38,7 @@ def xlsx_to_parquet(source, dest, *, sheet, cell_range, schema, recalculate=Fals
         raise ValueError("schema must be a non-empty mapping of column names to types")
     if any(kind not in types for kind in schema.values()):
         raise ValueError("unsupported schema type")
-    headers, rows, date1904, top = _workbook_rows(source, sheet, cell_range, recalculate)
+    headers, rows, date1904, top = _workbook_rows(source, sheet, cell_range, recalculate, cancellation)
     temporary = None
     try:
         if headers != list(schema):
@@ -50,6 +50,7 @@ def xlsx_to_parquet(source, dest, *, sheet, cell_range, schema, recalculate=Fals
         with parquet.ParquetWriter(temporary, arrow_schema) as writer:
             batch = [[] for _ in headers]
             for row_number, row in enumerate(rows, top + 1):
+                _check_cancellation(cancellation)
                 for index, (name, value) in enumerate(zip(headers, row)):
                     kind = schema[name]
                     location = f"row {row_number}, column {name!r}"
@@ -77,6 +78,7 @@ def xlsx_to_parquet(source, dest, *, sheet, cell_range, schema, recalculate=Fals
                     batch = [[] for _ in headers]
             if batch[0]:
                 writer.write_table(pa.Table.from_arrays(batch, schema=arrow_schema))
+        _check_cancellation(cancellation)
         os.replace(temporary, destination)
     finally:
         rows.close()
@@ -84,7 +86,7 @@ def xlsx_to_parquet(source, dest, *, sheet, cell_range, schema, recalculate=Fals
             os.unlink(temporary)
 
 
-def parquet_to_xlsx(source, dest, *, columns, sheet_name=None, batch_size=4096):
+def parquet_to_xlsx(source, dest, *, columns, sheet_name=None, batch_size=4096, cancellation=None):
     """Create an XLSX workbook from selected Parquet columns in the given order.
 
     Scalar booleans, integers, floats, UTF-8 strings, dates and timezone-free
@@ -92,6 +94,7 @@ def parquet_to_xlsx(source, dest, *, columns, sheet_name=None, batch_size=4096):
     Excel cell cause an exception and leave an existing destination untouched.
     """
     pa, parquet = _arrow()
+    _check_cancellation(cancellation)
     columns = list(columns)
     if not columns or len(columns) > 16384:
         raise ValueError("columns must contain between 1 and 16384 names")
@@ -127,8 +130,10 @@ def parquet_to_xlsx(source, dest, *, columns, sheet_name=None, batch_size=4096):
             writer.append(columns)
             row_number = 1
             for batch in parquet_file.iter_batches(batch_size=batch_size, columns=columns):
+                _check_cancellation(cancellation)
                 arrays = [batch.column(batch.schema.get_field_index(name)) for name in columns]
                 for values in zip(*(array.to_pylist() for array in arrays)):
+                    _check_cancellation(cancellation)
                     row_number += 1
                     for name, value in zip(columns, values):
                         if type(value) is int and abs(value) > 2**53:
@@ -140,4 +145,5 @@ def parquet_to_xlsx(source, dest, *, columns, sheet_name=None, batch_size=4096):
                         if isinstance(value, datetime.datetime) and value.microsecond % 1000:
                             raise ValueError(f"row {row_number}, column {name!r}: sub-millisecond timestamp cannot be preserved")
                     writer.append(values)
+            _check_cancellation(cancellation)
             parquet_file.close()

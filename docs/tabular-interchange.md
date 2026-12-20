@@ -45,6 +45,8 @@ recalculate in the workbook VM. Recalculation rejects shared formula followers,
 whose formulas the VM cannot reconstruct. Excel errors, missing formula values, ranges
 intersecting merged cells, invalid dates and incompatible types cause a
 failure. A failed conversion leaves an existing destination untouched.
+Each conversion accepts an optional `ReadCancellation` handle. Cancellation
+raises `InterruptedError` and leaves an existing destination untouched.
 Exports use a row reader when the worksheet has ordered explicit cell and row
 references. Other worksheets and recalculation use the workbook VM. Parquet
 imports use a bounded streaming writer.
