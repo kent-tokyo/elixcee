@@ -43,8 +43,27 @@ jobs:
           python -m pip wheel . --no-deps --wheel-dir dist
           python -m pip install --no-deps dist/*.whl
           python -c 'import elixcee, elixcee.jsonl, elixcee.parquet'
+      - name: Verify optional dependency guidance
+        run: |
+          python -c '
+          import builtins
+          from elixcee.parquet import xlsx_to_parquet
+          original = builtins.__import__
+          def without_arrow(name, *args, **kwargs):
+              if name == "pyarrow" or name.startswith("pyarrow."):
+                  raise ImportError("simulated missing pyarrow")
+              return original(name, *args, **kwargs)
+          builtins.__import__ = without_arrow
+          try:
+              xlsx_to_parquet("unused.xlsx", "unused.parquet", sheet="Sheet1", cell_range="A1:A1", schema={"a": "string"})
+          except ImportError as error:
+              assert "elixcee[parquet]" in str(error), str(error)
+          else:
+              raise AssertionError("missing PyArrow did not produce an ImportError")
+          '
       - name: Install interoperability test dependencies
-        run: python -m pip install 'pyarrow>=14' openpyxl duckdb
+        run: |
+          python -c 'import glob, subprocess, sys; wheel, = glob.glob("dist/*.whl"); subprocess.check_call([sys.executable, "-m", "pip", "install", wheel + "[parquet]", "openpyxl", "duckdb"])'
       - name: Verify interchange and existing APIs
         run: |
           python -I tests/python/test_jsonl_import.py
