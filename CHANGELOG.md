@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-20
+
+- Added Python APIs to export worksheet ranges to Parquet and JSON Lines and
+  import tables into new XLSX workbooks. Parquet requires the optional
+  `elixcee[parquet]` dependency.
+- Added bounded streaming import, cancellation, explicit schemas and date
+  handling, and optional formula recalculation. See the tabular interchange
+  guide for supported types and conversion limits.
+
 ## [1.2.1] - 2026-12-19
 
 - Corrected `F.DIST` probability density, including zero-input boundaries

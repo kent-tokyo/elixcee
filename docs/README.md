@@ -1,11 +1,12 @@
 # Documentation map
 
-Documentation version: **1.2.1**. API/coverage pages describe this version;
+Documentation version: **1.2.2**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.2.1
-contract ends at the `[1.2.1]` section of the changelog.
+The current branch may contain unreleased changes; the published 1.2.2
+contract ends at the `[1.2.2]` section of the changelog.
+1.2.2 adds [Parquet and JSON Lines interchange](tabular-interchange.md) for Python.
 1.2.1 fixes F.DIST density results, preserves new worksheet error codes on
 XLSX save, and moves direct cell formats with sorted rows or columns.
 1.2.0 stores a sheet's cells row by row (`CellMap`) and cell text as a
