@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.2.1/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.2.1-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.2.1)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.2.2/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.2.2-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.2.2)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -10,11 +10,14 @@ elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Mic
 即可编辑 `.xlsx`／`.xlsm`、重新计算受支持的公式，并运行或诊断数据处理 VBA。
 项目也提供 CLI 和实验性的 JavaScript/WASM 包。
 
-当前版本为 `1.2.1`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
+当前版本为 `1.2.2`。浏览器 playground 可体验区域选择、单元格编辑、格式、筛选、
 表格、Chart 预览、透视汇总、工作表操作、公式重算以及受限的 VBA 执行与诊断。浏览器中的 VBA 仅支持受限的
 数据处理子集，不保证任意 VBA 或原生 PivotTable 的编辑。
 
 [English](README.md) | [日本語](README_ja.md) | **中文**
+
+
+Python 支持在 XLSX 与 Parquet、JSON Lines 之间转换表格。支持的类型和公式处理方式见[转换指南](docs/tabular-interchange.md)。Parquet 需要安装 `pip install "elixcee[parquet]"`。
 
 ## 从这里开始
 

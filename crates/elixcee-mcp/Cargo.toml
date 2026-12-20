@@ -20,7 +20,7 @@ path = "src/main.rs"
 legacy-formats = ["elixcee/legacy-formats"]
 
 [dependencies]
-elixcee = { path = "../..", version = "1.2.1" }
+elixcee = { path = "../..", version = "1.2.2" }
 # JSON-RPC framing for the MCP stdio transport. Only this binary depends on it;
 # the core `elixcee` crate keeps its hand-rolled JSON writer and no serde.
 serde_json = "1"
