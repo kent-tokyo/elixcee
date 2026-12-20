@@ -152,6 +152,9 @@ path is tab-separated in the CSV functions too). From the command line,
 `elixcee convert in.tsv out.xlsx` and `elixcee convert book.xlsx out.csv
 [--sheet Data]` do the same conversions.
 
+Parquet and JSON Lines table conversion APIs are described in
+[tabular interchange](docs/tabular-interchange.md).
+
 Before porting a macro, read [VBA at a glance](FUNCTIONS.md#vba-at-a-glance):
 which common idioms run today, which don't yet and what to write instead, and
 what is blocked on purpose (files, `Shell`, `CreateObject`, `Workbooks.Open` of

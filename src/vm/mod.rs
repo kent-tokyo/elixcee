@@ -14185,6 +14185,13 @@ impl Vm {
         }
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn opaque_error_cells(&self, sheet: &str) -> Vec<(u32, u32)> {
+        self.sheets.get(sheet).map_or_else(Vec::new, |cells| {
+            cells.opaque_errors.iter().copied().collect()
+        })
+    }
+
     /// Whether the loaded workbook declares Excel's 1904 date system.
     /// `false` is the default for new VMs and 1900-system workbooks.
     pub fn workbook_date1904(&self) -> bool {

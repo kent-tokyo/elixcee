@@ -22,6 +22,58 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  tabular-interchange:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.14"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and install wheel
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir dist
+          python -m pip install --no-deps dist/*.whl
+          python -c 'import elixcee, elixcee.jsonl, elixcee.parquet'
+      - name: Verify optional dependency guidance
+        run: |
+          python -c '
+          import builtins
+          from elixcee.parquet import xlsx_to_parquet
+          original = builtins.__import__
+          def without_arrow(name, *args, **kwargs):
+              if name == "pyarrow" or name.startswith("pyarrow."):
+                  raise ImportError("simulated missing pyarrow")
+              return original(name, *args, **kwargs)
+          builtins.__import__ = without_arrow
+          try:
+              xlsx_to_parquet("unused.xlsx", "unused.parquet", sheet="Sheet1", cell_range="A1:A1", schema={"a": "string"})
+          except ImportError as error:
+              assert "elixcee[parquet]" in str(error), str(error)
+          else:
+              raise AssertionError("missing PyArrow did not produce an ImportError")
+          '
+      - name: Install interoperability test dependencies
+        run: |
+          python -c 'import glob, subprocess, sys; wheel, = glob.glob("dist/*.whl"); subprocess.check_call([sys.executable, "-m", "pip", "install", wheel + "[parquet]", "openpyxl", "duckdb"])'
+      - name: Verify interchange and existing APIs
+        run: |
+          python -I tests/python/test_jsonl_import.py
+          python -I tests/python/test_parquet_import.py
+          python -I tests/python/test_tabular_read_paths.py
+          python -I tests/python/test_stub_parity.py
+          python -I tests/python/test_csv.py
+          python -I tests/python/test_stream_reader_termination.py
+          python -I tests/python/test_stream_writer_limits.py
+
   # Fast stdlib-Python repository checks (version claims, oracle/feature-matrix
   # evidence, measurement artifacts). Each finishes in seconds; they share one job
   # so they take one runner slot instead of three.

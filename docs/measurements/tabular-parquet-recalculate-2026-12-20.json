@@ -1,0 +1,33 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "python": "3.13.6 (v3.13.6:4e665351082, Aug  6 2025, 11:22:35) [Clang 16.0.0 (clang-1600.0.26.6)]",
+  "runs": 1,
+  "cases": {
+    "10000": {
+      "recalculate": {
+        "median_seconds": 0.5490069589868654,
+        "p95_seconds": 0.5490069589868654,
+        "peak_rss_bytes": 143441920,
+        "samples": [
+          {
+            "seconds": 0.5490069589868654,
+            "peak_rss_bytes": 143441920
+          }
+        ]
+      }
+    },
+    "100000": {
+      "recalculate": {
+        "median_seconds": 4.056582667020848,
+        "p95_seconds": 4.056582667020848,
+        "peak_rss_bytes": 248610816,
+        "samples": [
+          {
+            "seconds": 4.056582667020848,
+            "peak_rss_bytes": 248610816
+          }
+        ]
+      }
+    }
+  }
+}

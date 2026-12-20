@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use super::fast_values::{FastCell, format_id_is_date, scan_row};
 use super::{
-    ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, resolve_xlsx_target,
-    validate_shared_string_refs, validate_workbook_sheet_elements, validate_workbook_sheets_with,
+    Ev, ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, XmlIter, attr_get,
+    parse_cell_ref, resolve_xlsx_target, validate_shared_string_refs,
+    validate_workbook_sheet_elements, validate_workbook_sheets_with,
     validate_zip_archive_with_budget, xlsx_shared_strings_each, xlsx_sheet_cells, xlsx_styles,
     xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
     zip_read_text_with_budget,
@@ -125,6 +126,12 @@ pub struct CellMeta {
     /// have no `ExcelError` value and come back as
     /// [`SheetCell::Str`] with this flag set, so they can be told from text.
     pub error: bool,
+    /// A formula element was present, including shared-formula followers.
+    /// Populated after [`RowReader::enable_formula_metadata`] is called.
+    pub formula: bool,
+    /// The formula cell has a cached value element containing a value.
+    /// Populated after [`RowReader::enable_formula_metadata`] is called.
+    pub formula_cached: bool,
 }
 
 /// The number format of a cell style ([`RowReader::number_format`]).
@@ -308,6 +315,7 @@ pub struct RowReader {
     max_columns: usize,
     /// [`CellMeta`] of the row last returned.
     meta: Vec<CellMeta>,
+    collect_formula_metadata: bool,
     date1904: bool,
     sheet_names: Vec<String>,
     styles: XlsxStyles,
@@ -488,6 +496,9 @@ impl RowReader {
                     }
                 }
             }));
+            // Release the source file before reporting completion. On Windows
+            // callers may replace the source immediately after observing EOF.
+            drop(archive);
             let event = match result {
                 Ok(Ok(true)) => RowEvent::Done,
                 Ok(Ok(false)) => return,
@@ -505,6 +516,7 @@ impl RowReader {
             shared,
             max_columns,
             meta: Vec::new(),
+            collect_formula_metadata: false,
             date1904,
             sheet_names,
             styles,
@@ -517,10 +529,16 @@ impl RowReader {
     }
 
     /// [`CellMeta`] of each cell of the row last returned by the iterator,
-    /// parallel to its `cells` (the default for an empty cell). Empty before
-    /// the first row.
+    /// aligned with its `cells` (the default for an empty cell). When formula
+    /// metadata is enabled it can include trailing cells with missing caches.
+    /// Empty before the first row.
     pub fn row_meta(&self) -> &[CellMeta] {
         &self.meta
+    }
+
+    /// Collect formula and cached-value presence when reading subsequent rows.
+    pub fn enable_formula_metadata(&mut self) {
+        self.collect_formula_metadata = true;
     }
 
     /// Whether the workbook uses the 1904 date system (`date1904`): its date
@@ -611,6 +629,16 @@ impl RowReader {
             &mut self.meta,
         ) {
             Ok(row) => {
+                if self.collect_formula_metadata
+                    && let Err(error) = annotate_formulas(
+                        &self.pending.xml[start..end],
+                        &mut self.meta,
+                        self.max_columns,
+                    )
+                {
+                    self.close();
+                    return Ok(Some(RowEvent::Error(error)));
+                }
                 self.previous_row = row.row;
                 self.rows_read += 1;
                 Ok(Some(RowEvent::Row(row)))
@@ -839,6 +867,7 @@ pub(crate) fn parse_row(
                 style: scanned.style,
                 iso_date: scanned.iso_date,
                 error: scanned.error,
+                ..CellMeta::default()
             };
         }
         return Ok(SheetRow { row: number, cells });
@@ -858,6 +887,72 @@ fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
         return Err(format!(
             "worksheet row exceeds the streaming limit of {max_columns} columns"
         ));
+    }
+    Ok(())
+}
+
+/// Track formulas even when the cached value is absent and no cell was emitted.
+fn annotate_formulas(
+    xml: &[u8],
+    meta: &mut Vec<CellMeta>,
+    max_columns: usize,
+) -> Result<(), String> {
+    let xml = std::str::from_utf8(xml).map_err(|_| "worksheet row is not valid UTF-8")?;
+    // Most worksheet rows contain values only. Avoid a second XML parse when
+    // no unprefixed or namespace-prefixed formula element can be present.
+    if !xml.contains("<f") && !xml.contains(":f") {
+        return Ok(());
+    }
+    let mut iter = XmlIter::new(xml);
+    let mut column = 0u32;
+    let mut in_cell = false;
+    let mut in_value = false;
+    let mut is_formula = false;
+    let mut is_text = false;
+    let mut has_value = false;
+    while let Some(event) = iter.next_ev() {
+        match &event {
+            Ev::Open(tag, attrs) if tag.split(':').next_back() == Some("c") => {
+                column = attr_get(attrs, "r")
+                    .and_then(parse_cell_ref)
+                    .map_or_else(|| column.saturating_add(1), |(_, col)| col);
+                check_columns(column, max_columns)?;
+                in_cell = true;
+                in_value = false;
+                is_formula = false;
+                has_value = false;
+                is_text = attr_get(attrs, "t") == Some("str");
+            }
+            Ev::SelfClose(tag, attrs) if tag.split(':').next_back() == Some("c") => {
+                column = attr_get(attrs, "r")
+                    .and_then(parse_cell_ref)
+                    .map_or_else(|| column.saturating_add(1), |(_, col)| col);
+                check_columns(column, max_columns)?;
+                in_cell = false;
+            }
+            Ev::Open(tag, _) | Ev::SelfClose(tag, _) if in_cell => {
+                match tag.split(':').next_back() {
+                    Some("f") => is_formula = true,
+                    Some("v") => {
+                        has_value = is_text;
+                        in_value = matches!(event, Ev::Open(..));
+                    }
+                    _ => {}
+                }
+            }
+            Ev::Text(text) if in_value && !text.trim().is_empty() => has_value = true,
+            Ev::Close(tag) if tag.split(':').next_back() == Some("v") => in_value = false,
+            Ev::Close(tag) if tag.split(':').next_back() == Some("c") => {
+                if is_formula && column > 0 {
+                    meta.resize(meta.len().max(column as usize), CellMeta::default());
+                    meta[column as usize - 1].formula = true;
+                    meta[column as usize - 1].formula_cached = has_value;
+                }
+                in_cell = false;
+            }
+            _ => {}
+        }
+        iter.recycle_attributes(event);
     }
     Ok(())
 }
@@ -918,6 +1013,19 @@ fn parse_row_full(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formula_metadata_keeps_missing_and_shared_caches() {
+        let xml = br#"<row r="3"><c r="A3"><f>1+1</f><v>2</v></c><c r="B3"><f t="shared" si="1"/></c><c r="C3" t="str"><f>\"\"</f><v></v></c><c r="D3"/><c><f>1</f><v>4</v></c></row>"#;
+        let mut meta = Vec::new();
+        annotate_formulas(xml, &mut meta, 5).unwrap();
+        assert!(meta[0].formula && meta[0].formula_cached);
+        assert!(meta[1].formula && !meta[1].formula_cached);
+        assert!(meta[2].formula && meta[2].formula_cached);
+        assert!(!meta[3].formula);
+        assert!(meta[4].formula && meta[4].formula_cached);
+        assert!(annotate_formulas(xml, &mut Vec::new(), 4).is_err());
+    }
 
     fn pr(
         buf: &[u8],

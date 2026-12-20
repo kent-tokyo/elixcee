@@ -258,6 +258,37 @@ impl PyStreamReader {
     fn rows_read(&self) -> usize {
         self.rows_read
     }
+    /// Cell-type flags for the last row, aligned with the returned values.
+    #[getter]
+    fn _row_metadata(&self) -> Vec<(bool, bool, bool, bool)> {
+        self.reader.as_ref().map_or_else(Vec::new, |reader| {
+            reader
+                .lock()
+                .expect("stream reader mutex poisoned")
+                .row_meta()
+                .iter()
+                .map(|cell| (cell.iso_date, cell.error, cell.formula, cell.formula_cached))
+                .collect()
+        })
+    }
+    fn _enable_formula_metadata(&mut self) {
+        if let Some(reader) = &self.reader {
+            reader
+                .lock()
+                .expect("stream reader mutex poisoned")
+                .enable_formula_metadata();
+        }
+    }
+    /// Workbook date system from the same reader that returns the rows.
+    #[getter]
+    fn _date1904(&self) -> Option<bool> {
+        self.reader.as_ref().map(|reader| {
+            reader
+                .lock()
+                .expect("stream reader mutex poisoned")
+                .date1904()
+        })
+    }
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
