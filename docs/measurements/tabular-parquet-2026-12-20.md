@@ -87,6 +87,20 @@ cost of extracting formula metadata on formula-heavy sheets. The wheel's
 SHA-256 was `9b933208bc8a786b688554300fd0b68951e326a9d9829a5ff4c05a60f77111a9`.
 All samples are in `tabular-parquet-2026-12-20-v5.json`.
 
+## Cancellation-aware conversion
+
+The conversion was measured again after adding cancellation checks. For
+100,000 rows, batch median was 3.378 seconds, p95 was 3.420 seconds and
+peak RSS was 120.3 MiB. The list baseline median was 3.239 seconds, p95 was
+3.251 seconds and peak RSS was 168.7 MiB. Batch peak RSS was 71.3% of the
+baseline and p95 was 105.2%, within both planned limits. Short regression
+tests ran concurrently with part of this measurement. The tested wheel
+SHA-256 was `56864eaf031a89817c869a71701c9452994e848bef6980e7024c9985f2285e12`.
+Samples are in `tabular-parquet-2026-12-20-v6.json`.
+After this measurement, the reader's EOF handling was changed to close the
+source archive before reporting completion. That later change has not been
+included in a separate performance run.
+
 ## Recalculation path
 
 The same wheel and generated workbooks were measured separately using

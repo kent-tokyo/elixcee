@@ -4,6 +4,7 @@ import datetime
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 import openpyxl
@@ -17,10 +18,90 @@ except ImportError:
     duckdb = None
 
 from elixcee.parquet import parquet_to_xlsx, xlsx_to_parquet
+import elixcee.parquet as parquet_module
 from elixcee.jsonl import xlsx_to_jsonl
 
 
 class ParquetImport(unittest.TestCase):
+    def test_export_can_replace_its_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "table.xlsx"
+            for _ in range(8):
+                book = openpyxl.Workbook()
+                book.active.append(["value"])
+                book.active.append(["日本語"])
+                book.save(path)
+                xlsx_to_parquet(path, path, sheet="Sheet", cell_range="A1:A2", schema={"value": "string"})
+                with path.open("rb") as input_file:
+                    self.assertEqual(pq.read_table(input_file).to_pylist(), [{"value": "日本語"}])
+
+    def test_boolean_values_are_not_integers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            dest = Path(directory) / "output.parquet"
+            book = openpyxl.Workbook()
+            book.active.append(["value"])
+            book.active.append([True])
+            book.save(source)
+            xlsx_to_parquet(source, dest, sheet="Sheet", cell_range="A1:A2", schema={"value": "bool"})
+            self.assertEqual(pq.read_table(dest).to_pylist(), [{"value": True}])
+            original = dest.read_bytes()
+            with self.assertRaisesRegex(ValueError, "row 2.*expected integer"):
+                xlsx_to_parquet(source, dest, sheet="Sheet", cell_range="A1:A2", schema={"value": "int64"})
+            self.assertEqual(dest.read_bytes(), original)
+
+    def test_export_publish_failure_preserves_output_and_removes_temporary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            dest = Path(directory) / "output.parquet"
+            book = openpyxl.Workbook()
+            book.active.append(["value"])
+            book.active.append([1])
+            book.save(source)
+            dest.write_bytes(b"previous")
+            with patch.object(parquet_module.os, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    xlsx_to_parquet(source, dest, sheet="Sheet", cell_range="A1:A2", schema={"value": "int64"})
+            self.assertEqual(dest.read_bytes(), b"previous")
+            self.assertEqual(list(Path(directory).glob(".elixcee-*.parquet")), [])
+
+    def test_cancellation_after_first_batch_preserves_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.parquet"
+            workbook = Path(directory) / "book.xlsx"
+            output = Path(directory) / "output.parquet"
+            pq.write_table(pa.table({"value": [1, 2]}), source)
+            book = openpyxl.Workbook()
+            book.active.append(["value"])
+            book.active.append([1])
+            book.active.append([2])
+            book.save(workbook)
+            original = workbook.read_bytes()
+            output.write_bytes(b"previous")
+            check = parquet_module._check_cancellation
+            for direction in ("import", "export"):
+                cancellation = elixcee.ReadCancellation()
+                calls = []
+
+                def cancel_after_first_row(token):
+                    calls.append(1)
+                    if len(calls) == (4 if direction == "import" else 2):
+                        cancellation.cancel()
+                    check(token)
+
+                with self.subTest(direction=direction):
+                    with patch.object(parquet_module, "_check_cancellation", side_effect=cancel_after_first_row):
+                        with self.assertRaises(InterruptedError):
+                            if direction == "import":
+                                parquet_to_xlsx(source, workbook, columns=["value"],
+                                                batch_size=2, cancellation=cancellation)
+                            else:
+                                xlsx_to_parquet(workbook, output, sheet="Sheet", cell_range="A1:A3",
+                                                schema={"value": "int64"}, batch_size=1,
+                                                cancellation=cancellation)
+                    self.assertEqual(workbook.read_bytes(), original)
+                    self.assertEqual(output.read_bytes(), b"previous")
+
     def test_pre_cancelled_conversions_preserve_output(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input.parquet"
@@ -84,10 +165,11 @@ class ParquetImport(unittest.TestCase):
             path = Path(directory) / "table.xlsx"
             pq.write_table(pa.table({"id": ["007", "日本語"]}), path, row_group_size=1)
             parquet_to_xlsx(path, path, columns=["id"], batch_size=1)
-            book = openpyxl.load_workbook(path)
-            self.assertEqual([book.active.cell(row, 1).value for row in (1, 2, 3)],
-                             ["id", "007", "日本語"])
-            book.close()
+            with path.open("rb") as input_file:
+                book = openpyxl.load_workbook(input_file)
+                self.assertEqual([book.active.cell(row, 1).value for row in (1, 2, 3)],
+                                 ["id", "007", "日本語"])
+                book.close()
 
     def test_in_place_import_failure_keeps_source(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -119,11 +201,12 @@ class ParquetImport(unittest.TestCase):
             timestamp = datetime.datetime(2024, 2, 29, 12, 34, 56, 123000)
             pq.write_table(pa.table({"when": pa.array([timestamp], type=pa.timestamp("us"))}), source)
             parquet_to_xlsx(source, dest, columns=["when"])
-            book = openpyxl.load_workbook(dest)
-            cell = book.active["A2"]
-            self.assertEqual(cell.value, timestamp)
-            self.assertIn(".000", cell.number_format)
-            book.close()
+            with dest.open("rb") as input_file:
+                book = openpyxl.load_workbook(input_file)
+                cell = book.active["A2"]
+                self.assertEqual(cell.value, timestamp)
+                self.assertIn(".000", cell.number_format)
+                book.close()
             dest.write_bytes(b"previous")
             timestamp = timestamp.replace(microsecond=123456)
             pq.write_table(pa.table({"when": pa.array([timestamp], type=pa.timestamp("us"))}), source)
@@ -175,10 +258,11 @@ class ParquetImport(unittest.TestCase):
             dates = [datetime.date(1900, 1, 1), datetime.date(1900, 2, 28), datetime.date(1900, 3, 1)]
             pq.write_table(pa.table({"day": dates}), source)
             parquet_to_xlsx(source, workbook, columns=["day"])
-            readback = openpyxl.load_workbook(workbook)
-            sheet = readback.active
-            self.assertEqual([sheet.cell(row, 1).value.date() for row in (2, 3, 4)], dates)
-            readback.close()
+            with workbook.open("rb") as input_file:
+                readback = openpyxl.load_workbook(input_file)
+                sheet = readback.active
+                self.assertEqual([sheet.cell(row, 1).value.date() for row in (2, 3, 4)], dates)
+                readback.close()
             xlsx_to_parquet(workbook, result, sheet="Sheet1", cell_range="A1:A4", schema={"day": "date"})
             self.assertEqual(pq.read_table(result).column("day").to_pylist(), dates)
 
@@ -259,17 +343,18 @@ class ParquetImport(unittest.TestCase):
                               "amount": [1, 2, 3]})
             pq.write_table(table, source, row_group_size=1)
             parquet_to_xlsx(source, dest, columns=["day", "id", "amount"], batch_size=2)
-            book = openpyxl.load_workbook(dest, data_only=False)
-            sheet = book.active
-            self.assertEqual(sheet.max_row, 4)
-            self.assertEqual([cell.value for cell in sheet[1]], ["day", "id", "amount"])
-            self.assertEqual(sheet["A2"].value.date(), datetime.date(2024, 1, 1))
-            self.assertEqual(sheet["B2"].value, "007")
-            self.assertEqual(sheet["B3"].value, "=1+1")
-            self.assertEqual(sheet["B3"].data_type, "s")
-            self.assertEqual(sheet["B4"].value, "日本語")
-            self.assertEqual(sheet["C4"].value, 3)
-            book.close()
+            with dest.open("rb") as input_file:
+                book = openpyxl.load_workbook(input_file, data_only=False)
+                sheet = book.active
+                self.assertEqual(sheet.max_row, 4)
+                self.assertEqual([cell.value for cell in sheet[1]], ["day", "id", "amount"])
+                self.assertEqual(sheet["A2"].value.date(), datetime.date(2024, 1, 1))
+                self.assertEqual(sheet["B2"].value, "007")
+                self.assertEqual(sheet["B3"].value, "=1+1")
+                self.assertEqual(sheet["B3"].data_type, "s")
+                self.assertEqual(sheet["B4"].value, "日本語")
+                self.assertEqual(sheet["C4"].value, 3)
+                book.close()
 
     def test_failure_preserves_existing_destination(self):
         with tempfile.TemporaryDirectory() as directory:

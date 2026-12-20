@@ -496,6 +496,9 @@ impl RowReader {
                     }
                 }
             }));
+            // Release the source file before reporting completion. On Windows
+            // callers may replace the source immediately after observing EOF.
+            drop(archive);
             let event = match result {
                 Ok(Ok(true)) => RowEvent::Done,
                 Ok(Ok(false)) => return,

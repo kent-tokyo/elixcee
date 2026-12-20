@@ -13,6 +13,52 @@ from elixcee.jsonl import jsonl_to_xlsx, xlsx_to_jsonl
 
 
 class JsonlImport(unittest.TestCase):
+    def test_export_can_replace_its_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "table.xlsx"
+            for _ in range(8):
+                with elixcee.create_stream_bounded(str(path)) as writer:
+                    writer.append(["value"])
+                    writer.append(["日本語"])
+                xlsx_to_jsonl(path, path, sheet="Sheet1", cell_range="A1:A2")
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"value": "日本語"})
+
+    def test_export_publish_failure_preserves_output_and_removes_temporary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            dest = Path(directory) / "output.jsonl"
+            with elixcee.create_stream_bounded(str(source)) as writer:
+                writer.append(["value"])
+                writer.append([1])
+            dest.write_bytes(b"previous")
+            with patch.object(jsonl.os, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    xlsx_to_jsonl(source, dest, sheet="Sheet1", cell_range="A1:A2")
+            self.assertEqual(dest.read_bytes(), b"previous")
+            self.assertEqual(list(Path(directory).glob(".elixcee-*.jsonl")), [])
+
+    def test_cancellation_during_export_preserves_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            dest = Path(directory) / "output.jsonl"
+            with elixcee.create_stream_bounded(str(source)) as writer:
+                writer.append(["value"])
+                writer.append([1])
+                writer.append([2])
+            dest.write_bytes(b"previous")
+            cancellation = elixcee.ReadCancellation()
+            serialize = jsonl.json.dumps
+
+            def cancel_after_first_record(*args, **kwargs):
+                result = serialize(*args, **kwargs)
+                cancellation.cancel()
+                return result
+
+            with patch.object(jsonl.json, "dumps", side_effect=cancel_after_first_record):
+                with self.assertRaises(InterruptedError):
+                    xlsx_to_jsonl(source, dest, sheet="Sheet1", cell_range="A1:A3", cancellation=cancellation)
+            self.assertEqual(dest.read_bytes(), b"previous")
+
     def test_cancellation_during_import_preserves_output(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input.jsonl"
