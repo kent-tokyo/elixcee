@@ -1685,9 +1685,6 @@ impl<'a> Scanner<'a> {
         let mut iso_date = false;
         let cell = if let Some((start, end)) = inline {
             let raw = &self.s[start..end];
-            if raw.is_empty() {
-                return Some(());
-            }
             self.text_cell(raw, start)
         } else if let Some((start, end, preserve)) = value {
             let decoded = xml_unescape_cow(&self.s[start..end]);

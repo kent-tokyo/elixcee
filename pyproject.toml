@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.13.3,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -28,6 +28,9 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 
+[project.optional-dependencies]
+parquet = ["pyarrow>=14"]
+
 [project.urls]
 Homepage = "https://github.com/kent-tokyo/elixcee"
 Documentation = "https://github.com/kent-tokyo/elixcee/tree/v1.2.1/docs"
@@ -38,4 +41,8 @@ Changelog = "https://github.com/kent-tokyo/elixcee/blob/v1.2.1/CHANGELOG.md"
 [tool.maturin]
 features = ["python", "legacy-formats"]
 # Include the type stub so IDEs see it when the package is installed.
-include = [{ path = "elixcee.pyi", format = "sdist" }, { path = "elixcee.pyi", format = "wheel" }]
+include = [
+    { path = "elixcee.pyi", format = ["sdist", "wheel"] },
+    { path = "src/python/*.pyi", format = "sdist" },
+    { path = "*.pyi", from = "out-dir", to = "elixcee/" },
+]

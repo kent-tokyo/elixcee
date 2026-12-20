@@ -6462,6 +6462,7 @@ fn xlsx_sheet_cells_impl(
     let mut in_f = false;
     let mut cur_formula = String::new();
     let mut in_is_t = false; // inside <is><t>
+    let mut has_inline_string = false;
     let mut is_text = String::new();
     // Inside an inline string's `<rPh>` (furigana reading, not part of the value).
     let mut in_phonetic = false;
@@ -6567,6 +6568,7 @@ fn xlsx_sheet_cells_impl(
                             None => {}
                         }
                         is_text.clear();
+                        has_inline_string = false;
                         in_phonetic = false;
                         in_f = false;
                         cur_formula.clear();
@@ -6604,6 +6606,22 @@ fn xlsx_sheet_cells_impl(
                             }
                             in_shared_string_value = true;
                         }
+                        if matches!(ev, Ev::SelfClose(_, _)) {
+                            if cur_row > 0
+                                && cur_col > 0
+                                && let Some(cell) = xlsx_parse_cell("", &cur_type, shared)
+                            {
+                                charge_shared_text(&mut text_budget, &cur_type, &cell)?;
+                                let pos = (cur_row, cur_col);
+                                if cur_type == "e" {
+                                    opaque_errors.insert(pos);
+                                } else {
+                                    opaque_errors.remove(&pos);
+                                }
+                                cells.insert(pos, cell);
+                            }
+                            in_v = false;
+                        }
                     }
                     "f" => {
                         // A self-closing <f/> (or a shared-formula follower cell,
@@ -6615,6 +6633,7 @@ fn xlsx_sheet_cells_impl(
                             cur_formula.clear();
                         }
                     }
+                    "is" if cur_type == "inlineStr" => has_inline_string = true,
                     "t" if !in_phonetic && matches!(ev, Ev::Open(..)) => {
                         // inside <is> for inline strings (rich runs append)
                         in_is_t = true;
@@ -6722,7 +6741,7 @@ fn xlsx_sheet_cells_impl(
         if let Ev::Close(tag) = ev
             && tag.split(':').next_back() == Some("c")
         {
-            if cur_type == "inlineStr" && !is_text.is_empty() && cur_row > 0 && cur_col > 0 {
+            if cur_type == "inlineStr" && has_inline_string && cur_row > 0 && cur_col > 0 {
                 opaque_errors.remove(&(cur_row, cur_col));
                 cells.insert(
                     (cur_row, cur_col),
@@ -8915,6 +8934,14 @@ mod merge_tests {
             Some(SheetCell::Integer(v)) => assert_eq!(*v, 3),
             other => panic!("expected Integer(3) at A1, got {:?}", other.is_some()),
         }
+    }
+
+    #[test]
+    fn xlsx_sheet_cells_preserves_self_closed_empty_formula_cache() {
+        let xml = r#"<worksheet><sheetData><row r="1"><c r="A1" t="str"><f>\"\"</f><v/></c></row></sheetData></worksheet>"#;
+        let data = xlsx_sheet_cells(xml, &[], &[]);
+        assert!(matches!(data.cells.get(&(1, 1)), Some(SheetCell::Str(text)) if text.is_empty()));
+        assert!(data.formulas.contains_key(&(1, 1)));
     }
 
     #[test]

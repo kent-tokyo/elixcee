@@ -120,6 +120,20 @@ def main() -> int:
             continue
         errors.append(f"module attribute {name} exists at runtime but is missing from elixcee.pyi")
 
+    import importlib
+    import importlib.resources
+
+    for module_name in ("jsonl", "parquet"):
+        module = importlib.import_module(f"elixcee.{module_name}")
+        stub_path = importlib.resources.files("elixcee").joinpath(f"{module_name}.pyi")
+        stub_source = stub_path.read_text(encoding="utf-8")
+        for node in ast.parse(stub_source).body:
+            if isinstance(node, ast.FunctionDef):
+                if not hasattr(module, node.name):
+                    errors.append(f"{module_name}.{node.name} missing at runtime")
+                else:
+                    compare_function(f"{module_name}.{node.name}", node, getattr(module, node.name), errors)
+
     for error in errors:
         print(f"FAIL: {error}")
     if errors:

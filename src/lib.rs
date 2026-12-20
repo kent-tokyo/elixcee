@@ -314,8 +314,13 @@ pub(crate) fn py_date_cell(
     } else {
         reader::days_from_civil(1899, 12, 30)
     };
-    let days = reader::days_from_civil(year, month, day) - epoch;
-    if days < 0 {
+    let mut days = reader::days_from_civil(year, month, day) - epoch;
+    // Excel reserves serial 60 for the nonexistent 1900-02-29. Dates before
+    // March use an epoch one day later than dates after the leap-year bug.
+    if !date1904 && days <= 60 {
+        days -= 1;
+    }
+    if days < if date1904 { 0 } else { 1 } {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
             "{year:04}-{month:02}-{day:02} is before the workbook's first date ({})",
             if date1904 { "1904-01-01" } else { "1900-01-01" }
@@ -2803,6 +2808,16 @@ impl PyVm {
             rows.append(cells)?;
         }
         Ok(rows.into_any().unbind())
+    }
+
+    /// Positions of Excel error cells whose codes are not modeled by the VM.
+    #[pyo3(signature = (sheet = None))]
+    fn _opaque_error_cells(&self, sheet: Option<&str>) -> PyResult<Vec<(u32, u32)>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        Ok(self.inner.opaque_error_cells(&key))
     }
 
     /// Write a rectangular range (e.g. ``"A1:C2"``), 1-based A1 notation.
@@ -16101,6 +16116,28 @@ mod elixcee {
         py.import("sys")?
             .getattr("modules")?
             .set_item("elixcee.csv", &csv)?;
+        let code = std::ffi::CString::new(include_str!("python/jsonl.py"))
+            .expect("jsonl.py contains no NUL bytes");
+        let jsonl =
+            PyModule::from_code(py, code.as_c_str(), c"elixcee/jsonl.py", c"elixcee.jsonl")?;
+        jsonl.setattr("_native", module)?;
+        module.add_submodule(&jsonl)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.jsonl", &jsonl)?;
+        let code = std::ffi::CString::new(include_str!("python/parquet.py"))
+            .expect("parquet.py contains no NUL bytes");
+        let parquet = PyModule::from_code(
+            py,
+            code.as_c_str(),
+            c"elixcee/parquet.py",
+            c"elixcee.parquet",
+        )?;
+        parquet.setattr("_native", module)?;
+        module.add_submodule(&parquet)?;
+        py.import("sys")?
+            .getattr("modules")?
+            .set_item("elixcee.parquet", &parquet)?;
         Ok(())
     }
 }
