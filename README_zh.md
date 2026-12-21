@@ -60,8 +60,20 @@ vm.save_workbook("output.xlsx")
 ```
 
 Python API还支持范围、样式、表格、验证、撤销/重做、事件和流式读写。
-从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。在 100 万单元格基准测试中（[报告](docs/benchmarks/fastest-2026-12-09.md)，同一台共享 4 vCPU 主机），在所测的 Rust、Python、Java 和 JavaScript 库中，elixcee 的值读取和流式写入最快。`elixcee.create_stream` 写入 100 万个单元格需 0.26 秒（rustpy-xlsxwriter 0.67 秒，XlsxWriter 3.5 秒，openpyxl 6.0 秒）；`elixcee.read_values("input.xlsx")` 以行列表返回工作表，需 0.24 秒（python-calamine 0.60 秒，openpyxl `read_only` 3.9 秒）；转换为 polars 或 pandas DataFrame 需 0.36–0.40 秒，fastexcel 为 0.43–0.45 秒。在 Rust 中，`elixcee::reader::read_values` 比 calamine 快 2.0 倍，`elixcee::stream_writer::XlsxStreamWriter` 比 rust_xlsxwriter 快 5.5 倍（比 Java FastExcel 分别快 2.1 倍和 2.6 倍）。保持整个工作簿可编辑的 `load_workbook` + `get_range` 需 0.57 秒。.NET 库、商业版 Aspose、Excel 本身以及含大量样式或公式的工作簿不在测量范围内。
+从 openpyxl 迁移时，可使用 `import elixcee.openpyxl as openpyxl`，在同一引擎上使用 `wb["Sheet"]["A1"].value` 风格的 API（[迁移指南](docs/openpyxl-migration.md)）。pandas 用户可用 `elixcee.pandas.read_excel`/`to_excel` 替代 `pd.read_excel`/`df.to_excel`，无需 openpyxl（[指南](docs/pandas.md)）。
 接口详情见[elixcee.pyi](elixcee.pyi)。
+
+## 基准测试
+
+ElixCee 1.2.2 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
+
+| API | 读取值（中位数） | 流式写入（中位数） |
+|---|---:|---:|
+| Rust | 0.043 秒 | 0.057 秒 |
+| Python | 0.045 秒 | 0.213 秒 |
+
+[1.2.2 测试报告](docs/benchmarks/release-1.2.2-2026-12-21.md)包含各库的对比、无界面 VBA 的执行时间、Parquet 导出的内存峰值和复现命令。
+[基准测试索引](docs/benchmarks/README.md)收录了涵盖 Java、.NET 和 JavaScript 的早期测试。
 
 ## CLI
 

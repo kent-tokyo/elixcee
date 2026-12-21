@@ -61,10 +61,22 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
-openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。100万セルのベンチマーク（[レポート](docs/benchmarks/fastest-2026-12-09.md)、共有の4 vCPUホスト1台）では、計測したRust・Python・Java・JavaScriptのライブラリの中で、値の読み込みとストリーミング書き出しはelixceeが最速でした。`elixcee.create_stream`は100万セルを0.26秒で書き出し（rustpy-xlsxwriter 0.67秒、XlsxWriter 3.5秒、openpyxl 6.0秒）、`elixcee.read_values("input.xlsx")`はシートを行のリストとして0.24秒で返します（python-calamine 0.60秒、openpyxl `read_only` 3.9秒）。polars／pandasのDataFrameにすると0.36〜0.40秒で、fastexcelは0.43〜0.45秒です。Rustでは`elixcee::reader::read_values`がcalamineの2.0倍、`elixcee::stream_writer::XlsxStreamWriter`がrust_xlsxwriterの5.5倍速く、JavaのFastExcelと比べてもそれぞれ2.1倍・2.6倍です。ブック全体を編集可能なまま読む`load_workbook` + `get_range`は0.57秒です。.NETのライブラリ、商用のAspose、Excel本体、書式・数式の多いブックは計測範囲外なので、「世界最速」とは書いていません。
+openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。
 
 範囲、スタイル、テーブル、検証、Undo/Redo、イベント、ストリーミング入出力にも対応します。
 APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
+
+## ベンチマーク
+
+Apple M4 で ElixCee 1.2.2 を計測しました。対象は数値と短い文字列を含む、10万行 × 10列の XLSX ワークシートです。
+
+| API | 値の読み込み（中央値） | ストリーミング書き出し（中央値） |
+|---|---:|---:|
+| Rust | 0.043秒 | 0.057秒 |
+| Python | 0.045秒 | 0.213秒 |
+
+他ライブラリとの比較、VBA の実行時間、Parquet 書き出し時のメモリ使用量、再現手順は [1.2.2 の計測レポート](docs/benchmarks/release-1.2.2-2026-12-21.md)にまとめています。
+Java、.NET、JavaScript を含む過去の結果は [ベンチマーク一覧](docs/benchmarks/README.md)から参照できます。
 
 ## CLI
 

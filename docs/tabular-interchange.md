@@ -51,3 +51,7 @@ Exports use a row reader when the worksheet has ordered explicit cell and row
 references. Other worksheets and recalculation use the workbook VM. Parquet
 imports use a bounded streaming writer.
 Formatting, VBA, formulas and charts are outside the converted table.
+
+The [XLSX-to-Parquet benchmark](benchmarks/release-1.2.2-2026-12-21.md#xlsx-to-parquet)
+records export time and peak memory on 10,000- and 100,000-row sheets and
+includes commands to reproduce the measurements.

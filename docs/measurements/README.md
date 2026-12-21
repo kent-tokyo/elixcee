@@ -5,6 +5,14 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 [roadmap](../../ROADMAP.md); cross-library comparisons are in
 [workbook benchmarks](../benchmarks/README.md).
 
+## ElixCee 1.2.2 on Apple M4
+
+- [Headless VBA workflow timings](../benchmarks/release-1.2.2-2026-12-21.md#headless-vba)
+  include startup through save and process exit for nine workflows.
+- [XLSX-to-Parquet measurements](../benchmarks/release-1.2.2-2026-12-21.md#xlsx-to-parquet)
+  cover batch and full-list export at 10,000 and 100,000 rows.
+  [Development measurements](tabular-parquet-2026-12-20.md) record earlier runs.
+
 ## VM and writer
 
 - [VM hot paths, 2026-09-05](vm-hotpath-optimization-2026-09-05.md): tile cache, write paths, threshold calibration.
