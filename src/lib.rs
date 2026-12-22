@@ -2030,6 +2030,58 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
+    /// Add a chart to a sheet, with its top-left corner on *cell*. *series* is
+    /// a list of dicts with ``values``, ``categories`` and ``title``.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (chart_type, series, cell = "E2", title = None, x_title = None, y_title = None, legend = Some("r"), grouping = None, horizontal = false, width = 15.0, height = 7.5, sheet = None))]
+    fn add_sheet_chart(
+        &mut self,
+        chart_type: &str,
+        series: Vec<Bound<'_, PyDict>>,
+        cell: &str,
+        title: Option<String>,
+        x_title: Option<String>,
+        y_title: Option<String>,
+        legend: Option<&str>,
+        grouping: Option<&str>,
+        horizontal: bool,
+        width: f64,
+        height: f64,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
+        let (anchor, _) = validate_range_addr(cell).map_err(value_error)?;
+        if !(width > 0.0 && width <= 100.0 && height > 0.0 && height <= 100.0) {
+            return Err(value_error(
+                "chart width and height must be 0..=100 cm".into(),
+            ));
+        }
+        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let series = series
+            .iter()
+            .map(|item| {
+                Ok(vm::SheetChartSeries {
+                    values: dict_str(item, "values")?
+                        .ok_or_else(|| value_error("a series needs values".into()))?,
+                    categories: dict_str(item, "categories")?.unwrap_or_default(),
+                    title: dict_str(item, "title")?,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        const EMU_PER_CM: f64 = 360_000.0;
+        let options = vm::ChartOptions {
+            horizontal,
+            grouping: grouping.map(str::to_owned),
+            x_title,
+            y_title,
+            legend: legend.map(str::to_owned),
+            size_emu: ((width * EMU_PER_CM) as u64, (height * EMU_PER_CM) as u64),
+        };
+        self.inner
+            .add_chart_on_sheet(&key, chart_type, series, anchor, title, options)
+            .map_err(value_error)
+    }
+
     /// Queue another category/value series for a chart created by `add_chart`.
     fn add_chart_series(
         &mut self,
@@ -7562,17 +7614,15 @@ fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: usize) -> St
         .title
         .as_deref()
         .map(render_chart_title)
-        .unwrap_or_default();
+        .unwrap_or_else(|| "<c:autoTitleDeleted val=\"1\"/>".to_string());
+    let kind = chart.chart_type.as_str();
+    let options = &chart.options;
+    let scatter = kind == "scatter";
     let mut series = String::new();
-    let marker = if matches!(chart.chart_type.as_str(), "line" | "area") {
+    let marker = if kind == "line" {
         "<c:marker><c:symbol val=\"none\"/></c:marker>"
     } else {
         ""
-    };
-    let series_shape = if chart.chart_type == "bar" {
-        "<c:spPr><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:ln><a:noFill/></a:ln><a:effectLst/></c:spPr><c:invertIfNegative val=\"0\"/>"
-    } else {
-        "<c:spPr><a:ln><a:prstDash val=\"solid\"/></a:ln></c:spPr>"
     };
     let category_axis_id = 10_000 + chart_index * 2;
     let value_axis_id = category_axis_id + 1;
@@ -7582,20 +7632,57 @@ fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: usize) -> St
                              name: Option<&str>,
                              category_cache: &[Variant],
                              value_cache: &[Variant]| {
-        let series_name = name
-            .map(|value| format!("<c:tx><c:v>{}</c:v></c:tx>", xml_escape(value)))
-            .unwrap_or_else(|| "<c:tx><c:v>Series 1</c:v></c:tx>".to_string());
-        let category_ref = render_chart_reference(categories, category_cache, false);
+        let series_name = match name {
+            Some(text) if text.starts_with('=') => format!(
+                "<c:tx><c:strRef><c:f>{}</c:f></c:strRef></c:tx>",
+                xml_escape(&text[1..])
+            ),
+            Some(text) => format!("<c:tx><c:v>{}</c:v></c:tx>", xml_escape(text)),
+            None => "<c:tx><c:v>Series 1</c:v></c:tx>".to_string(),
+        };
+        // Literal colors: a workbook created here has no theme part.
+        let color = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"][index % 6];
+        let fill = format!("<a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill>");
+        let series_shape = match kind {
+            "bar" => format!(
+                "<c:spPr>{fill}<a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val=\"0\"/>"
+            ),
+            "area" => format!("<c:spPr>{fill}</c:spPr>"),
+            // Markers only, as openpyxl's default scatter chart looks in Excel.
+            "scatter" => format!(
+                "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:spPr>{fill}</c:spPr></c:marker>"
+            ),
+            "pie" | "doughnut" => String::new(),
+            _ => format!("<c:spPr><a:ln w=\"28575\">{fill}</a:ln></c:spPr>"),
+        };
         let value_ref = render_chart_reference(values, value_cache, true);
+        let data = if scatter {
+            let x = if categories.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<c:xVal>{}</c:xVal>",
+                    render_chart_reference(categories, category_cache, true)
+                )
+            };
+            format!("{x}<c:yVal>{value_ref}</c:yVal>")
+        } else if categories.is_empty() {
+            format!("<c:val>{value_ref}</c:val>")
+        } else {
+            format!(
+                "<c:cat>{}</c:cat><c:val>{value_ref}</c:val>",
+                render_chart_reference(categories, category_cache, false)
+            )
+        };
         series.push_str(&format!(
-            "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{index}\"/>{series_name}{series_shape}{marker}<c:cat>{category_ref}</c:cat><c:val>{value_ref}</c:val></c:ser>",
+            "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{index}\"/>{series_name}{series_shape}{marker}{data}</c:ser>",
         ));
     };
     append_series(
         0,
         &chart.categories,
         &chart.values,
-        None,
+        chart.first_title.as_deref(),
         &chart.category_cache,
         &chart.value_cache,
     );
@@ -7609,27 +7696,103 @@ fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: usize) -> St
             &extra.value_cache,
         );
     }
-    let plot_chart = match chart.chart_type.as_str() {
+    let grouping = options.grouping.as_deref();
+    let overlap = if grouping.is_some() { 100 } else { 0 };
+    let ids = format!("<c:axId val=\"{category_axis_id}\"/><c:axId val=\"{value_axis_id}\"/>");
+    let plot_chart = match kind {
         "bar" => format!(
-            "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{series}<c:gapWidth val=\"150\"/><c:overlap val=\"0\"/><c:axId val=\"{category_axis_id}\"/><c:axId val=\"{value_axis_id}\"/></c:barChart>"
+            "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}<c:gapWidth val=\"150\"/><c:overlap val=\"{overlap}\"/>{ids}</c:barChart>",
+            if options.horizontal { "bar" } else { "col" },
+            grouping.unwrap_or("clustered"),
         ),
         "area" => format!(
-            "<c:areaChart><c:grouping val=\"standard\"/>{series}<c:axId val=\"{category_axis_id}\"/><c:axId val=\"{value_axis_id}\"/></c:areaChart>"
+            "<c:areaChart><c:grouping val=\"{}\"/>{series}{ids}</c:areaChart>",
+            grouping.unwrap_or("standard")
         ),
-        "pie" => format!("<c:pieChart>{series}</c:pieChart>"),
+        "pie" => format!("<c:pieChart><c:varyColors val=\"1\"/>{series}</c:pieChart>"),
+        "doughnut" => format!(
+            "<c:doughnutChart><c:varyColors val=\"1\"/>{series}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"50\"/></c:doughnutChart>"
+        ),
+        "scatter" => format!(
+            "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{series}{ids}</c:scatterChart>"
+        ),
+        "radar" => format!(
+            "<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{series}{ids}</c:radarChart>"
+        ),
         _ => format!(
-            "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{series}<c:axId val=\"{category_axis_id}\"/><c:axId val=\"{value_axis_id}\"/></c:lineChart>"
+            "<c:lineChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}{ids}</c:lineChart>",
+            grouping.unwrap_or("standard")
         ),
     };
-    let axes = if chart.chart_type == "pie" {
-        String::new()
-    } else {
+    let axis = |tag: &str, id: usize, cross: usize, position: &str, title: &Option<String>| {
+        let title = title.as_deref().map(render_chart_title).unwrap_or_default();
+        let gridlines = if id == value_axis_id {
+            "<c:majorGridlines/>"
+        } else {
+            ""
+        };
         format!(
-            "<c:catAx><c:axId val=\"{category_axis_id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{value_axis_id}\"/><c:crosses val=\"autoZero\"/></c:catAx><c:valAx><c:axId val=\"{value_axis_id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{category_axis_id}\"/><c:crosses val=\"autoZero\"/></c:valAx>"
+            "<c:{tag}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{position}\"/>{gridlines}{title}<c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/></c:{tag}>"
         )
     };
+    let axes = if matches!(kind, "pie" | "doughnut") {
+        String::new()
+    } else {
+        let (x_position, y_position) = if options.horizontal {
+            ("l", "b")
+        } else {
+            ("b", "l")
+        };
+        axis(
+            if scatter { "valAx" } else { "catAx" },
+            category_axis_id,
+            value_axis_id,
+            x_position,
+            &options.x_title,
+        ) + &axis(
+            "valAx",
+            value_axis_id,
+            category_axis_id,
+            y_position,
+            &options.y_title,
+        )
+    };
+    let legend = options
+        .legend
+        .as_deref()
+        .map(|position| {
+            format!("<c:legend><c:legendPos val=\"{position}\"/><c:overlay val=\"0\"/></c:legend>")
+        })
+        .unwrap_or_default();
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:chart>{title}<c:plotArea><c:layout/>{plot_chart}{axes}</c:plotArea><c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:chart>{title}<c:plotArea><c:layout/>{plot_chart}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
+    )
+}
+
+/// A `oneCellAnchor` graphic frame for a chart added by sheet.
+fn sheet_chart_anchor_xml(chart: &vm::ChartCreation, shape_id: u32, rid: u32) -> String {
+    let (cx, cy) = chart.options.size_emu;
+    format!(
+        concat!(
+            "<xdr:oneCellAnchor xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
+            "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" ",
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+            "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>",
+            "<xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>",
+            "<xdr:ext cx=\"{cx}\" cy=\"{cy}\"/>",
+            "<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr>",
+            "<xdr:cNvPr id=\"{id}\" name=\"Chart {id}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>",
+            "<xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm>",
+            "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\">",
+            "<c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"rId{rid}\"/>",
+            "</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>"
+        ),
+        col = chart.from_col - 1,
+        row = chart.from_row - 1,
+        cx = cx,
+        cy = cy,
+        id = shape_id,
+        rid = rid,
     )
 }
 
@@ -11293,11 +11456,17 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
     let mut new_drawing_by_sheet: HashMap<String, String> = HashMap::new();
     let mut image_sheets_merged: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let mut sheet_chart_count = 0;
     for plan in &worksheet_plans {
-        let Some(images) = vm.new_images.get(&plan.sheet_key) else {
-            continue;
-        };
-        if images.is_empty() {
+        let images = vm
+            .new_images
+            .get(&plan.sheet_key)
+            .map_or(&[][..], Vec::as_slice);
+        let charts = vm
+            .new_charts
+            .get(&plan.sheet_key)
+            .map_or(&[][..], Vec::as_slice);
+        if images.is_empty() && charts.is_empty() {
             continue;
         }
         let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
@@ -11315,10 +11484,13 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
                 let xml = match passthrough.iter().find(|(n, _)| n == part) {
                     Some((_, bytes)) => String::from_utf8_lossy(bytes).into_owned(),
                     None => {
-                        let source = passthrough_source
-                            .ok_or_else(|| format!("cannot add images: {part} is unavailable"))?;
+                        let source = passthrough_source.ok_or_else(|| {
+                            format!("cannot add images or charts: {part} is unavailable")
+                        })?;
                         let bytes = reader::read_raw_zip_entry_if_present(source, part)?
-                            .ok_or_else(|| format!("cannot add images: {part} is missing"))?;
+                            .ok_or_else(|| {
+                                format!("cannot add images or charts: {part} is missing")
+                            })?;
                         String::from_utf8_lossy(&bytes).into_owned()
                     }
                 };
@@ -11364,8 +11536,35 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             );
             anchors.push_str(&image_anchor_xml(image, shape_id, rid));
         }
-        let drawing_xml = insert_before_root_close(&drawing_xml, &anchors)
-            .ok_or_else(|| format!("cannot add images: {drawing_part} has no wsDr root"))?;
+        let first_chart_id = drawing_shape_max_id(&drawing_xml) + images.len() as u32 + 1;
+        for (shape_id, chart) in (first_chart_id..).zip(charts) {
+            let chart_n = fresh_part_number("xl/charts/chart", ".xml", &passthrough);
+            let chart_part = format!("xl/charts/chart{chart_n}.xml");
+            // Axis ids only need to differ within one chart part.
+            sheet_chart_count += 1;
+            passthrough.push((
+                chart_part.clone(),
+                render_created_chart_xml(chart, sheet_chart_count).into_bytes(),
+            ));
+            surviving_source_parts.insert(chart_part.clone());
+            carried_overrides.push((
+                format!("/{chart_part}"),
+                "application/vnd.openxmlformats-officedocument.drawingml.chart+xml".to_string(),
+            ));
+            let rid = append_worksheet_relationship(
+                &mut passthrough,
+                &mut passthrough_source_names,
+                &source_relationship_parts,
+                &drawing_rels_name,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart",
+                &format!("../charts/chart{chart_n}.xml"),
+                false,
+            );
+            anchors.push_str(&sheet_chart_anchor_xml(chart, shape_id, rid));
+        }
+        let drawing_xml = insert_before_root_close(&drawing_xml, &anchors).ok_or_else(|| {
+            format!("cannot add images or charts: {drawing_part} has no wsDr root")
+        })?;
         passthrough_source_names.retain(|n| *n != drawing_part);
         match passthrough.iter_mut().find(|(n, _)| *n == drawing_part) {
             Some(entry) => entry.1 = drawing_xml.into_bytes(),
@@ -11375,7 +11574,7 @@ fn save_xlsx_impl(vm: &Vm, path: &str, sync: bool, verify_readback: bool) -> Res
             image_sheets_merged.insert(plan.sheet_key.clone());
         } else if source_has_drawing {
             return Err(format!(
-                "cannot add images to sheet '{}': its existing drawing could not be found",
+                "cannot add images or charts to sheet '{}': its existing drawing could not be found",
                 vm.sheet_display_name(&plan.sheet_key)
             ));
         } else {
