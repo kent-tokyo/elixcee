@@ -6865,7 +6865,10 @@ fn parse_cell_ref(r: &str) -> Option<(u32, u32)> {
     // `String` for every `<c r="...">` in a large sheet.  Scan the borrowed
     // bytes instead; lowercase input remains accepted without allocation and
     // malformed/non-ASCII input still returns `None` as before.
-    let bytes = r.trim().as_bytes();
+    let bytes = match r.as_bytes() {
+        b @ [first, .., last] if first.is_ascii_graphic() && last.is_ascii_graphic() => b,
+        _ => r.trim().as_bytes(),
+    };
     let mut split = 0;
     let mut col = 0u32;
     while split < bytes.len() {

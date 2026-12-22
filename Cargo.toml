@@ -93,6 +93,15 @@ toml = "0.8"
 name = "vm_bench"
 harness = false
 
+# Cross-crate inlining (zlib-rs, the XML scanner, the writers): about 10% less
+# wall time on 1M-cell read, write and edit than the default release profile,
+# at the cost of a longer build. PR CI turns it off (.github/workflows/ci*.yml).
+# Applies to the CLI, MCP server, Python wheels and WASM built from this
+# repository, not to crates that depend on elixcee.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # MEASUREMENT-ONLY — not part of the shipped build. crates/elixcee-wasm/build.sh (the
 # script that actually produces what packages/xlsx vendors) calls `wasm-pack build`, which
 # uses the standard `release` profile, not this one; the 237,825-byte artifact reported in

@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Tests only need a correct build; the release profile's LTO would add minutes
+# to every release build here.
+env:
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
 # A new push to a PR branch supersedes the run already in flight for it. Without
 # this, every push queued another full run behind the old one, and the account's
 # concurrent-job limit (not job run time, which is ~6 min end to end) was what

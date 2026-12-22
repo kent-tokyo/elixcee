@@ -7557,14 +7557,16 @@ impl Vm {
                 name
             ));
         }
-        if !self.variables.contains_key(name)
-            && let Some(key) = self.module_variable_key(name)
-        {
+        // Reassigning a local is the common case: reuse its key.
+        if let Some(slot) = self.variables.get_mut(name) {
+            *slot = value;
+            return Ok(());
+        }
+        if let Some(key) = self.module_variable_key(name) {
             self.module_variables.insert(key, value);
             return Ok(());
         }
-        if !self.variables.contains_key(name)
-            && let Some(id) = self.current_class_instance_id()
+        if let Some(id) = self.current_class_instance_id()
             && self.class_declares_field(id, name)
         {
             return self.set_class_field(id, name, value);
@@ -7574,6 +7576,9 @@ impl Vm {
     }
 
     fn is_module_constant(&self, name: &str) -> bool {
+        if self.module_constants.is_empty() {
+            return false;
+        }
         let key = name.to_lowercase();
         self.module_constants.keys().any(|(scope, constant)| {
             constant == &key
