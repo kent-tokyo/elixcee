@@ -1090,6 +1090,45 @@ fn is_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
+/// `str::trim`, skipping the Unicode scan when both ends are printable ASCII.
+#[inline]
+fn trim_fast(s: &str) -> &str {
+    match s.as_bytes() {
+        [first, .., last] if first.is_ascii_graphic() && last.is_ascii_graphic() => s,
+        _ => s.trim(),
+    }
+}
+
+/// `str::parse::<f64>`, with a shortcut for the plain integers that make up
+/// most cells (up to 15 digits, so the conversion is exact).
+#[inline]
+fn parse_number(raw: &str) -> Result<f64, std::num::ParseFloatError> {
+    let b = raw.as_bytes();
+    let (negative, digits) = match b.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, b),
+    };
+    if digits.is_empty() || digits.len() > 15 {
+        return raw.parse();
+    }
+    let mut n = 0u64;
+    for &d in digits {
+        let d = d.wrapping_sub(b'0');
+        if d > 9 {
+            return raw.parse();
+        }
+        n = n * 10 + u64::from(d);
+    }
+    let value = n as f64;
+    Ok(if negative { -value } else { value })
+}
+
+/// Whether `s` may hold an `_xHHHH_` escape.
+#[inline]
+fn has_xstring_escape(s: &str) -> bool {
+    memchr::memchr(b'_', s.as_bytes()).is_some() && s.contains("_x")
+}
+
 impl<'a> Scanner<'a> {
     fn with_capacity(
         s: &'a str,
@@ -1137,6 +1176,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Try to consume `lit` at `pos`.
+    #[inline(always)]
     fn eat(&mut self, lit: &[u8]) -> bool {
         if self.b[self.pos..].starts_with(lit) {
             self.pos += lit.len();
@@ -1229,7 +1269,7 @@ impl<'a> Scanner<'a> {
                 }
                 _ => {
                     let (name, value) = self.attr()?;
-                    if count == names.len() || names[..count].contains(&name) {
+                    if count == names.len() {
                         return None;
                     }
                     names[count] = name;
@@ -1244,6 +1284,9 @@ impl<'a> Scanner<'a> {
                         "customHeight" => &mut attrs.custom_height,
                         "customFormat" => &mut attrs.custom_format,
                         _ => {
+                            if names[..count - 1].contains(&name) {
+                                return None;
+                            }
                             // `attr_get` also matches a prefixed name by its
                             // local part; don't guess which one it would pick.
                             let local = name.rsplit(':').next().unwrap_or(name);
@@ -1692,7 +1735,7 @@ impl<'a> Scanner<'a> {
             let raw: &str = if preserve || kind == "str" {
                 decoded.as_ref()
             } else {
-                decoded.trim()
+                trim_fast(decoded.as_ref())
             };
             match kind {
                 "s" => {
@@ -1702,7 +1745,7 @@ impl<'a> Scanner<'a> {
                     }
                     FastCell::Shared(index as u32)
                 }
-                "" | "n" => match raw.parse::<f64>() {
+                "" | "n" => match parse_number(raw) {
                     Ok(f)
                         if !self.date_xfs.is_empty()
                             && attrs
@@ -1767,7 +1810,7 @@ impl<'a> Scanner<'a> {
     /// `in_xml`) with `_xHHHH_` escapes decoded, borrowed from the XML when
     /// unchanged.
     fn str_cell(&mut self, raw: &str, in_xml: bool) -> FastCell {
-        if raw.contains("_x") {
+        if has_xstring_escape(raw) {
             self.owned.push(decode_xstring(raw).into_owned());
             return FastCell::Owned((self.owned.len() - 1) as u32);
         }
@@ -1785,7 +1828,7 @@ impl<'a> Scanner<'a> {
 
     /// An inline-string cell's text (not trimmed, entities decoded).
     fn text_cell(&mut self, raw: &str, start: usize) -> FastCell {
-        if raw.contains("_x") {
+        if has_xstring_escape(raw) {
             let text = decode_xstring(&xml_unescape_cow(raw)).into_owned();
             self.owned.push(text);
             return FastCell::Owned((self.owned.len() - 1) as u32);
@@ -2372,6 +2415,33 @@ mod tests {
         assert!(scan_worksheet("sheet.xml", xml, None, 0, &budget, &[]).is_err());
         let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"str\"><v>a\u{1}b</v></c></row></sheetData></worksheet>";
         assert!(scan_worksheet("sheet.xml", xml, None, 0, &budget, &[]).is_err());
+    }
+
+    #[test]
+    fn number_shortcut_matches_std_parse() {
+        for text in [
+            "0",
+            "-0",
+            "7",
+            "007",
+            "-42",
+            "999999999999999",
+            "-999999999999999",
+            "1234567890123456789",
+            "1.5",
+            "-1.25e3",
+            "+5",
+            "-",
+            "",
+            "1a",
+            "inf",
+        ] {
+            assert_eq!(
+                parse_number(text).ok().map(f64::to_bits),
+                text.parse::<f64>().ok().map(f64::to_bits),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
