@@ -33,7 +33,7 @@ methods directly.
 
 ## Speed
 
-Measured on the development container (Linux, Python 3.13, pandas 3.1.1,
+Measured before 1.1.0 (December 2026) on the development container (Linux, Python 3.13, pandas 3.1.1,
 openpyxl 3.1.5) with a frame of 10 float columns and one text column:
 
 | rows | elixcee.pandas write | pandas + openpyxl write | elixcee.pandas read | pandas + openpyxl read |

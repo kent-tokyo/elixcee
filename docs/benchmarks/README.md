@@ -4,6 +4,19 @@ These are dated local measurements, not universal library rankings.
 Each report records its own baseline, versions, timing/durability policy,
 validation, raw samples, and limitations. The current source may be newer.
 
+## Which report to use
+
+| Question | Report | elixcee version |
+|---|---|---|
+| How fast is the published version? | [1.2.2 on Apple M4](release-1.2.2-2026-12-21.md) | 1.2.2 |
+| How does it compare with Java, .NET and JavaScript libraries? | [December 9 comparison](fastest-2026-12-09.md) | `main` after 1.0.18 |
+| What changes in the next release? | [1.2.2 → unreleased `main`](../measurements/unreleased-1.2.2-to-main-2026-12-22.md) | `21ed694`, unreleased |
+| How does open-edit-save compare with ClosedXML? | [September 11 comparison](workbook-closedxml-2026-09-11.md) | 1.0.10 |
+
+The other reports below are kept as history. Large-workbook reads, writes and
+edits have been reworked since 1.0.18, so older elixcee times do not describe
+current versions.
+
 ## Run a benchmark
 
 Run these commands from the repository root. Use the source revision and dependency
@@ -16,6 +29,7 @@ virtual environment and check the loaded module with
 |---|---|---|
 | XLSX read and write across Python libraries | `python -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 3 --json python-libraries.json` | [Dependency setup and comparison method](fastest-2026-12-09.md#reproduce) |
 | XLSX read and write across native Rust libraries | `python3 -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --json rust-native.json` | [Setup for the optional Java, .NET, and Node.js participants](fastest-2026-12-09.md#reproduce) |
+| Two or more elixcee builds against each other | Build the native worker in each checkout, then `python3 -I compat/benchmarks/rust-native/compare_builds.py --json builds.json old=PATH new=PATH` | [Build steps](../measurements/unreleased-1.2.2-to-main-2026-12-22.md#reproduce) |
 | In-process VBA, formula, and worksheet operations | `cargo bench --locked --bench vm_bench`. To run one case, add `-- formula_sum_1000`. | [Criterion benchmark cases](../../benches/vm_bench.rs) |
 | Headless VBA workflows through the CLI | `cargo build --locked --release --bin elixcee`, then `python3 -I scripts/benchmark-vba-workflows.py --binary target/release/elixcee --output vba-workflows.json` | [CLI timing and optional RSS sampling](../measurements/v8-vba-workflow-2026-09-12.md) |
 | XLSX-to-Parquet batch export versus a full-list baseline | With `pyarrow` installed alongside the local Python build, run `python -I scripts/measure-tabular-parquet.py --runs 20 > tabular-parquet.json` on macOS or Linux. | [Export timing and peak RSS](../measurements/tabular-parquet-2026-12-20.md) |
@@ -37,7 +51,7 @@ that actually ran before interpreting a comparison.
 
 | Report (2026-11-28) | What it establishes |
 |---|---|
-| [Python libraries](python-libraries-2026-11-28.md) | Python-level read/write vs openpyxl, XlsxWriter, python-calamine on 1.1M cells: fastest writer (3.4× XlsxWriter, 4.5–6.5× openpyxl); reads 2.7× faster than openpyxl `read_only`, 2× slower than calamine |
+| [Python libraries](python-libraries-2026-11-28.md) | Python read/write with 1.0.15 vs openpyxl, XlsxWriter and python-calamine on 1.1M cells: writes 3.5× as fast as XlsxWriter and 5–6× as fast as openpyxl; `read_values` 3.3× as fast as python-calamine, `load_workbook` + `get_range` about level with it. Superseded by the December reports |
 
 | Report (2026-09-11) | What it establishes |
 |---|---|
