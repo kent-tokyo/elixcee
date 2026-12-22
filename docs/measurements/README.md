@@ -13,6 +13,11 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
   cover batch and full-list export at 10,000 and 100,000 rows.
   [Development measurements](tabular-parquet-2026-12-20.md) record earlier runs.
 
+## Unreleased `main`
+
+- [1.2.2 → `main`, 2026-12-22](unreleased-1.2.2-to-main-2026-12-22.md): the same
+  1M-cell workload with 1.2.2, `main`, and `main` with full LTO.
+
 ## VM and writer
 
 - [VM hot paths, 2026-09-05](vm-hotpath-optimization-2026-09-05.md): tile cache, write paths, threshold calibration.

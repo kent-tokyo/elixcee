@@ -1,5 +1,8 @@
 # Python XLSX libraries: elixcee / openpyxl / XlsxWriter / python-calamine
 
+> Measured with elixcee 1.0.15 and superseded by the
+> [1.2.2 report](release-1.2.2-2026-12-21.md#python-xlsx).
+
 Local measurement date: 2026-11-28. **Shared cloud container, not a dedicated
 host.** Raw samples: [python-libraries-2026-11-28.json](python-libraries-2026-11-28.json).
 Script: [compat/benchmarks/python_libraries.py](../../compat/benchmarks/python_libraries.py).
