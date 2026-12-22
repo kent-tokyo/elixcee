@@ -1,0 +1,47 @@
+name: Rerun jobs that never got a runner
+
+# GitHub sometimes has no hosted macOS runner to give: the job waits 30-90 min,
+# is cancelled with "The job was not acquired by Runner of type hosted even
+# after multiple attempts", and the CI run (and the README badge) turns red
+# although nothing was tested. This reruns such a run's failed jobs, and only
+# when every unsuccessful job has that annotation: a real test failure, or a
+# run cancelled because a newer push replaced it, is left alone.
+#
+# No repository code is checked out or run here, so the write token is only
+# ever used for the rerun request.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Rerun if every unsuccessful job was never given a runner
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          if [ -z "$jobs" ]; then
+            echo "No unsuccessful job."
+            exit 0
+          fi
+          for job in $jobs; do
+            messages=$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')
+            if ! grep -q 'was not acquired by Runner' <<<"$messages"; then
+              echo "Job $job ran, or was cancelled for another reason. Not rerunning."
+              exit 0
+            fi
+          done
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
