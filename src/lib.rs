@@ -2034,7 +2034,9 @@ impl PyVm {
     /// a list of dicts with ``values``, ``categories`` and ``title``.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (chart_type, series, cell = "E2", title = None, x_title = None, y_title = None, legend = Some("r"), grouping = None, horizontal = false, width = 15.0, height = 7.5, sheet = None))]
-    #[pyo3(text_signature = "($self, chart_type, series, cell=\"E2\", title=None, x_title=None, y_title=None, legend=\"r\", grouping=None, horizontal=False, width=15.0, height=7.5, sheet=None)")]
+    #[pyo3(
+        text_signature = "($self, chart_type, series, cell=\"E2\", title=None, x_title=None, y_title=None, legend=\"r\", grouping=None, horizontal=False, width=15.0, height=7.5, sheet=None)"
+    )]
     fn add_sheet_chart(
         &mut self,
         chart_type: &str,
