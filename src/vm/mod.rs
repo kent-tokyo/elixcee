@@ -16,7 +16,7 @@ use crate::parser::{self, EntrypointResolution};
 mod borders;
 pub mod doc_props;
 mod filters;
-mod formatting;
+pub(crate) mod formatting;
 mod host_io;
 mod merge;
 pub mod outline;

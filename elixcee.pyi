@@ -1719,8 +1719,8 @@ class Vm:
 
         - ``font``: ``bold``, ``italic``, ``underline``, ``strike`` (bool),
           ``size`` (number), ``color`` (hex), ``name`` (str).
-        - ``fill``: ``type`` (only ``"solid"``), ``color`` (hex, required).
-          Replaces the whole fill.
+        - ``fill``: ``type`` (``"solid"`` with ``color``, or ``"none"`` to remove
+          the fill). Replaces the whole fill.
         - ``border``: ``left``/``right``/``top``/``bottom``/``diagonal``, each a
           dict with ``style`` (e.g. ``"thin"``) and/or ``color``.
         - ``alignment``: ``horizontal``, ``vertical`` (str), ``wrap_text``
@@ -1732,6 +1732,12 @@ class Vm:
         Colors are ``"RRGGBB"`` or ``"AARRGGBB"`` (optional ``#``); theme colors
         cannot be set. Raises ``ValueError``/``TypeError`` on malformed input.
         """
+        ...
+
+    def get_style(self, addr: str, sheet: str | None = None) -> dict[str, Any]:
+        """Return one cell's effective style as nested dicts with the keys
+        :meth:`set_style` accepts: ``font``, ``fill``, ``border``, ``alignment``
+        and ``protection``. Theme colors read back as ``None``."""
         ...
 
     def set_row_style(

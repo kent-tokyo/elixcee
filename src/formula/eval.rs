@@ -1163,7 +1163,7 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "CLEAN" => func_clean(args, cells),
         "T" => func_t(args, cells),
         "FIXED" => func_fixed(args, cells),
-        "DOLLAR" => func_dollar(args, cells),
+        "DOLLAR" | "USDOLLAR" => func_dollar(args, cells),
         "BAHTTEXT" => func_bahttext(args, cells),
         "BASE" => func_base(args, cells),
         "DECIMAL" => func_decimal(args, cells),

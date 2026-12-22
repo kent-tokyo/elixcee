@@ -75,23 +75,36 @@ const MAX_READ_CELLS: usize = 10_000;
 /// Per-cell writes over bigger ranges (not whole rows/columns) are refused.
 const MAX_WRITE_CELLS: usize = 1_000_000;
 
+/// The five border sides in `CellFormat::border` order.
+pub(crate) const BORDER_SIDES: [&str; 5] = ["left", "right", "top", "bottom", "diagonal"];
+
+/// One side of a cell border as read back.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct BorderSideFormat {
+    pub(crate) style: Option<String>,
+    pub(crate) rgb: Option<u32>,
+}
+
 /// One cell's effective formatting.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct CellFormat {
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    strike: bool,
-    size: f64,
-    name: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
+    pub(crate) strike: bool,
+    pub(crate) size: f64,
+    pub(crate) name: String,
     /// `0xRRGGBB`; `None` is automatic (black).
-    font_rgb: Option<u32>,
+    pub(crate) font_rgb: Option<u32>,
     /// `0xRRGGBB` solid fill; `None` is no fill.
-    fill_rgb: Option<u32>,
-    horizontal: String,
-    vertical: String,
-    wrap: bool,
-    indent: u32,
+    pub(crate) fill_rgb: Option<u32>,
+    pub(crate) horizontal: String,
+    pub(crate) vertical: String,
+    pub(crate) wrap: bool,
+    pub(crate) indent: u32,
+    pub(crate) border: [BorderSideFormat; 5],
+    pub(crate) locked: bool,
+    pub(crate) hidden: bool,
 }
 
 /// The loaded workbook's `cellXfs`, resolved to formats.
@@ -108,6 +121,7 @@ fn builtin_default() -> CellFormat {
         name: "Calibri".to_string(),
         horizontal: "general".to_string(),
         vertical: "bottom".to_string(),
+        locked: true,
         ..CellFormat::default()
     }
 }
@@ -184,6 +198,13 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// The effective style of one cell: loaded `styles.xml` plus pending edits.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) fn cell_format(&mut self, sheet: &str, row: u32, col: u32) -> CellFormat {
+        self.ensure_loaded_formats();
+        self.effective_format(sheet, row, col)
     }
 
     fn effective_format(&self, sheet: &str, row: u32, col: u32) -> CellFormat {
@@ -543,6 +564,31 @@ fn apply_edit(format: &mut CellFormat, edit: &StyleAttrEdit) {
             format.indent = indent;
         }
     }
+    if let Some(border) = &edit.border {
+        let sides = [
+            &border.left,
+            &border.right,
+            &border.top,
+            &border.bottom,
+            &border.diagonal,
+        ];
+        for (slot, side) in format.border.iter_mut().zip(sides) {
+            if let Some(side) = side {
+                *slot = BorderSideFormat {
+                    style: side.style.clone(),
+                    rgb: side.color_argb.as_deref().and_then(argb_to_rgb),
+                };
+            }
+        }
+    }
+    if let Some(protection) = &edit.protection {
+        if let Some(locked) = protection.locked {
+            format.locked = locked;
+        }
+        if let Some(hidden) = protection.hidden {
+            format.hidden = hidden;
+        }
+    }
 }
 
 /// VBA colors are `R + G*256 + B*65536`.
@@ -663,6 +709,26 @@ fn rgb_attr(tag: Option<&str>) -> Option<u32> {
         .and_then(|argb| argb_to_rgb(&argb))
 }
 
+/// The `left`/`right`/... children of one `<border>` record.
+fn parse_border(border: &str) -> [BorderSideFormat; 5] {
+    BORDER_SIDES.map(|name| {
+        let Some(tag) = child_tag(border, name) else {
+            return BorderSideFormat::default();
+        };
+        let start = tag.as_ptr() as usize - border.as_ptr() as usize;
+        let inner = if tag.ends_with("/>") {
+            ""
+        } else {
+            let rest = &border[start..];
+            &rest[..rest.find(&format!("</{name}>")).unwrap_or(rest.len())]
+        };
+        BorderSideFormat {
+            style: attr(tag, "style"),
+            rgb: rgb_attr(child_tag(inner, "color")),
+        }
+    })
+}
+
 fn parse_loaded_formats(xml: &str) -> LoadedFormats {
     let fonts: Vec<CellFormat> = reader::extract_records(xml, "fonts", "font")
         .iter()
@@ -695,6 +761,10 @@ fn parse_loaded_formats(xml: &str) -> LoadedFormats {
             rgb_attr(child_tag(fill, "fgColor"))
         })
         .collect();
+    let borders: Vec<[BorderSideFormat; 5]> = reader::extract_records(xml, "borders", "border")
+        .iter()
+        .map(|border| parse_border(border))
+        .collect();
     let default = fonts.first().cloned().unwrap_or_else(builtin_default);
     let xfs = reader::extract_records(xml, "cellXfs", "xf")
         .iter()
@@ -708,6 +778,18 @@ fn parse_loaded_formats(xml: &str) -> LoadedFormats {
             format.fill_rgb = attr(head, "fillId")
                 .and_then(|id| id.parse::<usize>().ok())
                 .and_then(|id| fills.get(id).copied().flatten());
+            if let Some(border) = attr(head, "borderId")
+                .and_then(|id| id.parse::<usize>().ok())
+                .and_then(|id| borders.get(id))
+            {
+                format.border = border.clone();
+            }
+            if let Some(protection) = child_tag(xf, "protection") {
+                if let Some(v) = attr(protection, "locked") {
+                    format.locked = v == "1" || v == "true";
+                }
+                format.hidden = attr(protection, "hidden").is_some_and(|v| v == "1" || v == "true");
+            }
             if let Some(alignment) = child_tag(xf, "alignment") {
                 if let Some(h) = attr(alignment, "horizontal") {
                     format.horizontal = h;

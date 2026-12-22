@@ -59,11 +59,13 @@ What you gain over openpyxl:
 | `ws.sheet_view.zoomScale/showGridLines/showRowColHeaders/showZeros/rightToLeft` | Yes |
 | `ws.row_breaks.append(Break(id=10))`, `ws.col_breaks`, `ws.page_breaks` | Yes (`elixcee.openpyxl.Break`, also `worksheet.pagebreak.Break`) |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
-| `Font`, `PatternFill`, `Border`, `Alignment` objects | Not modelled; use `wb.vm.set_style(addr, font={...})` |
-| `ws.conditional_formatting.add(...)` | Use `wb.vm.add_conditional_format("A1:A10", "cellIs", operator=">", formula="50", fill_color="FFC7CE")`; also expression, text, top/bottom, average, duplicates, color scales and data bars |
+| `cell.font/fill/border/alignment/protection`, `Font`, `PatternFill`, `Border`, `Side`, `Alignment`, `Protection` (`elixcee.openpyxl.styles`) | Yes, read and write. Solid fills only; theme colors read as `None`; unset font name/size keep the current values. `Vm.get_style` reads the same data |
+| `ws.conditional_formatting.add(range, rule)` | Yes for `CellIsRule`, `FormulaRule`, `ColorScaleRule` (min/50th percentile/max) and `DataBarRule` (min to max) from `elixcee.openpyxl.formatting.rule`. Other kinds: `wb.vm.add_conditional_format` |
 | `ws.add_image(Image("logo.png"), "B2")` | Yes (`elixcee.openpyxl.Image`, also `drawing.image.Image`); PNG, JPEG, GIF from a path, bytes or file object. Existing charts and pictures are kept |
-| Charts, data validation objects | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
-| File-like objects for `load_workbook`/`save` | Not yet; pass a path |
+| `DataValidation`, `ws.add_data_validation(dv)`, `dv.add(...)` | Yes (`elixcee.openpyxl.worksheet.datavalidation`); written on save |
+| `Table`, `TableStyleInfo`, `ws.add_table`, `ws.tables` | Yes (`elixcee.openpyxl.worksheet.table`). Header cells must be filled first; only the style name is applied |
+| Charts | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
+| File-like objects for `load_workbook`/`save` (`io.BytesIO`) | Yes, binary mode |
 
 The underlying `Vm` is always available as `wb.vm` for everything else in
 [elixcee.pyi](../elixcee.pyi).

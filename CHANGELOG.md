@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- `elixcee.openpyxl`: `cell.font`, `fill`, `border`, `alignment` and `protection`
+  read and write with `Font`, `PatternFill`, `Border`, `Side`, `Alignment` and
+  `Protection` objects (also `Vm.get_style`); `load_workbook` and `save` accept
+  binary file objects such as `io.BytesIO`; `DataValidation`, conditional
+  formatting rules and `Table` objects work as in openpyxl.
+- `USDOLLAR` formula function (same as `DOLLAR`).
+- `Vm.set_style(fill={"type": "none"})` removes a cell's fill.
+
 ### Performance
 - Release builds now use full LTO with one codegen unit (CLI, MCP server, Python wheels), and cell parsing in the `.xlsx` reader and VBA local-variable assignment are cheaper. Measured on 1M cells (4 vCPU Linux, median): `load_workbook` and edit+save about 20% faster, `read_values` and in-memory write about 6-9% faster, streaming write unchanged; VBA loop benchmarks about 20% faster. Crates that depend on `elixcee` use their own profile and only get the code changes.
 
