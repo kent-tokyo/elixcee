@@ -479,6 +479,11 @@ fn extract_font_edit(dict: &Bound<'_, PyDict>) -> PyResult<reader::FontEdit> {
 #[cfg(feature = "python")]
 fn extract_fill_edit(dict: &Bound<'_, PyDict>) -> PyResult<FillEdit> {
     let fill_type = dict_str(dict, "type")?.unwrap_or_else(|| "solid".to_string());
+    if fill_type == "none" {
+        return Ok(FillEdit {
+            color_argb: reader::NO_FILL.to_string(),
+        });
+    }
     if fill_type != "solid" {
         return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
             "fill['type'] {fill_type:?} not supported yet -- only \"solid\" is implemented \
@@ -3653,6 +3658,75 @@ impl PyVm {
         };
         self.inner.set_style_on_sheet(&key, r1, c1, r2, c2, &edit);
         Ok(())
+    }
+
+    /// Return one cell's effective style as nested dicts with the same keys
+    /// :meth:`set_style` accepts: ``font``, ``fill``, ``border``, ``alignment``
+    /// and ``protection``. Theme colors read back as ``None``.
+    ///
+    /// Raises ``ValueError`` if *addr* is not one cell or *sheet* is unknown.
+    #[pyo3(signature = (addr, sheet = None))]
+    fn get_style(
+        &mut self,
+        py: Python<'_>,
+        addr: &str,
+        sheet: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        let ((row, col), end) =
+            validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        if end != (row, col) {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "get_style takes a single cell",
+            ));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let format = self.inner.cell_format(&key, row, col);
+        let argb = |rgb: Option<u32>| rgb.map(|rgb| format!("FF{rgb:06X}"));
+
+        let font = PyDict::new(py);
+        font.set_item("bold", format.bold)?;
+        font.set_item("italic", format.italic)?;
+        font.set_item("underline", format.underline)?;
+        font.set_item("strike", format.strike)?;
+        font.set_item("size", format.size)?;
+        font.set_item("name", &format.name)?;
+        font.set_item("color", argb(format.font_rgb))?;
+        let fill = PyDict::new(py);
+        fill.set_item(
+            "type",
+            if format.fill_rgb.is_some() {
+                "solid"
+            } else {
+                "none"
+            },
+        )?;
+        fill.set_item("color", argb(format.fill_rgb))?;
+        let border = PyDict::new(py);
+        for (name, side) in vm::formatting::BORDER_SIDES.iter().zip(&format.border) {
+            let dict = PyDict::new(py);
+            dict.set_item("style", &side.style)?;
+            dict.set_item("color", argb(side.rgb))?;
+            border.set_item(name, dict)?;
+        }
+        let alignment = PyDict::new(py);
+        alignment.set_item("horizontal", &format.horizontal)?;
+        alignment.set_item("vertical", &format.vertical)?;
+        alignment.set_item("wrap_text", format.wrap)?;
+        alignment.set_item("indent", format.indent)?;
+        let protection = PyDict::new(py);
+        protection.set_item("locked", format.locked)?;
+        protection.set_item("hidden", format.hidden)?;
+
+        let style = PyDict::new(py);
+        style.set_item("font", font)?;
+        style.set_item("fill", fill)?;
+        style.set_item("border", border)?;
+        style.set_item("alignment", alignment)?;
+        style.set_item("protection", protection)?;
+        Ok(style.into_any().unbind())
     }
 
     /// Sets 1-based *row*'s DEFAULT style (0.15.0-C2) — applies to any cell in *row*

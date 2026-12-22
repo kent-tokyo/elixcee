@@ -28,13 +28,22 @@ Differences from openpyxl, by design:
 * ``load_workbook(..., data_only=False)`` returns formulas as ``"=..."``
   strings like openpyxl; ``data_only=True`` returns the computed values. Unlike
   openpyxl, elixcee can compute them: call :meth:`Workbook.calculate`.
-* Font/fill/border objects are not modelled. Use ``wb.vm.set_style(...)``.
+* ``cell.font`` / ``fill`` / ``border`` / ``alignment`` / ``protection`` are
+  read and written like openpyxl, but theme colors read back as ``None`` and
+  only solid fills are supported.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import io as _io
+import os as _os
 import re as _re
+import sys as _sys
+import tempfile as _tempfile
+import types as _types
+import weakref as _weakref
+import zipfile as _zipfile
 from typing import Any, Iterable, Iterator
 
 # Set by the extension module when it registers this submodule.
@@ -55,6 +64,20 @@ __all__ = [
     "CellRichText",
     "TextBlock",
     "InlineFont",
+    "Color",
+    "Font",
+    "PatternFill",
+    "Side",
+    "Border",
+    "Alignment",
+    "Protection",
+    "DataValidation",
+    "CellIsRule",
+    "FormulaRule",
+    "ColorScaleRule",
+    "DataBarRule",
+    "Table",
+    "TableStyleInfo",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -955,6 +978,476 @@ def _as_formula(text: str) -> str:
     return text if text.startswith("=") else "=" + text
 
 
+# ── styles ─────────────────────────────────────────────────────────────────
+
+
+class _Frozen:
+    """A value object: openpyxl styles are replaced, not edited in place."""
+
+    _fields: tuple[str, ...] = ()
+
+    def _init(self, **values: Any) -> None:
+        for name, value in values.items():
+            object.__setattr__(self, name, value)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(
+            f"{type(self).__name__} is immutable; assign a new object to the cell "
+            "(or use .copy(...))"
+        )
+
+    def copy(self, **changes: Any) -> Any:
+        values = {name: getattr(self, name) for name in self._fields}
+        values.update(changes)
+        return type(self)(**values)
+
+    def __copy__(self) -> Any:
+        return self.copy()
+
+    def __eq__(self, other: object) -> bool:
+        return type(other) is type(self) and all(
+            getattr(self, n) == getattr(other, n) for n in self._fields
+        )
+
+    def __hash__(self) -> int:
+        return hash(tuple(getattr(self, n) for n in self._fields))
+
+    def __repr__(self) -> str:
+        body = ", ".join(f"{n}={getattr(self, n)!r}" for n in self._fields)
+        return f"{type(self).__name__}({body})"
+
+
+def _argb(color: Any) -> str | None:
+    if color is None:
+        return None
+    if isinstance(color, Color):
+        return color.rgb
+    text = str(color).lstrip("#").upper()
+    if not _re.fullmatch(r"(?:[0-9A-F]{6}|[0-9A-F]{8})", text):
+        raise ValueError(f"color must be a hex RGB or ARGB string, got {color!r}")
+    return "00" + text if len(text) == 6 else text
+
+
+class Color(_Frozen):
+    """``openpyxl.styles.Color`` (literal RGB colors only)."""
+
+    _fields = ("rgb",)
+
+    def __init__(self, rgb: str = "00000000") -> None:
+        self._init(rgb=_argb(rgb))
+
+
+def _color(value: Any) -> Color | None:
+    return None if value is None else Color(_argb(value))
+
+
+class Font(_Frozen):
+    """``openpyxl.styles.Font``. Unset *name*, *size* and *color* keep the
+    cell's current values when assigned."""
+
+    _fields = ("name", "size", "bold", "italic", "underline", "strike", "color")
+
+    def __init__(
+        self,
+        name: str | None = None,
+        size: float | None = None,
+        bold: bool = False,
+        italic: bool = False,
+        underline: str | None = None,
+        strike: bool = False,
+        color: Any = None,
+        sz: float | None = None,
+        b: bool | None = None,
+        i: bool | None = None,
+        u: str | None = None,
+        strikethrough: bool | None = None,
+    ) -> None:
+        self._init(
+            name=name,
+            size=sz if size is None else size,
+            bold=bool(b if b is not None else bold),
+            italic=bool(i if i is not None else italic),
+            underline=u if underline is None else underline,
+            strike=bool(strikethrough if strikethrough is not None else strike),
+            color=_color(color),
+        )
+
+    b = property(lambda self: self.bold)
+    i = property(lambda self: self.italic)
+    u = property(lambda self: self.underline)
+    sz = property(lambda self: self.size)
+
+    def _to_dict(self, current: dict) -> dict:
+        out = {
+            "bold": self.bold,
+            "italic": self.italic,
+            "underline": self.underline not in (None, "none"),
+            "strike": self.strike,
+        }
+        if self.name is not None:
+            out["name"] = self.name
+        if self.size is not None:
+            out["size"] = float(self.size)
+        if self.color is not None:
+            out["color"] = self.color.rgb
+        elif current["color"] is not None:
+            out["color"] = "FF000000"
+        return out
+
+    @classmethod
+    def _from_dict(cls, d: dict) -> "Font":
+        return cls(
+            name=d["name"], size=d["size"], bold=d["bold"], italic=d["italic"],
+            underline="single" if d["underline"] else None, strike=d["strike"],
+            color=d["color"],
+        )
+
+
+class PatternFill(_Frozen):
+    """``openpyxl.styles.PatternFill``; only ``"solid"`` or no fill."""
+
+    _fields = ("fill_type", "start_color", "end_color")
+
+    def __init__(
+        self,
+        fill_type: str | None = None,
+        start_color: Any = None,
+        end_color: Any = None,
+        patternType: str | None = None,
+        fgColor: Any = None,
+        bgColor: Any = None,
+    ) -> None:
+        self._init(
+            fill_type=patternType if fill_type is None else fill_type,
+            start_color=_color(fgColor if start_color is None else start_color),
+            end_color=_color(bgColor if end_color is None else end_color),
+        )
+
+    patternType = property(lambda self: self.fill_type)
+    fgColor = property(lambda self: self.start_color)
+    bgColor = property(lambda self: self.end_color)
+
+    def _to_dict(self, current: dict) -> dict:
+        if self.fill_type in (None, "none"):
+            return {"type": "none"}
+        if self.fill_type != "solid":
+            raise ValueError(f"only solid fills are supported, not {self.fill_type!r}")
+        if self.start_color is None:
+            raise ValueError("a solid fill needs start_color (or fgColor)")
+        return {"type": "solid", "color": self.start_color.rgb}
+
+    @classmethod
+    def _from_dict(cls, d: dict) -> "PatternFill":
+        if d["type"] != "solid":
+            return cls()
+        return cls("solid", start_color=d["color"])
+
+
+class Side(_Frozen):
+    """``openpyxl.styles.Side``. ``style=None`` removes the side."""
+
+    _fields = ("style", "color")
+
+    def __init__(self, style: str | None = None, color: Any = None, border_style: str | None = None) -> None:
+        self._init(style=border_style if style is None else style, color=_color(color))
+
+    border_style = property(lambda self: self.style)
+
+    def _to_dict(self) -> dict:
+        out: dict = {}
+        if self.style is not None:
+            out["style"] = self.style
+            if self.color is not None:
+                out["color"] = self.color.rgb
+        return out
+
+
+class Border(_Frozen):
+    """``openpyxl.styles.Border``."""
+
+    _fields = ("left", "right", "top", "bottom", "diagonal")
+
+    def __init__(
+        self,
+        left: Side | None = None,
+        right: Side | None = None,
+        top: Side | None = None,
+        bottom: Side | None = None,
+        diagonal: Side | None = None,
+    ) -> None:
+        self._init(
+            left=left or Side(), right=right or Side(), top=top or Side(),
+            bottom=bottom or Side(), diagonal=diagonal or Side(),
+        )
+
+    def _to_dict(self, current: dict) -> dict:
+        return {name: getattr(self, name)._to_dict() for name in self._fields}
+
+    @classmethod
+    def _from_dict(cls, d: dict) -> "Border":
+        return cls(**{n: Side(d[n]["style"], d[n]["color"]) for n in cls._fields})
+
+
+class Alignment(_Frozen):
+    """``openpyxl.styles.Alignment`` (horizontal, vertical, wrap, indent)."""
+
+    _fields = ("horizontal", "vertical", "wrap_text", "indent")
+
+    def __init__(
+        self,
+        horizontal: str | None = None,
+        vertical: str | None = None,
+        wrap_text: bool | None = None,
+        indent: int = 0,
+        wrapText: bool | None = None,
+    ) -> None:
+        self._init(
+            horizontal=horizontal,
+            vertical=vertical,
+            wrap_text=wrapText if wrap_text is None else wrap_text,
+            indent=indent,
+        )
+
+    wrapText = property(lambda self: self.wrap_text)
+
+    def _to_dict(self, current: dict) -> dict:
+        return {
+            "horizontal": self.horizontal or "general",
+            "vertical": self.vertical or "bottom",
+            "wrap_text": bool(self.wrap_text),
+            "indent": int(self.indent),
+        }
+
+    @classmethod
+    def _from_dict(cls, d: dict) -> "Alignment":
+        return cls(
+            horizontal=None if d["horizontal"] == "general" else d["horizontal"],
+            vertical=None if d["vertical"] == "bottom" else d["vertical"],
+            wrap_text=d["wrap_text"] or None,
+            indent=d["indent"],
+        )
+
+
+class Protection(_Frozen):
+    """``openpyxl.styles.Protection``."""
+
+    _fields = ("locked", "hidden")
+
+    def __init__(self, locked: bool = True, hidden: bool = False) -> None:
+        self._init(locked=locked, hidden=hidden)
+
+    def _to_dict(self, current: dict) -> dict:
+        return {"locked": bool(self.locked), "hidden": bool(self.hidden)}
+
+    @classmethod
+    def _from_dict(cls, d: dict) -> "Protection":
+        return cls(d["locked"], d["hidden"])
+
+
+_STYLE_PARTS = {
+    "font": Font,
+    "fill": PatternFill,
+    "border": Border,
+    "alignment": Alignment,
+    "protection": Protection,
+}
+
+
+def _style_property(part: str) -> property:
+    kind = _STYLE_PARTS[part]
+
+    def get(cell: "Cell") -> Any:
+        return kind._from_dict(cell._style()[part])
+
+    def set_(cell: "Cell", value: Any) -> None:
+        if not isinstance(value, kind):
+            raise TypeError(f"cell.{part} must be a {kind.__name__}")
+        current = cell._style()[part]
+        cell.parent._vm.set_style(
+            cell.coordinate, sheet=cell.parent.title, **{part: value._to_dict(current)}
+        )
+
+    return property(get, set_)
+
+
+# ── data validation, conditional formatting, tables ────────────────────────
+
+
+class DataValidation:
+    """``openpyxl.worksheet.datavalidation.DataValidation``. Add it to a sheet
+    with ``ws.add_data_validation(dv)`` and give it cells with ``dv.add(...)``;
+    it is written when the workbook is saved."""
+
+    def __init__(
+        self,
+        type: str | None = None,
+        formula1: str | None = None,
+        formula2: str | None = None,
+        allow_blank: bool = False,
+        operator: str | None = None,
+        errorStyle: str | None = None,
+        errorTitle: str | None = None,
+        error: str | None = None,
+        promptTitle: str | None = None,
+        prompt: str | None = None,
+        allowBlank: bool | None = None,
+        sqref: str | None = None,
+    ) -> None:
+        self.type = type
+        self.formula1 = formula1
+        self.formula2 = formula2
+        self.allow_blank = allow_blank if allowBlank is None else allowBlank
+        self.operator = operator
+        self.errorStyle = errorStyle
+        self.errorTitle = errorTitle
+        self.error = error
+        self.promptTitle = promptTitle
+        self.prompt = prompt
+        self._ranges: list[str] = sqref.split() if sqref else []
+
+    @property
+    def sqref(self) -> str:
+        return " ".join(self._ranges)
+
+    def add(self, cell: "str | Cell") -> None:
+        self._ranges.append(cell.coordinate if isinstance(cell, Cell) else str(cell))
+
+
+class _Rule:
+    def __init__(self, kind: str, **kwargs: Any) -> None:
+        self.kind = kind
+        self.kwargs = kwargs
+
+
+def _rule_style(font: "Font | None", fill: "PatternFill | None") -> dict:
+    out: dict = {}
+    if font is not None:
+        out.update(bold=font.bold, italic=font.italic, underline=font.underline not in (None, "none"))
+        if font.color is not None:
+            out["font_color"] = font.color.rgb
+    if fill is not None:
+        color = fill.end_color or fill.start_color
+        if color is not None:
+            out["fill_color"] = color.rgb
+    return out
+
+
+def CellIsRule(
+    operator: str | None = None,
+    formula: list | None = None,
+    stopIfTrue: bool | None = None,
+    font: "Font | None" = None,
+    border: Any = None,
+    fill: "PatternFill | None" = None,
+) -> _Rule:
+    if border is not None:
+        raise ValueError("borders in conditional formats are not supported")
+    formula = [str(f) for f in formula or []]
+    return _Rule(
+        "cellIs",
+        operator=operator,
+        formula=formula[0] if formula else None,
+        formula2=formula[1] if len(formula) > 1 else None,
+        stop_if_true=bool(stopIfTrue),
+        **_rule_style(font, fill),
+    )
+
+
+def FormulaRule(
+    formula: list | None = None,
+    stopIfTrue: bool | None = None,
+    font: "Font | None" = None,
+    border: Any = None,
+    fill: "PatternFill | None" = None,
+) -> _Rule:
+    if border is not None:
+        raise ValueError("borders in conditional formats are not supported")
+    return _Rule(
+        "expression",
+        formula=str(formula[0]) if formula else None,
+        stop_if_true=bool(stopIfTrue),
+        **_rule_style(font, fill),
+    )
+
+
+def _fixed_scale(start_type: Any, mid_type: Any, mid_value: Any, end_type: Any) -> None:
+    if start_type not in (None, "min") or end_type not in (None, "max"):
+        raise ValueError("only min-to-max scales are supported")
+    if mid_type not in (None, "percentile") or (mid_type and mid_value not in (None, 50)):
+        raise ValueError("the midpoint of a color scale must be the 50th percentile")
+
+
+def ColorScaleRule(
+    start_type: str | None = None,
+    start_value: Any = None,
+    start_color: Any = None,
+    mid_type: str | None = None,
+    mid_value: Any = None,
+    mid_color: Any = None,
+    end_type: str | None = None,
+    end_value: Any = None,
+    end_color: Any = None,
+) -> _Rule:
+    _fixed_scale(start_type, mid_type, mid_value, end_type)
+    colors = [_argb(c) for c in (start_color, mid_color, end_color) if c is not None]
+    return _Rule("colorScale", colors=colors)
+
+
+def DataBarRule(
+    start_type: str | None = None,
+    start_value: Any = None,
+    end_type: str | None = None,
+    end_value: Any = None,
+    color: Any = None,
+) -> _Rule:
+    _fixed_scale(start_type, None, None, end_type)
+    return _Rule("dataBar", color=_argb(color))
+
+
+class _ConditionalFormatting:
+    def __init__(self, ws: "Worksheet") -> None:
+        self._ws = ws
+
+    def add(self, range_string: str, cfRule: _Rule) -> None:
+        self._ws._vm.add_conditional_format(
+            range_string, cfRule.kind, sheet=self._ws.title, **cfRule.kwargs
+        )
+
+
+class TableStyleInfo:
+    """``openpyxl.worksheet.table.TableStyleInfo``. Only *name* is applied."""
+
+    def __init__(
+        self,
+        name: str | None = None,
+        showFirstColumn: bool = False,
+        showLastColumn: bool = False,
+        showRowStripes: bool = False,
+        showColumnStripes: bool = False,
+    ) -> None:
+        self.name = name
+        self.showFirstColumn = showFirstColumn
+        self.showLastColumn = showLastColumn
+        self.showRowStripes = showRowStripes
+        self.showColumnStripes = showColumnStripes
+
+
+class Table:
+    """``openpyxl.worksheet.table.Table``."""
+
+    def __init__(
+        self,
+        displayName: str | None = None,
+        ref: str | None = None,
+        name: str | None = None,
+        tableStyleInfo: TableStyleInfo | None = None,
+    ) -> None:
+        self.displayName = displayName or name
+        self.name = name or displayName
+        self.ref = ref
+        self.tableStyleInfo = tableStyleInfo
+
+
 class Cell:
     """One worksheet cell. Read and write :attr:`value` like openpyxl."""
 
@@ -1022,6 +1515,15 @@ class Cell:
     @property
     def is_date(self) -> bool:
         return _is_date_format(self.parent._number_format(self.row, self.column))
+
+    def _style(self) -> dict:
+        return self.parent._vm.get_style(self.coordinate, sheet=self.parent.title)
+
+    font = _style_property("font")
+    fill = _style_property("fill")
+    border = _style_property("border")
+    alignment = _style_property("alignment")
+    protection = _style_property("protection")
 
     def offset(self, row: int = 0, column: int = 0) -> "Cell":
         return self.parent.cell(self.row + row, self.column + column)
@@ -1375,6 +1877,34 @@ class Worksheet:
             sheet=self._title,
         )
 
+    def add_data_validation(self, data_validation: DataValidation) -> None:
+        """Attach *data_validation*; its ranges are written on ``wb.save``."""
+        self.parent._validations.append((self, data_validation, 0))
+
+    @property
+    def conditional_formatting(self) -> _ConditionalFormatting:
+        return _ConditionalFormatting(self)
+
+    def add_table(self, table: Table) -> None:
+        """Create a table over ``table.ref``; its header cells must be filled."""
+        if table.ref is None or table.displayName is None:
+            raise ValueError("a table needs a displayName and a ref")
+        style = table.tableStyleInfo.name if table.tableStyleInfo else None
+        self._vm.create_table(
+            table.ref, sheet=self._title, name=table.name,
+            display_name=table.displayName, style_name=style,
+        )
+
+    @property
+    def tables(self) -> dict[str, Table]:
+        return {
+            t["display_name"]: Table(
+                t["display_name"], t["ref"], name=t["name"],
+                tableStyleInfo=TableStyleInfo(t["style_name"]) if t["style_name"] else None,
+            )
+            for t in self._vm.tables(sheet=self._title)
+        }
+
     # ── structure ──────────────────────────────────────────────────────────
     def insert_rows(self, idx: int, amount: int = 1) -> None:
         self._vm.insert_rows(idx, amount, sheet=self._title)
@@ -1553,6 +2083,10 @@ class Workbook:
         # load_workbook(rich_text=True)); rich text set in this session always is.
         self._rich_text = rich_text
         self._session_rich_text = False
+        # (sheet, DataValidation, number of its ranges already written)
+        self._validations: list[tuple] = []
+        # Suffix of the loaded file, used when saving to a file object.
+        self._suffix = ".xlsx"
         self._sheets: dict[str, Worksheet] = {}
         titles = self.sheetnames
         active_key = _vm.active_sheet()
@@ -1683,15 +2217,70 @@ class Workbook:
         """Recalculate every supported formula (not available in openpyxl)."""
         self.vm.recalculate()
 
-    def save(self, filename: str) -> None:
+    def _flush_validations(self) -> None:
+        for index, (ws, dv, written) in enumerate(self._validations):
+            ranges = dv._ranges[written:]
+            if not ranges:
+                continue
+            ws._vm.add_data_validation(
+                " ".join(ranges), dv.type or "any", operator=dv.operator,
+                formula1=dv.formula1, formula2=dv.formula2,
+                allow_blank=dv.allow_blank, prompt_title=dv.promptTitle,
+                prompt=dv.prompt, error_style=dv.errorStyle,
+                error_title=dv.errorTitle, error=dv.error, sheet=ws.title,
+            )
+            self._validations[index] = (ws, dv, len(dv._ranges))
+
+    def save(self, filename: Any) -> None:
+        """Save to a path or a binary file object (such as ``io.BytesIO``)."""
+        self._flush_validations()
         self.vm.set_sheet(self._active_title)
-        self.vm.save_workbook(str(filename))
+        if not hasattr(filename, "write"):
+            self.vm.save_workbook(str(filename))
+            return
+        with _tempfile.TemporaryDirectory() as directory:
+            path = _os.path.join(directory, "workbook" + self._suffix)
+            self.vm.save_workbook_fast(path)
+            with open(path, "rb") as stream:
+                filename.write(stream.read())
 
     def close(self) -> None:
         """No-op, for openpyxl compatibility."""
 
     def __repr__(self) -> str:
         return f"<Workbook sheets={self.sheetnames!r}>"
+
+
+def _suffix_of(data: bytes) -> str:
+    try:
+        with _zipfile.ZipFile(_io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+    except _zipfile.BadZipFile:
+        return ".xlsx"
+    if "xl/vbaProject.bin" in names:
+        return ".xlsm"
+    if "content.xml" in names and "xl/workbook.xml" not in names:
+        return ".ods"
+    return ".xlsx"
+
+
+def _spool(stream: Any) -> tuple[str, str]:
+    """Copy a binary file object to a temporary file: ``(path, suffix)``."""
+    data = stream.read()
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError("the file object must be opened in binary mode")
+    suffix = _suffix_of(data)
+    handle, path = _tempfile.mkstemp(prefix="elixcee-", suffix=suffix)
+    with _os.fdopen(handle, "wb") as out:
+        out.write(data)
+    return path, suffix
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        _os.remove(path)
+    except OSError:
+        pass
 
 
 def load_workbook(
@@ -1703,7 +2292,8 @@ def load_workbook(
     rich_text: bool = False,
     **kwargs: Any,
 ) -> Workbook:
-    """Open an ``.xlsx``/``.xlsm``/``.ods`` file (openpyxl.load_workbook).
+    """Open an ``.xlsx``/``.xlsm``/``.ods`` file (openpyxl.load_workbook),
+    given as a path or a binary file object such as ``io.BytesIO``.
 
     *read_only* and *keep_vba* are accepted for compatibility; elixcee
     always preserves the VBA project of an ``.xlsm``. ``rich_text=True``
@@ -1712,8 +2302,47 @@ def load_workbook(
     rejects workbooks with external links instead of keeping them. Extra
     keyword arguments go to :func:`elixcee.load_workbook`.
     """
-    if hasattr(filename, "read"):
-        raise TypeError("pass a file path; file objects are not supported yet")
     kwargs.setdefault("external_links", "preserve" if keep_links else "reject")
-    vm = _native.load_workbook(str(filename), **kwargs)
-    return Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
+    if not hasattr(filename, "read"):
+        path = str(filename)
+        vm = _native.load_workbook(path, **kwargs)
+        wb = Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
+        wb._suffix = _os.path.splitext(path)[1].lower()
+        if wb._suffix not in (".xlsx", ".xlsm", ".ods"):
+            wb._suffix = ".xlsx"
+        return wb
+    path, suffix = _spool(filename)
+    try:
+        vm = _native.load_workbook(path, **kwargs)
+        wb = Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
+    except BaseException:
+        _remove_quietly(path)
+        raise
+    wb._suffix = suffix
+    # Saving copies unchanged parts from the source file, so keep it until
+    # the workbook is gone.
+    _weakref.finalize(wb, _remove_quietly, path)
+    return wb
+
+
+def _submodule(name: str, **members: Any) -> Any:
+    """Register ``elixcee.openpyxl.<name>`` so ``from ... import`` works."""
+    full = f"{__name__}.{name}"
+    module = _types.ModuleType(full)
+    module.__dict__.update(members)
+    _sys.modules[full] = module
+    return module
+
+
+styles = _submodule(
+    "styles", Color=Color, Font=Font, PatternFill=PatternFill, Side=Side,
+    Border=Border, Alignment=Alignment, Protection=Protection,
+)
+formatting = _submodule("formatting")
+formatting.rule = _submodule(
+    "formatting.rule", CellIsRule=CellIsRule, FormulaRule=FormulaRule,
+    ColorScaleRule=ColorScaleRule, DataBarRule=DataBarRule,
+)
+worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
+worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
+_sys.modules[f"{__name__}.worksheet"] = worksheet
