@@ -1,8 +1,35 @@
-# Workbook benchmark index
+# ElixCee benchmarks
 
 These are dated local measurements, not universal library rankings.
 Each report records its own baseline, versions, timing/durability policy,
 validation, raw samples, and limitations. The current source may be newer.
+
+## Run a benchmark
+
+Run these commands from the repository root. Use the source revision and dependency
+versions in the dated report when reproducing a published result. To measure a
+local change through Python, build with `maturin develop --release` in a dedicated
+virtual environment and check the loaded module with
+`python -I -c 'import elixcee; print(elixcee.__file__)'`.
+
+| What to measure | How to run it | Reference |
+|---|---|---|
+| XLSX read and write across Python libraries | `python -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 3 --json python-libraries.json` | [Dependency setup and comparison method](fastest-2026-12-09.md#reproduce) |
+| XLSX read and write across native Rust libraries | `python3 -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --json rust-native.json` | [Setup for the optional Java, .NET, and Node.js participants](fastest-2026-12-09.md#reproduce) |
+| In-process VBA, formula, and worksheet operations | `cargo bench --locked --bench vm_bench`. To run one case, add `-- formula_sum_1000`. | [Criterion benchmark cases](../../benches/vm_bench.rs) |
+| Headless VBA workflows through the CLI | `cargo build --locked --release --bin elixcee`, then `python3 -I scripts/benchmark-vba-workflows.py --binary target/release/elixcee --output vba-workflows.json` | [CLI timing and optional RSS sampling](../measurements/v8-vba-workflow-2026-09-12.md) |
+| XLSX-to-Parquet batch export versus a full-list baseline | With `pyarrow` installed alongside the local Python build, run `python -I scripts/measure-tabular-parquet.py --runs 20 > tabular-parquet.json` on macOS or Linux. | [Export timing and peak RSS](../measurements/tabular-parquet-2026-12-20.md) |
+
+For a quick Python harness check, use `--rows 100 --repeat 1` with ElixCee,
+`openpyxl` and `python-calamine` installed. The harness skips optional libraries
+that cannot be imported. Check the JSON `results` for the libraries and operations
+that actually ran before interpreting a comparison.
+
+## Dated benchmark reports
+
+| Report (2026-12-21) | Measured workloads |
+|---|---|
+| [ElixCee 1.2.2 on Apple M4](release-1.2.2-2026-12-21.md) | Native Rust and Python XLSX read/write, a Rust open/edit/save round trip, headless VBA workflows, and XLSX-to-Parquet timing and peak RSS |
 
 | Report (2026-12-09) | What it establishes |
 |---|---|
@@ -24,8 +51,17 @@ validation, raw samples, and limitations. The current source may be newer.
 | [Equal-durability openpyxl comparison](workbook-equal-durable-2026-09-06.md) | Matched F_FULLFSYNC / atomic rename / reload conditions |
 | [Initial workbook comparison](workbook-speed-2026-09-06.md) | Historical exploratory result; initial durability mismatch invalidated the fair-comparison claim |
 
-Read the raw JSON linked by each report. A ratio of medians is not the median of
-paired speedups; p95 and output equivalence matter alongside median time.
+## Record and compare results
+
+Keep the raw samples and command with the source revision, build options,
+dependency versions, host, and fixture shape. Record what the timer includes,
+such as process startup, value conversion, and save or flush, along with the
+output validation. Compare runs on the same host with the same fixture, work
+inside the timed interval, and output guarantees. Label which estimator you
+used for speedup and include p95 and peak RSS when the harness measures them.
+
+Read the raw JSON linked by each report. Ratios of medians and medians of paired
+speedups use different estimators.
 A rounded 1.196× is not a strict 1.2× success. One million cells split across four
 sheets does not establish a one-million-cell single-sheet capacity.
 

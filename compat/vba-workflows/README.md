@@ -43,6 +43,9 @@ and excludes them from p50/p95; use `--warmup 0` only when that is intentional.
 It measures the complete CLI process boundary for successful cases only; RSS
 and Excel/xlflow remain separate axes.
 
+See the [ElixCee 1.2.2 workflow benchmark](../../docs/benchmarks/release-1.2.2-2026-12-21.md#headless-vba)
+for timings, individual samples, and saved-output checks from the Apple M4 run.
+
 For the VM-only boundary, build and run the measurement-only binary:
 
 ```sh
