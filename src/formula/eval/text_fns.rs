@@ -488,6 +488,7 @@ pub(super) fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         || !(2.0..=36.0).contains(&radix)
         || min_length < 0.0
         || min_length.fract() != 0.0
+        || min_length > 255.0
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -718,8 +719,10 @@ pub(super) fn func_search(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         .map(|c| c.to_uppercase().next().unwrap_or(*c))
         .collect();
     for i in start..=h_upper.len() {
-        if wildcard_match_prefix(&h_upper[i..], &n_chars) {
-            return Ok(Variant::Integer((i + 1) as i64));
+        match wildcard_match_prefix(&h_upper[i..], &n_chars) {
+            PrefixMatch::Yes => return Ok(Variant::Integer((i + 1) as i64)),
+            PrefixMatch::No => {}
+            PrefixMatch::Never => break,
         }
     }
     Err("SEARCH: value not found".into())
@@ -748,8 +751,12 @@ pub(super) fn func_searchb(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let needle_chars: Vec<char> = needle.chars().collect();
     let mut byte_offset = 0;
     for (index, _) in hay_chars.iter().enumerate() {
-        if byte_offset >= start_byte && wildcard_match_prefix(&hay_upper[index..], &needle_chars) {
-            return Ok(Variant::Integer((byte_offset + 1) as i64));
+        if byte_offset >= start_byte {
+            match wildcard_match_prefix(&hay_upper[index..], &needle_chars) {
+                PrefixMatch::Yes => return Ok(Variant::Integer((byte_offset + 1) as i64)),
+                PrefixMatch::No => {}
+                PrefixMatch::Never => break,
+            }
         }
         byte_offset += char_byte_width(hay_chars[index]);
     }

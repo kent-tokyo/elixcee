@@ -422,12 +422,14 @@ impl Server {
             return Err("values run past the last row or column of the sheet".into());
         }
 
+        let timeout_ms = self.config.default_timeout_ms;
         let workbook = self.workbook_mut(args)?;
         let vm = &mut workbook.vm;
         let key = vm.resolve_sheet_key(sheet_arg.as_deref())?;
         // Write on a copy so a bad formula halfway through leaves the
         // workbook as it was.
         let mut draft = vm.fork();
+        draft.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
         let previous = std::mem::replace(&mut draft.active_sheet, key.clone());
         for (dr, row) in grid.iter().enumerate() {
             for (dc, input) in row.iter().enumerate() {
@@ -445,6 +447,7 @@ impl Server {
                 .recalculate_all_with_spills()
                 .map_err(|e| format!("recalculation failed: {e}"))?;
         }
+        draft.deadline = None;
         *vm = draft;
         let title = sheet_title(vm, &key);
         Ok(json!({
@@ -457,11 +460,14 @@ impl Server {
     }
 
     fn recalculate(&mut self, args: &Map<String, Value>) -> ToolResult {
+        let timeout_ms = self.config.default_timeout_ms;
         let workbook = self.workbook_mut(args)?;
         let mut draft = workbook.vm.fork();
+        draft.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
         draft
             .recalculate_all_with_spills()
             .map_err(|e| format!("recalculation failed: {e}"))?;
+        draft.deadline = None;
         workbook.vm = draft;
         Ok(json!({ "ok": true }))
     }
@@ -515,8 +521,8 @@ impl Server {
         let started = Instant::now();
         vm.deadline = Some(started + Duration::from_millis(timeout_ms));
         let run = vm.run_sub(&program, macro_name);
+        // The recalculation after the macro shares its time limit.
         let run = run.and_then(|()| {
-            vm.deadline = None;
             vm.recalculate_all_with_spills()
                 .map_err(|e| format!("recalculation failed: {e}"))
         });

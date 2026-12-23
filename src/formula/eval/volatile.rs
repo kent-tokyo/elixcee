@@ -163,6 +163,9 @@ pub(super) fn func_workday(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     } else {
         std::collections::HashSet::new()
     };
+    if days.saturating_abs() > MAX_DAY_SPAN || start.saturating_abs() > MAX_DAY_SPAN {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut current = start;
     let mut remaining = days.abs();
     let step = if days >= 0 { 1i64 } else { -1 };

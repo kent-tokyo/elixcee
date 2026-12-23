@@ -328,6 +328,7 @@ pub(super) fn call_lambda_bindings(
     arg_bindings: Vec<BindingValue>,
     cells: &CellMap,
 ) -> Result<Variant, String> {
+    check_formula_deadline()?;
     let (params, body) = extract_lambda(lambda_expr)?;
     if arg_bindings.len() > params.len() {
         return Err(format!(

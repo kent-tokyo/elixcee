@@ -91,3 +91,60 @@ fn formula_text_and_arrays_are_bounded() {
         Variant::Error(ExcelError::Num)
     );
 }
+
+#[test]
+fn formula_functions_do_not_loop_on_huge_arguments() {
+    let value = |formula: &str| {
+        let cells = CellMap::new();
+        crate::formula::evaluate(&crate::formula::parse(formula).unwrap(), &cells)
+    };
+    let started = std::time::Instant::now();
+    for formula in [
+        "COMBIN(1E15,5E14)",
+        "COMBINA(1E15,5E14)",
+        "PERMUT(1E15,5E14)",
+        "BASE(1,2,2000000000)",
+        "BINOM.DIST(1E15,2E15,0.5,TRUE)",
+        "POISSON.DIST(1E15,1E15,TRUE)",
+        "NEGBINOM.DIST(1E9,1E9,0.5,TRUE)",
+        "HYPGEOM.DIST(1E9,2E9,2E9,4E9,TRUE)",
+        "CUMIPMT(0.1,2000000000,1,1,2000000000,0)",
+        "VDB(1000,1,2000000000,0,2000000000)",
+        "DB(1000,1,2000000000,1999999999)",
+        "DDB(1000,1,2000000000,1999999999)",
+        "WORKDAY(1,2000000000)",
+        "NETWORKDAYS(1,2000000000)",
+        "SEARCH(REPT(\"*a\",100)&\"b\",REPT(\"a\",30000))",
+        "SEARCH(\"a*b\",REPT(\"a\",30000))",
+    ] {
+        let _ = value(formula);
+    }
+    assert!(started.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn wildcard_search_finds_what_it_did() {
+    let cells = CellMap::new();
+    let value = |formula: &str| {
+        crate::formula::evaluate(&crate::formula::parse(formula).unwrap(), &cells).ok()
+    };
+    for (formula, expected) in [
+        ("SEARCH(\"a*c\",\"xxabbbc\")", Some(3)),
+        ("SEARCH(\"a?c\",\"abaac\")", Some(3)),
+        ("SEARCH(\"*c\",\"abc\")", Some(1)),
+        ("SEARCH(\"c*\",\"abc\")", Some(3)),
+        ("SEARCH(\"a*ab\",\"aaaaab\")", Some(1)),
+        ("SEARCH(\"a*z\",\"abc\")", None),
+    ] {
+        assert_eq!(value(formula), expected.map(Variant::Integer), "{formula}");
+    }
+}
+
+#[test]
+fn recalculation_stops_at_the_deadline() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 1, "=1+1").unwrap();
+    vm.deadline = Some(std::time::Instant::now());
+    let error = vm.recalculate_all().unwrap_err();
+    assert!(error.contains("TIMEOUT"), "{error}");
+}

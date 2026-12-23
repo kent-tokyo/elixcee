@@ -2,6 +2,7 @@ use crate::CellMap;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::time::Instant;
 
 use regex::Regex;
 
@@ -66,6 +67,7 @@ pub(crate) use volatile::*;
 thread_local! {
     static BINDINGS: RefCell<Vec<HashMap<String, BindingValue>>> = const { RefCell::new(vec![]) };
     static SHEET_CONTEXT: RefCell<(usize, usize)> = const { RefCell::new((1, 1)) };
+    static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The (row, col) of the cell whose formula is being evaluated, for
     /// `ROW()`/`COLUMN()` without an argument.
     static CALLER_CELL: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
@@ -209,6 +211,24 @@ pub(crate) fn with_sheet_context<T>(
         *context.borrow_mut() = previous;
         result
     })
+}
+
+/// Runs `f` with a time limit that LAMBDA calls check, so a formula such as a
+/// SCAN over large arrays cannot outlast the host's deadline.
+pub(crate) fn with_deadline<T>(deadline: Option<Instant>, f: impl FnOnce() -> T) -> T {
+    let previous = DEADLINE.with(|cell| cell.replace(deadline));
+    let result = f();
+    DEADLINE.with(|cell| cell.set(previous));
+    result
+}
+
+fn check_formula_deadline() -> Result<(), String> {
+    match DEADLINE.with(std::cell::Cell::get) {
+        Some(deadline) if Instant::now() >= deadline => {
+            Err("TIMEOUT: formula evaluation exceeded the configured deadline".to_string())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Runs `f` with `(row, col)` as the cell that holds the formula, so

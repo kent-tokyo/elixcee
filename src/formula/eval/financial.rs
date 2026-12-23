@@ -309,6 +309,9 @@ pub(super) fn cumulative_period_args(
     Ok((rate, nper, pv, start as i64, end as i64, typ))
 }
 
+/// Most periods a depreciation or cumulative-payment loop walks.
+const MAX_PERIODS: i64 = 1_000_000;
+
 pub(super) fn cumulative_interest_or_principal(
     args: &[FormulaExpr],
     cells: &CellMap,
@@ -316,6 +319,9 @@ pub(super) fn cumulative_interest_or_principal(
 ) -> Result<Variant, String> {
     let name = if principal { "CUMPRINC" } else { "CUMIPMT" };
     let (rate, nper, pv, start, end, typ) = cumulative_period_args(args, cells, name)?;
+    if end - start > MAX_PERIODS {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut total = 0.0;
     let pmt = compute_pmt(rate, nper, pv, 0.0, typ);
     for period in start..=end {
@@ -1859,6 +1865,9 @@ pub(super) fn func_ddb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     }
     let mut book = cost;
     let mut depreciation = 0.0;
+    if period > MAX_PERIODS as f64 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     for _ in 1..=(period.ceil() as i64) {
         depreciation = (book * factor / life).min((book - salvage).max(0.0));
         book -= depreciation;
@@ -1904,6 +1913,9 @@ pub(super) fn func_vdb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         || end_period > life
         || factor <= 0.0
     {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    if end_period > MAX_PERIODS as f64 {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let mut book = cost;
@@ -1959,6 +1971,9 @@ pub(super) fn func_db(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
     let factor = ((1.0 - (salvage / cost).powf(1.0 / life)) * 1000.0).round() / 1000.0;
     let mut book = cost;
     let mut depreciation = 0.0;
+    if period > MAX_PERIODS as f64 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let years = period.ceil() as i64;
     for year in 1..=years {
         let months = if year == 1 { month } else { 12.0 };

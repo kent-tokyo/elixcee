@@ -1456,12 +1456,24 @@ pub(super) fn func_norm_s_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<V
     Ok(Variant::Float(norm_ppf(p)))
 }
 
+/// Most terms a cumulative distribution adds up.
+const MAX_SUM_TERMS: f64 = 100_000.0;
+
 pub(super) fn binom_coeff(n: i64, k: i64) -> f64 {
     if k < 0 || k > n {
         return 0.0;
     }
     let k = k.min(n - k);
-    (1..=k).fold(1.0, |value, i| value * (n - k + i) as f64 / i as f64)
+    // With `k <= n - k` the product overflows within about a thousand steps,
+    // so huge arguments stop there instead of looping `k` times.
+    let mut value = 1.0f64;
+    for i in 1..=k {
+        value = value * (n - k + i) as f64 / i as f64;
+        if !value.is_finite() {
+            break;
+        }
+    }
+    value
 }
 
 pub(super) fn func_binom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1481,6 +1493,9 @@ pub(super) fn func_binom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         || x > n
         || !(0.0..=1.0).contains(&p)
     {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    if cumulative && x > MAX_SUM_TERMS {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let x = x as i64;
@@ -1592,6 +1607,9 @@ pub(super) fn func_negbinom_dist(args: &[FormulaExpr], cells: &CellMap) -> Resul
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
+    if cumulative && failures > MAX_SUM_TERMS {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let failures = failures as i64;
     let successes = successes as i64;
     let pmf = |count: i64| {
@@ -1636,6 +1654,9 @@ pub(super) fn func_hypgeom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     let population_size = population_size as i64;
     let lower = 0.max(sample_size - (population_size - population_success));
     let upper = sample_size.min(population_success);
+    if cumulative && (sample_success - lower) as f64 > MAX_SUM_TERMS {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     if sample_success < lower || sample_success > upper {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -1663,6 +1684,9 @@ pub(super) fn func_poisson_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     let mean = to_float(&evaluate(&args[1], cells)?)?;
     let cumulative = is_truthy(&evaluate(&args[2], cells)?);
     if !x.is_finite() || x.fract() != 0.0 || x < 0.0 || !mean.is_finite() || mean <= 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    if cumulative && x > MAX_SUM_TERMS {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let x = x as i64;

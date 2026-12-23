@@ -499,6 +499,9 @@ pub(super) fn parse_weekend_mask(v: &Variant) -> Result<[bool; 7], String> {
     }
 }
 
+/// Longest day range walked one by one; Excel's last date is 2,958,465.
+pub(super) const MAX_DAY_SPAN: i64 = 3_000_000;
+
 pub(super) fn is_weekend_intl(serial: i64, mask: &[bool; 7]) -> bool {
     // serial_weekday: 0=Sun,1=Mon,...,5=Fri,6=Sat
     // mask: [Mon,Tue,Wed,Thu,Fri,Sat,Sun]
@@ -534,6 +537,9 @@ pub(super) fn func_networkdays_intl(
     } else {
         (end, start, -1)
     };
+    if hi.saturating_sub(lo) > MAX_DAY_SPAN {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let count: i64 = (lo..=hi)
         .filter(|&d| !is_weekend_intl(d, &mask) && !holidays.contains(&d))
         .count() as i64;
@@ -559,6 +565,9 @@ pub(super) fn func_workday_intl(args: &[FormulaExpr], cells: &CellMap) -> Result
     } else {
         std::collections::HashSet::new()
     };
+    if days.saturating_abs() > MAX_DAY_SPAN || start.saturating_abs() > MAX_DAY_SPAN {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut current = start;
     let mut remaining = days.abs();
     let step = if days >= 0 { 1i64 } else { -1 };

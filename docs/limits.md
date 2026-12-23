@@ -175,6 +175,12 @@ VBA parsing applies these input limits before constructing a program AST:
 | VBA `ElseIf` branches per `If` | 512 | `MAX_VBA_ELSEIFS` |
 | Large values (64 KiB and up) one VBA run stores in arrays, Collections, Dictionaries, cells and the MsgBox log | 1 GiB | `DEFAULT_MAX_VBA_RETAINED_BYTES` |
 | Text a formula builds | 16 MiB (else `#VALUE!`) | `MAX_FORMULA_TEXT_BYTES` |
+| Terms of a cumulative distribution | 100,000 (else `#NUM!`) | `MAX_SUM_TERMS` |
+| Periods of a depreciation or cumulative-payment function | 1,000,000 (else `#NUM!`) | `MAX_PERIODS` |
+| Days a `WORKDAY` / `NETWORKDAYS` function walks | 3,000,000 (else `#NUM!`) | `MAX_DAY_SPAN` |
+
+A host's VBA deadline also stops workbook recalculation and LAMBDA calls.
+The MCP server gives every write and recalculation its default time limit.
 
 These are runtime-enforced safeguards with compiled defaults, not a claim that
 arbitrary hostile files are safe. ZIP metadata limits are checked before part parsing;
