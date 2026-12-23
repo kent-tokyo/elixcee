@@ -6,6 +6,8 @@ mod control;
 mod declarations;
 mod expr;
 mod lexer;
+#[cfg(test)]
+mod limit_tests;
 mod object;
 mod object_expr;
 mod range_stmt;
@@ -17,6 +19,15 @@ use lexer::*;
 const MAX_VBA_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_VBA_IDENTIFIER_CHARS: usize = 1_024;
 const MAX_VBA_TOKENS: usize = 1_000_000;
+/// Deepest nesting of blocks, parentheses and prefix operators. The parser,
+/// the VM and `Drop` all recurse over the AST, so unbounded input would
+/// overflow the stack and abort the host process.
+const MAX_VBA_NESTING: usize = 64;
+/// Most binary operators and chained object members in one statement. Each
+/// one makes the AST one level taller.
+const MAX_VBA_OPERATORS: usize = 512;
+/// Longest `ElseIf` ladder: each rung is one level of the AST.
+const MAX_VBA_ELSEIFS: usize = 512;
 
 // ── Tokenizer ─────────────────────────────────────────────────────────────────
 
@@ -47,6 +58,15 @@ struct Parser {
     /// key in `Expr::WorkbookQualifiedSheet` so the VM looks the sheet up in
     /// that workbook.
     pending_workbook: Option<Expr>,
+    /// Current recursion depth (see `MAX_VBA_NESTING`).
+    depth: usize,
+    /// Operators seen in the current statement (see `MAX_VBA_OPERATORS`).
+    operators: usize,
+    /// `ElseIf` rungs open in the current ladder.
+    elseifs: usize,
+    /// Set once a limit is hit. Every later step fails at once, so that
+    /// backtracking cannot retry its way through the input again.
+    too_complex: Option<String>,
     // No With-target state lives here any more. `With` targets used to be
     // resolved by a parse-time textual rewrite (a literal `Range("...")`
     // address or a bare UDT variable name substituted into every statement
@@ -62,7 +82,49 @@ impl Parser {
             pos: 0,
             range_addr_slots: Vec::new(),
             pending_workbook: None,
+            depth: 0,
+            operators: 0,
+            elseifs: 0,
+            too_complex: None,
         }
+    }
+
+    /// Runs one recursive parsing step, refusing to go past the nesting limit.
+    fn nested<T>(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(message) = &self.too_complex {
+            return Err(message.clone());
+        }
+        if self.depth >= MAX_VBA_NESTING {
+            return Err(self.fail_too_complex(format!(
+                "VBA code is nested more than {MAX_VBA_NESTING} levels deep"
+            )));
+        }
+        self.depth += 1;
+        let result = step(self);
+        self.depth -= 1;
+        match &self.too_complex {
+            Some(message) => Err(message.clone()),
+            None => result,
+        }
+    }
+
+    /// Counts one operator or chained member of the current statement.
+    fn count_operator(&mut self) -> Result<(), String> {
+        self.operators += 1;
+        if self.operators > MAX_VBA_OPERATORS {
+            return Err(self.fail_too_complex(format!(
+                "VBA statement has more than {MAX_VBA_OPERATORS} operators"
+            )));
+        }
+        Ok(())
+    }
+
+    fn fail_too_complex(&mut self, message: String) -> String {
+        self.too_complex = Some(message.clone());
+        message
     }
 
     fn peek(&self) -> &Tok {
@@ -275,7 +337,8 @@ impl Parser {
                 break;
             }
             let start = self.peek_span().start;
-            if let (Some(s), range_addrs) = self.with_addr_slots(Self::parse_stmt)? {
+            self.operators = 0;
+            if let (Some(s), range_addrs) = self.nested(|p| p.with_addr_slots(Self::parse_stmt))? {
                 let end = self.peek_span().start;
                 stmts.push(SpannedStmt {
                     stmt: s,

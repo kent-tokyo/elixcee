@@ -11,6 +11,10 @@ impl Parser {
     /// speculative token consumption before bailing is harmless since every
     /// caller falls back to `skip_to_eol` on `None`.
     pub(super) fn parse_object_expr(&mut self) -> Result<Option<ObjectExpr>, String> {
+        self.nested(Self::parse_object_expr_unbounded)
+    }
+
+    fn parse_object_expr_unbounded(&mut self) -> Result<Option<ObjectExpr>, String> {
         match self.peek().clone() {
             Tok::Dot if self.is_ident_at(1, "item") && *self.peek_at(2) == Tok::LParen => {
                 self.advance(); // '.'
@@ -371,6 +375,7 @@ impl Parser {
             if *self.peek() != Tok::Dot {
                 break;
             }
+            self.count_operator()?;
             if self.is_ident_at(1, "find") && *self.peek_at(2) == Tok::LParen {
                 self.advance(); // '.'
                 self.advance(); // 'find'

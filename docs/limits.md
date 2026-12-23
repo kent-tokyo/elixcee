@@ -170,6 +170,9 @@ VBA parsing applies these input limits before constructing a program AST:
 | VBA source | 4 MiB | `MAX_VBA_SOURCE_BYTES` |
 | VBA identifier | 1,024 characters | `MAX_VBA_IDENTIFIER_CHARS` |
 | VBA tokens | 1,000,000 | `MAX_VBA_TOKENS` |
+| VBA block / parenthesis / prefix-operator nesting | 64 levels | `MAX_VBA_NESTING` |
+| VBA operators and chained members per statement | 512 | `MAX_VBA_OPERATORS` |
+| VBA `ElseIf` branches per `If` | 512 | `MAX_VBA_ELSEIFS` |
 
 These are runtime-enforced safeguards with compiled defaults, not a claim that
 arbitrary hostile files are safe. ZIP metadata limits are checked before part parsing;
