@@ -319,10 +319,24 @@ impl Vm {
     }
 
     pub fn get_cell_number_format(&self, row: u32, col: u32) -> Option<&str> {
+        self.sheet_cell_number_format(&self.active_sheet, row, col)
+    }
+
+    /// The explicit number format of a cell on the sheet with key `sheet`.
+    pub fn sheet_cell_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<&str> {
         self.cell_number_formats
-            .get(&self.active_sheet)?
+            .get(sheet)?
             .get(&(row, col))
             .map(String::as_str)
+    }
+
+    /// Every explicit cell number format of the sheet with key `sheet`.
+    #[cfg(feature = "python")]
+    pub(crate) fn sheet_number_formats(
+        &self,
+        sheet: &str,
+    ) -> impl Iterator<Item = (&(u32, u32), &String)> {
+        self.cell_number_formats.get(sheet).into_iter().flatten()
     }
 
     /// The value a formula shows right after it is written: evaluated on the

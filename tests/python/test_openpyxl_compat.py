@@ -109,5 +109,22 @@ def differential_against_openpyxl() -> None:
             assert ours[name].freeze_panes == theirs[name].freeze_panes, name
 
 
+def check_append() -> None:
+    """append mixes a one-call fast path with a per-cell path."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append([1, "a", True, None, 2.5])
+    ws.append([None, None])  # nothing to write: the next row is unchanged
+    ws.append(["=A1*2", dt.date(2024, 1, 2)])
+    ws.cell(10, 1, "z")
+    ws.append([3])
+    assert [c.value for c in ws[1]] == [1, "a", True, None, 2.5]
+    assert ws["A2"].value == "=A1*2"
+    assert ws["B2"].value == dt.datetime(2024, 1, 2)
+    assert ws["A11"].value == 3 and ws.max_row == 11
+
+
 if __name__ == "__main__":
     main()
+    check_append()
+

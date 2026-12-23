@@ -1870,15 +1870,13 @@ class Worksheet:
             vm.set_sheet(self._title)
 
     def _get_value(self, row: int, col: int) -> Any:
-        if not self.parent._data_only:
-            formula = self._vm.get_range_formulas(f"{get_column_letter(col)}{row}", sheet=self._title)[0][0]
-            if formula is not None:
-                return _as_formula(formula)
-        coord = f"{get_column_letter(col)}{row}"
-        value = self._vm.get_range(coord, sheet=self._title)[0][0]
+        formula, value, code = self._vm._cell_data(row, col, sheet=self._title)
+        if formula is not None and not self.parent._data_only:
+            return _as_formula(formula)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return _from_serial(value, self._number_format(row, col), self.parent.epoch_1904)
+            return _from_serial(value, code, self.parent.epoch_1904)
         if isinstance(value, str) and (self.parent._rich_text or self.parent._session_rich_text):
+            coord = f"{get_column_letter(col)}{row}"
             runs = self._vm.get_rich_text(coord, sheet=self._title, loaded=self.parent._rich_text)
             if runs is not None:
                 return CellRichText._from_runs(runs)
@@ -1908,8 +1906,7 @@ class Worksheet:
         self._vm.set_range(coord, [[value]], sheet=self._title)
 
     def _number_format(self, row: int, col: int) -> str | None:
-        self._activate()
-        return self._vm.get_cell_number_format(row, col)
+        return self._vm._cell_data(row, col, sheet=self._title)[2]
 
     def cell(self, row: int, column: int, value: Any = None) -> Cell:
         if row < 1 or column < 1:
@@ -1997,13 +1994,14 @@ class Worksheet:
             addr = f"{get_column_letter(c1)}{r1}:{get_column_letter(c2)}{r2}"
             values = self._vm.get_range(addr, sheet=self._title)
             formulas = None if self.parent._data_only else self._vm.get_range_formulas(addr, sheet=self._title)
+            codes = self._vm._number_formats(sheet=self._title)
             for i, row in enumerate(values):
                 out = []
                 for j, value in enumerate(row):
                     if formulas is not None and formulas[i][j] is not None:
                         out.append(_as_formula(formulas[i][j]))
                     elif isinstance(value, (int, float)) and not isinstance(value, bool):
-                        out.append(_from_serial(value, self._number_format(r1 + i, c1 + j), self.parent.epoch_1904))
+                        out.append(_from_serial(value, codes.get((r1 + i, c1 + j)), self.parent.epoch_1904))
                     else:
                         out.append(value)
                 yield tuple(out)
@@ -2044,7 +2042,19 @@ class Worksheet:
                 col = column_index_from_string(key) if isinstance(key, str) else int(key)
                 self.cell(row, col).value = value
             return
-        for col, value in enumerate(iterable, start=1):
+        values = list(iterable)
+        # A row of plain values is written in one call. Formulas, dates and
+        # rich text need the per-cell path.
+        if all(
+            v is None
+            or type(v) in (int, float, bool)
+            or (type(v) is str and not v.startswith("="))
+            for v in values
+        ):
+            if any(v is not None for v in values):
+                self._vm.append_row(values, sheet=self._title)
+            return
+        for col, value in enumerate(values, start=1):
             if value is not None:
                 self.cell(row, col).value = value
 
