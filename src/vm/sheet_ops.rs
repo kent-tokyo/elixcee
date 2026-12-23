@@ -61,7 +61,6 @@ impl Vm {
                 self.move_sheet(&name, index)?;
                 // The copy becomes the active sheet, as in Excel.
                 self.active_sheet = new_key;
-                self.cell_index_dirty = true;
                 Ok(())
             }
             "showalldata" => {

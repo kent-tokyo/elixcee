@@ -290,7 +290,6 @@ impl Vm {
             .or_default()
             .extend(changed);
         self.workbook_formula_structure_dirty = true;
-        self.cell_index_dirty = true;
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
@@ -325,7 +324,6 @@ impl Vm {
         self.pending_number_formats = state.pending_number_formats;
         self.pending_style_attrs = state.pending_style_attrs;
         self.pending_style_copies = state.pending_style_copies;
-        self.cell_index_dirty = true;
         self.cell_tile_cache = Arc::new(Mutex::new(HashMap::new()));
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }

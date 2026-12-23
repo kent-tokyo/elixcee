@@ -189,7 +189,6 @@ impl Vm {
             .extend(spill_changed);
         self.workbook_formula_tracking_valid = true;
         self.workbook_formula_structure_dirty = true;
-        self.cell_index_dirty = true;
         self.dispatch_worksheet_change_after_range_write(sheet, area)
     }
 
@@ -273,7 +272,6 @@ impl Vm {
             .remove(sheet);
         self.workbook_formula_tracking_valid = true;
         self.workbook_formula_structure_dirty = true;
-        self.cell_index_dirty = true;
         if !contents_only {
             if let Some(formats) = self.cell_number_formats.get_mut(sheet) {
                 formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));

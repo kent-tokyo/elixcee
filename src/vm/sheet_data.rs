@@ -73,7 +73,6 @@ impl Vm {
             self.note_active_sheet_change(&from, &key);
         }
         self.active_sheet = key;
-        self.cell_index_dirty = true;
         Ok(())
     }
 
@@ -580,7 +579,6 @@ impl Vm {
                     .iter()
                     .any(|cell| plan.cells.iter().any(|(row, col, _)| (*row, *col) == *cell))
             });
-        self.cell_index_dirty = true;
         self.next_append_rows.remove(&sheet_key);
         {
             let Some(cells) = self.sheets.get_mut(&sheet_key) else {

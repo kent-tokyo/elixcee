@@ -399,7 +399,6 @@ impl Vm {
                     },
                 );
             }
-            self.cell_index_dirty = true;
             self.active_sheet = prev;
             if !sheet_data.merged_ranges.is_empty() {
                 self.merged_ranges
@@ -502,7 +501,6 @@ impl Vm {
     }
 
     pub(super) fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut CellMap> {
-        self.cell_index_dirty = true;
         // Sheet keys are lowercase already in the common case; don't allocate
         // on every single-cell write just to find that out.
         let key: std::borrow::Cow<'_, str> = if name

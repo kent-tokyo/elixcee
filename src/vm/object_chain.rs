@@ -544,7 +544,6 @@ impl Vm {
         self.ensure_sheet_at(&format!("Sheet{n}"), before.or(after));
         self.assign_new_sheet_code_name(&name);
         self.active_sheet = name.clone();
-        self.cell_index_dirty = true;
         Ok(ObjectRef::Worksheet(name))
     }
 
@@ -1133,10 +1132,8 @@ impl Vm {
             return f(self);
         }
         let previous = std::mem::replace(&mut self.active_sheet, sheet.to_string());
-        self.cell_index_dirty = true;
         let result = f(self);
         self.active_sheet = previous;
-        self.cell_index_dirty = true;
         result
     }
 

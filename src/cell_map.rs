@@ -17,7 +17,7 @@
 //! The methods mirror the `HashMap` ones the crate used (`get`, `insert`,
 //! `iter`, `retain`, `entry`, ...), keyed by `(row, col)`.
 
-use crate::types::CellContent;
+use crate::types::{CellContent, Variant};
 use std::collections::{BTreeMap, HashSet};
 
 /// Rows per page of the row table.
@@ -148,6 +148,60 @@ impl CellMap {
         } else {
             self.far.entry(row).or_default()
         }
+    }
+
+    /// The cells of `row` in columns `first..=last`: their keys and contents,
+    /// in column order.
+    pub(crate) fn row_span(
+        &self,
+        row: u32,
+        first: u32,
+        last: u32,
+    ) -> (&[(u32, u32)], &[CellContent]) {
+        let Some(row) = self.row(row) else {
+            return (&[], &[]);
+        };
+        let start = row.keys.partition_point(|&(_, c)| c < first);
+        let end = start + row.keys[start..].partition_point(|&(_, c)| c <= last);
+        (&row.keys[start..end], &row.cells[start..end])
+    }
+
+    /// The last row at or above `max_row` whose cell in `col` has a value.
+    pub(crate) fn last_value_row(&self, col: u32, max_row: u32) -> Option<u32> {
+        let has_value = |row: &Row| {
+            row.find(col)
+                .is_ok_and(|i| !matches!(row.cells[i].value, Variant::Empty))
+        };
+        if max_row >= PAGED_ROWS
+            && let Some((&row, _)) = self
+                .far
+                .range(..=max_row)
+                .rev()
+                .find(|(_, row)| has_value(row))
+        {
+            return Some(row);
+        }
+        let max_row = max_row.min(PAGED_ROWS - 1);
+        let last_page = (max_row >> PAGE_BITS) as usize;
+        let pages = &self.pages[..self.pages.len().min(last_page + 1)];
+        for (page_index, page) in pages.iter().enumerate().rev() {
+            let Some(page) = page else { continue };
+            let base = (page_index as u32) << PAGE_BITS;
+            let rows = (max_row - base).min(PAGE_ROWS as u32 - 1) as usize + 1;
+            if let Some(offset) = page[..rows].iter().rposition(has_value) {
+                return Some(base + offset as u32);
+            }
+        }
+        None
+    }
+
+    /// The last column at or left of `max_col` whose cell in `row` has a value.
+    pub(crate) fn last_value_col(&self, row: u32, max_col: u32) -> Option<u32> {
+        let (keys, cells) = self.row_span(row, 0, max_col);
+        cells
+            .iter()
+            .rposition(|cell| !matches!(cell.value, Variant::Empty))
+            .map(|i| keys[i].1)
     }
 
     /// The cell at `key`.

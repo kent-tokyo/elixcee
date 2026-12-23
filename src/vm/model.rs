@@ -1045,7 +1045,45 @@ pub(super) fn coerce_declared_argument(
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct VbaCollection {
+    /// In collection order. Add and remove only through the methods below,
+    /// which keep `keys` in step.
     pub(super) items: Vec<CollectionEntry>,
+    /// Lowercased key (keys compare ignoring ASCII case) to position.
+    keys: HashMap<String, usize>,
+}
+
+impl VbaCollection {
+    pub(super) fn key_position(&self, key: &str) -> Option<usize> {
+        self.keys.get(&key.to_ascii_lowercase()).copied()
+    }
+
+    /// Inserts an entry whose key, if any, is not already present.
+    pub(super) fn insert(&mut self, position: usize, entry: CollectionEntry) {
+        if position < self.items.len() {
+            for later in self.keys.values_mut() {
+                if *later >= position {
+                    *later += 1;
+                }
+            }
+        }
+        if let Some(key) = &entry.key {
+            self.keys.insert(key.to_ascii_lowercase(), position);
+        }
+        self.items.insert(position, entry);
+    }
+
+    pub(super) fn remove(&mut self, position: usize) {
+        if let Some(key) = self.items.remove(position).key {
+            self.keys.remove(&key.to_ascii_lowercase());
+        }
+        if position < self.items.len() {
+            for later in self.keys.values_mut() {
+                if *later > position {
+                    *later -= 1;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -115,14 +115,7 @@ impl Vm {
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         match index {
             Variant::Str(key) => collection
-                .items
-                .iter()
-                .position(|entry| {
-                    entry
-                        .key
-                        .as_deref()
-                        .is_some_and(|k| k.eq_ignore_ascii_case(key))
-                })
+                .key_position(key)
                 .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string()),
             other => {
                 let one_based = to_f64(other)? as i64;

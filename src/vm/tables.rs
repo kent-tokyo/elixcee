@@ -578,7 +578,6 @@ impl Vm {
         if changed {
             self.formula_plan.clear();
             self.workbook_formula_structure_dirty = true;
-            self.cell_index_dirty = true;
         }
     }
 
@@ -737,7 +736,6 @@ impl Vm {
                 }
             }
         }
-        self.cell_index_dirty = true;
         self.workbook_formula_structure_dirty = true;
         self.set_table_bottom(sheet, name, layout.bottom - 1)
     }

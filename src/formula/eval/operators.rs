@@ -293,6 +293,24 @@ pub(super) fn operator_cmp(l: &Variant, r: &Variant) -> Ordering {
             other => Key::Text(to_str(other).to_lowercase()),
         }
     }
+    // The common cases, without building the keys below.
+    match (l, r) {
+        (Variant::Integer(x), Variant::Integer(y)) => {
+            return (*x as f64)
+                .partial_cmp(&(*y as f64))
+                .unwrap_or(Ordering::Equal);
+        }
+        (Variant::Float(x), Variant::Float(y)) => {
+            return x.partial_cmp(y).unwrap_or(Ordering::Equal);
+        }
+        (Variant::Str(x), Variant::Str(y)) if x.is_ascii() && y.is_ascii() => {
+            return x
+                .bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .cmp(y.bytes().map(|b| b.to_ascii_lowercase()));
+        }
+        _ => {}
+    }
     let rank = |k: &Key| match k {
         Key::Num(_) => 0,
         Key::Text(_) => 1,

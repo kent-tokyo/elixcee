@@ -492,7 +492,6 @@ impl Vm {
         self.formula_plan.remove(&sheet);
         self.formula_dirty_cells.remove(&sheet);
         self.workbook_formula_structure_dirty = true;
-        self.cell_index_dirty = true;
     }
 
     /// A sort key argument: a Range (`Range("B1")`, `r.Columns(2)`,
