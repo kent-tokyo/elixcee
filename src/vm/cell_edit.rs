@@ -1,0 +1,447 @@
+//! Single-cell and range value edits.
+
+use super::*;
+
+impl Vm {
+    pub fn get_cell(&self, row: u32, col: u32) -> Variant {
+        self.cells()
+            .get(&(row, col))
+            .map(|c| c.value.clone())
+            .unwrap_or(Variant::Empty)
+    }
+
+    /// Store a scalar cell value through the same edit, spill, and dependency
+    /// invalidation path used by formula-aware VM edits.
+    pub fn set_cell_value(&mut self, row: u32, col: u32, value: Variant) -> Result<(), String> {
+        let active = self.active_sheet.clone();
+        self.set_cell_value_on_sheet(&active, row, col, value)
+    }
+
+    pub(super) fn set_cell_value_on_sheet(
+        &mut self,
+        sheet: &str,
+        row: u32,
+        col: u32,
+        value: Variant,
+    ) -> Result<(), String> {
+        validate_cell_coordinates(row, col)?;
+        self.check_sheet_not_protected(sheet, sheet)?;
+        self.check_variant_budget(&value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            Variant::Empty
+        } else {
+            value
+        };
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
+        self.drop_rich_text_in(sheet, (row, col), (row, col));
+        let mut spill_changed = Vec::new();
+        self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+        self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
+        self.formula_dirty_cells.remove(sheet);
+        self.sheet_cells_mut(sheet)
+            .ok_or_else(|| format!("sheet '{}' not found", sheet))?
+            .insert(
+                (row, col),
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        self.formula_ast_cache
+            .entry(sheet.to_string())
+            .or_default()
+            .remove(&(row, col));
+        self.workbook_formula_dirty
+            .entry(sheet.to_string())
+            .or_default()
+            .extend(spill_changed);
+        self.workbook_formula_dirty
+            .entry(sheet.to_string())
+            .or_default()
+            .insert((row, col));
+        self.workbook_formula_tracking_valid = true;
+        self.workbook_formula_structure_dirty = true;
+        self.record_trace(
+            "cell_change",
+            self.current_span,
+            format!("{}!R{}C{}", sheet, row, col),
+        );
+        self.dispatch_worksheet_change_after_range_write(
+            sheet,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        )
+    }
+
+    pub(super) fn set_scalar_range_on_sheet(
+        &mut self,
+        sheet: &str,
+        area: Rect,
+        value: &Variant,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(sheet, sheet)?;
+        self.check_variant_budget(value)?;
+        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
+        let value = if matches!(value, Variant::Null) {
+            &Variant::Empty
+        } else {
+            value
+        };
+        // `Range("A1:C2").Value = arr`: a VBA array is laid over the range
+        // the way Excel does it (see `vba_array_cells`).
+        let spread;
+        let value = match value {
+            Variant::VbaArray(array) => {
+                spread = Variant::Array((vba_array_cells(array, area)?).into());
+                &spread
+            }
+            _ => value,
+        };
+        let incoming = match value {
+            Variant::Array(values) => {
+                let expected = area.rows() as usize * area.cols() as usize;
+                if values.len() != expected {
+                    return Err(format!(
+                        "Range.Value: array shape mismatch ({} values for {}x{} range)",
+                        values.len(),
+                        area.rows(),
+                        area.cols()
+                    ));
+                }
+                for element in values {
+                    self.check_variant_budget(element)?;
+                }
+                Some(values.as_slice())
+            }
+            _ => None,
+        };
+        self.record_trace(
+            "cell_change",
+            self.current_span,
+            format!(
+                "{}!R{}C{}:R{}C{}",
+                sheet, area.start_row, area.start_col, area.end_row, area.end_col
+            ),
+        );
+        self.record_cell_edit_history(sheet, area);
+        let mut spill_changed = Vec::new();
+        for row in area.start_row..=area.end_row {
+            for col in area.start_col..=area.end_col {
+                self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+            }
+        }
+        self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
+        self.formula_dirty_cells.remove(sheet);
+        self.sheet_cells_mut(sheet)
+            .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
+        let mut array_index = 0;
+        for row in area.start_row..=area.end_row {
+            for col in area.start_col..=area.end_col {
+                let cell_value = incoming
+                    .map(|values| {
+                        let value = values[array_index].clone();
+                        array_index += 1;
+                        value
+                    })
+                    .unwrap_or_else(|| value.clone());
+                self.sheet_cells_mut(sheet)
+                    .expect("sheet existence checked above")
+                    .insert(
+                        (row, col),
+                        CellContent {
+                            formula: None,
+                            value: cell_value,
+                        },
+                    );
+                self.formula_ast_cache
+                    .entry(sheet.to_string())
+                    .or_default()
+                    .remove(&(row, col));
+                self.workbook_formula_dirty
+                    .entry(sheet.to_string())
+                    .or_default()
+                    .insert((row, col));
+            }
+        }
+        self.workbook_formula_dirty
+            .entry(sheet.to_string())
+            .or_default()
+            .extend(spill_changed);
+        self.workbook_formula_tracking_valid = true;
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
+        self.dispatch_worksheet_change_after_range_write(sheet, area)
+    }
+
+    pub(super) fn clear_range_on_sheet(
+        &mut self,
+        sheet: &str,
+        area: Rect,
+        contents_only: bool,
+    ) -> Result<(), String> {
+        self.check_sheet_not_protected(sheet, sheet)?;
+        // Only occupied cells need visiting: `Cells.ClearContents` must not
+        // walk all 17 billion cells of the grid. Metadata below is cleared
+        // by `area` itself.
+        let Some(cells) = self.get_sheet_cells(sheet) else {
+            return Err(format!("sheet '{}' not found", sheet));
+        };
+        let cell_area = cells
+            .keys()
+            .fold(None::<((u32, u32), (u32, u32))>, |bounds, &(r, c)| {
+                Some(match bounds {
+                    None => ((r, c), (r, c)),
+                    Some(((r1, c1), (r2, c2))) => ((r1.min(r), c1.min(c)), (r2.max(r), c2.max(c))),
+                })
+            })
+            .map(|((top, left), (bottom, right))| Rect {
+                start_row: area.start_row.max(top),
+                start_col: area.start_col.max(left),
+                end_row: area.end_row.min(bottom),
+                end_col: area.end_col.min(right),
+            })
+            .filter(|rect| rect.start_row <= rect.end_row && rect.start_col <= rect.end_col);
+        // An empty sheet has no cells to visit: `(1, 0)` gives an empty range.
+        let (row_lo, row_hi, col_lo, col_hi) = cell_area.map_or((1, 0, 1, 0), |rect| {
+            (rect.start_row, rect.end_row, rect.start_col, rect.end_col)
+        });
+        let cell_rows = row_lo..=row_hi;
+        let cell_cols = col_lo..=col_hi;
+        self.record_cell_edit_history(
+            sheet,
+            Rect {
+                start_row: row_lo,
+                start_col: col_lo,
+                end_row: row_hi,
+                end_col: col_hi,
+            },
+        );
+        let mut spill_changed = Vec::new();
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
+                self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+            }
+        }
+        self.formula_plan.remove(sheet);
+        self.recalc_pending.insert(sheet.to_string());
+        self.formula_dirty_cells.remove(sheet);
+        if self.sheet_cells_mut(sheet).is_none() {
+            return Err(format!("sheet '{}' not found", sheet));
+        }
+        for row in cell_rows.clone() {
+            for col in cell_cols.clone() {
+                self.sheet_cells_mut(sheet)
+                    .expect("sheet existence checked above")
+                    .remove(&(row, col));
+                self.formula_ast_cache
+                    .entry(sheet.to_string())
+                    .or_default()
+                    .remove(&(row, col));
+                self.workbook_formula_dirty
+                    .entry(sheet.to_string())
+                    .or_default()
+                    .insert((row, col));
+            }
+        }
+        self.workbook_formula_dirty
+            .entry(sheet.to_string())
+            .or_default()
+            .extend(spill_changed);
+        self.cell_tile_cache
+            .lock()
+            .expect("cell tile cache mutex poisoned")
+            .remove(sheet);
+        self.workbook_formula_tracking_valid = true;
+        self.workbook_formula_structure_dirty = true;
+        self.cell_index_dirty = true;
+        if !contents_only {
+            if let Some(formats) = self.cell_number_formats.get_mut(sheet) {
+                formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+            }
+            if let Some(formats) = self.pending_number_formats.get_mut(sheet) {
+                formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+            }
+            if let Some(attrs) = self.pending_style_attrs.get_mut(sheet) {
+                attrs.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+            }
+            if let Some(copies) = self.pending_style_copies.get_mut(sheet) {
+                copies.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+            }
+            if let Some(comments) = self.comment_cells.get_mut(sheet) {
+                comments.retain(|&(row, col)| !rect_has_cell(area, row, col));
+            }
+            // `Range.Clear` also deletes the notes, so the saved file must too.
+            let cleared: Vec<(u32, u32)> = self
+                .comments_on_sheet(sheet)
+                .into_iter()
+                .map(|(pos, _)| pos)
+                .filter(|&(row, col)| rect_has_cell(area, row, col))
+                .collect();
+            for (row, col) in cleared {
+                self.set_comment_on_sheet(sheet, row, col, None);
+            }
+        }
+        self.dispatch_worksheet_change_after_range_write(sheet, area)
+    }
+
+    /// The active sheet's resolved number-format code for a cell (GitHub #4), e.g.
+    /// `"m/d/yyyy"` for a date-formatted cell -- `None` for a cell with no format, the
+    /// General format, or a sheet built purely in-VBA/loaded from `.ods`. Letting a
+    /// caller do the serial-number-to-date conversion itself (rather than this VM
+    /// guessing and changing `get_cell`'s return type) matches the reporter's own
+    /// stated preference and avoids a breaking change to `get_cell`.
+    /// [`get_cell_number_format`](Self::get_cell_number_format) on sheet `key`.
+    pub fn cell_number_format_on_sheet(&self, key: &str, row: u32, col: u32) -> Option<&str> {
+        self.cell_number_formats
+            .get(key)?
+            .get(&(row, col))
+            .map(String::as_str)
+    }
+
+    pub fn get_cell_number_format(&self, row: u32, col: u32) -> Option<&str> {
+        self.cell_number_formats
+            .get(&self.active_sheet)?
+            .get(&(row, col))
+            .map(String::as_str)
+    }
+
+    /// The value a formula shows right after it is written: evaluated on the
+    /// active sheet, or `Empty` until the next workbook recalculation when it
+    /// reads another sheet (reading the active sheet would mislead).
+    pub(super) fn formula_initial_value(
+        &self,
+        expr: &formula::FormulaExpr,
+        row: u32,
+        col: u32,
+    ) -> Result<Variant, String> {
+        if formula::references_another_sheet(expr) {
+            return Ok(Variant::Empty);
+        }
+        let _hidden = self.hidden_rows_guard(&self.active_sheet);
+        let sheet_number = self
+            .sheet_order
+            .iter()
+            .position(|name| name == &self.active_sheet)
+            .map_or(1, |index| index + 1);
+        formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+            formula::with_caller_cell(row, col, || formula::evaluate_formula(expr, self.cells()))
+        })
+    }
+
+    pub fn set_cell_formula(&mut self, row: u32, col: u32, formula: &str) -> Result<(), String> {
+        validate_cell_coordinates(row, col)?;
+        let active = self.active_sheet.clone();
+        self.check_sheet_not_protected(&active, &active)?;
+        let (expr, structured) = match formula::parse(formula) {
+            Ok(expr) => (Some(expr), false),
+            // `=SUM(Sales[Amount])`: table syntax the cell parser doesn't
+            // read. Accept it when it resolves against this workbook's tables
+            // and let workbook recalculation (which rewrites it) compute it.
+            Err(error) => {
+                let (ranges, _) = self.structured_formula_ranges();
+                let normalized = formula::normalize_structured_refs(formula, &ranges, &active, row);
+                if normalized == formula || formula::parse(&normalized).is_err() {
+                    return Err(error);
+                }
+                (None, true)
+            }
+        };
+        let value = if let Some(expr) = expr.as_ref().filter(|_| !structured) {
+            self.formula_initial_value(expr, row, col)?
+        } else {
+            Variant::Empty
+        };
+        self.check_variant_budget(&value)?;
+        self.record_cell_edit_history(
+            &active,
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        );
+        let mut spill_changed = Vec::new();
+        self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
+        self.formula_plan.remove(&active);
+        self.recalc_pending.insert(active.to_string());
+        self.formula_dirty_cells.remove(&active);
+        let source = formula.to_string();
+        self.formula_cells_present = true;
+        self.cells_mut().insert(
+            (row, col),
+            CellContent {
+                formula: Some(source.clone()),
+                value,
+            },
+        );
+        self.formula_ast_cache
+            .entry(active)
+            .or_default()
+            .insert((row, col), (source, expr));
+        self.workbook_formula_dirty
+            .entry(self.active_sheet.clone())
+            .or_default()
+            .extend(spill_changed.iter().copied());
+        self.workbook_formula_dirty
+            .entry(self.active_sheet.clone())
+            .or_default()
+            .insert((row, col));
+        self.workbook_formula_tracking_valid = true;
+        self.workbook_formula_structure_dirty = true;
+        self.dispatch_worksheet_change_after_range_write(
+            &self.active_sheet.clone(),
+            Rect {
+                start_row: row,
+                start_col: col,
+                end_row: row,
+                end_col: col,
+            },
+        )?;
+        if structured {
+            self.recalculate_all()?;
+        }
+        Ok(())
+    }
+
+    /// Register a simple A1 range scoped to one worksheet for workbook formula evaluation.
+    /// Dynamic names and structured references remain outside this bounded API.
+    pub fn set_sheet_named_range(
+        &mut self,
+        sheet: &str,
+        name: &str,
+        address: &str,
+    ) -> Result<(), String> {
+        let sheet_key = sheet.to_ascii_lowercase();
+        if !self.sheets.contains_key(&sheet_key) {
+            return Err(format!("Sheet '{}' not found", sheet));
+        }
+        if name.trim().is_empty() {
+            return Err("named range name must not be empty".to_string());
+        }
+        if parse_range_addr(address).is_none() {
+            return Err(format!("invalid named range address: {address}"));
+        }
+        self.scoped_named_ranges
+            .entry(sheet_key)
+            .or_default()
+            .insert(name.to_ascii_lowercase(), address.to_string());
+        self.workbook_formula_structure_dirty = true;
+        Ok(())
+    }
+}
