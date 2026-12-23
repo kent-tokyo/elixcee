@@ -322,6 +322,16 @@ pub(crate) fn recalculate(
     force_full: bool,
     sheet_order: Option<&[String]>,
 ) -> Result<bool, String> {
+    // Parsing every formula only to learn that the active-sheet plan applies
+    // is most of the cost of such a recalculation, so rule it out from the
+    // source text first: a sheet-qualified or 3D reference needs a `!`.
+    if named_ranges.is_empty()
+        && structured_ranges.is_empty()
+        && scoped_named_ranges.values().all(HashMap::is_empty)
+        && !may_cross_sheets(sheets)
+    {
+        return Ok(false);
+    }
     let order = tab_order(sheets, sheet_order);
     let mut parsed: HashMap<NodeKey, FormulaExpr> = HashMap::new();
     let mut needs_workbook_path = false;
@@ -460,11 +470,16 @@ pub(crate) fn recalculate(
     }
     // Preserve the existing best-effort cycle behavior: cyclic formulas are
     // evaluated after acyclic formulas using their previous cached values.
-    let mut cyclic = parsed
-        .keys()
-        .filter(|key| !order.iter().any(|existing| existing == *key))
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut cyclic = if order.len() == parsed.len() {
+        Vec::new()
+    } else {
+        let ordered: HashSet<&NodeKey> = order.iter().collect();
+        parsed
+            .keys()
+            .filter(|key| !ordered.contains(*key))
+            .cloned()
+            .collect()
+    };
     cyclic.sort();
     for key in cyclic {
         order.push(key);
@@ -712,6 +727,25 @@ fn contains_qualified_ref(expr: &FormulaExpr) -> bool {
         | FormulaExpr::Bool(_)
         | FormulaExpr::Omitted => false,
     }
+}
+
+/// Whether any formula's text could reach another worksheet, either through a
+/// qualified reference or through `INDIRECT` in a workbook with several.
+fn may_cross_sheets(sheets: &HashMap<String, SheetCells>) -> bool {
+    let several = sheets.len() > 1;
+    sheets.values().any(|cells| {
+        cells
+            .iter()
+            .filter_map(|(_, cell)| cell.formula.as_deref())
+            .any(|source| {
+                source.contains('!')
+                    || (several
+                        && source
+                            .as_bytes()
+                            .windows(8)
+                            .any(|word| word.eq_ignore_ascii_case(b"INDIRECT")))
+            })
+    })
 }
 
 pub(crate) fn normalize_structured_refs(

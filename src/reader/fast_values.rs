@@ -1060,6 +1060,8 @@ struct FullState<'a> {
     first_row: Option<u32>,
     pending_hidden_row_run: Option<(u32, u32)>,
     hidden_rows: Vec<(u32, u32)>,
+    /// Some `<row>` carries outline attributes.
+    row_outline: bool,
     row_heights: HashMap<u32, f64>,
     row_styles: HashMap<u32, u32>,
     formulas: HashMap<(u32, u32), String>,
@@ -1079,6 +1081,8 @@ struct CellAttrs<'a> {
     ht: Option<&'a str>,
     custom_height: Option<&'a str>,
     custom_format: Option<&'a str>,
+    /// Has `outlineLevel` or `collapsed`.
+    outline: bool,
 }
 
 /// `attr_is_true`'s xsd:boolean "true" literals.
@@ -1187,6 +1191,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Consume `</name` + optional whitespace + `>`.
+    #[inline(always)]
     fn close_tag(&mut self, name: &[u8]) -> Option<()> {
         if !self.eat(b"</") || !self.eat(name) {
             return None;
@@ -1287,6 +1292,8 @@ impl<'a> Scanner<'a> {
                             if names[..count - 1].contains(&name) {
                                 return None;
                             }
+                            attrs.outline |=
+                                name.ends_with("outlineLevel") || name.ends_with("collapsed");
                             // `attr_get` also matches a prefixed name by its
                             // local part; don't guess which one it would pick.
                             let local = name.rsplit(':').next().unwrap_or(name);
@@ -1317,7 +1324,7 @@ impl<'a> Scanner<'a> {
     /// Text up to the next `<`, as a byte range.
     fn text(&mut self) -> Option<(usize, usize)> {
         let start = self.pos;
-        let len = self.s[start..].find('<')?;
+        let len = memchr::memchr(b'<', &self.b[start..])?;
         self.pos = start + len;
         if len > XML_MAX_TEXT_NODE_BYTES {
             return None;
@@ -1859,6 +1866,7 @@ impl<'a> FullState<'a> {
             first_row: self.first_row,
             pending_hidden_row_run: self.pending_hidden_row_run,
             hidden_rows: self.hidden_rows,
+            row_outline: self.row_outline,
             row_heights: self.row_heights,
             row_styles: self.row_styles,
             formulas: self.formulas,
@@ -1876,6 +1884,7 @@ impl<'a> FullState<'a> {
             first_row: None,
             pending_hidden_row_run: None,
             hidden_rows: Vec::new(),
+            row_outline: false,
             row_heights: HashMap::new(),
             row_styles: HashMap::new(),
             formulas: HashMap::new(),
@@ -1888,6 +1897,7 @@ impl<'a> FullState<'a> {
     /// result a single pass over both would have. The chunk must not hold
     /// an unanchored row.
     fn append(&mut self, next: FullState<'a>) {
+        self.row_outline |= next.row_outline;
         let Some(next_first_hidden) = next.first_row_hidden else {
             // No rows: the chunk's cells set nothing that carries over.
             self.formulas.extend(next.formulas);
@@ -1926,6 +1936,7 @@ impl<'a> FullState<'a> {
     }
 
     fn row(&mut self, attrs: &CellAttrs<'_>) {
+        self.row_outline |= attrs.outline;
         if self.first_row_hidden.is_none() {
             self.first_row_hidden = Some(is_true(attrs.hidden));
             self.unanchored_row = attrs.r.is_none() && self.cur_row == 0;
@@ -1965,6 +1976,17 @@ impl<'a> FullState<'a> {
     }
 }
 
+/// What [`sheet_cells_fast`] read.
+pub(super) struct FastSheet {
+    pub(super) data: XlsxSheetData,
+    /// The worksheet without its `<sheetData>` body.
+    pub(super) outer: String,
+    pub(super) list: Option<CellList>,
+    /// Some `<row>` in the dropped body has outline attributes. (Rich inline
+    /// strings can't be in it: the scanner leaves those to the full reader.)
+    pub(super) row_outline: bool,
+}
+
 /// The load path's worksheet parse (`read_workbook_from_archive`): the same
 /// `XlsxSheetData` as `xlsx_sheet_cells_validated`, with `<sheetData>`
 /// scanned by the byte scanner and everything outside it (columns, merges,
@@ -1978,7 +2000,7 @@ pub(super) fn sheet_cells_fast(
     cell_xfs: &[Option<u32>],
     budget: &ReadBudget,
     list_cells: bool,
-) -> Result<Option<(XlsxSheetData, String, Option<CellList>)>, String> {
+) -> Result<Option<FastSheet>, String> {
     let full = FullState::new(cell_xfs);
     let Some((scanner, outer)) =
         scan_sheet_data(name, xml, prescan, shared.len(), budget, Some(full), &[])?
@@ -2007,6 +2029,7 @@ pub(super) fn sheet_cells_fast(
         ..
     } = scanner;
     let mut full = full.expect("full mode");
+    let row_outline = full.row_outline;
     if let Some(run) = full.pending_hidden_row_run.take() {
         full.hidden_rows.push(run);
     }
@@ -2045,7 +2068,12 @@ pub(super) fn sheet_cells_fast(
         raw_style_indices: full.raw_style_indices,
         opaque_errors: Default::default(),
     };
-    Ok(Some((data, outer, list)))
+    Ok(Some(FastSheet {
+        data,
+        outer,
+        list,
+        row_outline,
+    }))
 }
 
 /// A sheet's cells as the scanner found them, unique and sorted, kept in
@@ -2485,10 +2513,14 @@ mod tests {
         let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
         let full = xlsx_sheet_cells_validated("sheet.xml", xml, shared, cell_xfs, &budget);
         // The list form must hold the same cells as the map form.
-        if let Ok(Some((map_form, _, None))) =
-            sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, false)
-            && let Ok(Some((_, _, Some(list)))) =
-                sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, true)
+        if let Ok(Some(FastSheet {
+            data: map_form,
+            list: None,
+            ..
+        })) = sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, false)
+            && let Ok(Some(FastSheet {
+                list: Some(list), ..
+            })) = sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, true)
         {
             let list: Vec<_> = list.into_cells().collect();
             let mut keys: Vec<_> = list.iter().map(|(k, _)| *k).collect();
@@ -2505,7 +2537,7 @@ mod tests {
         }
         let fast = sheet_cells_fast("sheet.xml", xml, None, shared, cell_xfs, &budget, false);
         match (fast, full) {
-            (Ok(Some((fast, _, _))), Ok(full)) => {
+            (Ok(Some(FastSheet { data: fast, .. })), Ok(full)) => {
                 assert_eq!(full_summary(&fast), full_summary(&full), "{xml}");
                 true
             }
@@ -2516,7 +2548,7 @@ mod tests {
             }
             (fast, full) => panic!(
                 "fast {:?} vs full {:?} for {xml}",
-                fast.map(|d| d.map(|(d, _, _)| full_summary(&d))),
+                fast.map(|d| d.map(|sheet| full_summary(&sheet.data))),
                 full.map(|d| full_summary(&d))
             ),
         }
@@ -2702,7 +2734,7 @@ mod tests {
                 .unwrap();
             let full = xlsx_sheet_cells_validated("s", &xml, &shared, &cell_xfs, &budget).unwrap();
             assert_eq!(
-                full_summary(&during.0),
+                full_summary(&during.data),
                 full_summary(&full),
                 "row numbers {row_numbers}, reversed {rev}"
             );

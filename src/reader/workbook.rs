@@ -352,16 +352,6 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         let keep_shell = list_cells
             && entry_id.1 >= SHEET_SHELL_MIN_BYTES
             && !sheet_data_tag_self_closes(&sheet_xml);
-        if list_cells {
-            sheet_outlines.push((
-                name.clone(),
-                crate::vm::outline::SheetOutline::from_sheet_xml(&sheet_xml).unwrap_or_default(),
-            ));
-            let rich = inline_rich_strings(&sheet_xml);
-            if !rich.is_empty() {
-                sheet_inline_rich.push((name.clone(), rich));
-            }
-        }
         budget.check()?;
         // Plain worksheets go through the byte scanner; anything it does not
         // handle is parsed by the full event reader with the same result.
@@ -369,6 +359,9 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         // <sheetData> body: every optional-feature parser below reads
         // elements outside <sheetData>, so they scan that instead of
         // rescanning a large data body several times.
+        // Outline levels and rich inline strings are read from the whole
+        // worksheet, which the scanner lets us skip for plain sheets.
+        let mut fast_outline = None;
         let (sheet_data, sheet_xml, list) = match fast_values::sheet_cells_fast(
             &zip_path,
             &sheet_xml,
@@ -378,7 +371,19 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
             &budget,
             list_cells,
         )? {
-            Some((data, outer, list)) => {
+            Some(fast_values::FastSheet {
+                data,
+                outer,
+                list,
+                row_outline,
+            }) => {
+                if list_cells {
+                    let source = if row_outline { &sheet_xml } else { &outer };
+                    fast_outline = Some(
+                        crate::vm::outline::SheetOutline::from_sheet_xml(source)
+                            .unwrap_or_default(),
+                    );
+                }
                 // The scanner's outer XML is the same bytes the save path
                 // reads back (one `<sheetData>`, its body and attributes
                 // dropped); a self-closing tag is the one difference.
@@ -396,18 +401,30 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
                 }
                 (data, outer, list)
             }
-            None => (
-                xlsx_sheet_cells_validated(
+            None => {
+                let data = xlsx_sheet_cells_validated(
                     &zip_path,
                     &sheet_xml,
                     &shared,
                     &styles.cell_xfs,
                     &budget,
-                )?,
-                sheet_xml,
-                None,
-            ),
+                )?;
+                if list_cells {
+                    fast_outline = Some(
+                        crate::vm::outline::SheetOutline::from_sheet_xml(&sheet_xml)
+                            .unwrap_or_default(),
+                    );
+                    let rich = inline_rich_strings(&sheet_xml);
+                    if !rich.is_empty() {
+                        sheet_inline_rich.push((name.clone(), rich));
+                    }
+                }
+                (data, sheet_xml, None)
+            }
         };
+        if let Some(outline) = fast_outline {
+            sheet_outlines.push((name.clone(), outline));
+        }
         validate_sheet_model_within(
             &name,
             list.as_ref().map_or(sheet_data.cells.len(), CellList::len),

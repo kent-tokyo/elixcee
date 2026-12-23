@@ -46,7 +46,11 @@ impl Vm {
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
         self.formula_plan.remove(sheet);
-        self.recalc_pending.insert(sheet.to_string());
+        // No key allocation here when the sheet is already marked: a macro
+        // writes cells one at a time.
+        if !self.recalc_pending.contains(sheet) {
+            self.recalc_pending.insert(sheet.to_string());
+        }
         self.formula_dirty_cells.remove(sheet);
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?
@@ -57,25 +61,26 @@ impl Vm {
                     value,
                 },
             );
-        self.formula_ast_cache
-            .entry(sheet.to_string())
-            .or_default()
-            .remove(&(row, col));
-        self.workbook_formula_dirty
-            .entry(sheet.to_string())
-            .or_default()
-            .extend(spill_changed);
-        self.workbook_formula_dirty
-            .entry(sheet.to_string())
-            .or_default()
-            .insert((row, col));
+        if let Some(asts) = self.formula_ast_cache.get_mut(sheet) {
+            asts.remove(&(row, col));
+        }
+        if let Some(dirty) = self.workbook_formula_dirty.get_mut(sheet) {
+            dirty.extend(spill_changed);
+            dirty.insert((row, col));
+        } else {
+            let mut dirty: HashSet<_> = spill_changed.into_iter().collect();
+            dirty.insert((row, col));
+            self.workbook_formula_dirty.insert(sheet.to_string(), dirty);
+        }
         self.workbook_formula_tracking_valid = true;
         self.workbook_formula_structure_dirty = true;
-        self.record_trace(
-            "cell_change",
-            self.current_span,
-            format!("{}!R{}C{}", sheet, row, col),
-        );
+        if self.tracing() {
+            self.record_trace(
+                "cell_change",
+                self.current_span,
+                format!("{}!R{}C{}", sheet, row, col),
+            );
+        }
         self.dispatch_worksheet_change_after_range_write(
             sheet,
             Rect {
