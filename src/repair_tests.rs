@@ -397,3 +397,22 @@ fn a_byte_order_mark_before_the_declaration_loads() {
     let input = package(&parts_with(&[("xl/worksheets/sheet1.xml", Some(sheet))]));
     assert!(cell_text(&input, 0, 1, 1).unwrap().contains('5'));
 }
+
+#[cfg(unix)]
+#[test]
+fn repair_does_not_write_through_a_symbolic_link() {
+    let dir = std::env::temp_dir().join(format!("elixcee-repair-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("in.xlsx");
+    let victim = dir.join("victim.txt");
+    let link = dir.join("out.xlsx");
+    let mut vm = crate::vm::Vm::new();
+    vm.set_cell_formula(1, 1, "=1+1").unwrap();
+    crate::save_workbook(&vm, input.to_str().unwrap()).unwrap();
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let result = repair_path(input.to_str().unwrap(), link.to_str().unwrap(), true);
+    assert!(result.unwrap_err().contains("symbolic-link"));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

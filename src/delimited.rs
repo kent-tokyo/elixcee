@@ -315,6 +315,7 @@ pub fn xlsx_to_delimited(
             bytes.extend_from_slice(text.as_bytes());
         }
     }
+    crate::save::reject_symlink_output(dest)?;
     std::fs::write(dest, bytes).map_err(|e| format!("{dest}: {e}"))?;
     Ok(rows)
 }
