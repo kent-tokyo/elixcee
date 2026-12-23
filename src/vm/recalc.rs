@@ -131,7 +131,8 @@ impl Vm {
             .map_or(1, |index| index + 1);
         // Taken out rather than cloned: it goes back once the loop succeeds.
         // After an error the next recalculation rebuilds it in full.
-        if let Some(plan) = self.formula_plan.remove(&active) {
+        if let Some(mut plan) = self.formula_plan.remove(&active) {
+            plan.tracked_edits = 0;
             let dirty = self.formula_dirty_cells.remove(&active).unwrap_or_default();
             if dirty.is_empty() {
                 self.formula_plan.insert(active, plan);
@@ -256,6 +257,9 @@ impl Vm {
             .enumerate()
             .map(|(index, (row, col, _))| ((*row, *col), index))
             .collect();
+        let value_edit_safe = formula_cells
+            .iter()
+            .all(|(_, _, expr)| reads_only_its_references(expr));
         self.formula_plan.insert(
             active.clone(),
             FormulaPlan {
@@ -264,6 +268,8 @@ impl Vm {
                 position_to_index,
                 reverse,
                 range_dependents,
+                value_edit_safe,
+                tracked_edits: 0,
             },
         );
         Ok(())

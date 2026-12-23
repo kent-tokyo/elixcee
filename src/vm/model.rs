@@ -1568,6 +1568,12 @@ pub(super) struct FormulaPlan {
     pub(super) position_to_index: HashMap<(u32, u32), usize>,
     pub(super) reverse: HashMap<(u32, u32), Vec<usize>>,
     pub(super) range_dependents: Vec<((u32, u32, u32, u32), usize)>,
+    /// Every formula uses only functions whose inputs `reverse` and
+    /// `range_dependents` list in full, so a value edit cannot change a result
+    /// the plan does not know about.
+    pub(super) value_edit_safe: bool,
+    /// Single-cell edits tracked since the last recalculation.
+    pub(super) tracked_edits: u32,
 }
 
 pub(super) const MAX_EDIT_HISTORY: usize = 128;

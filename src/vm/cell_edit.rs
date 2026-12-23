@@ -46,13 +46,16 @@ impl Vm {
         self.drop_rich_text_in(sheet, (row, col), (row, col));
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
-        self.formula_plan.remove(sheet);
-        // No key allocation here when the sheet is already marked: a macro
-        // writes cells one at a time.
+        let keep_plan = spill_changed.is_empty() && self.track_value_edit(sheet, (row, col));
+        // Macro reads recalculate only sheets marked here. No key allocation
+        // when the sheet is already marked: a macro writes cells one at a time.
         if !self.recalc_pending.contains(sheet) {
             self.recalc_pending.insert(sheet.to_string());
         }
-        self.formula_dirty_cells.remove(sheet);
+        if !keep_plan {
+            self.formula_plan.remove(sheet);
+            self.formula_dirty_cells.remove(sheet);
+        }
         self.sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?
             .insert(
@@ -74,7 +77,10 @@ impl Vm {
             self.workbook_formula_dirty.insert(sheet.to_string(), dirty);
         }
         self.workbook_formula_tracking_valid = true;
-        self.workbook_formula_structure_dirty = true;
+        self.workbook_formula_structure_dirty |= !keep_plan;
+        if keep_plan {
+            self.mark_formula_dependents(sheet, &[(row, col)]);
+        }
         if self.tracing() {
             self.record_trace(
                 "cell_change",
@@ -91,6 +97,34 @@ impl Vm {
                 end_col: col,
             },
         )
+    }
+
+    /// Whether the sheet's dependency plan stays valid when a value is written
+    /// to `position`, so the next recalculation can evaluate only the cells
+    /// that depend on it.
+    fn track_value_edit(&mut self, sheet: &str, position: (u32, u32)) -> bool {
+        /// Each tracked edit scans every range reference, so a macro writing
+        /// many cells stops tracking and rebuilds the plan once instead.
+        const MAX_TRACKED_EDITS: u32 = 64;
+        if self.spill_rects.get(sheet).is_some_and(|r| !r.is_empty()) {
+            return false;
+        }
+        let Some(plan) = self.formula_plan.get_mut(sheet) else {
+            return false;
+        };
+        if !plan.value_edit_safe
+            || plan.tracked_edits >= MAX_TRACKED_EDITS
+            || plan.position_to_index.contains_key(&position)
+            || self
+                .sheets
+                .get(sheet)
+                .and_then(|cells| cells.get(&position))
+                .is_some_and(|cell| cell.formula.is_some())
+        {
+            return false;
+        }
+        plan.tracked_edits += 1;
+        true
     }
 
     pub(super) fn set_scalar_range_on_sheet(

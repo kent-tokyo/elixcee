@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Performance
+- Recalculating after a single value edit (`Vm.set_cell`, VBA cell writes) now
+  evaluates only the formulas that depend on that cell, on a single-sheet
+  workbook whose formulas read nothing but their own references (300,000
+  formulas: about 0.96 s to 0.02 s).
+
 ### Added
 - `elixcee.openpyxl`: openpyxl's `utils` (range and coordinate helpers, date
   serials, `dataframe_to_rows`, exceptions), `formula.Tokenizer` and
