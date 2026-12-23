@@ -2265,6 +2265,46 @@ class Cell:
 _CellModule.Cell = Cell
 
 
+class WriteOnlyCell:
+    """``openpyxl.cell.WriteOnlyCell``: a value with styles, for ``ws.append``."""
+
+    def __init__(self, ws: Any = None, value: Any = None) -> None:
+        self.value = value
+        self.font = self.fill = self.border = self.alignment = self.protection = None
+        self.number_format: str | None = None
+        self.hyperlink: str | None = None
+        self.comment: Comment | None = None
+
+    def _write(self, cell: "Cell") -> None:
+        cell.value = self.value
+        for name in ("number_format", "font", "fill", "border", "alignment",
+                     "protection", "hyperlink", "comment"):
+            item = getattr(self, name)
+            if item is not None:
+                setattr(cell, name, item)
+
+
+_CellModule.WriteOnlyCell = WriteOnlyCell
+
+
+class ColumnDimension:
+    """``openpyxl.worksheet.dimensions.ColumnDimension``, assigned to
+    ``ws.column_dimensions[letter]``."""
+
+    def __init__(self, worksheet: Any = None, index: str = "A", width: float | None = None,
+                 hidden: bool = False, **kwargs: Any) -> None:
+        self.index, self.width, self.hidden = index, width, hidden
+
+
+class RowDimension:
+    """``openpyxl.worksheet.dimensions.RowDimension``."""
+
+    def __init__(self, worksheet: Any = None, index: int = 0, ht: float | None = None,
+                 hidden: bool = False, height: float | None = None, **kwargs: Any) -> None:
+        self.index, self.hidden = index, hidden
+        self.height = ht if height is None else height
+
+
 class _Dimension:
     __slots__ = ("_ws", "_key", "_axis")
 
@@ -2286,6 +2326,9 @@ class _Dimension:
     @height.setter
     def height(self, value: float | None) -> None:
         self._ws._vm.set_row_height(self._key, value, sheet=self._ws.title)
+
+    # Excel fits these itself; accepted so openpyxl scripts run.
+    bestFit = auto_size = property(lambda self: False, lambda self, value: None)
 
     @property
     def outline_level(self) -> int:
@@ -2340,6 +2383,14 @@ class _Dimensions:
         elif not isinstance(key, int) or key < 1:
             raise KeyError(key)
         return _Dimension(self._ws, key, self._axis)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        target = self[key]
+        size = "height" if self._axis == "row" else "width"
+        if getattr(value, size) is not None:
+            setattr(target, size, getattr(value, size))
+        if value.hidden:
+            target.hidden = True
 
 
 class _MergedCells:
@@ -2642,6 +2693,13 @@ class Worksheet:
                 self.cell(row, col).value = value
             return
         values = list(iterable)
+        if any(isinstance(v, WriteOnlyCell) for v in values):
+            for col, value in enumerate(values, start=1):
+                if isinstance(value, WriteOnlyCell):
+                    value._write(self.cell(row, col))
+                elif value is not None:
+                    self.cell(row, col).value = value
+            return
         # A row of plain values is written in one call. Formulas, dates and
         # rich text need the per-cell path.
         if all(
@@ -2878,12 +2936,17 @@ class Workbook:
     """A workbook. ``Workbook()`` starts empty with one sheet named ``"Sheet"``."""
 
     def __init__(
-        self, *, _vm: Any = None, data_only: bool = False, rich_text: bool = False
+        self, write_only: bool = False, *, _vm: Any = None, data_only: bool = False,
+        rich_text: bool = False, iso_dates: bool = False,
     ) -> None:
         if _vm is None:
             _vm = _native.Vm()
             _vm.rename_sheet(_vm.active_sheet(), "Sheet")
         self.vm = _vm
+        self.write_only = write_only
+        # A write-only workbook starts without sheets: the first one created
+        # takes over the default sheet.
+        self._placeholder = write_only
         self._data_only = data_only
         # Return the loaded file's rich text as CellRichText (openpyxl's
         # load_workbook(rich_text=True)); rich text set in this session always is.
@@ -2960,6 +3023,11 @@ class Workbook:
         return self.sheetnames.index(worksheet.title)
 
     def create_sheet(self, title: str | None = None, index: int | None = None) -> Worksheet:
+        if self._placeholder:
+            self._placeholder = False
+            if title is not None:
+                self.active.title = title
+            return self.active
         if title is None:
             n = 1
             while f"Sheet{n}" in self:
@@ -3200,6 +3268,9 @@ formatting.rule = _submodule(
 worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
 worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
 worksheet.cell_range = _submodule("worksheet.cell_range", CellRange=CellRange)
+worksheet.dimensions = _submodule(
+    "worksheet.dimensions", ColumnDimension=ColumnDimension, RowDimension=RowDimension
+)
 _sys.modules[f"{__name__}.worksheet"] = worksheet
 chart = _submodule(
     "chart", Reference=Reference, Series=Series, BarChart=BarChart,

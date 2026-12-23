@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file, following the [
   `Translator`, `CellRange`, `ws.move_range`, `ws.auto_filter`, `del ws["A1"]`,
   `cell.data_type`, `cell.has_style`, `wb.epoch` and
   `DefinedName.destinations`. A broken `.xlsx` raises `InvalidFileException`.
+- `elixcee.openpyxl`: `Workbook(write_only=True)`, `WriteOnlyCell`,
+  `ColumnDimension` / `RowDimension` assignment.
 - `elixcee.openpyxl`: `cell.font`, `fill`, `border`, `alignment` and `protection`
   read and write with `Font`, `PatternFill`, `Border`, `Side`, `Alignment` and
   `Protection` objects (also `Vm.get_style`); `load_workbook` and `save` accept
