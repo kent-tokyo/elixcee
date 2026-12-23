@@ -503,13 +503,25 @@ impl Vm {
 
     pub(super) fn sheet_cells_mut(&mut self, name: &str) -> Option<&mut CellMap> {
         self.cell_index_dirty = true;
-        let key = name.to_lowercase();
-        self.recalc_pending.insert(key.clone());
+        // Sheet keys are lowercase already in the common case; don't allocate
+        // on every single-cell write just to find that out.
+        let key: std::borrow::Cow<'_, str> = if name
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            name.into()
+        } else {
+            name.to_lowercase().into()
+        };
+        let key: &str = &key;
+        if !self.recalc_pending.contains(key) {
+            self.recalc_pending.insert(key.to_string());
+        }
         self.cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
-            .remove(&key);
-        self.next_append_rows.remove(&key);
-        self.sheets.get_mut(&key)
+            .remove(key);
+        self.next_append_rows.remove(key);
+        self.sheets.get_mut(key)
     }
 }

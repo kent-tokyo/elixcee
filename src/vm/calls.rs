@@ -1895,6 +1895,13 @@ impl Vm {
     }
 
     pub(super) fn sync_object_byref_aliases_from_targets(&mut self) {
+        if self
+            .object_byref_aliases
+            .last()
+            .is_none_or(HashMap::is_empty)
+        {
+            return;
+        }
         let aliases: Vec<(String, String)> = self
             .object_byref_aliases
             .last()
@@ -1955,6 +1962,9 @@ impl Vm {
     }
 
     pub(super) fn sync_byref_aliases_from_targets(&mut self) {
+        if self.byref_aliases.last().is_none_or(HashMap::is_empty) {
+            return;
+        }
         let aliases: Vec<(String, String)> = self
             .byref_aliases
             .last()

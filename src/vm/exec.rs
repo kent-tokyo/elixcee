@@ -9,7 +9,9 @@ impl Vm {
         }
         self.charge_instruction()?;
         self.current_span = Some(spanned.span);
-        self.record_trace("statement", Some(spanned.span), "started".to_string());
+        if self.tracing() {
+            self.record_trace("statement", Some(spanned.span), "started".to_string());
+        }
         self.sync_object_byref_aliases_from_targets();
         self.sync_byref_aliases_from_targets();
         let object_alias_values_before: HashMap<String, ObjectRef> = self

@@ -289,7 +289,7 @@ pub(super) fn attr_is_true(attrs: &[Attr<'_>], name: &str) -> bool {
 pub(super) const MAX_ENTITY_BODY_LEN: usize = 12;
 
 pub(super) fn xml_unescape_cow(s: &str) -> Cow<'_, str> {
-    if !s.contains('&') {
+    if memchr::memchr(b'&', s.as_bytes()).is_none() {
         return Cow::Borrowed(s);
     }
     // Single forward pass, each '&...;' consumed at most once — chained

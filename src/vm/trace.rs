@@ -122,6 +122,12 @@ impl Vm {
         self.record_trace(kind, None, detail.to_string());
     }
 
+    /// Whether [`Self::record_trace`] keeps anything, so that hot paths can
+    /// skip building its text.
+    pub(super) fn tracing(&self) -> bool {
+        self.trace_execution_id.is_some() && !self.trace_truncated
+    }
+
     pub(super) fn record_trace(&mut self, kind: &str, span: Option<SourceSpan>, detail: String) {
         let (Some(execution_id), Some(source_hash)) = (
             self.trace_execution_id.clone(),

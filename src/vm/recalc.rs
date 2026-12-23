@@ -113,9 +113,17 @@ impl Vm {
             self.recalc_pending.insert(active.to_string());
             self.formula_dirty_cells.remove(&active);
         }
-        if let Some(plan) = self.formula_plan.get(&active).cloned() {
+        let sheet_number = self
+            .sheet_order
+            .iter()
+            .position(|name| name == &active)
+            .map_or(1, |index| index + 1);
+        // Taken out rather than cloned: it goes back once the loop succeeds.
+        // After an error the next recalculation rebuilds it in full.
+        if let Some(plan) = self.formula_plan.remove(&active) {
             let dirty = self.formula_dirty_cells.remove(&active).unwrap_or_default();
             if dirty.is_empty() {
+                self.formula_plan.insert(active, plan);
                 return Ok(());
             }
             let mut dirty_indices = vec![false; plan.cells.len()];
@@ -137,11 +145,6 @@ impl Vm {
                     continue;
                 }
                 let (row, col, ref expr) = plan.cells[idx];
-                let sheet_number = self
-                    .sheet_order
-                    .iter()
-                    .position(|name| name == &active)
-                    .map_or(1, |index| index + 1);
                 let value =
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
                         formula::with_caller_cell(row, col, || {
@@ -157,6 +160,7 @@ impl Vm {
                 }
             }
             self.cell_index_dirty = true;
+            self.formula_plan.insert(active, plan);
             return Ok(());
         }
         // Collect all formula cells and parse them. A formula containing a
@@ -221,24 +225,9 @@ impl Vm {
                 range_dependents.push((range, index));
             }
         }
-        self.formula_plan.insert(
-            active.clone(),
-            FormulaPlan {
-                cells: formula_cells.clone(),
-                order: order.clone(),
-                position_to_index: formula_cells
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (row, col, _))| ((*row, *col), index))
-                    .collect(),
-                reverse,
-                range_dependents,
-            },
-        );
-
         // Update cell values directly, bypassing cells_mut() to avoid N dirty-flag sets.
         let extent = std::cell::OnceCell::new();
-        for idx in order {
+        for &idx in &order {
             if self
                 .cancellation
                 .as_ref()
@@ -247,11 +236,6 @@ impl Vm {
                 return Err("CANCELED: workbook recalculation was canceled".to_string());
             }
             let (row, col, ref expr) = formula_cells[idx];
-            let sheet_number = self
-                .sheet_order
-                .iter()
-                .position(|name| name == &active)
-                .map_or(1, |index| index + 1);
             let value = formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
                 formula::with_caller_cell(row, col, || {
                     formula::evaluate_formula_lazy(expr, self.cells(), &extent)
@@ -270,6 +254,21 @@ impl Vm {
             self.cell_index_dirty = true;
         }
         self.formula_dirty_cells.remove(&active);
+        let position_to_index = formula_cells
+            .iter()
+            .enumerate()
+            .map(|(index, (row, col, _))| ((*row, *col), index))
+            .collect();
+        self.formula_plan.insert(
+            active.clone(),
+            FormulaPlan {
+                cells: formula_cells,
+                order,
+                position_to_index,
+                reverse,
+                range_dependents,
+            },
+        );
         Ok(())
     }
 
