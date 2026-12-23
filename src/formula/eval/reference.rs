@@ -383,10 +383,19 @@ pub(super) fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         return Err("XLOOKUP requires 3 to 6 arguments".into());
     }
     let key = evaluate(&args[0], cells)?;
-    let lookup = collect_values(&args[1], cells)?;
-    let return_arr = collect_values(&args[2], cells)?;
-    if return_arr.len() != lookup.len() {
-        return Ok(Variant::Error(ExcelError::Value));
+    // Two plain ranges are read in place until the mode needs a list.
+    let areas = RangeArea::of(&args[1]).zip(RangeArea::of(&args[2]));
+    let (mut lookup, mut return_arr) = (Vec::new(), Vec::new());
+    if let Some((lookup_area, return_area)) = areas {
+        if lookup_area.len != return_area.len {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
+    } else {
+        lookup = collect_values(&args[1], cells)?;
+        return_arr = collect_values(&args[2], cells)?;
+        if return_arr.len() != lookup.len() {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
     }
     let not_found = if args.len() >= 4 {
         Some(evaluate(&args[3], cells)?)
@@ -409,6 +418,24 @@ pub(super) fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     } else {
         1
     };
+
+    if let Some((lookup_area, return_area)) = areas {
+        // Exact match, first-to-last or last-to-first: stop at the first hit.
+        if match_mode == 0 && matches!(search_mode, 1 | -1) {
+            let hit = |&i: &usize| variant_eq(lookup_area.get(cells, i), &key);
+            let index = if search_mode == 1 {
+                (0..lookup_area.len).find(hit)
+            } else {
+                (0..lookup_area.len).rev().find(hit)
+            };
+            return Ok(match index {
+                Some(i) => return_area.get(cells, i).clone(),
+                None => not_found.unwrap_or(Variant::Error(ExcelError::NA)),
+            });
+        }
+        lookup = collect_values(&args[1], cells)?;
+        return_arr = collect_values(&args[2], cells)?;
+    }
 
     if matches!(search_mode, 2 | -2) {
         if match_mode == 2 {

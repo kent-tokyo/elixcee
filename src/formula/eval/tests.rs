@@ -6730,3 +6730,24 @@ fn xlookup_and_xmatch_approximate_modes_handle_text_and_search_direction() {
         assert_eq!(&calc(formula, &c), expected, "{formula}");
     }
 }
+
+#[test]
+fn exact_lookups_over_ranges_read_in_place() {
+    let c = cells_from(&[
+        ((1, 1), Variant::Str("a".into())),
+        ((1, 2), Variant::Integer(1)),
+        ((3, 1), Variant::Str("a".into())),
+        ((3, 2), Variant::Integer(3)),
+    ]);
+    assert_eq!(calc("=MATCH(\"A\",A1:A3,0)", &c), Variant::Integer(1));
+    assert_eq!(
+        calc("=MATCH(\"z\",A1:A3,0)", &c),
+        Variant::Error(ExcelError::NA)
+    );
+    assert_eq!(calc("=XLOOKUP(\"a\",A1:A3,B1:B3)", &c), Variant::Integer(1));
+    // search_mode -1 takes the last hit
+    assert_eq!(
+        calc("=XLOOKUP(\"a\",A1:A3,B1:B3,0,0,-1)", &c),
+        Variant::Integer(3)
+    );
+}

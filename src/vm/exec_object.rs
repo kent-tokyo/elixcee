@@ -33,7 +33,6 @@ impl Vm {
                         self.dictionaries
                             .get_mut(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                            .entries
                             .clear();
                     } else {
                         return Err(format!("Dictionary method '{}' is not implemented", method));
@@ -170,12 +169,10 @@ impl Vm {
                         .dictionaries
                         .get_mut(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
-                    if dictionary.entries.iter().any(|entry| entry.key == key) {
+                    if dictionary.position(&key).is_some() {
                         return Err("Key already exists".to_string());
                     }
-                    dictionary
-                        .entries
-                        .push(DictionaryEntry { key, value: item });
+                    dictionary.push(DictionaryEntry { key, value: item });
                     self.reclaim_unreachable_collections();
                     return Ok(());
                 }
@@ -246,11 +243,9 @@ impl Vm {
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
                     let normalized = Self::dictionary_key(key, dictionary.compare_mode)?;
                     let position = dictionary
-                        .entries
-                        .iter()
-                        .position(|entry| entry.key == normalized)
+                        .position(&normalized)
                         .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string())?;
-                    dictionary.entries.remove(position);
+                    dictionary.remove(position);
                     self.reclaim_unreachable_collections();
                     return Ok(());
                 }

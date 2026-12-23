@@ -847,8 +847,39 @@ pub(super) struct DictionaryEntry {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct VbaDictionary {
+    /// In insertion order. Change only through the methods below, which
+    /// keep `index` in step.
     pub(super) entries: Vec<DictionaryEntry>,
     pub(super) compare_mode: i64,
+    /// Normalized key to position in `entries`.
+    index: HashMap<String, usize>,
+}
+
+impl VbaDictionary {
+    pub(super) fn position(&self, key: &str) -> Option<usize> {
+        self.index.get(key).copied()
+    }
+
+    /// Appends an entry whose key is not already present.
+    pub(super) fn push(&mut self, entry: DictionaryEntry) {
+        self.index.insert(entry.key.clone(), self.entries.len());
+        self.entries.push(entry);
+    }
+
+    pub(super) fn remove(&mut self, position: usize) {
+        let removed = self.entries.remove(position);
+        self.index.remove(&removed.key);
+        for later in self.index.values_mut() {
+            if *later > position {
+                *later -= 1;
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+    }
 }
 
 #[derive(Debug, Clone)]

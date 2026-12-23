@@ -908,15 +908,12 @@ impl Vm {
                                 .get(id)
                                 .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
                             let key = Self::dictionary_key(key, dictionary.compare_mode)?;
-                            Ok(Variant::Boolean(
-                                dictionary.entries.iter().any(|entry| entry.key == key),
-                            ))
+                            Ok(Variant::Boolean(dictionary.position(&key).is_some()))
                         }
                         "removeall" if args.is_empty() => {
                             self.dictionaries
                                 .get_mut(id)
                                 .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                                .entries
                                 .clear();
                             Ok(Variant::Empty)
                         }
