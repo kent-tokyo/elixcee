@@ -293,6 +293,7 @@ impl Vm {
                 // Record before checking error_on_msgbox: `messages` should
                 // reflect every MsgBox the macro attempted to show, even
                 // ones that are then treated as a blocking error.
+                self.charge_retained(&msg)?;
                 self.msgbox_log.push(msg.to_string());
                 if self.error_on_msgbox {
                     self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);

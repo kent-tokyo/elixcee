@@ -54,6 +54,12 @@ impl Vm {
                 }
                 if *is_formula {
                     let s = vba_to_str(&v);
+                    self.check_area_cells(Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    })?;
                     let prev = self.active_sheet.clone();
                     self.active_sheet = key.clone();
                     self.auto_event_suppression_depth += 1;

@@ -628,6 +628,7 @@ pub(super) fn vba_replace(
     with: &str,
     count: i64,
     compare: OptionCompare,
+    max_bytes: Option<usize>,
 ) -> String {
     let needle: Vec<char> = find.chars().collect();
     if needle.is_empty() || count == 0 {
@@ -635,7 +636,8 @@ pub(super) fn vba_replace(
     }
     let mut out = String::new();
     let (mut i, mut done) = (0usize, 0i64);
-    while i < hay.len() {
+    // Stops one match past `max_bytes`; the caller turns that into an error.
+    while i < hay.len() && max_bytes.is_none_or(|max| out.len() <= max) {
         if (count < 0 || done < count)
             && i + needle.len() <= hay.len()
             && chars_equal(&hay[i..i + needle.len()], &needle, compare)

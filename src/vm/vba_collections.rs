@@ -217,6 +217,7 @@ impl Vm {
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
             .compare_mode;
         let key = Self::dictionary_key(key_value, compare_mode)?;
+        self.charge_retained(&v)?;
         let is_new = self
             .dictionaries
             .get(&id)

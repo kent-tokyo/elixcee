@@ -44,7 +44,8 @@ impl Vm {
         Ok(())
     }
 
-    pub fn recalculate_all(&mut self) -> Result<(), String> {
+    /// Fails once the host has canceled or the deadline has passed.
+    fn check_recalc_interrupted(&self) -> Result<(), String> {
         if self
             .cancellation
             .as_ref()
@@ -52,6 +53,17 @@ impl Vm {
         {
             return Err("CANCELED: workbook recalculation was canceled".to_string());
         }
+        if self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            return Err("TIMEOUT: workbook recalculation exceeded the deadline".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn recalculate_all(&mut self) -> Result<(), String> {
+        self.check_recalc_interrupted()?;
         let active = self.active_sheet.clone();
         let _hidden = self.hidden_rows_guard(&active);
         self.next_append_rows.remove(&active);
@@ -133,23 +145,18 @@ impl Vm {
             }
             let extent = std::cell::OnceCell::new();
             for &idx in &plan.order {
-                if self
-                    .cancellation
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                {
-                    return Err("CANCELED: workbook recalculation was canceled".to_string());
-                }
+                self.check_recalc_interrupted()?;
                 if !dirty_indices[idx] {
                     continue;
                 }
                 let (row, col, ref expr) = plan.cells[idx];
-                let value =
+                let value = formula::with_deadline(self.deadline, || {
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
                         formula::with_caller_cell(row, col, || {
                             formula::evaluate_formula_lazy(expr, self.cells(), &extent)
                         })
-                    })?;
+                    })
+                })?;
                 if let Some(cell) = self
                     .sheets
                     .get_mut(&active)
@@ -226,17 +233,13 @@ impl Vm {
         // Update cell values directly, bypassing cells_mut() to avoid N dirty-flag sets.
         let extent = std::cell::OnceCell::new();
         for &idx in &order {
-            if self
-                .cancellation
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                return Err("CANCELED: workbook recalculation was canceled".to_string());
-            }
+            self.check_recalc_interrupted()?;
             let (row, col, ref expr) = formula_cells[idx];
-            let value = formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::with_caller_cell(row, col, || {
-                    formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+            let value = formula::with_deadline(self.deadline, || {
+                formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                    formula::with_caller_cell(row, col, || {
+                        formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                    })
                 })
             })?;
             if let Some(cell) = self
@@ -276,13 +279,7 @@ impl Vm {
         let sheets = self.sheet_order.clone();
         let result = (|| {
             for sheet in sheets {
-                if self
-                    .cancellation
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                {
-                    return Err("CANCELED: workbook recalculation was canceled".to_string());
-                }
+                self.check_recalc_interrupted()?;
                 if !self.sheets.contains_key(&sheet) {
                     continue;
                 }

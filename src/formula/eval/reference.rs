@@ -161,6 +161,9 @@ pub(super) fn func_networkdays(args: &[FormulaExpr], cells: &CellMap) -> Result<
     } else {
         (end, start, -1)
     };
+    if hi.saturating_sub(lo) > MAX_DAY_SPAN {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let count: i64 = (lo..=hi)
         .filter(|&d| {
             let wd = serial_weekday(d);

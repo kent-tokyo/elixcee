@@ -256,7 +256,14 @@ pub(super) fn eval_scalar_binop(
             };
             Ok(as_integer_if_whole(result))
         }
-        BinOpKind::Concat => Ok(Variant::Str(format!("{}{}", l, r).into())),
+        BinOpKind::Concat => {
+            if let (Variant::Str(a), Variant::Str(b)) = (l, r)
+                && text_too_long(a.len().saturating_add(b.len()))
+            {
+                return Ok(Variant::Error(ExcelError::Value));
+            }
+            Ok(Variant::Str(format!("{}{}", l, r).into()))
+        }
         BinOpKind::Eq => Ok(Variant::Boolean(variant_eq(l, r))),
         BinOpKind::Ne => Ok(Variant::Boolean(!variant_eq(l, r))),
         BinOpKind::Lt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Less)),

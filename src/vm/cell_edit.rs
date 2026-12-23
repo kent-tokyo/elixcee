@@ -27,6 +27,7 @@ impl Vm {
         validate_cell_coordinates(row, col)?;
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
+        self.charge_retained(&value)?;
         // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
         let value = if matches!(value, Variant::Null) {
             Variant::Empty
@@ -100,6 +101,10 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(value)?;
+        self.check_area_cells(area)?;
+        // Every cell gets its own copy of the handle, but a large array
+        // source is stored once.
+        self.charge_retained(value)?;
         // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
         let value = if matches!(value, Variant::Null) {
             &Variant::Empty
@@ -317,10 +322,24 @@ impl Vm {
     }
 
     pub fn get_cell_number_format(&self, row: u32, col: u32) -> Option<&str> {
+        self.sheet_cell_number_format(&self.active_sheet, row, col)
+    }
+
+    /// The explicit number format of a cell on the sheet with key `sheet`.
+    pub fn sheet_cell_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<&str> {
         self.cell_number_formats
-            .get(&self.active_sheet)?
+            .get(sheet)?
             .get(&(row, col))
             .map(String::as_str)
+    }
+
+    /// Every explicit cell number format of the sheet with key `sheet`.
+    #[cfg(feature = "python")]
+    pub(crate) fn sheet_number_formats(
+        &self,
+        sheet: &str,
+    ) -> impl Iterator<Item = (&(u32, u32), &String)> {
+        self.cell_number_formats.get(sheet).into_iter().flatten()
     }
 
     /// The value a formula shows right after it is written: evaluated on the
@@ -341,8 +360,12 @@ impl Vm {
             .iter()
             .position(|name| name == &self.active_sheet)
             .map_or(1, |index| index + 1);
-        formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-            formula::with_caller_cell(row, col, || formula::evaluate_formula(expr, self.cells()))
+        formula::with_deadline(self.deadline, || {
+            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                formula::with_caller_cell(row, col, || {
+                    formula::evaluate_formula(expr, self.cells())
+                })
+            })
         })
     }
 

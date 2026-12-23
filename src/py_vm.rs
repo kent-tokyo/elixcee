@@ -1901,6 +1901,57 @@ impl PyVm {
         Ok(rows.into_any().unbind())
     }
 
+    /// One cell as ``(formula, value, number_format)``, for the openpyxl layer:
+    /// one lookup instead of three calls, and no active-sheet switch.
+    #[pyo3(signature = (row, col, sheet = None))]
+    pub(super) fn _cell_data(
+        &self,
+        py: Python<'_>,
+        row: u32,
+        col: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<(Option<String>, Py<PyAny>, Option<String>)> {
+        if !(1..=1_048_576).contains(&row) || !(1..=16_384).contains(&col) {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "cell ({row}, {col}) is outside the worksheet"
+            )));
+        }
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let content = self
+            .inner
+            .get_sheet_cells(&key)
+            .and_then(|cells| cells.get(&(row, col)));
+        Ok((
+            content
+                .and_then(|c| c.formula.as_deref())
+                .map(str::to_string),
+            content.map_or_else(|| py.None(), |c| variant_to_py(py, &c.value)),
+            self.inner
+                .sheet_cell_number_format(&key, row, col)
+                .map(str::to_string),
+        ))
+    }
+
+    /// Every explicit number format of a sheet, as ``{(row, col): code}``.
+    #[pyo3(signature = (sheet = None))]
+    pub(super) fn _number_formats(
+        &self,
+        sheet: Option<&str>,
+    ) -> PyResult<std::collections::HashMap<(u32, u32), String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        Ok(self
+            .inner
+            .sheet_number_formats(&key)
+            .map(|(&pos, code)| (pos, code.clone()))
+            .collect())
+    }
+
     /// Positions of Excel error cells whose codes are not modeled by the VM.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn _opaque_error_cells(&self, sheet: Option<&str>) -> PyResult<Vec<(u32, u32)>> {
@@ -2123,7 +2174,7 @@ impl PyVm {
             .inner
             .resolve_sheet_key(sheet)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        Ok(self.inner.sheet_used_range(&key).map(|(_, (r2, _))| r2))
+        Ok(self.inner.sheet_max_row(&key))
     }
 
     /// Highest used column number, or ``None`` for a sheet with zero

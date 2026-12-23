@@ -293,6 +293,20 @@ impl CellMap {
             .filter(|row| row.len() > 0)
     }
 
+    /// The highest row holding a cell `keep` accepts, found by walking back
+    /// from the end instead of visiting every cell.
+    pub(crate) fn last_row_where(&self, keep: impl Fn(&CellContent) -> bool) -> Option<u32> {
+        let hit = |row: &Row| row.cells.iter().any(&keep).then(|| row.keys[0].0);
+        self.far.values().rev().find_map(hit).or_else(|| {
+            self.pages
+                .iter()
+                .rev()
+                .flatten()
+                .flat_map(|page| page.iter().rev())
+                .find_map(hit)
+        })
+    }
+
     /// Every cell with its key, in row then column order.
     pub fn iter(&self) -> Iter<'_> {
         Iter {

@@ -488,6 +488,7 @@ pub(super) fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         || !(2.0..=36.0).contains(&radix)
         || min_length < 0.0
         || min_length.fract() != 0.0
+        || min_length > 255.0
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -536,6 +537,12 @@ pub(super) fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Ok(Variant::Str(text.into()));
     }
     if args.len() == 3 {
+        let matches = text.matches(&old as &str).count();
+        if text_too_long(
+            (text.len() - matches * old.len()).saturating_add(matches.saturating_mul(new.len())),
+        ) {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
         return Ok(Variant::Str(
             text.replace(&old as &str, &new as &str).into(),
         ));
@@ -712,8 +719,10 @@ pub(super) fn func_search(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         .map(|c| c.to_uppercase().next().unwrap_or(*c))
         .collect();
     for i in start..=h_upper.len() {
-        if wildcard_match_prefix(&h_upper[i..], &n_chars) {
-            return Ok(Variant::Integer((i + 1) as i64));
+        match wildcard_match_prefix(&h_upper[i..], &n_chars) {
+            PrefixMatch::Yes => return Ok(Variant::Integer((i + 1) as i64)),
+            PrefixMatch::No => {}
+            PrefixMatch::Never => break,
         }
     }
     Err("SEARCH: value not found".into())
@@ -742,8 +751,12 @@ pub(super) fn func_searchb(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let needle_chars: Vec<char> = needle.chars().collect();
     let mut byte_offset = 0;
     for (index, _) in hay_chars.iter().enumerate() {
-        if byte_offset >= start_byte && wildcard_match_prefix(&hay_upper[index..], &needle_chars) {
-            return Ok(Variant::Integer((byte_offset + 1) as i64));
+        if byte_offset >= start_byte {
+            match wildcard_match_prefix(&hay_upper[index..], &needle_chars) {
+                PrefixMatch::Yes => return Ok(Variant::Integer((byte_offset + 1) as i64)),
+                PrefixMatch::No => {}
+                PrefixMatch::Never => break,
+            }
         }
         byte_offset += char_byte_width(hay_chars[index]);
     }
@@ -783,6 +796,14 @@ pub(super) fn func_textjoin(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         .map(to_str)
         .filter(|s| !ignore_empty || !s.is_empty())
         .collect();
+    let total = parts
+        .iter()
+        .map(String::len)
+        .sum::<usize>()
+        .saturating_add(delim.len().saturating_mul(parts.len().saturating_sub(1)));
+    if text_too_long(total) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     Ok(Variant::Str(parts.join(&delim).into()))
 }
 
@@ -812,6 +833,9 @@ pub(super) fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let text = to_str(&evaluate(&args[0], cells)?);
     let n = to_float(&evaluate(&args[1], cells)?)? as i64;
     if n < 0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    if text_too_long(text.len().saturating_mul(n as usize)) {
         return Ok(Variant::Error(ExcelError::Value));
     }
     Ok(Variant::Str(text.repeat(n as usize).into()))

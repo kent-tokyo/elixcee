@@ -947,6 +947,7 @@ impl Vm {
         let area = *r.single_rect().ok_or_else(|| {
             "Range.Value: multi-area range has no single .Value — read through .Areas(n) instead".to_string()
         })?;
+        self.check_array_area(area.rows(), area.cols())?;
         self.settle_formulas_in(&r.sheet, area)?;
         let sheet_cells = self.sheets.get(&r.sheet);
         let get = |row: u32, col: u32| {
@@ -994,6 +995,7 @@ impl Vm {
         self.check_sheet_not_protected(&r.sheet, &r.sheet)?;
         if is_formula {
             let s = vba_to_str(v);
+            self.check_area_cells(area)?;
             let prev = self.active_sheet.clone();
             self.active_sheet = r.sheet.clone();
             self.auto_event_suppression_depth += 1;

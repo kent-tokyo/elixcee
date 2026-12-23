@@ -459,6 +459,7 @@ impl Vm {
         let Some((owner, indices)) = Self::parse_array_byref_target(target) else {
             return self.assign_scalar_variable(target, value);
         };
+        self.charge_retained(&value)?;
         let (name, is_local) = match owner {
             ByRefArrayOwner::Local(name) => (name, true),
             ByRefArrayOwner::Module(_, name) => (name, false),

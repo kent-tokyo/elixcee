@@ -739,37 +739,40 @@ pub(super) fn wildcard_match_escaped(text: &str, pattern: &str) -> bool {
     dp[n][m]
 }
 
-/// Like wildcard_match but pattern only needs to match a prefix of text (for SEARCH positioning).
-pub(super) fn wildcard_match_prefix(text: &[char], pattern: &[char]) -> bool {
-    // Fast path: no '?', pattern is a simple literal → check if text starts with it
-    if !pattern.contains(&'?') && !pattern.contains(&'*') {
-        return text.len() >= pattern.len() && text[..pattern.len()] == *pattern;
-    }
-    if !pattern.contains(&'?') && pattern == [b'*' as char].as_slice() {
-        return true; // single '*' matches any prefix
-    }
-    // Full DP — O(|text|×|pattern|), avoids exponential recursion.
-    let (n, m) = (text.len(), pattern.len());
-    let mut dp = vec![vec![false; m + 1]; n + 1];
-    dp[0][0] = true;
-    for j in 1..=m {
-        if pattern[j - 1] == '*' {
-            dp[0][j] = dp[0][j - 1];
+/// How a wildcard pattern did against the start of a text.
+pub(super) enum PrefixMatch {
+    Yes,
+    No,
+    /// No match here nor at any later start: the text ran out after a `*`,
+    /// and a later start only offers that `*` less text.
+    Never,
+}
+
+/// Like wildcard_match but pattern only needs to match a prefix of text (for
+/// SEARCH positioning). Needs no memory and no recursion.
+pub(super) fn wildcard_match_prefix(text: &[char], pattern: &[char]) -> PrefixMatch {
+    let (mut t, mut p) = (0, 0);
+    // The pattern position after the last `*`, and where its run of text ends.
+    let mut star: Option<(usize, usize)> = None;
+    while p < pattern.len() {
+        if pattern[p] == '*' {
+            p += 1;
+            star = Some((p, t));
+        } else if t < text.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            t += 1;
+            p += 1;
+        } else if let Some((after_star, end)) = star {
+            if end >= text.len() {
+                return PrefixMatch::Never;
+            }
+            star = Some((after_star, end + 1));
+            t = end + 1;
+            p = after_star;
+        } else {
+            return PrefixMatch::No;
         }
     }
-    for i in 1..=n {
-        for j in 1..=m {
-            dp[i][j] = match pattern[j - 1] {
-                '*' => dp[i - 1][j] || dp[i][j - 1],
-                '?' => dp[i - 1][j - 1],
-                c => dp[i - 1][j - 1] && text[i - 1] == c,
-            };
-        }
-        if dp[i][m] {
-            return true;
-        }
-    }
-    dp[0][m]
+    PrefixMatch::Yes
 }
 
 // ── ParsedCriteria — criteria parsed once, matched N times ───────────────────

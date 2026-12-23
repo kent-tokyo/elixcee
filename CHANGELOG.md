@@ -22,6 +22,9 @@ All notable changes to this project are documented in this file, following the [
   without a theme.
 
 ### Performance
+- `elixcee.openpyxl` is much faster on large sheets: `ws.append` no longer scans
+  the whole sheet for every row (100,000 rows now take under a second instead of
+  more than 90), and reading a cell is one call instead of three.
 - Release builds now use full LTO with one codegen unit (CLI, MCP server, Python wheels), and cell parsing in the `.xlsx` reader and VBA local-variable assignment are cheaper. Measured on 1M cells (4 vCPU Linux, median): `load_workbook` and edit+save about 20% faster, `read_values` and in-memory write about 6-9% faster, streaming write unchanged; VBA loop benchmarks about 20% faster. Crates that depend on `elixcee` use their own profile and only get the code changes.
 
 ### Fixed

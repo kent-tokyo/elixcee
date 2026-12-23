@@ -312,6 +312,12 @@ impl Vm {
         bounds
     }
 
+    /// The last row of `sheet_used_range`, without scanning the whole sheet.
+    pub fn sheet_max_row(&self, key: &str) -> Option<u32> {
+        self.get_sheet_cells(key)?
+            .last_row_where(|content| !matches!(content.value, Variant::Empty))
+    }
+
     /// The 1-based row `append_row` should write to: one past the sheet's
     /// current max used row, or row 1 if the sheet is empty/all-empty. Uses
     /// `sheet_used_range`'s real max, not a populated-row count -- correct on
@@ -320,9 +326,7 @@ impl Vm {
         if let Some(&row) = self.next_append_rows.get(key) {
             return row;
         }
-        let row = self
-            .sheet_used_range(key)
-            .map_or(1, |(_, (max_r, _))| max_r + 1);
+        let row = self.sheet_max_row(key).map_or(1, |max_r| max_r + 1);
         self.next_append_rows.insert(key.to_string(), row);
         row
     }

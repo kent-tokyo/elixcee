@@ -14,9 +14,13 @@ pub(super) fn func_combin(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         return Ok(Variant::Error(ExcelError::Num));
     }
     // Multiplicative formula: ∏ (n-i)/(i+1) for i in 0..k  — avoids factorial overflow
+    let k = k.min(n - k);
     let mut result = 1f64;
     for i in 0..k {
         result = result * (n - i) as f64 / (i + 1) as f64;
+        if !result.is_finite() {
+            break;
+        }
     }
     Ok(as_integer_if_whole(result.round()))
 }
@@ -49,6 +53,9 @@ pub(super) fn func_combina(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let mut result = 1.0;
     for i in 0..choose_k {
         result = result * (total - i) as f64 / (i + 1) as f64;
+        if !result.is_finite() {
+            break;
+        }
     }
     if !result.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
@@ -108,6 +115,9 @@ pub(super) fn func_permut(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     let mut result = 1f64;
     for i in (n - k + 1)..=n {
         result *= i as f64;
+        if !result.is_finite() {
+            break;
+        }
     }
     Ok(as_integer_if_whole(result))
 }
