@@ -14,13 +14,14 @@ impl Parser {
     // are just three more copies of that shape at looser precedence, and
     // Mod/\ two more copies slotted between (+ -) and (* /).
     pub(super) fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_xor()
+        self.nested(Self::parse_xor)
     }
 
     pub(super) fn parse_xor(&mut self) -> Result<Expr, String> {
         let mut lhs = self.parse_or()?;
         while self.is_ident("xor") {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_or()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::Xor,
@@ -35,6 +36,7 @@ impl Parser {
         let mut lhs = self.parse_and()?;
         while self.is_ident("or") {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_and()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::Or,
@@ -49,6 +51,7 @@ impl Parser {
         let mut lhs = self.parse_not_level()?;
         while self.is_ident("and") {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_not_level()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::And,
@@ -69,7 +72,9 @@ impl Parser {
     pub(super) fn parse_not_level(&mut self) -> Result<Expr, String> {
         if self.is_ident("not") {
             self.advance();
-            Ok(Expr::UnaryNot(Box::new(self.parse_not_level()?)))
+            Ok(Expr::UnaryNot(Box::new(
+                self.nested(Self::parse_not_level)?,
+            )))
         } else {
             self.parse_comparison()
         }
@@ -130,6 +135,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_concat()?;
             lhs = Expr::BinOp {
                 op,
@@ -148,6 +154,7 @@ impl Parser {
         let mut lhs = self.parse_additive()?;
         while *self.peek() == Tok::Amp {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_additive()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::Concat,
@@ -167,6 +174,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_modop()?;
             lhs = Expr::BinOp {
                 op,
@@ -181,6 +189,7 @@ impl Parser {
         let mut lhs = self.parse_intdiv()?;
         while self.is_ident("mod") {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_intdiv()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::Mod,
@@ -195,6 +204,7 @@ impl Parser {
         let mut lhs = self.parse_term()?;
         while *self.peek() == Tok::Backslash {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_term()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::IntDiv,
@@ -214,6 +224,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_unary()?;
             lhs = Expr::BinOp {
                 op,
@@ -232,7 +243,7 @@ impl Parser {
     pub(super) fn parse_unary(&mut self) -> Result<Expr, String> {
         if *self.peek() == Tok::Minus {
             self.advance();
-            Ok(Expr::UnaryMinus(Box::new(self.parse_unary()?)))
+            Ok(Expr::UnaryMinus(Box::new(self.nested(Self::parse_unary)?)))
         } else {
             self.parse_pow()
         }
@@ -246,6 +257,7 @@ impl Parser {
         let mut lhs = self.parse_pow_operand()?;
         while *self.peek() == Tok::Caret {
             self.advance();
+            self.count_operator()?;
             let rhs = self.parse_pow_operand()?;
             lhs = Expr::BinOp {
                 op: VbaBinOp::Pow,
@@ -263,7 +275,9 @@ impl Parser {
     pub(super) fn parse_pow_operand(&mut self) -> Result<Expr, String> {
         if *self.peek() == Tok::Minus {
             self.advance();
-            Ok(Expr::UnaryMinus(Box::new(self.parse_pow_operand()?)))
+            Ok(Expr::UnaryMinus(Box::new(
+                self.nested(Self::parse_pow_operand)?,
+            )))
         } else {
             self.parse_primary()
         }

@@ -146,7 +146,7 @@ impl Parser {
         let then_body =
             self.parse_stmts(|p| p.is_elseif() || p.is_ident("else") || p.is_end_kw("if"))?;
         let else_body = if self.is_elseif() {
-            self.parse_elseif_chain()?
+            self.parse_elseif_rung()?
         } else if self.is_ident("else") {
             self.advance(); // "else"
             self.eat_stmt_end()?;
@@ -221,7 +221,8 @@ impl Parser {
     /// fallback.
     pub(super) fn parse_single_line_if_branch(&mut self) -> Result<SpannedStmt, String> {
         let start = self.peek_span().start;
-        let (stmt, range_addrs) = self.with_addr_slots(Self::parse_single_line_if_stmt)?;
+        let (stmt, range_addrs) =
+            self.nested(|p| p.with_addr_slots(Self::parse_single_line_if_stmt))?;
         let end = self.peek_span().start;
         Ok(SpannedStmt {
             stmt,
@@ -258,6 +259,18 @@ impl Parser {
         Ok(stmt)
     }
 
+    fn parse_elseif_rung(&mut self) -> Result<Vec<SpannedStmt>, String> {
+        if self.elseifs >= MAX_VBA_ELSEIFS {
+            return Err(self.fail_too_complex(format!(
+                "VBA If block has more than {MAX_VBA_ELSEIFS} ElseIf branches"
+            )));
+        }
+        self.elseifs += 1;
+        let result = self.parse_elseif_chain();
+        self.elseifs -= 1;
+        result
+    }
+
     pub(super) fn parse_elseif_chain(&mut self) -> Result<Vec<SpannedStmt>, String> {
         let start = self.peek_span().start;
         self.consume_elseif();
@@ -267,7 +280,7 @@ impl Parser {
         let then_body =
             self.parse_stmts(|p| p.is_elseif() || p.is_ident("else") || p.is_end_kw("if"))?;
         let else_body = if self.is_elseif() {
-            self.parse_elseif_chain()?
+            self.parse_elseif_rung()?
         } else if self.is_ident("else") {
             self.advance();
             self.eat_stmt_end()?;
