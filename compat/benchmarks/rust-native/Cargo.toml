@@ -13,6 +13,8 @@ description = "Native Rust XLSX benchmark: elixcee vs calamine, rust_xlsxwriter,
 elixcee = { path = "../../.." }
 calamine = "0.40"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory", "zmij"] }
-umya-spreadsheet = "3.1"
+# Pre-release on purpose: 3.x depends on zip 8, which has open security
+# advisories (GHSA-m665-v7pm-7grj and others). Move to 4.0 once it is out.
+umya-spreadsheet = "=4.0.0-beta.1"
 libc = "0.2"
 
