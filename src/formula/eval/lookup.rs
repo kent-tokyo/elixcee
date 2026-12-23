@@ -360,7 +360,12 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     if lookup_shape.0 != 1 && lookup_shape.1 != 1 {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let vals = collect_values(&args[1], cells)?;
+    // An exact match stops at the first hit, so a range is not copied first.
+    let area = RangeArea::of(&args[1]);
+    let vals = match area {
+        Some(_) => Vec::new(),
+        None => collect_values(&args[1], cells)?,
+    };
     let mtype = if args.len() == 3 {
         match evaluate(&args[2], cells)? {
             Variant::Integer(value) if matches!(value, -1..=1) => value as i32,
@@ -373,6 +378,30 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         }
     } else {
         1
+    };
+
+    let matches_exactly = |v: &Variant| match (&key, v) {
+        (Variant::Str(pattern), Variant::Str(text))
+            if pattern.contains('*') || pattern.contains('?') || pattern.contains('~') =>
+        {
+            wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
+        }
+        _ => variant_eq(v, &key),
+    };
+    let found = |index: Option<usize>| {
+        index
+            .map(|i| Variant::Integer((i + 1) as i64))
+            .unwrap_or(Variant::Error(ExcelError::NA))
+    };
+    if mtype == 0 {
+        return Ok(found(match area {
+            Some(area) => (0..area.len).find(|&i| matches_exactly(area.get(cells, i))),
+            None => vals.iter().position(matches_exactly),
+        }));
+    }
+    let vals = match area {
+        Some(_) => collect_values(&args[1], cells)?,
+        None => vals,
     };
 
     if matches!(mtype, 1 | -1) {
@@ -395,18 +424,6 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     }
 
     match mtype {
-        0 => Ok(vals
-            .iter()
-            .position(|v| match (&key, v) {
-                (Variant::Str(pattern), Variant::Str(text))
-                    if pattern.contains('*') || pattern.contains('?') || pattern.contains('~') =>
-                {
-                    wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
-                }
-                _ => variant_eq(v, &key),
-            })
-            .map(|i| Variant::Integer((i + 1) as i64))
-            .unwrap_or(Variant::Error(ExcelError::NA))),
         1 => {
             let mut best = None;
             for (i, v) in vals.iter().enumerate() {

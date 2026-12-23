@@ -16110,3 +16110,23 @@ fn for_each_over_an_inline_array_expression() {
     let error = Vm::new().run_sub(&prog, "mysub").unwrap_err();
     assert!(error.contains("For Each"), "{error}");
 }
+
+#[test]
+fn dictionary_remove_keeps_later_keys_findable() {
+    let vm = run("Sub MySub()\n\
+                Set d = New Scripting.Dictionary\n\
+                d.Add \"a\", 1\n\
+                d.Add \"b\", 2\n\
+                d.Add \"c\", 3\n\
+                d.Remove \"a\"\n\
+                b = d(\"b\")\n\
+                c = d(\"c\")\n\
+                d(\"c\") = 30\n\
+                c2 = d(\"c\")\n\
+                gone = d.Exists(\"a\")\n\
+            End Sub\n");
+    assert_eq!(vm.variables["b"], Variant::Integer(2));
+    assert_eq!(vm.variables["c"], Variant::Integer(3));
+    assert_eq!(vm.variables["c2"], Variant::Integer(30));
+    assert_eq!(vm.variables["gone"], Variant::Boolean(false));
+}

@@ -383,6 +383,9 @@ impl Vm {
     }
 
     pub(super) fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
+        if self.module_variables.is_empty() {
+            return None;
+        }
         let name = name.to_lowercase();
         let scoped = (
             self.current_module_scope.as_deref().map(str::to_lowercase),
@@ -402,6 +405,9 @@ impl Vm {
     }
 
     pub(super) fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
+        if self.module_object_variables.is_empty() {
+            return None;
+        }
         let name = name.to_lowercase();
         let scoped = (
             self.current_module_scope.as_deref().map(str::to_lowercase),

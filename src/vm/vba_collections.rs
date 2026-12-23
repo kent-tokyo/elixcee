@@ -206,10 +206,8 @@ impl Vm {
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let normalized = Self::dictionary_key(key.clone(), dictionary.compare_mode)?;
         dictionary
-            .entries
-            .iter()
-            .find(|entry| entry.key == normalized)
-            .map(|entry| entry.value.clone())
+            .position(&normalized)
+            .map(|at| dictionary.entries[at].value.clone())
             .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string())
     }
 
@@ -227,13 +225,12 @@ impl Vm {
             .compare_mode;
         let key = Self::dictionary_key(key_value, compare_mode)?;
         self.charge_retained(&v)?;
-        let is_new = !self
+        let is_new = self
             .dictionaries
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-            .entries
-            .iter()
-            .any(|entry| entry.key == key);
+            .position(&key)
+            .is_none();
         if is_new {
             let current_len = self
                 .dictionaries
@@ -247,10 +244,10 @@ impl Vm {
             .dictionaries
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
-        if let Some(entry) = dictionary.entries.iter_mut().find(|entry| entry.key == key) {
-            entry.value = CollectionValue::Scalar(v);
+        if let Some(at) = dictionary.position(&key) {
+            dictionary.entries[at].value = CollectionValue::Scalar(v);
         } else {
-            dictionary.entries.push(DictionaryEntry {
+            dictionary.push(DictionaryEntry {
                 key,
                 value: CollectionValue::Scalar(v),
             });
@@ -271,12 +268,8 @@ impl Vm {
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let normalized = Self::dictionary_key(key.clone(), dictionary.compare_mode)?;
-        if !dictionary
-            .entries
-            .iter()
-            .any(|entry| entry.key == normalized)
-        {
-            dictionary.entries.push(DictionaryEntry {
+        if dictionary.position(&normalized).is_none() {
+            dictionary.push(DictionaryEntry {
                 key: normalized,
                 value: CollectionValue::Scalar(Variant::Empty),
             });
