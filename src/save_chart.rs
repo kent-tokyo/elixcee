@@ -126,125 +126,115 @@ pub(super) fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: u
         .unwrap_or_else(|| "<c:autoTitleDeleted val=\"1\"/>".to_string());
     let kind = chart.chart_type.as_str();
     let options = &chart.options;
-    let scatter = kind == "scatter";
-    let mut series = String::new();
-    let marker = if kind == "line" {
-        "<c:marker><c:symbol val=\"none\"/></c:marker>"
-    } else {
-        ""
-    };
-    let category_axis_id = 10_000 + chart_index * 2;
-    let value_axis_id = category_axis_id + 1;
-    let mut append_series = |index: usize,
-                             categories: &str,
-                             values: &str,
-                             name: Option<&str>,
-                             category_cache: &[Variant],
-                             value_cache: &[Variant]| {
-        let series_name = match name {
-            Some(text) if text.starts_with('=') => format!(
-                "<c:tx><c:strRef><c:f>{}</c:f></c:strRef></c:tx>",
-                xml_escape(&text[1..])
-            ),
-            Some(text) => format!("<c:tx><c:v>{}</c:v></c:tx>", xml_escape(text)),
-            None => "<c:tx><c:v>Series 1</c:v></c:tx>".to_string(),
-        };
-        // Literal colors: a workbook created here has no theme part.
-        let color = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"][index % 6];
-        let fill = format!("<a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill>");
-        let series_shape = match kind {
-            "bar" => format!(
-                "<c:spPr>{fill}<a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val=\"0\"/>"
-            ),
-            "area" => format!("<c:spPr>{fill}</c:spPr>"),
-            // Markers only, as openpyxl's default scatter chart looks in Excel.
-            "scatter" => format!(
-                "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:spPr>{fill}</c:spPr></c:marker>"
-            ),
-            "pie" | "doughnut" => String::new(),
-            _ => format!("<c:spPr><a:ln w=\"28575\">{fill}</a:ln></c:spPr>"),
-        };
-        let value_ref = render_chart_reference(values, value_cache, true);
-        let data = if scatter {
-            let x = if categories.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "<c:xVal>{}</c:xVal>",
-                    render_chart_reference(categories, category_cache, true)
-                )
-            };
-            format!("{x}<c:yVal>{value_ref}</c:yVal>")
-        } else if categories.is_empty() {
-            format!("<c:val>{value_ref}</c:val>")
-        } else {
-            format!(
-                "<c:cat>{}</c:cat><c:val>{value_ref}</c:val>",
-                render_chart_reference(categories, category_cache, false)
-            )
-        };
-        series.push_str(&format!(
-            "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{index}\"/>{series_name}{series_shape}{marker}{data}</c:ser>",
-        ));
-    };
-    append_series(
-        0,
-        &chart.categories,
-        &chart.values,
-        chart.first_title.as_deref(),
-        &chart.category_cache,
-        &chart.value_cache,
-    );
-    for (index, extra) in chart.additional_series.iter().enumerate() {
-        append_series(
-            index + 1,
-            &extra.categories,
-            &extra.values,
-            extra.title.as_deref(),
-            &extra.category_cache,
-            &extra.value_cache,
-        );
+    let scatter = kind == "scatter" || kind == "bubble";
+
+    let series: Vec<PlotSeries> = std::iter::once(PlotSeries {
+        categories: &chart.categories,
+        values: &chart.values,
+        name: chart.first_title.as_deref(),
+        sizes: &chart.first_sizes,
+        category_cache: &chart.category_cache,
+        value_cache: &chart.value_cache,
+        size_cache: &chart.first_size_cache,
+        style: &chart.first_style,
+    })
+    .chain(chart.additional_series.iter().map(|extra| PlotSeries {
+        categories: &extra.categories,
+        values: &extra.values,
+        name: extra.title.as_deref(),
+        sizes: &extra.sizes,
+        category_cache: &extra.category_cache,
+        value_cache: &extra.value_cache,
+        size_cache: &extra.size_cache,
+        style: &extra.style,
+    }))
+    .collect();
+
+    // Series grouped into the plot elements that draw them: (type, second
+    // axis, series), the main type first.
+    let mut plots: Vec<Plot<'_, '_>> = vec![(kind, false, Vec::new())];
+    for (index, item) in series.iter().enumerate() {
+        let own = item.style.kind.as_deref().unwrap_or(kind);
+        let secondary = item.style.secondary;
+        match plots
+            .iter_mut()
+            .find(|(k, s, _)| *k == own && *s == secondary)
+        {
+            Some((_, _, list)) => list.push((index, item)),
+            None => plots.push((own, secondary, vec![(index, item)])),
+        }
     }
-    let grouping = options.grouping.as_deref();
-    let overlap = if grouping.is_some() { 100 } else { 0 };
-    let ids = format!("<c:axId val=\"{category_axis_id}\"/><c:axId val=\"{value_axis_id}\"/>");
-    let plot_chart = match kind {
-        "bar" => format!(
-            "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}<c:gapWidth val=\"150\"/><c:overlap val=\"{overlap}\"/>{ids}</c:barChart>",
-            if options.horizontal { "bar" } else { "col" },
-            grouping.unwrap_or("clustered"),
-        ),
-        "area" => format!(
-            "<c:areaChart><c:grouping val=\"{}\"/>{series}{ids}</c:areaChart>",
-            grouping.unwrap_or("standard")
-        ),
-        "pie" => format!("<c:pieChart><c:varyColors val=\"1\"/>{series}</c:pieChart>"),
-        "doughnut" => format!(
-            "<c:doughnutChart><c:varyColors val=\"1\"/>{series}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"50\"/></c:doughnutChart>"
-        ),
-        "scatter" => format!(
-            "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{series}{ids}</c:scatterChart>"
-        ),
-        "radar" => format!(
-            "<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{series}{ids}</c:radarChart>"
-        ),
-        _ => format!(
-            "<c:lineChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}{ids}</c:lineChart>",
-            grouping.unwrap_or("standard")
-        ),
+    plots.retain(|(_, _, list)| !list.is_empty());
+
+    let category_axis_id = 10_000 + chart_index * 4;
+    let value_axis_id = category_axis_id + 1;
+    let second_category_id = category_axis_id + 2;
+    let second_value_id = category_axis_id + 3;
+    // A surface chart and a 3-D line chart draw along a third, series axis.
+    let series_axis_id = 500_000 + chart_index;
+
+    let plot_xml: String = plots
+        .iter()
+        .map(|(plot_kind, secondary, list)| {
+            let body: String = list
+                .iter()
+                .map(|(index, item)| render_series(plot_kind, *index, item))
+                .collect();
+            let (cat, val) = if *secondary {
+                (second_category_id, second_value_id)
+            } else {
+                (category_axis_id, value_axis_id)
+            };
+            let mut ids = format!("<c:axId val=\"{cat}\"/><c:axId val=\"{val}\"/>");
+            if matches!(*plot_kind, "surface" | "line3d") {
+                ids.push_str(&format!("<c:axId val=\"{series_axis_id}\"/>"));
+            }
+            render_plot(plot_kind, options, &body, &ids)
+        })
+        .collect();
+
+    let scaling = |style: &vm::AxisStyle| {
+        let max = style
+            .max
+            .map(|v| format!("<c:max val=\"{v}\"/>"))
+            .unwrap_or_default();
+        let min = style
+            .min
+            .map(|v| format!("<c:min val=\"{v}\"/>"))
+            .unwrap_or_default();
+        format!("<c:scaling><c:orientation val=\"minMax\"/>{max}{min}</c:scaling>")
     };
-    let axis = |tag: &str, id: usize, cross: usize, position: &str, title: &Option<String>| {
-        let title = title.as_deref().map(render_chart_title).unwrap_or_default();
-        let gridlines = if id == value_axis_id {
+    let axis = |tag: &str,
+                id: usize,
+                cross: usize,
+                position: &str,
+                title: Option<&str>,
+                style: &vm::AxisStyle,
+                gridlines: bool,
+                crosses: &str| {
+        let title = title.map(render_chart_title).unwrap_or_default();
+        let gridlines = if gridlines && !style.hide_gridlines {
             "<c:majorGridlines/>"
         } else {
             ""
         };
+        let format = style
+            .number_format
+            .as_deref()
+            .map(|code| {
+                format!(
+                    "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>",
+                    xml_escape(code)
+                )
+            })
+            .unwrap_or_default();
+        let deleted = u8::from(style.hidden);
         format!(
-            "<c:{tag}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{position}\"/>{gridlines}{title}<c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/></c:{tag}>"
+            "<c:{tag}><c:axId val=\"{id}\"/>{}<c:delete val=\"{deleted}\"/><c:axPos val=\"{position}\"/>{gridlines}{title}{format}<c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{cross}\"/><c:crosses val=\"{crosses}\"/></c:{tag}>",
+            scaling(style)
         )
     };
-    let axes = if matches!(kind, "pie" | "doughnut") {
+    let axes = if matches!(kind, "pie" | "doughnut" | "pie3d" | "ofpie") {
         String::new()
     } else {
         let (x_position, y_position) = if options.horizontal {
@@ -252,19 +242,64 @@ pub(super) fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: u
         } else {
             ("b", "l")
         };
-        axis(
+        let mut axes = axis(
             if scatter { "valAx" } else { "catAx" },
             category_axis_id,
             value_axis_id,
             x_position,
-            &options.x_title,
+            options.x_title.as_deref(),
+            &options.x_axis,
+            false,
+            "autoZero",
         ) + &axis(
             "valAx",
             value_axis_id,
             category_axis_id,
             y_position,
-            &options.y_title,
-        )
+            options.y_title.as_deref(),
+            &options.y_axis,
+            true,
+            "autoZero",
+        );
+        if plots.iter().any(|(_, secondary, _)| *secondary) {
+            let hidden = vm::AxisStyle {
+                hidden: true,
+                ..Default::default()
+            };
+            axes += &axis(
+                "catAx",
+                second_category_id,
+                second_value_id,
+                "b",
+                None,
+                &hidden,
+                false,
+                "autoZero",
+            );
+            axes += &axis(
+                "valAx",
+                second_value_id,
+                second_category_id,
+                "r",
+                None,
+                &vm::AxisStyle::default(),
+                false,
+                "max",
+            );
+        }
+        if matches!(kind, "surface" | "line3d") {
+            axes += &format!(
+                "<c:serAx><c:axId val=\"{series_axis_id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:crossAx val=\"{value_axis_id}\"/></c:serAx>"
+            );
+        }
+        axes
+    };
+    let view_3d = match kind {
+        "bar3d" | "line3d" | "area3d" => {
+            "<c:view3D><c:rotX val=\"15\"/><c:rotY val=\"20\"/><c:rAngAx val=\"1\"/></c:view3D>"
+        }
+        "pie3d" => "<c:view3D><c:rotX val=\"30\"/><c:rotY val=\"0\"/></c:view3D>",
+        _ => "",
     };
     let legend = options
         .legend
@@ -274,8 +309,234 @@ pub(super) fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: u
         })
         .unwrap_or_default();
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:chart>{title}<c:plotArea><c:layout/>{plot_chart}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:chart>{title}{view_3d}<c:plotArea><c:layout/>{plot_xml}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
     )
+}
+
+/// (chart type, on the second axis, series with their index).
+type Plot<'a, 'b> = (&'a str, bool, Vec<(usize, &'b PlotSeries<'a>)>);
+
+struct PlotSeries<'a> {
+    categories: &'a str,
+    values: &'a str,
+    name: Option<&'a str>,
+    sizes: &'a str,
+    category_cache: &'a [Variant],
+    value_cache: &'a [Variant],
+    size_cache: &'a [Variant],
+    style: &'a vm::SeriesStyle,
+}
+
+/// One `<c:ser>`; child order follows each chart type's schema.
+fn render_series(kind: &str, index: usize, item: &PlotSeries<'_>) -> String {
+    let series_name = match item.name {
+        Some(text) if text.starts_with('=') => format!(
+            "<c:tx><c:strRef><c:f>{}</c:f></c:strRef></c:tx>",
+            xml_escape(&text[1..])
+        ),
+        Some(text) => format!("<c:tx><c:v>{}</c:v></c:tx>", xml_escape(text)),
+        None => "<c:tx><c:v>Series 1</c:v></c:tx>".to_string(),
+    };
+    let style = item.style;
+    // Literal colors: a workbook created here has no theme part.
+    let auto = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"][index % 6];
+    let solid = |color: &str| format!("<a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill>");
+    let width = style.line_width.map(|w| format!(" w=\"{w}\""));
+    let line = |default: &str| match (&style.line, &width) {
+        (None, None) => default.to_string(),
+        (color, width) => format!(
+            "<a:ln{}>{}</a:ln>",
+            width.as_deref().unwrap_or_default(),
+            solid(color.as_deref().unwrap_or(auto))
+        ),
+    };
+    let fill = solid(style.fill.as_deref().unwrap_or(auto));
+    let pie = matches!(kind, "pie" | "doughnut" | "pie3d" | "ofpie");
+    let shape = match kind {
+        "bar" | "bar3d" | "area" | "area3d" | "bubble" | "surface" => {
+            format!(
+                "<c:spPr>{fill}{}</c:spPr>",
+                line("<a:ln><a:noFill/></a:ln>")
+            )
+        }
+        // Markers only, as openpyxl's default scatter chart looks in Excel.
+        "scatter" | "stock" => format!("<c:spPr>{}</c:spPr>", line("<a:ln><a:noFill/></a:ln>")),
+        "line" | "line3d" | "radar" => {
+            let default = format!(
+                "<a:ln w=\"28575\">{}</a:ln>",
+                solid(style.fill.as_deref().unwrap_or(auto))
+            );
+            format!("<c:spPr>{}</c:spPr>", line(&default))
+        }
+        _ => match &style.fill {
+            Some(_) => format!("<c:spPr>{fill}</c:spPr>"),
+            None => String::new(),
+        },
+    };
+    let marker = if matches!(kind, "line" | "line3d" | "scatter" | "radar" | "stock") {
+        let symbol = style.marker.as_deref().unwrap_or(match kind {
+            "scatter" => "circle",
+            _ => "none",
+        });
+        match symbol {
+            "none" => "<c:marker><c:symbol val=\"none\"/></c:marker>".to_string(),
+            "auto" => String::new(),
+            _ => {
+                format!("<c:marker><c:symbol val=\"{symbol}\"/><c:spPr>{fill}</c:spPr></c:marker>")
+            }
+        }
+    } else {
+        String::new()
+    };
+    let invert = if matches!(kind, "bar" | "bar3d" | "bubble") {
+        "<c:invertIfNegative val=\"0\"/>"
+    } else {
+        ""
+    };
+    let points: String = style
+        .points
+        .iter()
+        .map(|(at, color)| {
+            let invert = if invert.is_empty() {
+                ""
+            } else {
+                "<c:invertIfNegative val=\"0\"/>"
+            };
+            format!(
+                "<c:dPt><c:idx val=\"{at}\"/>{invert}<c:bubble3D val=\"0\"/><c:spPr>{}</c:spPr></c:dPt>",
+                solid(color)
+            )
+        })
+        .collect();
+    let points = if kind == "surface" {
+        String::new()
+    } else {
+        points
+    };
+    let trendline = match &style.trendline {
+        Some(t) if !pie && !matches!(kind, "radar" | "surface" | "stock") => {
+            let extra = match t.as_str() {
+                "poly" => "<c:order val=\"2\"/>",
+                "movingAvg" => "<c:period val=\"2\"/>",
+                _ => "",
+            };
+            format!(
+                "<c:trendline><c:trendlineType val=\"{t}\"/>{extra}<c:dispRSqr val=\"0\"/><c:dispEq val=\"0\"/></c:trendline>"
+            )
+        }
+        _ => String::new(),
+    };
+    let value_ref = render_chart_reference(item.values, item.value_cache, true);
+    let data = if matches!(kind, "scatter" | "bubble") {
+        let x = if item.categories.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<c:xVal>{}</c:xVal>",
+                render_chart_reference(item.categories, item.category_cache, true)
+            )
+        };
+        let size = if kind == "bubble" && !item.sizes.is_empty() {
+            format!(
+                "<c:bubbleSize>{}</c:bubbleSize>",
+                render_chart_reference(item.sizes, item.size_cache, true)
+            )
+        } else {
+            String::new()
+        };
+        format!("{x}<c:yVal>{value_ref}</c:yVal>{size}")
+    } else if item.categories.is_empty() {
+        format!("<c:val>{value_ref}</c:val>")
+    } else {
+        format!(
+            "<c:cat>{}</c:cat><c:val>{value_ref}</c:val>",
+            render_chart_reference(item.categories, item.category_cache, false)
+        )
+    };
+    let smooth = if style.smooth && matches!(kind, "line" | "line3d" | "scatter" | "stock") {
+        "<c:smooth val=\"1\"/>"
+    } else {
+        ""
+    };
+    // `invertIfNegative` comes right after the shape for bar and bubble
+    // series; markers only exist on the other types.
+    format!(
+        "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{index}\"/>{series_name}{shape}{invert}{marker}{points}{trendline}{data}{smooth}</c:ser>"
+    )
+}
+
+/// The plot element of one chart type around its series.
+fn render_plot(kind: &str, options: &vm::ChartOptions, series: &str, ids: &str) -> String {
+    let labels = options
+        .labels
+        .map(|l| {
+            let flag = |on: bool| u8::from(on);
+            format!(
+                "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"{}\"/><c:showSerName val=\"{}\"/><c:showPercent val=\"{}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+                flag(l.value),
+                flag(l.category),
+                flag(l.series_name),
+                flag(l.percent),
+            )
+        })
+        .unwrap_or_default();
+    let grouping = options.grouping.as_deref();
+    let overlap = if grouping.is_some() { 100 } else { 0 };
+    let direction = if options.horizontal { "bar" } else { "col" };
+    let standard = grouping.unwrap_or("standard");
+    match kind {
+        "bar" => format!(
+            "<c:barChart><c:barDir val=\"{direction}\"/><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}{labels}<c:gapWidth val=\"150\"/><c:overlap val=\"{overlap}\"/>{ids}</c:barChart>",
+            grouping.unwrap_or("clustered"),
+        ),
+        "bar3d" => format!(
+            "<c:bar3DChart><c:barDir val=\"{direction}\"/><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{series}{labels}<c:gapWidth val=\"150\"/>{ids}</c:bar3DChart>",
+            grouping.unwrap_or("clustered"),
+        ),
+        "area" => format!(
+            "<c:areaChart><c:grouping val=\"{standard}\"/>{series}{labels}{ids}</c:areaChart>"
+        ),
+        "area3d" => format!(
+            "<c:area3DChart><c:grouping val=\"{standard}\"/>{series}{labels}{ids}</c:area3DChart>"
+        ),
+        "pie" => format!("<c:pieChart><c:varyColors val=\"1\"/>{series}{labels}</c:pieChart>"),
+        "pie3d" => {
+            format!("<c:pie3DChart><c:varyColors val=\"1\"/>{series}{labels}</c:pie3DChart>")
+        }
+        "ofpie" => format!(
+            "<c:ofPieChart><c:ofPieType val=\"pie\"/><c:varyColors val=\"1\"/>{series}{labels}<c:gapWidth val=\"150\"/><c:secondPieSize val=\"75\"/><c:serLines/></c:ofPieChart>"
+        ),
+        "doughnut" => format!(
+            "<c:doughnutChart><c:varyColors val=\"1\"/>{series}{labels}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"50\"/></c:doughnutChart>"
+        ),
+        "scatter" => format!(
+            "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{series}{labels}{ids}</c:scatterChart>"
+        ),
+        "bubble" => format!(
+            "<c:bubbleChart><c:varyColors val=\"0\"/>{series}{labels}<c:bubbleScale val=\"100\"/><c:showNegBubbles val=\"0\"/>{ids}</c:bubbleChart>"
+        ),
+        "radar" => format!(
+            "<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{series}{labels}{ids}</c:radarChart>"
+        ),
+        "surface" => {
+            format!("<c:surfaceChart><c:wireframe val=\"0\"/>{series}{ids}</c:surfaceChart>")
+        }
+        "stock" => format!(
+            "<c:stockChart>{series}{labels}<c:hiLowLines/>{}{ids}</c:stockChart>",
+            // Four series are open, high, low, close: draw the up/down bars.
+            if series.matches("<c:ser>").count() == 4 {
+                "<c:upDownBars><c:gapWidth val=\"150\"/><c:upBars/><c:downBars/></c:upDownBars>"
+            } else {
+                ""
+            }
+        ),
+        "line3d" => format!(
+            "<c:line3DChart><c:grouping val=\"{standard}\"/><c:varyColors val=\"0\"/>{series}{labels}{ids}</c:line3DChart>"
+        ),
+        _ => format!(
+            "<c:lineChart><c:grouping val=\"{standard}\"/><c:varyColors val=\"0\"/>{series}{labels}{ids}</c:lineChart>"
+        ),
+    }
 }
 
 /// A `oneCellAnchor` graphic frame for a chart added by sheet.

@@ -118,6 +118,9 @@ impl Vm {
             to_row,
             to_col,
             first_title: None,
+            first_sizes: String::new(),
+            first_size_cache: Vec::new(),
+            first_style: SeriesStyle::default(),
             options: ChartOptions::default(),
         });
         Ok(format!("xl/charts/chart-new-{index}.xml"))
@@ -139,11 +142,94 @@ impl Vm {
         let chart_type = chart_type.to_ascii_lowercase();
         if !matches!(
             chart_type.as_str(),
-            "line" | "bar" | "area" | "pie" | "doughnut" | "scatter" | "radar"
+            "line"
+                | "bar"
+                | "area"
+                | "pie"
+                | "doughnut"
+                | "scatter"
+                | "radar"
+                | "bar3d"
+                | "line3d"
+                | "area3d"
+                | "pie3d"
+                | "bubble"
+                | "surface"
+                | "stock"
+                | "ofpie"
         ) {
             return Err(
-                "chart_type must be line, bar, area, pie, doughnut, scatter, or radar".to_string(),
+                "chart_type must be line, bar, area, pie, doughnut, scatter, radar, bar3d, \
+                 line3d, area3d, pie3d, bubble, surface, stock, or ofpie"
+                    .to_string(),
             );
+        }
+        if chart_type == "stock" && !(3..=4).contains(&series.len()) {
+            return Err("a stock chart needs 3 series (high, low, close) or 4 (open first)".into());
+        }
+        for item in &series {
+            let style = &item.style;
+            let hex = |c: &str| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit());
+            let colors = style
+                .fill
+                .iter()
+                .chain(&style.line)
+                .chain(style.points.iter().map(|(_, color)| color));
+            if colors.into_iter().any(|color| !hex(color)) {
+                return Err("chart colors must be RRGGBB".to_string());
+            }
+            if !matches!(
+                style.marker.as_deref(),
+                None | Some(
+                    "circle"
+                        | "dash"
+                        | "diamond"
+                        | "dot"
+                        | "none"
+                        | "plus"
+                        | "square"
+                        | "star"
+                        | "triangle"
+                        | "x"
+                        | "auto"
+                )
+            ) {
+                return Err("unknown marker symbol".to_string());
+            }
+            if !matches!(
+                style.trendline.as_deref(),
+                None | Some("exp" | "linear" | "log" | "movingAvg" | "poly" | "power")
+            ) {
+                return Err("unknown trendline type".to_string());
+            }
+            if let Some(kind) = &style.kind
+                && (!matches!(kind.as_str(), "bar" | "line" | "area")
+                    || !matches!(chart_type.as_str(), "bar" | "line" | "area"))
+            {
+                return Err("only bar, line and area charts can be combined".to_string());
+            }
+            if style.secondary && !matches!(chart_type.as_str(), "bar" | "line" | "area") {
+                return Err("only bar, line and area charts have a second axis".to_string());
+            }
+            if item.sizes.len() > 16 * 1024 || item.sizes.chars().any(|c| c.is_control()) {
+                return Err("chart series formulas must be 1..=16384 bytes".to_string());
+            }
+        }
+        for axis in [&options.x_axis, &options.y_axis] {
+            if [axis.min, axis.max]
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite())
+            {
+                return Err("axis limits must be finite numbers".to_string());
+            }
+            if axis
+                .number_format
+                .as_deref()
+                .is_some_and(|f| f.len() > 255 || f.chars().any(|c| c.is_control()))
+            {
+                return Err("axis number format is too long".to_string());
+            }
         }
         if anchor.0 == 0 || anchor.1 == 0 {
             return Err("chart anchor must be positive".to_string());
@@ -178,9 +264,12 @@ impl Vm {
         let mut built = series.into_iter().map(|item| ChartCreationSeries {
             category_cache: self.chart_cache_values(&item.categories),
             value_cache: self.chart_cache_values(&item.values),
+            size_cache: self.chart_cache_values(&item.sizes),
             categories: item.categories,
             values: item.values,
             title: item.title,
+            sizes: item.sizes,
+            style: item.style,
         });
         let first = built.next().ok_or("a chart needs at least one series")?;
         let chart = ChartCreation {
@@ -197,6 +286,9 @@ impl Vm {
             to_row: anchor.0,
             to_col: anchor.1,
             first_title: first.title,
+            first_sizes: first.sizes,
+            first_size_cache: first.size_cache,
+            first_style: first.style,
             options,
         };
         self.new_charts
@@ -256,6 +348,9 @@ impl Vm {
             category_cache,
             value_cache,
             title,
+            sizes: String::new(),
+            size_cache: Vec::new(),
+            style: SeriesStyle::default(),
         });
         Ok(())
     }

@@ -529,7 +529,7 @@ class Vm:
     def add_sheet_chart(
         self,
         chart_type: str,
-        series: list[dict[str, str]],
+        series: list[dict[str, Any]],
         cell: str = "E2",
         title: str | None = None,
         x_title: str | None = None,
@@ -540,6 +540,7 @@ class Vm:
         width: float = 15.0,
         height: float = 7.5,
         sheet: str | None = None,
+        options: dict[str, Any] | None = None,
     ) -> None:
         """Add a chart with its top-left corner on *cell*; the sheet needs no
         existing drawing. *chart_type* is ``line``, ``bar``, ``area``, ``pie``,
@@ -547,7 +548,16 @@ class Vm:
         ``values`` (``"'Data'!$B$2:$B$9"``), optional ``categories`` (x values
         of a scatter chart) and optional ``title`` (text, or ``"=Data!$B$1"``).
         *grouping* is ``stacked`` or ``percentStacked``; *width* and *height*
-        are in centimetres; ``legend=None`` hides the legend."""
+        are in centimetres; ``legend=None`` hides the legend.
+
+        *chart_type* may also be ``bar3d``, ``line3d``, ``area3d``, ``pie3d``,
+        ``ofpie``, ``bubble`` (series take ``sizes``), ``surface`` or ``stock``.
+        A series dict may set ``fill`` and ``line`` (``RRGGBB``), ``line_width``
+        (EMU), ``smooth``, ``marker``, ``points`` (``[(index, color)]``),
+        ``trendline``, and, to combine bar, line and area charts, ``kind`` and
+        ``secondary``. *options* holds ``labels`` (of ``value``, ``category``,
+        ``series_name``, ``percent``) and ``x_``/``y_`` ``min``, ``max``,
+        ``number_format``, ``gridlines`` and ``hidden``."""
         ...
 
     def add_chart_series(

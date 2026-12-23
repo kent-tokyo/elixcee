@@ -2009,6 +2009,76 @@ class Reference:
         return self._formula(self.min_col, self.min_row, self.max_col, self.max_row)
 
 
+def _hex_color(value: Any) -> str | None:
+    """The ``RRGGBB`` of a chart color given as a hex string or :class:`Color`."""
+    if value is None:
+        return None
+    return _argb(value)[2:]
+
+
+class LineProperties:
+    """``openpyxl.drawing.line.LineProperties``: color and width (EMU)."""
+
+    def __init__(self, w: int | None = None, solidFill: Any = None, noFill: bool = False) -> None:
+        self.width, self.solidFill, self.noFill = w, solidFill, noFill
+
+    w = property(lambda self: self.width, lambda self, value: setattr(self, "width", value))
+
+
+class GraphicalProperties:
+    """``openpyxl.chart.shapes.GraphicalProperties``."""
+
+    def __init__(self, solidFill: Any = None, ln: LineProperties | None = None) -> None:
+        self.solidFill = solidFill
+        self.line = ln or LineProperties()
+
+    ln = property(lambda self: self.line, lambda self, value: setattr(self, "line", value))
+
+
+class Marker:
+    """``openpyxl.chart.marker.Marker``; *symbol* such as ``"circle"``."""
+
+    def __init__(self, symbol: str | None = None, size: int | None = None) -> None:
+        self.symbol, self.size = symbol, size
+        self.graphicalProperties = GraphicalProperties()
+
+
+class DataPoint:
+    """``openpyxl.chart.series.DataPoint``: one point with its own fill."""
+
+    def __init__(self, idx: int = 0, spPr: GraphicalProperties | None = None, **kwargs: Any) -> None:
+        self.idx = idx
+        self.graphicalProperties = spPr or GraphicalProperties()
+
+
+class Trendline:
+    """``openpyxl.chart.trendline.Trendline``."""
+
+    def __init__(self, trendlineType: str = "linear", **kwargs: Any) -> None:
+        self.trendlineType = trendlineType
+
+
+class DataLabelList:
+    """``openpyxl.chart.label.DataLabelList``: what the labels show."""
+
+    def __init__(self, showVal: bool = False, showCatName: bool = False,
+                 showSerName: bool = False, showPercent: bool = False, **kwargs: Any) -> None:
+        self.showVal, self.showCatName = showVal, showCatName
+        self.showSerName, self.showPercent = showSerName, showPercent
+
+    def _names(self) -> list[str]:
+        flags = {"value": self.showVal, "category": self.showCatName,
+                 "series_name": self.showSerName, "percent": self.showPercent}
+        return [name for name, on in flags.items() if on]
+
+
+class Scaling:
+    """``openpyxl.chart.axis.Scaling``."""
+
+    def __init__(self, min: float | None = None, max: float | None = None, **kwargs: Any) -> None:
+        self.min, self.max = min, max
+
+
 class Series:
     """``openpyxl.chart.Series``. *title* is literal text."""
 
@@ -2020,9 +2090,13 @@ class Series:
         title: str | None = None,
         title_from_data: bool = False,
     ) -> None:
-        if zvalues is not None:
-            raise ValueError("bubble charts are not supported")
         self.values = values
+        self.zvalues = zvalues
+        self.graphicalProperties = GraphicalProperties()
+        self.marker = Marker()
+        self.smooth: bool | None = None
+        self.dPt: list[DataPoint] = []
+        self.trendline: Trendline | None = None
         self.xvalues = xvalues
         self.title = title
         self._title_ref: str | None = None
@@ -2036,9 +2110,41 @@ class Series:
                 raise ValueError("title_from_data needs a single column of at least two cells")
 
 
+    def _style(self) -> dict:
+        line = self.graphicalProperties.line
+        out = {
+            "fill": _hex_color(self.graphicalProperties.solidFill),
+            "line": _hex_color(line.solidFill),
+            "line_width": None if line.width is None else int(line.width),
+            "smooth": bool(self.smooth),
+            "marker": self.marker.symbol,
+            "points": [(int(p.idx), _hex_color(p.graphicalProperties.solidFill))
+                       for p in self.dPt if p.graphicalProperties.solidFill is not None],
+            "trendline": self.trendline.trendlineType if self.trendline else None,
+        }
+        return {k: v for k, v in out.items() if v is not None}
+
+
 class _Axis:
-    def __init__(self) -> None:
+    def __init__(self, axId: int = 0) -> None:
         self.title: str | None = None
+        self.axId = axId
+        self.scaling = Scaling()
+        self.number_format: str | None = None
+        # openpyxl's gridlines object; None removes the lines.
+        self.majorGridlines: Any = True
+        self.delete = False
+        self.crosses: str | None = None
+
+    def _options(self, prefix: str) -> dict:
+        out = {
+            f"{prefix}_min": self.scaling.min,
+            f"{prefix}_max": self.scaling.max,
+            f"{prefix}_number_format": self.number_format,
+            f"{prefix}_gridlines": self.majorGridlines is not None,
+            f"{prefix}_hidden": bool(self.delete),
+        }
+        return {k: v for k, v in out.items() if v is not None}
 
 
 class _Legend:
@@ -2052,8 +2158,10 @@ class _Chart:
     def __init__(self) -> None:
         self.series: list[Series] = []
         self.title: str | None = None
-        self.x_axis = _Axis()
-        self.y_axis = _Axis()
+        self.x_axis = _Axis(10)
+        self.y_axis = _Axis(100)
+        self.dataLabels: DataLabelList | None = None
+        self._overlays: list["_Chart"] = []
         self.legend: _Legend | None = _Legend()
         self.width = 15.0  # cm, openpyxl's defaults
         self.height = 7.5
@@ -2093,18 +2201,40 @@ class _Chart:
     def append(self, series: Series) -> None:
         self.series.append(series)
 
-    def _write(self, ws: "Worksheet") -> None:
+    def __add__(self, other: "_Chart") -> "_Chart":
+        """Draw *other* over this chart (``bar + line``)."""
+        if not isinstance(other, _Chart):
+            return NotImplemented
+        self._overlays.append(other)
+        return self
+
+    def _items(self, chart: "_Chart", categories: Any) -> list[dict]:
         items = []
-        for series in self.series:
-            item = {"values": str(series.values)}
-            x = series.xvalues or self._categories
+        for series in chart.series:
+            item = {"values": str(series.values), **series._style()}
+            x = series.xvalues or categories
             if x is not None:
                 item["categories"] = str(x)
+            if series.zvalues is not None:
+                item["sizes"] = str(series.zvalues)
             if series._title_ref is not None:
                 item["title"] = "=" + series._title_ref
             elif series.title is not None:
                 item["title"] = str(series.title)
             items.append(item)
+        return items
+
+    def _write(self, ws: "Worksheet") -> None:
+        items = self._items(self, self._categories)
+        for overlay in self._overlays:
+            extra = self._items(overlay, overlay._categories or self._categories)
+            for item in extra:
+                item["kind"] = overlay._type
+                item["secondary"] = overlay.y_axis.axId != self.y_axis.axId
+            items += extra
+        options = {**self.x_axis._options("x"), **self.y_axis._options("y")}
+        if self.dataLabels is not None:
+            options["labels"] = self.dataLabels._names()
         grouping = self.grouping
         if grouping in ("clustered", "standard"):
             grouping = None
@@ -2121,6 +2251,7 @@ class _Chart:
             width=float(self.width),
             height=float(self.height),
             sheet=ws.title,
+            options=options,
         )
 
 
@@ -2144,6 +2275,42 @@ class AreaChart(_Chart):
 
 class PieChart(_Chart):
     _type = "pie"
+
+
+class BarChart3D(BarChart):
+    _type = "bar3d"
+
+
+class LineChart3D(LineChart):
+    _type = "line3d"
+
+
+class AreaChart3D(AreaChart):
+    _type = "area3d"
+
+
+class PieChart3D(PieChart):
+    _type = "pie3d"
+
+
+class ProjectedPieChart(PieChart):
+    """A pie with its small slices in a second pie."""
+
+    _type = "ofpie"
+
+
+class BubbleChart(_Chart):
+    _type = "bubble"
+
+
+class SurfaceChart(_Chart):
+    _type = "surface"
+
+
+class StockChart(_Chart):
+    """Three series are high, low and close; four add the open first."""
+
+    _type = "stock"
 
 
 class DoughnutChart(_Chart):
@@ -3276,4 +3443,12 @@ chart = _submodule(
     "chart", Reference=Reference, Series=Series, BarChart=BarChart,
     LineChart=LineChart, AreaChart=AreaChart, PieChart=PieChart,
     DoughnutChart=DoughnutChart, ScatterChart=ScatterChart, RadarChart=RadarChart,
+    BarChart3D=BarChart3D, LineChart3D=LineChart3D, AreaChart3D=AreaChart3D,
+    PieChart3D=PieChart3D, ProjectedPieChart=ProjectedPieChart, BubbleChart=BubbleChart,
+    SurfaceChart=SurfaceChart, StockChart=StockChart,
 )
+chart.series = _submodule("chart.series", Series=Series, DataPoint=DataPoint)
+chart.label = _submodule("chart.label", DataLabelList=DataLabelList)
+chart.marker = _submodule("chart.marker", Marker=Marker, DataPoint=DataPoint)
+chart.trendline = _submodule("chart.trendline", Trendline=Trendline)
+chart.axis = _submodule("chart.axis", Scaling=Scaling)

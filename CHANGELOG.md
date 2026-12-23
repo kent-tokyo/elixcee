@@ -20,6 +20,9 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee.openpyxl.chart`: `BarChart`, `LineChart`, `AreaChart`, `PieChart`,
   `DoughnutChart`, `ScatterChart`, `RadarChart` and `ws.add_chart`, on new or
   loaded workbooks (`Vm.add_sheet_chart`).
+  Also 3-D, bubble, surface, stock and pie-of-pie charts, combined charts with
+  a second axis, series colors, markers, point colors, trendlines, data labels
+  and axis limits and formats.
 - `USDOLLAR` formula function (same as `DOLLAR`).
 - `Vm.set_style(fill={"type": "none"})` removes a cell's fill.
 
