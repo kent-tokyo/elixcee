@@ -416,43 +416,9 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
             .map(|c| c.value.clone())
             .unwrap_or(Variant::Empty)),
         FormulaExpr::Range { .. } => Err("Range cannot be used as a scalar value".into()),
-        FormulaExpr::UnaryMinus(inner) => match if matches!(**inner, FormulaExpr::Range { .. }) {
-            // `--(A1:A3)` negates every cell of the range, as in
-            // `SUMPRODUCT(--(A1:A3))`.
-            Variant::Array((collect_values(inner, cells)?).into())
-        } else {
-            evaluate(inner, cells)?
-        } {
-            Variant::Integer(n) => Ok(Variant::Integer(-n)),
-            Variant::Float(f) => Ok(Variant::Float(-f)),
-            Variant::Array(values) => Ok(Variant::Array(
-                values
-                    .into_iter()
-                    .map(|value| match value {
-                        Variant::Error(error) => Variant::Error(error),
-                        value => to_float(&value)
-                            .map(|number| as_integer_if_whole(-number))
-                            .unwrap_or(Variant::Error(ExcelError::Value)),
-                    })
-                    .collect(),
-            )),
-            Variant::VbaArray(array) => Ok(Variant::Array(
-                array
-                    .elements
-                    .into_iter()
-                    .map(|value| match value {
-                        Variant::Error(error) => Variant::Error(error),
-                        value => to_float(&value)
-                            .map(|number| as_integer_if_whole(-number))
-                            .unwrap_or(Variant::Error(ExcelError::Value)),
-                    })
-                    .collect(),
-            )),
-            Variant::Error(error) => Ok(Variant::Error(error)),
-            other => Ok(to_float(&other)
-                .map(|number| as_integer_if_whole(-number))
-                .unwrap_or(Variant::Error(ExcelError::Value))),
-        },
+        // `--(A1:A3)` negates every cell of the range, as in
+        // `SUMPRODUCT(--(A1:A3))`.
+        FormulaExpr::UnaryMinus(inner) => negate(evaluate_operand(inner, cells)?),
         FormulaExpr::BinOp { op, lhs, rhs } => eval_binop(op, lhs, rhs, cells),
         FormulaExpr::FuncCall { name, args } => {
             // Parser-internal encodings (see `parser::ARRAY_LITERAL_FN` and
@@ -534,6 +500,75 @@ fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, Stri
     }
 }
 
+/// Unary minus on an evaluated operand, element by element for an array.
+fn negate(value: Variant) -> Result<Variant, String> {
+    match value {
+        Variant::Integer(n) => Ok(Variant::Integer(-n)),
+        Variant::Float(f) => Ok(Variant::Float(-f)),
+        Variant::Array(values) => Ok(Variant::Array(
+            values
+                .into_iter()
+                .map(|value| match value {
+                    Variant::Error(error) => Variant::Error(error),
+                    value => to_float(&value)
+                        .map(|number| as_integer_if_whole(-number))
+                        .unwrap_or(Variant::Error(ExcelError::Value)),
+                })
+                .collect(),
+        )),
+        Variant::VbaArray(array) => Ok(Variant::Array(
+            array
+                .elements
+                .into_iter()
+                .map(|value| match value {
+                    Variant::Error(error) => Variant::Error(error),
+                    value => to_float(&value)
+                        .map(|number| as_integer_if_whole(-number))
+                        .unwrap_or(Variant::Error(ExcelError::Value)),
+                })
+                .collect(),
+        )),
+        Variant::Error(error) => Ok(Variant::Error(error)),
+        other => Ok(to_float(&other)
+            .map(|number| as_integer_if_whole(-number))
+            .unwrap_or(Variant::Error(ExcelError::Value))),
+    }
+}
+
+/// Rows and columns of an array value.
+type Shape = (usize, usize);
+
+/// Evaluates an operand together with its shape, each sub-expression once.
+/// Asking `array_shape_for_expr` for the shape of an operator that was just
+/// evaluated evaluates its operands again, which doubles the work for every
+/// operator in a chain such as `1<2:52<1<2<3`.
+fn evaluate_operand_with_shape(
+    expr: &FormulaExpr,
+    cells: &CellMap,
+) -> Result<(Variant, Shape), String> {
+    match expr {
+        FormulaExpr::BinOp { op, lhs, rhs } => {
+            broadcast_binary_with_shape(lhs, rhs, cells, &|l, r| eval_scalar_binop(op, l, r))
+        }
+        FormulaExpr::FuncCall { name, args } if name == "POWER" && args.len() == 2 => {
+            broadcast_binary_with_shape(&args[0], &args[1], cells, &scalar_power)
+        }
+        FormulaExpr::UnaryMinus(inner) => {
+            let (value, shape) = evaluate_operand_with_shape(inner, cells)?;
+            Ok((negate(value)?, shape))
+        }
+        _ => {
+            let value = evaluate_operand(expr, cells)?;
+            let shape = match &value {
+                Variant::Array(values) => array_shape_for_expr(expr, cells, values.len()),
+                Variant::VbaArray(array) => array_shape_for_expr(expr, cells, array.elements.len()),
+                _ => (1, 1),
+            };
+            Ok((value, shape))
+        }
+    }
+}
+
 /// Applies `f` element-wise with Excel's broadcasting rules (a 1-row/1-col
 /// side stretches; mismatched sizes are `#VALUE!`) when either side is an
 /// array, otherwise once on the two scalars.
@@ -543,49 +578,45 @@ fn broadcast_binary(
     cells: &CellMap,
     f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
 ) -> Result<Variant, String> {
-    let l = evaluate_operand(lhs, cells)?;
-    let r = evaluate_operand(rhs, cells)?;
+    broadcast_binary_with_shape(lhs, rhs, cells, f).map(|(value, _)| value)
+}
+
+/// `broadcast_binary`, also returning the shape of the result.
+fn broadcast_binary_with_shape(
+    lhs: &FormulaExpr,
+    rhs: &FormulaExpr,
+    cells: &CellMap,
+    f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
+) -> Result<(Variant, Shape), String> {
+    let (l, l_shape) = evaluate_operand_with_shape(lhs, cells)?;
+    let (r, r_shape) = evaluate_operand_with_shape(rhs, cells)?;
+    let mismatch = (Variant::Error(ExcelError::Value), (1, 1));
     // Propagate Excel error values through arithmetic
     if let Variant::Error(_) = &l {
-        return Ok(l);
+        return Ok((l, (1, 1)));
     }
     if let Variant::Error(_) = &r {
-        return Ok(r);
+        return Ok((r, (1, 1)));
     }
-    let l_array = match &l {
-        Variant::Array(values) => Some(values.clone()),
-        Variant::VbaArray(array) => Some(ThinVec::from(array.elements.as_slice())),
-        _ => None,
-    };
-    let r_array = match &r {
-        Variant::Array(values) => Some(values.clone()),
-        Variant::VbaArray(array) => Some(ThinVec::from(array.elements.as_slice())),
-        _ => None,
-    };
-    if l_array.is_some() || r_array.is_some() {
-        let l_is_array = l_array.is_some();
-        let r_is_array = r_array.is_some();
-        let l_values = l_array.unwrap_or_else(|| vec![l.clone()].into());
-        let r_values = r_array.unwrap_or_else(|| vec![r.clone()].into());
-        let l_shape = if l_is_array {
-            array_shape_for_expr(lhs, cells, l_values.len())
-        } else {
-            (1, 1)
+    let is_array = |v: &Variant| matches!(v, Variant::Array(_) | Variant::VbaArray(_));
+    if is_array(&l) || is_array(&r) {
+        let elements = |v: Variant| -> ThinVec<Variant> {
+            match v {
+                Variant::Array(values) => values,
+                Variant::VbaArray(array) => ThinVec::from(array.elements.as_slice()),
+                scalar => vec![scalar].into(),
+            }
         };
-        let r_shape = if r_is_array {
-            array_shape_for_expr(rhs, cells, r_values.len())
-        } else {
-            (1, 1)
-        };
+        let (l_values, r_values) = (elements(l), elements(r));
         if l_shape.0.saturating_mul(l_shape.1) != l_values.len()
             || r_shape.0.saturating_mul(r_shape.1) != r_values.len()
         {
-            return Ok(Variant::Error(ExcelError::Value));
+            return Ok(mismatch);
         }
         let rows = broadcast_dimension(l_shape.0, r_shape.0);
         let cols = broadcast_dimension(l_shape.1, r_shape.1);
         let (Some(rows), Some(cols)) = (rows, cols) else {
-            return Ok(Variant::Error(ExcelError::Value));
+            return Ok(mismatch);
         };
         let mut result = Vec::with_capacity(rows.saturating_mul(cols));
         for row in 0..rows {
@@ -599,9 +630,9 @@ fn broadcast_binary(
                 result.push(f(left, right)?);
             }
         }
-        return Ok(Variant::Array(result.into()));
+        return Ok((Variant::Array(result.into()), (rows, cols)));
     }
-    f(&l, &r)
+    Ok((f(&l, &r)?, (1, 1)))
 }
 
 fn eval_binop(
@@ -17127,6 +17158,18 @@ fn func_vstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String>
     Ok(wrap_array(result))
 }
 
+/// Shape of an operator's result; an operator that yields a single value (or
+/// can't be evaluated) counts as one row.
+fn operator_shape(expr: &FormulaExpr, cells: &CellMap, value_len: usize) -> Shape {
+    if references_another_sheet(expr) {
+        return (1, value_len);
+    }
+    match evaluate_operand_with_shape(expr, cells) {
+        Ok((Variant::Array(_), shape)) => shape,
+        _ => (1, value_len),
+    }
+}
+
 /// Returns the worksheet shape for the array forms whose legacy value is a
 /// flat row-major vector. Unknown expressions intentionally fall back to one
 /// row, preserving the historical evaluator contract.
@@ -17253,24 +17296,9 @@ pub(crate) fn array_shape_for_expr(
                 .unwrap_or((1, 1))
         }
         FormulaExpr::UnaryMinus(inner) => array_shape_for_expr(inner, cells, value_len),
+        FormulaExpr::BinOp { .. } => operator_shape(expr, cells, value_len),
         FormulaExpr::FuncCall { name, args } if name == "POWER" && args.len() == 2 => {
-            let (lhs, rhs) = (&args[0], &args[1]);
-            let operand_shape = |operand: &FormulaExpr| {
-                let values = flatten_array_vals(collect_values(operand, cells).ok()?);
-                (values.len() > 1).then(|| array_shape_for_expr(operand, cells, values.len()))
-            };
-            operand_shape(lhs)
-                .or_else(|| operand_shape(rhs))
-                .unwrap_or((1, value_len))
-        }
-        FormulaExpr::BinOp { lhs, rhs, .. } => {
-            let operand_shape = |operand: &FormulaExpr| {
-                let values = flatten_array_vals(collect_values(operand, cells).ok()?);
-                (values.len() > 1).then(|| array_shape_for_expr(operand, cells, values.len()))
-            };
-            operand_shape(lhs)
-                .or_else(|| operand_shape(rhs))
-                .unwrap_or((1, value_len))
+            operator_shape(expr, cells, value_len)
         }
         _ => (1, value_len),
     }

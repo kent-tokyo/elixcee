@@ -24,6 +24,12 @@ All notable changes to this project are documented in this file, following the [
 ### Performance
 - Release builds now use full LTO with one codegen unit (CLI, MCP server, Python wheels), and cell parsing in the `.xlsx` reader and VBA local-variable assignment are cheaper. Measured on 1M cells (4 vCPU Linux, median): `load_workbook` and edit+save about 20% faster, `read_values` and in-memory write about 6-9% faster, streaming write unchanged; VBA loop benchmarks about 20% faster. Crates that depend on `elixcee` use their own profile and only get the code changes.
 
+### Fixed
+- A chain of operators on a range, such as `=1<A1:D9*2+3-4`, took twice as long
+  for every added operator (a 65-character formula could run for half an hour);
+  each operand is now evaluated once. Mixing a column and a row in such a chain,
+  as in `=(A1:A3*B1:D1)+1`, now gives the full grid instead of `#VALUE!`.
+
 ## [1.2.2] - 2026-12-20
 
 - Added Python APIs to export worksheet ranges to Parquet and JSON Lines and

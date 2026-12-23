@@ -744,3 +744,35 @@ fn rounded(value: Variant) -> Variant {
         other => other,
     }
 }
+
+#[test]
+fn operator_chains_on_a_range_evaluate_each_operand_once() {
+    // Found by fuzz_formula_eval (a 34-minute hang): the shape of every
+    // operator's left side used to be found by evaluating it again, so each
+    // added operator doubled the time. 60 operators finish only if it's linear.
+    let chain = format!("=SUM(0+A1:B2{})", "+1".repeat(60));
+    assert_eq!(calc(&chain), Ok(Variant::Integer(240)));
+    let negated = format!("=SUM(0+{}A1:B2{})", "-(1+".repeat(40), ")".repeat(40));
+    assert_eq!(calc(&negated), Ok(Variant::Integer(0)));
+    let powers = format!("=SUM(A1:B2+1{})", "^1".repeat(60));
+    assert_eq!(calc(&powers), Ok(Variant::Integer(4)));
+}
+
+#[test]
+fn a_column_times_a_row_keeps_its_grid_shape_in_a_longer_formula() {
+    let ints = |values: &[i64]| {
+        Ok(Variant::Array(
+            values.iter().map(|n| Variant::Integer(*n)).collect(),
+        ))
+    };
+    assert_eq!(calc("=({1;2;3}*{1,10})+1"), ints(&[2, 11, 3, 21, 4, 31]));
+    assert_eq!(calc("=-({1;2}*{1,10})*{1;2}"), ints(&[-1, -10, -4, -40]));
+    assert_eq!(
+        calc("=INDEX(({1;2;3}*{1,10})+1,3,2)"),
+        Ok(Variant::Integer(31))
+    );
+    assert_eq!(
+        calc("=({1;2;3}+{1;2})+1"),
+        Ok(Variant::Error(ExcelError::Value))
+    );
+}
