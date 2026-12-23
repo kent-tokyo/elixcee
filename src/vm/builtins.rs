@@ -490,9 +490,16 @@ impl Vm {
                 if start > chars.len() {
                     return Ok(Variant::Str(String::new().into()));
                 }
-                Ok(Variant::Str(
-                    vba_replace(&chars[start - 1..], &old, &new, count, compare).into(),
-                ))
+                let replaced = vba_replace(
+                    &chars[start - 1..],
+                    &old,
+                    &new,
+                    count,
+                    compare,
+                    self.max_string_bytes,
+                );
+                self.check_string_len(replaced.len())?;
+                Ok(Variant::Str(replaced.into()))
             }
             // Real VBA's `Now`/`Date`/`Time` all return a Date-typed value —
             // Excel's own epoch-serial number, split into a whole-day part
@@ -891,6 +898,7 @@ impl Vm {
             }
             "space" => {
                 let n = vba_repeat_count(vals.first().ok_or("Space requires 1 argument")?)?;
+                self.check_string_len(n)?;
                 Ok(Variant::Str(" ".repeat(n).into()))
             }
             "string" => {
@@ -908,6 +916,7 @@ impl Vm {
                         char::from_u32(code).ok_or("Invalid procedure call or argument")?
                     }
                 };
+                self.check_string_len(n.saturating_mul(c.len_utf8()))?;
                 Ok(Variant::Str(std::iter::repeat_n(c, n).collect()))
             }
             "hex" | "oct" => {
@@ -1047,6 +1056,12 @@ impl Vm {
                 } else {
                     " ".to_string()
                 };
+                let total = parts
+                    .iter()
+                    .map(String::len)
+                    .sum::<usize>()
+                    .saturating_add(delim.len().saturating_mul(parts.len().saturating_sub(1)));
+                self.check_string_len(total)?;
                 Ok(Variant::Str(parts.join(&delim).into()))
             }
             "ubound" => {
@@ -1099,6 +1114,7 @@ impl Vm {
                     Some(Variant::Empty) | None => 0,
                     Some(value) => to_i64_rounded(value)?,
                 };
+                self.charge_retained(message)?;
                 self.msgbox_log.push(message.to_string());
                 if self.error_on_msgbox {
                     self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);

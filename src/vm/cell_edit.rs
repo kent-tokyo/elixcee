@@ -27,6 +27,7 @@ impl Vm {
         validate_cell_coordinates(row, col)?;
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
+        self.charge_retained(&value)?;
         // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
         let value = if matches!(value, Variant::Null) {
             Variant::Empty
@@ -100,6 +101,10 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(value)?;
+        self.check_area_cells(area)?;
+        // Every cell gets its own copy of the handle, but a large array
+        // source is stored once.
+        self.charge_retained(value)?;
         // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
         let value = if matches!(value, Variant::Null) {
             &Variant::Empty

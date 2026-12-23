@@ -732,6 +732,9 @@ pub(super) fn func_concatenate(args: &[FormulaExpr], cells: &CellMap) -> Result<
     let mut s = String::new();
     for a in args {
         s.push_str(&to_str(&evaluate(a, cells)?));
+        if text_too_long(s.len()) {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
     }
     Ok(Variant::Str(s.into()))
 }

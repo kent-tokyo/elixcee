@@ -536,6 +536,12 @@ pub(super) fn func_substitute(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Ok(Variant::Str(text.into()));
     }
     if args.len() == 3 {
+        let matches = text.matches(&old as &str).count();
+        if text_too_long(
+            (text.len() - matches * old.len()).saturating_add(matches.saturating_mul(new.len())),
+        ) {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
         return Ok(Variant::Str(
             text.replace(&old as &str, &new as &str).into(),
         ));
@@ -783,6 +789,14 @@ pub(super) fn func_textjoin(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         .map(to_str)
         .filter(|s| !ignore_empty || !s.is_empty())
         .collect();
+    let total = parts
+        .iter()
+        .map(String::len)
+        .sum::<usize>()
+        .saturating_add(delim.len().saturating_mul(parts.len().saturating_sub(1)));
+    if text_too_long(total) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     Ok(Variant::Str(parts.join(&delim).into()))
 }
 
@@ -812,6 +826,9 @@ pub(super) fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let text = to_str(&evaluate(&args[0], cells)?);
     let n = to_float(&evaluate(&args[1], cells)?)? as i64;
     if n < 0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    if text_too_long(text.len().saturating_mul(n as usize)) {
         return Ok(Variant::Error(ExcelError::Value));
     }
     Ok(Variant::Str(text.repeat(n as usize).into()))

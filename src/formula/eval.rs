@@ -10,6 +10,15 @@ use super::parser::ARRAY_LITERAL_FN;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
 use crate::vm::ThinVec;
 use crate::vm::{CellContent, ExcelError, Variant};
+
+/// Longest text a formula may build (the same as the VBA string budget).
+/// Excel's own limit is 32,767 characters; this only stops formulas from
+/// allocating gigabytes.
+pub(super) const MAX_FORMULA_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) fn text_too_long(bytes: usize) -> bool {
+    bytes > MAX_FORMULA_TEXT_BYTES
+}
 use std::rc::Rc;
 
 mod aggregate;

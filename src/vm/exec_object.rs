@@ -158,6 +158,7 @@ impl Vm {
                     let item = self.eval_collection_value(key_expr)?;
                     if let CollectionValue::Scalar(value) = &item {
                         self.check_variant_budget(value)?;
+                        self.charge_retained(value)?;
                     }
                     let current_len = self
                         .dictionaries
@@ -183,6 +184,7 @@ impl Vm {
                 let item = self.eval_collection_value(item)?;
                 if let CollectionValue::Scalar(value) = &item {
                     self.check_variant_budget(value)?;
+                    self.charge_retained(value)?;
                 }
                 let key = match key {
                     Some(expr) => Some(Self::collection_key(self.eval_expr(expr)?)?),

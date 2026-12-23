@@ -115,6 +115,13 @@ pub const DEFAULT_MAX_VBA_STRING_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_VBA_ARRAY_ELEMENTS: usize = MAX_ARRAY_ELEMENTS;
 /// Default maximum number of materialized cells retained across VBA sheets.
 pub const DEFAULT_MAX_VBA_CELLS: usize = 5_000_000;
+/// Most bytes one run may put into containers (arrays, Collections,
+/// Dictionaries, the MsgBox log, cells) counting large values only, so a
+/// loop cannot hold gigabytes while staying under the per-value limits.
+pub const DEFAULT_MAX_VBA_RETAINED_BYTES: u64 = 1 << 30;
+/// Values below this are not counted: they are bounded by the element and
+/// instruction budgets.
+const RETAINED_VALUE_MIN_BYTES: u64 = 64 * 1024;
 const MAX_AUTOMATIC_WORKSHEET_CHANGES: usize = 64;
 const MAX_DEBUG_OUTPUT_RECORDS: usize = 4_096;
 const MAX_DEBUG_OUTPUT_BYTES: usize = 1 << 20;
@@ -642,6 +649,10 @@ pub struct Vm {
     /// Maximum elements in one retained VBA/runtime array. `None` disables
     /// the guard for trusted Rust callers.
     pub max_array_elements: Option<usize>,
+    /// Maximum bytes of large values one run may store (see
+    /// `DEFAULT_MAX_VBA_RETAINED_BYTES`). `None` disables the guard.
+    pub max_retained_bytes: Option<u64>,
+    retained_bytes: u64,
     /// Maximum materialized cells across all sheets. `None` disables the
     /// guard for trusted Rust callers.
     pub max_cells: Option<usize>,
@@ -1157,6 +1168,8 @@ impl Vm {
             print_msgbox: false,
             debug_assert_policy: DebugAssertPolicy::Ignore,
             msgbox_log: Vec::new(),
+            max_retained_bytes: Some(DEFAULT_MAX_VBA_RETAINED_BYTES),
+            retained_bytes: 0,
             skipped: Vec::new(),
             skipped_overflow: 0,
             host_workbooks: Vec::new(),
@@ -1470,6 +1483,55 @@ impl Vm {
         Ok(())
     }
 
+    /// Counts a large value being stored against `max_retained_bytes`.
+    pub(crate) fn charge_retained(&mut self, value: &Variant) -> Result<(), String> {
+        let bytes = retained_size(value);
+        if bytes < RETAINED_VALUE_MIN_BYTES {
+            return Ok(());
+        }
+        self.retained_bytes = self.retained_bytes.saturating_add(bytes);
+        match self.max_retained_bytes {
+            Some(limit) if self.retained_bytes > limit => Err(format!(
+                "BUDGET: VBA stored data limit exceeded ({} bytes; maximum is {limit})",
+                self.retained_bytes
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a string of `bytes` bytes before it is built.
+    fn check_string_len(&self, bytes: usize) -> Result<(), String> {
+        match self.max_string_bytes {
+            Some(limit) if bytes > limit => Err(format!(
+                "BUDGET: VBA string size limit exceeded ({bytes} bytes; maximum is {limit})"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses to read a range into an array past the element limit.
+    fn check_array_area(&self, rows: u32, cols: u32) -> Result<(), String> {
+        let cells = u64::from(rows) * u64::from(cols);
+        match self.max_array_elements {
+            Some(limit) if cells > limit as u64 => Err(format!(
+                "BUDGET: VBA array element limit exceeded ({cells}; maximum is {limit})"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a write to more cells than the workbook may hold, before the
+    /// cell-by-cell loop starts.
+    fn check_area_cells(&self, area: Rect) -> Result<(), String> {
+        let cells = u64::from(area.rows()) * u64::from(area.cols());
+        match self.max_cells {
+            Some(limit) if cells > limit as u64 => Err(format!(
+                "BUDGET: VBA cell limit exceeded ({cells} cells in one range; maximum is {limit})"
+            )),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn check_variant_budget(&self, value: &Variant) -> Result<(), String> {
         match value {
             Variant::Str(s) => {
@@ -1554,4 +1616,18 @@ impl Default for Vm {
 // elixcee-types (Phase 2A); re-exported near the top of this file.
 
 #[cfg(test)]
+mod limit_tests;
+#[cfg(test)]
 mod tests;
+
+/// Approximate heap bytes of a value.
+fn retained_size(value: &Variant) -> u64 {
+    let slot = std::mem::size_of::<Variant>() as u64;
+    match value {
+        Variant::Str(s) => s.len() as u64,
+        Variant::Array(values) => values.iter().map(|v| slot + retained_size(v)).sum(),
+        Variant::VbaArray(array) => array.elements.iter().map(|v| slot + retained_size(v)).sum(),
+        Variant::Record(fields) => fields.values().map(|v| slot + retained_size(v)).sum(),
+        _ => 0,
+    }
+}

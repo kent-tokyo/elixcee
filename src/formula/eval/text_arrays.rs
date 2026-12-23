@@ -798,6 +798,9 @@ pub(super) fn func_expand(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     } else {
         Variant::Error(ExcelError::NA)
     };
+    if target_rows.saturating_mul(target_cols) > MAX_ARRAY_ELEMENTS {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = Vec::with_capacity(target_rows.saturating_mul(target_cols));
     for row in 0..target_rows {
         for col in 0..target_cols {

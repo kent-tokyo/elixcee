@@ -343,6 +343,7 @@ impl Vm {
         // across multiple run_sub calls (e.g. from the Python bindings)
         // would leak the previous run's MsgBox text into this run's result.
         self.msgbox_log.clear();
+        self.retained_bytes = 0;
         self.skipped.clear();
         self.skipped_overflow = 0;
         self.debug_output.clear();
@@ -579,6 +580,7 @@ impl Vm {
         let modules = scoped_modules;
 
         self.msgbox_log.clear();
+        self.retained_bytes = 0;
         self.skipped.clear();
         self.skipped_overflow = 0;
         self.last_resolution_failure = None;

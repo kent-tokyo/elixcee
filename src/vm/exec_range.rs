@@ -22,6 +22,12 @@ impl Vm {
                     .ok_or_else(|| format!("RangeWrite: invalid address '{}'", addr))?;
                 if *is_formula {
                     let s = vba_to_str(&v);
+                    self.check_area_cells(Rect {
+                        start_row: r1,
+                        start_col: c1,
+                        end_row: r2,
+                        end_col: c2,
+                    })?;
                     self.auto_event_suppression_depth += 1;
                     let result = (|| -> Result<(), String> {
                         for r in r1..=r2 {

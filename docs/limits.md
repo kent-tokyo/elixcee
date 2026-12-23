@@ -173,6 +173,8 @@ VBA parsing applies these input limits before constructing a program AST:
 | VBA block / parenthesis / prefix-operator nesting | 64 levels | `MAX_VBA_NESTING` |
 | VBA operators and chained members per statement | 512 | `MAX_VBA_OPERATORS` |
 | VBA `ElseIf` branches per `If` | 512 | `MAX_VBA_ELSEIFS` |
+| Large values (64 KiB and up) one VBA run stores in arrays, Collections, Dictionaries, cells and the MsgBox log | 1 GiB | `DEFAULT_MAX_VBA_RETAINED_BYTES` |
+| Text a formula builds | 16 MiB (else `#VALUE!`) | `MAX_FORMULA_TEXT_BYTES` |
 
 These are runtime-enforced safeguards with compiled defaults, not a claim that
 arbitrary hostile files are safe. ZIP metadata limits are checked before part parsing;
