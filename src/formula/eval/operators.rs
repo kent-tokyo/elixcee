@@ -543,6 +543,14 @@ pub(super) fn collect_all(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<V
 /// Flatten the engine's bounded one-dimensional array representation for
 /// functions whose worksheet contract consumes a value range.
 pub(super) fn flatten_values(values: Vec<Variant>) -> Vec<Variant> {
+    // Plain cell ranges hold no nested arrays; `variant_values` would
+    // allocate a one-element vector for each of their cells.
+    if !values
+        .iter()
+        .any(|v| matches!(v, Variant::Array(_) | Variant::VbaArray(_)))
+    {
+        return values;
+    }
     values.into_iter().flat_map(variant_values).collect()
 }
 
@@ -609,6 +617,43 @@ pub(super) fn ensure_same_shape(
         return Err(format!("{function_name}: ranges must have the same shape"));
     }
     Ok(())
+}
+
+/// A plain range argument read in place: its cells in row-major order,
+/// without copying them into a list the way `collect_values` does.
+#[derive(Clone, Copy)]
+pub(super) struct RangeArea {
+    row: u32,
+    col: u32,
+    cols: u32,
+    pub(super) len: usize,
+}
+
+impl RangeArea {
+    /// `None` when `expr` is not a range, or is one `collect_values` rejects.
+    pub(super) fn of(expr: &FormulaExpr) -> Option<Self> {
+        let FormulaExpr::Range { c1, r1, c2, r2, .. } = expr else {
+            return None;
+        };
+        let rows = u64::from(r1.max(r2) - r1.min(r2)) + 1;
+        let cols = u64::from(c1.max(c2) - c1.min(c2)) + 1;
+        (rows * cols <= 1_000_000).then(|| RangeArea {
+            row: *r1.min(r2),
+            col: *c1.min(c2),
+            cols: cols as u32,
+            len: (rows * cols) as usize,
+        })
+    }
+
+    pub(super) fn get<'a>(&self, cells: &'a CellMap, index: usize) -> &'a Variant {
+        let index = index as u32;
+        cell_ref(
+            cells,
+            self.row + index / self.cols,
+            self.col + index % self.cols,
+        )
+        .unwrap_or(&Variant::Empty)
+    }
 }
 
 pub(super) fn cell_val(cells: &CellMap, row: u32, col: u32) -> Variant {
