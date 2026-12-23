@@ -1,0 +1,865 @@
+//! Lookup functions and criteria matching.
+
+use super::*;
+
+// ── Lookup ────────────────────────────────────────────────────────────────────
+
+pub(super) type RangeFn = fn(&[FormulaExpr], &CellMap) -> Result<Variant, String>;
+
+/// Calls a range-only function `f` with `args[table]` given as an array
+/// constant: the constant is laid out in a private cell map at `A1` and
+/// replaced by that range, and every other argument is pre-evaluated in the
+/// caller's cells and passed as a literal, so `f` never reads the wrong map.
+pub(super) fn with_materialized_table(
+    args: &[FormulaExpr],
+    table: usize,
+    cells: &CellMap,
+    f: RangeFn,
+) -> Result<Variant, String> {
+    let (rows, cols) = array_literal_shape(&args[table]).unwrap_or((1, 1));
+    let values = match evaluate(&args[table], cells)? {
+        Variant::Array(values) => values,
+        scalar => vec![scalar].into(),
+    };
+    let mut local = CellMap::with_capacity(values.len());
+    for (index, value) in values.into_iter().enumerate() {
+        let (row, col) = (
+            (index / cols.max(1)) as u32 + 1,
+            (index % cols.max(1)) as u32 + 1,
+        );
+        local.insert(
+            (row, col),
+            CellContent {
+                formula: None,
+                value,
+            },
+        );
+    }
+    let mut rewritten = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        if index == table {
+            rewritten.push(FormulaExpr::Range {
+                c1: 1,
+                r1: 1,
+                c2: cols.max(1) as u32,
+                r2: rows.max(1) as u32,
+                abs_c1: false,
+                abs_r1: false,
+                abs_c2: false,
+                abs_r2: false,
+                sheet: None,
+            });
+        } else {
+            rewritten.push(variant_to_literal(evaluate(arg, cells)?)?);
+        }
+    }
+    f(&rewritten, &local)
+}
+
+/// A scalar value back as a literal expression (see `with_materialized_table`).
+pub(super) fn variant_to_literal(value: Variant) -> Result<FormulaExpr, String> {
+    Ok(match value {
+        Variant::Integer(n) => FormulaExpr::Number(n as f64),
+        Variant::Float(f) => FormulaExpr::Number(f),
+        Variant::Date(d) => FormulaExpr::Number(d as f64),
+        Variant::Str(s) => FormulaExpr::Str(s.into()),
+        Variant::Boolean(b) => FormulaExpr::Bool(b),
+        Variant::Empty | Variant::Null => FormulaExpr::Omitted,
+        Variant::Error(e) => FormulaExpr::FuncCall {
+            name: e.as_str().to_string(),
+            args: vec![],
+        },
+        _ => return Err("array arguments are not supported here".into()),
+    })
+}
+
+pub(super) fn require_range(
+    expr: &FormulaExpr,
+    fname: &str,
+) -> Result<(u32, u32, u32, u32), String> {
+    match expr {
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => Ok((*c1, *r1, *c2, *r2)),
+        _ => Err(format!("{}: table argument must be a range", fname)),
+    }
+}
+
+pub(super) fn lookup_mode(value: &Variant) -> Result<i32, String> {
+    let number = to_float(value)?;
+    if !number.is_finite()
+        || number.fract() != 0.0
+        || number < i32::MIN as f64
+        || number > i32::MAX as f64
+    {
+        return Err("lookup mode must be an integer".into());
+    }
+    Ok(number as i32)
+}
+
+pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() < 3 || args.len() > 4 {
+        return Err("VLOOKUP requires 3 or 4 arguments".into());
+    }
+    if array_literal_shape(&args[1]).is_some() {
+        return with_materialized_table(args, 1, cells, func_vlookup);
+    }
+    let key = evaluate(&args[0], cells)?;
+    let (c1, r1, c2, r2) = require_range(&args[1], "VLOOKUP")?;
+    let col_n = match lookup_mode(&evaluate(&args[2], cells)?) {
+        Ok(value) => i64::from(value),
+        Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+    };
+    if col_n <= 0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let exact = if args.len() == 4 {
+        !is_truthy(&evaluate(&args[3], cells)?)
+    } else {
+        false
+    };
+    let ret_col = i64::from(c1) + col_n - 1;
+    if ret_col > i64::from(c2) {
+        return Ok(Variant::Error(ExcelError::Ref));
+    }
+
+    if exact {
+        for row in r1..=r2 {
+            if variant_eq(&cell_val(cells, row, c1), &key) {
+                return Ok(cell_val(cells, row, ret_col as u32));
+            }
+        }
+        Ok(Variant::Error(ExcelError::NA))
+    } else {
+        let mut sorted = true;
+        for row in r1..r2 {
+            let left = cell_val(cells, row, c1);
+            let right = cell_val(cells, row + 1, c1);
+            let order = match lookup_cmp(&left, &right) {
+                Ok(order) => order,
+                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+            };
+            if order == Ordering::Greater {
+                sorted = false;
+                break;
+            }
+        }
+        if !sorted {
+            return Ok(Variant::Error(ExcelError::NA));
+        }
+        // Binary search for largest row where cell <= key (data assumed sorted ascending)
+        let (mut lo, mut hi) = (r1 as i64, r2 as i64);
+        let mut best: Option<u32> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            match lookup_cmp(&cell_val(cells, mid as u32, c1), &key) {
+                Ok(Ordering::Less) | Ok(Ordering::Equal) => {
+                    best = Some(mid as u32);
+                    lo = mid + 1;
+                }
+                _ => {
+                    hi = mid - 1;
+                }
+            }
+        }
+        Ok(best
+            .map(|row| cell_val(cells, row, ret_col as u32))
+            .unwrap_or(Variant::Error(ExcelError::NA)))
+    }
+}
+
+pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() < 3 || args.len() > 4 {
+        return Err("HLOOKUP requires 3 or 4 arguments".into());
+    }
+    if array_literal_shape(&args[1]).is_some() {
+        return with_materialized_table(args, 1, cells, func_hlookup);
+    }
+    let key = evaluate(&args[0], cells)?;
+    let (c1, r1, c2, r2) = require_range(&args[1], "HLOOKUP")?;
+    let row_n = match lookup_mode(&evaluate(&args[2], cells)?) {
+        Ok(value) => i64::from(value),
+        Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+    };
+    if row_n <= 0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let height = i64::from(r2 - r1 + 1);
+    if row_n > height {
+        return Ok(Variant::Error(ExcelError::Ref));
+    }
+    let exact = if args.len() == 4 {
+        !is_truthy(&evaluate(&args[3], cells)?)
+    } else {
+        false
+    };
+    let ret_row = r1 + row_n as u32 - 1;
+
+    if exact {
+        for col in c1..=c2 {
+            if variant_eq(&cell_val(cells, r1, col), &key) {
+                return Ok(cell_val(cells, ret_row, col));
+            }
+        }
+        Ok(Variant::Error(ExcelError::NA))
+    } else {
+        let mut sorted = true;
+        for col in c1..c2 {
+            let left = cell_val(cells, r1, col);
+            let right = cell_val(cells, r1, col + 1);
+            let order = match lookup_cmp(&left, &right) {
+                Ok(order) => order,
+                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+            };
+            if order == Ordering::Greater {
+                sorted = false;
+                break;
+            }
+        }
+        if !sorted {
+            return Ok(Variant::Error(ExcelError::NA));
+        }
+        // Binary search for largest col where cell <= key (data assumed sorted ascending)
+        let (mut lo, mut hi) = (c1 as i64, c2 as i64);
+        let mut best: Option<u32> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            match lookup_cmp(&cell_val(cells, r1, mid as u32), &key) {
+                Ok(Ordering::Less) | Ok(Ordering::Equal) => {
+                    best = Some(mid as u32);
+                    lo = mid + 1;
+                }
+                _ => {
+                    hi = mid - 1;
+                }
+            }
+        }
+        Ok(best
+            .map(|col| cell_val(cells, ret_row, col))
+            .unwrap_or(Variant::Error(ExcelError::NA)))
+    }
+}
+
+pub(super) fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() < 2 || args.len() > 4 {
+        return Err("INDEX requires 2 to 4 arguments".into());
+    }
+    let range = require_range(&args[0], "INDEX").ok();
+    let array_values = if range.is_none() {
+        Some(flatten_array_vals(collect_values(&args[0], cells)?))
+    } else {
+        None
+    };
+    let (height, width) = if let Some((c1, r1, c2, r2)) = range.as_ref() {
+        (i64::from(r2 - r1 + 1), i64::from(c2 - c1 + 1))
+    } else {
+        let values = array_values.as_ref().expect("array values are present");
+        let (rows, cols) = array_shape_for_expr(&args[0], cells, values.len());
+        (rows as i64, cols as i64)
+    };
+    let integer_index = |arg: &FormulaExpr| -> Result<i64, String> {
+        match evaluate(arg, cells)? {
+            Variant::Integer(value) => Ok(value),
+            Variant::Float(value)
+                if value.is_finite()
+                    && value.fract() == 0.0
+                    && value >= i64::MIN as f64
+                    && value <= i64::MAX as f64 =>
+            {
+                Ok(value as i64)
+            }
+            _ => Err("INDEX row and column numbers must be integers".into()),
+        }
+    };
+    let row_off = match integer_index(&args[1]) {
+        Ok(value) => value,
+        Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+    };
+    let col_off = if args.len() >= 3 {
+        match integer_index(&args[2]) {
+            Ok(value) => value,
+            Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+        }
+    } else {
+        1i64
+    };
+    if args.len() == 4 {
+        let area_num = match integer_index(&args[3]) {
+            Ok(value) => value,
+            Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+        };
+        // The parser has no union/reference-area AST yet.  Accept the
+        // single-area reference form explicitly, but never silently select a
+        // different area when a caller asks for one.
+        if area_num != 1 {
+            return Ok(Variant::Error(ExcelError::Ref));
+        }
+    }
+    if row_off < 0 || col_off < 0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    if row_off > height || col_off > width {
+        return Ok(Variant::Error(ExcelError::Ref));
+    }
+    if row_off == 0 || col_off == 0 {
+        let row_start = if row_off == 0 {
+            0
+        } else {
+            row_off as usize - 1
+        };
+        let row_end = if row_off == 0 {
+            height as usize
+        } else {
+            row_start + 1
+        };
+        let col_start = if col_off == 0 {
+            0
+        } else {
+            col_off as usize - 1
+        };
+        let col_end = if col_off == 0 {
+            width as usize
+        } else {
+            col_start + 1
+        };
+        let values = if let Some(source) = array_values {
+            (row_start..row_end)
+                .flat_map(|row| {
+                    source[row * width as usize + col_start..row * width as usize + col_end]
+                        .iter()
+                        .cloned()
+                })
+                .collect()
+        } else {
+            let (c1, r1, _c2, _r2) = range.expect("range is present");
+            (row_start..row_end)
+                .flat_map(|row| {
+                    (col_start..col_end)
+                        .map(move |col| cell_val(cells, r1 + row as u32, c1 + col as u32))
+                })
+                .collect()
+        };
+        return Ok(Variant::Array(values));
+    }
+    if let Some(source) = array_values {
+        Ok(source[(row_off as usize - 1) * width as usize + col_off as usize - 1].clone())
+    } else {
+        let (c1, r1, _c2, _r2) = range.expect("range is present");
+        Ok(cell_val(
+            cells,
+            r1 + row_off as u32 - 1,
+            c1 + col_off as u32 - 1,
+        ))
+    }
+}
+
+pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err("MATCH requires 2 or 3 arguments".into());
+    }
+    let key = evaluate(&args[0], cells)?;
+    let lookup_shape = expression_shape(&args[1], cells)?;
+    if lookup_shape.0 != 1 && lookup_shape.1 != 1 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let vals = collect_values(&args[1], cells)?;
+    let mtype = if args.len() == 3 {
+        match evaluate(&args[2], cells)? {
+            Variant::Integer(value) if matches!(value, -1..=1) => value as i32,
+            Variant::Float(value)
+                if value.is_finite() && value.fract() == 0.0 && matches!(value as i64, -1..=1) =>
+            {
+                value as i32
+            }
+            _ => return Ok(Variant::Error(ExcelError::Value)),
+        }
+    } else {
+        1
+    };
+
+    if matches!(mtype, 1 | -1) {
+        let ascending = mtype == 1;
+        let mut sorted = true;
+        for pair in vals.windows(2) {
+            let order = match lookup_cmp(&pair[0], &pair[1]) {
+                Ok(order) => order,
+                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
+            };
+            if (ascending && order == Ordering::Greater) || (!ascending && order == Ordering::Less)
+            {
+                sorted = false;
+                break;
+            }
+        }
+        if !sorted {
+            return Ok(Variant::Error(ExcelError::NA));
+        }
+    }
+
+    match mtype {
+        0 => Ok(vals
+            .iter()
+            .position(|v| match (&key, v) {
+                (Variant::Str(pattern), Variant::Str(text))
+                    if pattern.contains('*') || pattern.contains('?') || pattern.contains('~') =>
+                {
+                    wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
+                }
+                _ => variant_eq(v, &key),
+            })
+            .map(|i| Variant::Integer((i + 1) as i64))
+            .unwrap_or(Variant::Error(ExcelError::NA))),
+        1 => {
+            let mut best = None;
+            for (i, v) in vals.iter().enumerate() {
+                if matches!(
+                    lookup_cmp(v, &key),
+                    Ok(Ordering::Less) | Ok(Ordering::Equal)
+                ) {
+                    best = Some(i);
+                }
+            }
+            Ok(best
+                .map(|i| Variant::Integer((i + 1) as i64))
+                .unwrap_or(Variant::Error(ExcelError::NA)))
+        }
+        -1 => {
+            let mut best = None;
+            for (i, v) in vals.iter().enumerate() {
+                if matches!(
+                    lookup_cmp(v, &key),
+                    Ok(Ordering::Greater) | Ok(Ordering::Equal)
+                ) {
+                    best = Some(i);
+                }
+            }
+            Ok(best
+                .map(|i| Variant::Integer((i + 1) as i64))
+                .unwrap_or(Variant::Error(ExcelError::NA)))
+        }
+        _t => Ok(Variant::Error(ExcelError::Value)),
+    }
+}
+
+pub(super) fn pivot_reference_bounds(expr: &FormulaExpr) -> Option<(u32, u32, u32, u32)> {
+    match expr {
+        FormulaExpr::CellRef {
+            col,
+            row,
+            sheet: None,
+            ..
+        } => Some((*row, *col, *row, *col)),
+        FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            sheet: None,
+            ..
+        } => Some((*r1, *c1, *r2, *c2)),
+        _ => None,
+    }
+}
+
+pub(super) fn pivot_item_matches(actual: &Variant, wanted: &Variant) -> bool {
+    match (actual, wanted) {
+        (Variant::Str(left), Variant::Str(right)) => left.eq_ignore_ascii_case(right),
+        _ => variant_eq(actual, wanted),
+    }
+}
+
+pub(super) fn pivot_data_header_matches(actual: &str, wanted: &str) -> bool {
+    let actual = actual.trim().to_ascii_lowercase();
+    let wanted = wanted.trim().to_ascii_lowercase();
+    if actual == wanted {
+        return true;
+    }
+    [
+        "sum of ",
+        "count of ",
+        "average of ",
+        "min of ",
+        "max of ",
+        "product of ",
+    ]
+    .iter()
+    .any(|prefix| {
+        actual
+            .strip_prefix(prefix)
+            .is_some_and(|name| name == wanted)
+    })
+}
+
+/// Resolve a bounded worksheet-rendered PivotTable without reading external
+/// connections or inventing cache records. The supported shape has a header
+/// row containing the value field, field labels with row/column items, and an
+/// optional `Grand Total` row. Unrecognized PivotTable layouts fail closed.
+pub(super) fn func_getpivotdata(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() < 2 || args.len() > 254 || !(args.len() - 2).is_multiple_of(2) {
+        return Err("GETPIVOTDATA requires 2 to 254 arguments with field/item pairs".into());
+    }
+    let data_field = match evaluate(&args[0], cells)? {
+        Variant::Str(value) if !value.trim().is_empty() => value,
+        _ => return Ok(Variant::Error(ExcelError::Value)),
+    };
+    let Some((anchor_row, anchor_col, _, _)) = pivot_reference_bounds(&args[1]) else {
+        return Ok(Variant::Error(ExcelError::Ref));
+    };
+    let max_row = anchor_row.saturating_add(255);
+    let max_col = anchor_col.saturating_add(63);
+    let header_row = anchor_row;
+    let data_col = (anchor_col..=max_col).find(|col| {
+        matches!(
+            cells.get(&(header_row, *col)).map(|cell| &cell.value),
+            Some(Variant::Str(value)) if pivot_data_header_matches(value, &data_field)
+        )
+    });
+    let Some(data_col) = data_col else {
+        return Ok(Variant::Error(ExcelError::Ref));
+    };
+
+    let mut target_row = None;
+    let mut target_col = Some(data_col);
+    for pair in args[2..].as_chunks::<2>().0 {
+        let field = match evaluate(&pair[0], cells)? {
+            Variant::Str(value) if !value.trim().is_empty() => value,
+            _ => return Ok(Variant::Error(ExcelError::Value)),
+        };
+        let item = evaluate(&pair[1], cells)?;
+        let field_position = (anchor_row..=max_row)
+            .flat_map(|row| (anchor_col..=max_col).map(move |col| (row, col)))
+            .find(|(row, col)| {
+                matches!(
+                    cells.get(&(*row, *col)).map(|cell| &cell.value),
+                    Some(Variant::Str(value)) if value.eq_ignore_ascii_case(&field)
+                )
+            });
+        let Some((field_row, field_col)) = field_position else {
+            return Ok(Variant::Error(ExcelError::Ref));
+        };
+
+        let row_match = (field_row.saturating_add(1)..=max_row).find(|row| {
+            cells
+                .get(&(*row, field_col))
+                .is_some_and(|cell| pivot_item_matches(&cell.value, &item))
+        });
+        let col_match = (field_col.saturating_add(1)..=max_col).find(|col| {
+            cells
+                .get(&(field_row, *col))
+                .is_some_and(|cell| pivot_item_matches(&cell.value, &item))
+        });
+        if row_match.is_none() && col_match.is_none() {
+            return Ok(Variant::Error(ExcelError::Ref));
+        }
+        if let Some(row) = row_match {
+            if target_row.is_some_and(|existing| existing != row) {
+                return Ok(Variant::Error(ExcelError::Ref));
+            }
+            target_row = Some(row);
+        }
+        if let Some(col) = col_match {
+            if target_col.is_some_and(|existing| existing != col && existing != data_col) {
+                return Ok(Variant::Error(ExcelError::Ref));
+            }
+            target_col = Some(col);
+        }
+    }
+
+    let grand_total_row = (header_row.saturating_add(1)..=max_row).find(|row| {
+        cells.get(&(*row, anchor_col)).is_some_and(|cell| {
+            matches!(&cell.value, Variant::Str(value) if value.eq_ignore_ascii_case("grand total"))
+        })
+    });
+    let grand_total_col = (anchor_col..=max_col).find(|col| {
+        matches!(
+            cells.get(&(header_row, *col)).map(|cell| &cell.value),
+            Some(Variant::Str(value)) if value.eq_ignore_ascii_case("grand total")
+        )
+    });
+    let row = target_row
+        .or(grand_total_row)
+        .ok_or_else(|| "GETPIVOTDATA: Grand Total is not visible".to_string())?;
+    let col = if target_col == Some(data_col) && target_row.is_none() {
+        grand_total_col.unwrap_or(data_col)
+    } else {
+        target_col.unwrap_or(data_col)
+    };
+    Ok(cell_val(cells, row, col))
+}
+
+// ── Criteria matching (for COUNTIF / SUMIF / COUNTIFS / SUMIFS) ──────────────
+
+/// COUNTIF-style criteria matching, for hosts outside the formula engine.
+pub(crate) fn criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_parsed(val, &parse_criteria(criteria))
+}
+
+pub(super) fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {
+    matches_parsed(val, &parse_db_criteria(criteria))
+}
+
+/// Database (DSUM / Advanced Filter) criteria matching: plain text means
+/// "begins with", everything else follows the COUNTIF rules.
+pub(crate) fn database_criteria_matches(val: &Variant, criteria: &Variant) -> bool {
+    matches_criteria(val, criteria)
+}
+
+/// A database criteria cell: plain text means "begins with" ("a" matches
+/// "apple"); anything else follows the COUNTIF rules.
+pub(super) fn parse_db_criteria(criteria: &Variant) -> ParsedCriteria {
+    if let Variant::Str(text) = criteria
+        && !text.is_empty()
+        && !text.starts_with(['=', '<', '>'])
+        && text.parse::<f64>().is_err()
+    {
+        return parse_criteria(&Variant::Str(format!("{text}*").into()));
+    }
+    parse_criteria(criteria)
+}
+
+pub(crate) fn wildcard_match(text: &str, pattern: &str) -> bool {
+    if pattern.contains('~') {
+        return wildcard_match_escaped(text, pattern);
+    }
+    // Fast path: patterns without '?' cover ~90% of real-world Excel wildcards.
+    // Split on '*' and match segments without any Vec allocation.
+    if !pattern.contains('?') {
+        let parts: Vec<&str> = pattern.split('*').collect();
+        // All '*' — match anything
+        if parts.iter().all(|p| p.is_empty()) {
+            return true;
+        }
+        let first = parts[0];
+        let last = *parts.last().unwrap();
+        // Prefix check
+        if !first.is_empty() && (text.len() < first.len() || &text[..first.len()] != first) {
+            return false;
+        }
+        // Suffix check
+        if !last.is_empty() {
+            if text.len() < last.len() || &text[text.len() - last.len()..] != last {
+                return false;
+            }
+            // Prefix and suffix must not overlap
+            if !first.is_empty() && first.len() + last.len() > text.len() {
+                return false;
+            }
+        }
+        // Middle segments: scan left-to-right (O(n·m) worst case but no allocation)
+        let start = first.len();
+        let end = text.len() - if last.is_empty() { 0 } else { last.len() };
+        let mut pos = start;
+        let inner = &parts[1..parts.len() - 1];
+        for &mid in inner {
+            if mid.is_empty() {
+                continue;
+            }
+            match text[pos..end].find(mid) {
+                Some(i) => pos += i + mid.len(),
+                None => return false,
+            }
+        }
+        return true;
+    }
+    // Full DP for patterns containing '?' — O(|text|×|pattern|), no exponential recursion.
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (n, m) = (t.len(), p.len());
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for j in 1..=m {
+        if p[j - 1] == '*' {
+            dp[0][j] = dp[0][j - 1];
+        }
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            dp[i][j] = match p[j - 1] {
+                '*' => dp[i - 1][j] || dp[i][j - 1],
+                '?' => dp[i - 1][j - 1],
+                c => dp[i - 1][j - 1] && t[i - 1] == c,
+            };
+        }
+    }
+    dp[n][m]
+}
+
+/// Excel wildcard matching with `~` escapes (`~*`, `~?`, and `~~`).
+/// Patterns containing an escape use this bounded DP path; the common
+/// unescaped path above keeps its allocation-light fast path.
+pub(super) fn wildcard_match_escaped(text: &str, pattern: &str) -> bool {
+    let tokens: Vec<(char, bool)> = {
+        let mut tokens = Vec::new();
+        let mut chars = pattern.chars();
+        while let Some(c) = chars.next() {
+            if c == '~' {
+                tokens.push((chars.next().unwrap_or('~'), true));
+            } else {
+                tokens.push((c, false));
+            }
+        }
+        tokens
+    };
+    let text: Vec<char> = text.chars().collect();
+    let (n, m) = (text.len(), tokens.len());
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for j in 1..=m {
+        if tokens[j - 1] == ('*', false) {
+            dp[0][j] = dp[0][j - 1];
+        }
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let (token, escaped) = tokens[j - 1];
+            dp[i][j] = if !escaped && token == '*' {
+                dp[i - 1][j] || dp[i][j - 1]
+            } else if !escaped && token == '?' {
+                dp[i - 1][j - 1]
+            } else {
+                dp[i - 1][j - 1] && text[i - 1] == token
+            };
+        }
+    }
+    dp[n][m]
+}
+
+/// Like wildcard_match but pattern only needs to match a prefix of text (for SEARCH positioning).
+pub(super) fn wildcard_match_prefix(text: &[char], pattern: &[char]) -> bool {
+    // Fast path: no '?', pattern is a simple literal → check if text starts with it
+    if !pattern.contains(&'?') && !pattern.contains(&'*') {
+        return text.len() >= pattern.len() && text[..pattern.len()] == *pattern;
+    }
+    if !pattern.contains(&'?') && pattern == [b'*' as char].as_slice() {
+        return true; // single '*' matches any prefix
+    }
+    // Full DP — O(|text|×|pattern|), avoids exponential recursion.
+    let (n, m) = (text.len(), pattern.len());
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for j in 1..=m {
+        if pattern[j - 1] == '*' {
+            dp[0][j] = dp[0][j - 1];
+        }
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            dp[i][j] = match pattern[j - 1] {
+                '*' => dp[i - 1][j] || dp[i][j - 1],
+                '?' => dp[i - 1][j - 1],
+                c => dp[i - 1][j - 1] && text[i - 1] == c,
+            };
+        }
+        if dp[i][m] {
+            return true;
+        }
+    }
+    dp[0][m]
+}
+
+// ── ParsedCriteria — criteria parsed once, matched N times ───────────────────
+
+#[derive(Clone, Copy)]
+pub(super) enum CompOp {
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Ne,
+}
+
+pub(super) enum ParsedCriteria {
+    Direct(Variant),         // non-string Variant: exact match
+    EqNum(Variant),          // "5" or "5.0": numeric equality
+    EqStr(String),           // "abc": case-insensitive string equality
+    NeStr(String),           // "<>abc": case-insensitive string inequality
+    Wildcard(String),        // "a*b": wildcard (pre-uppercased)
+    CompNum(CompOp, f64),    // ">5", ">=3": numeric comparison
+    CompStr(CompOp, String), // ">b": case-insensitive text comparison
+}
+
+pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
+    let s = match crit {
+        Variant::Str(s) => s,
+        other => return ParsedCriteria::Direct(other.clone()),
+    };
+    let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
+        (Some(CompOp::Ge), r)
+    } else if let Some(r) = s.strip_prefix("<=") {
+        (Some(CompOp::Le), r)
+    } else if let Some(r) = s.strip_prefix("<>") {
+        (Some(CompOp::Ne), r)
+    } else if let Some(r) = s.strip_prefix('>') {
+        (Some(CompOp::Gt), r)
+    } else if let Some(r) = s.strip_prefix('<') {
+        (Some(CompOp::Lt), r)
+    } else if let Some(r) = s.strip_prefix('=') {
+        // "=5", "=abc", "=a*"; a bare "=" matches blank cells
+        (None, r)
+    } else {
+        (None, s.as_str())
+    };
+    match op {
+        Some(CompOp::Ne) => {
+            // "<>abc" → string inequality; "<>5" → numeric inequality
+            if let Ok(n) = rest.parse::<f64>() {
+                ParsedCriteria::CompNum(CompOp::Ne, n)
+            } else {
+                ParsedCriteria::NeStr(rest.to_string())
+            }
+        }
+        Some(op) => match rest.parse::<f64>() {
+            Ok(n) => ParsedCriteria::CompNum(op, n),
+            // ">b" compares text cells with the text, as Excel does
+            Err(_) => ParsedCriteria::CompStr(op, rest.to_uppercase()),
+        },
+        None => {
+            if rest.contains('*') || rest.contains('?') {
+                ParsedCriteria::Wildcard(rest.to_uppercase())
+            } else if let Ok(n) = rest.parse::<f64>() {
+                ParsedCriteria::EqNum(as_integer_if_whole(n))
+            } else {
+                ParsedCriteria::EqStr(rest.to_string())
+            }
+        }
+    }
+}
+
+pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
+    match crit {
+        ParsedCriteria::Direct(v) => variant_eq(val, v),
+        ParsedCriteria::EqNum(v) => variant_eq(val, v),
+        ParsedCriteria::EqStr(s) => match val {
+            Variant::Str(vs) => vs.eq_ignore_ascii_case(s),
+            Variant::Empty => s.is_empty(),
+            _ => to_str(val).eq_ignore_ascii_case(s),
+        },
+        ParsedCriteria::NeStr(s) => match val {
+            Variant::Str(vs) => !vs.eq_ignore_ascii_case(s),
+            Variant::Empty => !s.is_empty(),
+            _ => !to_str(val).eq_ignore_ascii_case(s),
+        },
+        ParsedCriteria::Wildcard(p) => wildcard_match(&to_str(val).to_uppercase(), p),
+        ParsedCriteria::CompNum(op, n) => match to_float(val) {
+            Ok(v) => match op {
+                CompOp::Gt => v > *n,
+                CompOp::Ge => v >= *n,
+                CompOp::Lt => v < *n,
+                CompOp::Le => v <= *n,
+                CompOp::Ne => (v - n).abs() > f64::EPSILON,
+            },
+            Err(_) => false,
+        },
+        ParsedCriteria::CompStr(op, text) => match val {
+            Variant::Str(value) => {
+                let value = value.to_uppercase();
+                match op {
+                    CompOp::Gt => value > *text,
+                    CompOp::Ge => value >= *text,
+                    CompOp::Lt => value < *text,
+                    CompOp::Le => value <= *text,
+                    CompOp::Ne => value != *text,
+                }
+            }
+            _ => false,
+        },
+    }
+}
