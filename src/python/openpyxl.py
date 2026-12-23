@@ -78,6 +78,15 @@ __all__ = [
     "DataBarRule",
     "Table",
     "TableStyleInfo",
+    "Reference",
+    "Series",
+    "BarChart",
+    "LineChart",
+    "AreaChart",
+    "PieChart",
+    "DoughnutChart",
+    "ScatterChart",
+    "RadarChart",
     "load_workbook",
     "get_column_letter",
     "column_index_from_string",
@@ -1448,6 +1457,184 @@ class Table:
         self.tableStyleInfo = tableStyleInfo
 
 
+# ── charts ─────────────────────────────────────────────────────────────────
+
+
+class Reference:
+    """``openpyxl.chart.Reference``: a rectangle of cells on a sheet."""
+
+    def __init__(
+        self,
+        worksheet: "Worksheet",
+        min_col: int,
+        min_row: int,
+        max_col: int | None = None,
+        max_row: int | None = None,
+    ) -> None:
+        self.worksheet = worksheet
+        self.min_col, self.min_row = min_col, min_row
+        self.max_col = min_col if max_col is None else max_col
+        self.max_row = min_row if max_row is None else max_row
+
+    def _formula(self, min_col: int, min_row: int, max_col: int, max_row: int) -> str:
+        first = f"${get_column_letter(min_col)}${min_row}"
+        last = f"${get_column_letter(max_col)}${max_row}"
+        area = first if first == last else f"{first}:{last}"
+        return f"{_quote_title(self.worksheet.title)}!{area}"
+
+    def __str__(self) -> str:
+        return self._formula(self.min_col, self.min_row, self.max_col, self.max_row)
+
+
+class Series:
+    """``openpyxl.chart.Series``. *title* is literal text."""
+
+    def __init__(
+        self,
+        values: Reference,
+        xvalues: Reference | None = None,
+        zvalues: Any = None,
+        title: str | None = None,
+        title_from_data: bool = False,
+    ) -> None:
+        if zvalues is not None:
+            raise ValueError("bubble charts are not supported")
+        self.values = values
+        self.xvalues = xvalues
+        self.title = title
+        self._title_ref: str | None = None
+        if title_from_data:
+            # The first cell names the series and is left out of the data.
+            ref = values
+            if ref.min_col == ref.max_col and ref.min_row < ref.max_row:
+                self._title_ref = ref._formula(ref.min_col, ref.min_row, ref.min_col, ref.min_row)
+                self.values = Reference(ref.worksheet, ref.min_col, ref.min_row + 1, ref.max_col, ref.max_row)
+            else:
+                raise ValueError("title_from_data needs a single column of at least two cells")
+
+
+class _Axis:
+    def __init__(self) -> None:
+        self.title: str | None = None
+
+
+class _Legend:
+    def __init__(self) -> None:
+        self.position = "r"
+
+
+class _Chart:
+    _type = ""
+
+    def __init__(self) -> None:
+        self.series: list[Series] = []
+        self.title: str | None = None
+        self.x_axis = _Axis()
+        self.y_axis = _Axis()
+        self.legend: _Legend | None = _Legend()
+        self.width = 15.0  # cm, openpyxl's defaults
+        self.height = 7.5
+        self.anchor = "E15"
+        self.style: int | None = None
+        self.grouping: str | None = None
+        self.overlap: int | None = None
+        self._categories: Reference | None = None
+
+    def add_data(
+        self,
+        data: Reference,
+        from_rows: bool = False,
+        titles_from_data: bool = False,
+    ) -> None:
+        """Add one series for each column of *data* (each row if *from_rows*)."""
+        ws = data.worksheet
+        lines = range(data.min_row, data.max_row + 1) if from_rows else range(data.min_col, data.max_col + 1)
+        for line in lines:
+            if from_rows:
+                box = [data.min_col, line, data.max_col, line]
+            else:
+                box = [line, data.min_row, line, data.max_row]
+            title_ref = None
+            if titles_from_data:
+                title_ref = data._formula(box[0], box[1], box[0], box[1])
+                box[0 if from_rows else 1] += 1
+                if box[0] > box[2] or box[1] > box[3]:
+                    raise ValueError("titles_from_data leaves no data cells")
+            series = Series(Reference(ws, box[0], box[1], box[2], box[3]))
+            series._title_ref = title_ref
+            self.series.append(series)
+
+    def set_categories(self, labels: Reference) -> None:
+        self._categories = labels
+
+    def append(self, series: Series) -> None:
+        self.series.append(series)
+
+    def _write(self, ws: "Worksheet") -> None:
+        items = []
+        for series in self.series:
+            item = {"values": str(series.values)}
+            x = series.xvalues or self._categories
+            if x is not None:
+                item["categories"] = str(x)
+            if series._title_ref is not None:
+                item["title"] = "=" + series._title_ref
+            elif series.title is not None:
+                item["title"] = str(series.title)
+            items.append(item)
+        grouping = self.grouping
+        if grouping in ("clustered", "standard"):
+            grouping = None
+        ws._vm.add_sheet_chart(
+            self._type,
+            items,
+            cell=self.anchor,
+            title=self.title,
+            x_title=self.x_axis.title,
+            y_title=self.y_axis.title,
+            legend=self.legend.position if self.legend else None,
+            grouping=grouping,
+            horizontal=getattr(self, "type", "col") == "bar",
+            width=float(self.width),
+            height=float(self.height),
+            sheet=ws.title,
+        )
+
+
+class BarChart(_Chart):
+    """``type="col"`` draws columns, ``type="bar"`` horizontal bars."""
+
+    _type = "bar"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.type = "col"
+
+
+class LineChart(_Chart):
+    _type = "line"
+
+
+class AreaChart(_Chart):
+    _type = "area"
+
+
+class PieChart(_Chart):
+    _type = "pie"
+
+
+class DoughnutChart(_Chart):
+    _type = "doughnut"
+
+
+class ScatterChart(_Chart):
+    _type = "scatter"
+
+
+class RadarChart(_Chart):
+    _type = "radar"
+
+
 class Cell:
     """One worksheet cell. Read and write :attr:`value` like openpyxl."""
 
@@ -1877,6 +2064,16 @@ class Worksheet:
             sheet=self._title,
         )
 
+    def add_chart(self, chart: _Chart, anchor: "str | Cell | None" = None) -> None:
+        """Place *chart* with its top-left corner on *anchor* (default
+        ``chart.anchor``, ``"E15"``). It is written on the next ``wb.save``."""
+        if isinstance(anchor, Cell):
+            anchor = anchor.coordinate
+        chart.anchor = anchor or chart.anchor
+        if not chart.series:
+            raise ValueError("the chart has no series; call add_data first")
+        self.parent._charts.append((self, chart))
+
     def add_data_validation(self, data_validation: DataValidation) -> None:
         """Attach *data_validation*; its ranges are written on ``wb.save``."""
         self.parent._validations.append((self, data_validation, 0))
@@ -2085,6 +2282,8 @@ class Workbook:
         self._session_rich_text = False
         # (sheet, DataValidation, number of its ranges already written)
         self._validations: list[tuple] = []
+        # Charts waiting to be written by the next save.
+        self._charts: list[tuple] = []
         # Suffix of the loaded file, used when saving to a file object.
         self._suffix = ".xlsx"
         self._sheets: dict[str, Worksheet] = {}
@@ -2234,6 +2433,10 @@ class Workbook:
     def save(self, filename: Any) -> None:
         """Save to a path or a binary file object (such as ``io.BytesIO``)."""
         self._flush_validations()
+        while self._charts:
+            ws, chart = self._charts[0]
+            chart._write(ws)
+            del self._charts[0]
         self.vm.set_sheet(self._active_title)
         if not hasattr(filename, "write"):
             self.vm.save_workbook(str(filename))
@@ -2346,3 +2549,8 @@ formatting.rule = _submodule(
 worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
 worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
 _sys.modules[f"{__name__}.worksheet"] = worksheet
+chart = _submodule(
+    "chart", Reference=Reference, Series=Series, BarChart=BarChart,
+    LineChart=LineChart, AreaChart=AreaChart, PieChart=PieChart,
+    DoughnutChart=DoughnutChart, ScatterChart=ScatterChart, RadarChart=RadarChart,
+)

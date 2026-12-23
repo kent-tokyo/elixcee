@@ -67,7 +67,7 @@ What you gain over openpyxl:
 | `ws.add_image(Image("logo.png"), "B2")` | Yes (`elixcee.openpyxl.Image`, also `drawing.image.Image`); PNG, JPEG, GIF from a path, bytes or file object. Existing charts and pictures are kept |
 | `DataValidation`, `ws.add_data_validation(dv)`, `dv.add(...)` | Yes (`elixcee.openpyxl.worksheet.datavalidation`); written on save |
 | `Table`, `TableStyleInfo`, `ws.add_table`, `ws.tables` | Yes (`elixcee.openpyxl.worksheet.table`). Header cells must be filled first; only the style name is applied |
-| Charts | Not modelled; see the `Vm` methods in [elixcee.pyi](../elixcee.pyi) |
+| `BarChart`, `LineChart`, `AreaChart`, `PieChart`, `DoughnutChart`, `ScatterChart`, `RadarChart`, `Reference`, `Series`, `ws.add_chart` (`elixcee.openpyxl.chart`) | Yes for titles, axis titles, legend position, size and stacking. Other chart types and detailed styling are not modelled. Charts in a loaded file are kept |
 | File-like objects for `load_workbook`/`save` (`io.BytesIO`) | Yes, binary mode |
 
 The underlying `Vm` is always available as `wb.vm` for everything else in

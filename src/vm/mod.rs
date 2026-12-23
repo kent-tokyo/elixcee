@@ -1373,6 +1373,34 @@ pub(crate) struct ChartCreation {
     pub from_col: u32,
     pub to_row: u32,
     pub to_col: u32,
+    /// Name of the first series (`add_chart` calls it "Series 1").
+    pub first_title: Option<String>,
+    pub options: ChartOptions,
+}
+
+/// Layout choices for a chart added with `add_sheet_chart`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartOptions {
+    /// Horizontal bars instead of columns.
+    pub horizontal: bool,
+    /// `"stacked"` or `"percentStacked"` (bar, line and area).
+    pub grouping: Option<String>,
+    pub x_title: Option<String>,
+    pub y_title: Option<String>,
+    /// Legend position `b`, `tr`, `r`, `l` or `t`; `None` hides the legend.
+    pub legend: Option<String>,
+    /// Size in EMUs; used only by charts anchored on one cell.
+    pub size_emu: (u64, u64),
+}
+
+/// One series of a chart added with `add_sheet_chart`. A `title` starting
+/// with `=` is a cell reference; other text is used as is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SheetChartSeries {
+    pub values: String,
+    /// Category labels, or the x values of a scatter chart.
+    pub categories: String,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2515,6 +2543,9 @@ pub struct Vm {
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
     /// the sheet's drawing (created when the sheet has none).
     pub(crate) new_images: HashMap<String, Vec<ImageSpec>>,
+    /// Charts added by sheet; `drawing_part` is unused, `from_row`/`from_col`
+    /// is the top-left anchor cell.
+    pub(crate) new_charts: HashMap<String, Vec<ChartCreation>>,
     /// Sheets whose source `<conditionalFormatting>` blocks are dropped on save
     /// (`clear_conditional_formats_on_sheet`).
     pub(crate) conditional_formats_cleared: HashSet<String>,
@@ -2907,6 +2938,7 @@ impl Vm {
             workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),
+            new_charts: HashMap::new(),
             conditional_formats_cleared: HashSet::new(),
             row_styles: HashMap::new(),
             column_styles: HashMap::new(),
@@ -3816,6 +3848,15 @@ impl Vm {
                 let coordinate = match axis {
                     formula::RefAxis::Row => &mut image.row,
                     formula::RefAxis::Col => &mut image.col,
+                };
+                *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
+            }
+        }
+        if let Some(charts) = self.new_charts.get_mut(key) {
+            for chart in charts.iter_mut() {
+                let coordinate = match axis {
+                    formula::RefAxis::Row => &mut chart.from_row,
+                    formula::RefAxis::Col => &mut chart.from_col,
                 };
                 *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
             }
@@ -10560,6 +10601,7 @@ impl Vm {
             self.new_conditional_formats.remove(key);
             self.conditional_formats_cleared.remove(key);
             self.new_images.remove(key);
+            self.new_charts.remove(key);
             self.row_styles.remove(key);
             self.column_styles.remove(key);
             self.tables.remove(key);
@@ -10826,6 +10868,9 @@ impl Vm {
         if let Some(v) = self.new_images.remove(&old_key) {
             self.new_images.insert(new_key.clone(), v);
         }
+        if let Some(v) = self.new_charts.remove(&old_key) {
+            self.new_charts.insert(new_key.clone(), v);
+        }
         if self.conditional_formats_cleared.remove(&old_key) {
             self.conditional_formats_cleared.insert(new_key.clone());
         }
@@ -11006,8 +11051,93 @@ impl Vm {
             from_col,
             to_row,
             to_col,
+            first_title: None,
+            options: ChartOptions::default(),
         });
         Ok(format!("xl/charts/chart-new-{index}.xml"))
+    }
+
+    /// Queue a new chart on sheet `key`, anchored at 1-based `(row, col)`.
+    /// The sheet needs no existing Drawing part, and the workbook need not
+    /// have been loaded from a file. Formula text uses chart XML spelling
+    /// (`'My Sheet'!$A$1:$A$3`).
+    pub fn add_chart_on_sheet(
+        &mut self,
+        key: &str,
+        chart_type: &str,
+        series: Vec<SheetChartSeries>,
+        anchor: (u32, u32),
+        title: Option<String>,
+        options: ChartOptions,
+    ) -> Result<(), String> {
+        let chart_type = chart_type.to_ascii_lowercase();
+        if !matches!(
+            chart_type.as_str(),
+            "line" | "bar" | "area" | "pie" | "doughnut" | "scatter" | "radar"
+        ) {
+            return Err(
+                "chart_type must be line, bar, area, pie, doughnut, scatter, or radar".to_string(),
+            );
+        }
+        if anchor.0 == 0 || anchor.1 == 0 {
+            return Err("chart anchor must be positive".to_string());
+        }
+        if !matches!(
+            options.grouping.as_deref(),
+            None | Some("stacked" | "percentStacked")
+        ) {
+            return Err("grouping must be stacked or percentStacked".to_string());
+        }
+        if !matches!(
+            options.legend.as_deref(),
+            None | Some("b" | "tr" | "r" | "l" | "t")
+        ) {
+            return Err("legend position must be b, tr, r, l, or t".to_string());
+        }
+        if series.is_empty() || series.len() > 255 {
+            return Err("a chart needs 1..=255 series".to_string());
+        }
+        let bad_text = |text: &str| text.len() > 16 * 1024 || text.chars().any(|c| c.is_control());
+        for item in &series {
+            if item.values.is_empty() || bad_text(&item.values) || bad_text(&item.categories) {
+                return Err("chart series formulas must be 1..=16384 bytes".to_string());
+            }
+        }
+        let texts = [&title, &options.x_title, &options.y_title]
+            .into_iter()
+            .chain(series.iter().map(|item| &item.title));
+        if texts.flatten().any(|text| bad_text(text)) {
+            return Err("chart titles must be at most 16384 bytes of text".to_string());
+        }
+        let mut built = series.into_iter().map(|item| ChartCreationSeries {
+            category_cache: self.chart_cache_values(&item.categories),
+            value_cache: self.chart_cache_values(&item.values),
+            categories: item.categories,
+            values: item.values,
+            title: item.title,
+        });
+        let first = built.next().ok_or("a chart needs at least one series")?;
+        let chart = ChartCreation {
+            drawing_part: String::new(),
+            chart_type,
+            categories: first.categories,
+            values: first.values,
+            category_cache: first.category_cache,
+            value_cache: first.value_cache,
+            additional_series: built.collect(),
+            title,
+            from_row: anchor.0,
+            from_col: anchor.1,
+            to_row: anchor.0,
+            to_col: anchor.1,
+            first_title: first.title,
+            options,
+        };
+        self.new_charts
+            .entry(key.to_string())
+            .or_default()
+            .push(chart);
+        Ok(())
     }
 
     /// Queue another category/value pair for a chart created by `add_chart`.
@@ -12685,6 +12815,9 @@ impl Vm {
         }
         if let Some(v) = self.new_images.get(&source_key).cloned() {
             self.new_images.insert(new_key.clone(), v);
+        }
+        if let Some(v) = self.new_charts.get(&source_key).cloned() {
+            self.new_charts.insert(new_key.clone(), v);
         }
         // The copy has no comments part of its own, so every visible note of
         // the source sheet becomes a pending creation on the copy.

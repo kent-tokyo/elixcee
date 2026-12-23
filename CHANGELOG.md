@@ -10,8 +10,16 @@ All notable changes to this project are documented in this file, following the [
   `Protection` objects (also `Vm.get_style`); `load_workbook` and `save` accept
   binary file objects such as `io.BytesIO`; `DataValidation`, conditional
   formatting rules and `Table` objects work as in openpyxl.
+- `elixcee.openpyxl.chart`: `BarChart`, `LineChart`, `AreaChart`, `PieChart`,
+  `DoughnutChart`, `ScatterChart`, `RadarChart` and `ws.add_chart`, on new or
+  loaded workbooks (`Vm.add_sheet_chart`).
 - `USDOLLAR` formula function (same as `DOLLAR`).
 - `Vm.set_style(fill={"type": "none"})` removes a cell's fill.
+
+### Fixed
+- `Vm.add_chart`: area charts no longer write a marker element the chart schema
+  does not allow, and bar series use literal colors so they show in workbooks
+  without a theme.
 
 ### Performance
 - Release builds now use full LTO with one codegen unit (CLI, MCP server, Python wheels), and cell parsing in the `.xlsx` reader and VBA local-variable assignment are cheaper. Measured on 1M cells (4 vCPU Linux, median): `load_workbook` and edit+save about 20% faster, `read_values` and in-memory write about 6-9% faster, streaming write unchanged; VBA loop benchmarks about 20% faster. Crates that depend on `elixcee` use their own profile and only get the code changes.

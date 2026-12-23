@@ -526,6 +526,30 @@ class Vm:
         """
         ...
 
+    def add_sheet_chart(
+        self,
+        chart_type: str,
+        series: list[dict[str, str]],
+        cell: str = "E2",
+        title: str | None = None,
+        x_title: str | None = None,
+        y_title: str | None = None,
+        legend: str | None = "r",
+        grouping: str | None = None,
+        horizontal: bool = False,
+        width: float = 15.0,
+        height: float = 7.5,
+        sheet: str | None = None,
+    ) -> None:
+        """Add a chart with its top-left corner on *cell*; the sheet needs no
+        existing drawing. *chart_type* is ``line``, ``bar``, ``area``, ``pie``,
+        ``doughnut``, ``scatter`` or ``radar``. Each series is a dict with
+        ``values`` (``"'Data'!$B$2:$B$9"``), optional ``categories`` (x values
+        of a scatter chart) and optional ``title`` (text, or ``"=Data!$B$1"``).
+        *grouping* is ``stacked`` or ``percentStacked``; *width* and *height*
+        are in centimetres; ``legend=None`` hides the legend."""
+        ...
+
     def add_chart_series(
         self,
         chart_part: str,
