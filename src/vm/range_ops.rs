@@ -10,7 +10,7 @@ const MAX_COLUMN_WIDTH: f64 = 255.0;
 
 impl Vm {
     /// `area` limited to the sheet's used range (whole rows / columns).
-    fn used_part(&self, sheet: &str, area: Rect) -> Option<Rect> {
+    pub(super) fn used_part(&self, sheet: &str, area: Rect) -> Option<Rect> {
         let ((r1, c1), (r2, c2)) = self.sheet_used_range(sheet)?;
         let rect = Rect {
             start_row: area.start_row.max(r1),

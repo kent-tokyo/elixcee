@@ -165,6 +165,7 @@ impl Vm {
                     self.dictionary_set(id, key_value, v)?;
                     return Ok(());
                 }
+                self.charge_retained(&v)?;
                 let idx = self.eval_array_indices(indices)?;
                 if let Some(key) = self.module_variable_key(name) {
                     let bounds = match self.module_variables.get(&key) {

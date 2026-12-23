@@ -342,6 +342,12 @@ impl Vm {
             Expr::BinOp { op, lhs, rhs } => {
                 let l = self.eval_expr(lhs)?;
                 let r = self.eval_expr(rhs)?;
+                // `&` (and `+` on two strings) refuses before concatenating.
+                if let (Variant::Str(a), Variant::Str(b)) = (&l, &r)
+                    && matches!(op, VbaBinOp::Concat | VbaBinOp::Add)
+                {
+                    self.check_string_len(a.len().saturating_add(b.len()))?;
+                }
                 eval_binop_with_compare(op, l, r, self.option_compare)
             }
             Expr::CellRead { row, col } => {
@@ -588,6 +594,7 @@ impl Vm {
                 if r1 == r2 && c1 == c2 {
                     Ok(self.get_cell(r1, c1))
                 } else {
+                    self.check_array_area(r2 - r1 + 1, c2 - c1 + 1)?;
                     let arr = (r1..=r2)
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
                         .map(|(r, c)| self.get_cell(r, c))
@@ -653,6 +660,12 @@ impl Vm {
                 };
                 if r1 == r2 && c1 == c2 {
                     Ok(get(r1, c1))
+                } else if let Some(limit) = self.max_array_elements
+                    && u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1) > limit as u64
+                {
+                    Err(format!(
+                        "BUDGET: VBA array element limit exceeded (maximum is {limit})"
+                    ))
                 } else {
                     let arr = (r1..=r2)
                         .flat_map(|r| (c1..=c2).map(move |c| (r, c)))

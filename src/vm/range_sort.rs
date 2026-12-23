@@ -607,6 +607,22 @@ impl Vm {
             Some(v) => is_truthy(&v),
             None => false,
         };
+        // Blank rows sort last, so the rows below the data need not be read
+        // (`Range("A:C").Sort`).
+        if !left_to_right {
+            let used_end = self
+                .used_part(&range.sheet, block)
+                .map_or(block.start_row, |used| used.end_row);
+            block.end_row = block.end_row.min(used_end.max(block.start_row));
+        }
+        let cells = u64::from(block.rows()) * u64::from(block.cols());
+        if let Some(limit) = self.max_array_elements
+            && cells > limit as u64
+        {
+            return Err(format!(
+                "BUDGET: VBA array element limit exceeded ({cells} cells to sort; maximum is {limit})"
+            ));
+        }
         let display = self.sheet_display_name(&range.sheet);
         self.check_sheet_not_protected(&range.sheet, &display)?;
         self.sort_block_on_sheet(
