@@ -62,6 +62,9 @@ What you gain over openpyxl:
 | `ws.sheet_view.zoomScale/showGridLines/showRowColHeaders/showZeros/rightToLeft` | Yes |
 | `ws.row_breaks.append(Break(id=10))`, `ws.col_breaks`, `ws.page_breaks` | Yes (`elixcee.openpyxl.Break`, also `worksheet.pagebreak.Break`) |
 | `get_column_letter`, `column_index_from_string` | Yes (in `elixcee.openpyxl`) |
+| `openpyxl.utils` (`cell`, `datetime`, `dataframe`, `exceptions`), `formula.Tokenizer`, `formula.translate.Translator`, `worksheet.cell_range.CellRange` | Yes (same paths under `elixcee.openpyxl`) |
+| `ws.move_range(..., translate=)`, `del ws["A1"]`, `cell.data_type`, `cell.has_style`, `wb.epoch`, `DefinedName.destinations` | Yes. `wb.epoch` is read-only. `move_range` does not move comments or hyperlinks |
+| `ws.auto_filter.ref`, `.add_filter_column()`, `.filterColumn` | Yes for value filters |
 | `cell.font/fill/border/alignment/protection`, `Font`, `PatternFill`, `Border`, `Side`, `Alignment`, `Protection` (`elixcee.openpyxl.styles`) | Yes, read and write. Solid fills only; theme colors read as `None`; unset font name/size keep the current values. `Vm.get_style` reads the same data |
 | `ws.conditional_formatting.add(range, rule)` | Yes for `CellIsRule`, `FormulaRule`, `ColorScaleRule` (min/50th percentile/max) and `DataBarRule` (min to max) from `elixcee.openpyxl.formatting.rule`. Other kinds: `wb.vm.add_conditional_format` |
 | `ws.add_image(Image("logo.png"), "B2")` | Yes (`elixcee.openpyxl.Image`, also `drawing.image.Image`); PNG, JPEG, GIF from a path, bytes or file object. Existing charts and pictures are kept |

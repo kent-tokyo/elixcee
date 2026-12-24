@@ -250,6 +250,11 @@ class DefinedName:
     def value(self) -> str:
         return self.attr_text
 
+    @property
+    def destinations(self) -> Iterator[tuple[str, str]]:
+        """``(sheet title, range)`` pairs the name refers to."""
+        return _destinations(self.attr_text)
+
     def __eq__(self, other: object) -> bool:
         if isinstance(other, DefinedName):
             return (self.name, self.attr_text) == (other.name, other.attr_text)
@@ -265,6 +270,14 @@ class DefinedName:
 
     def __repr__(self) -> str:
         return f"DefinedName(name={self.name!r}, attr_text={self.attr_text!r})"
+
+
+def _destinations(text: str) -> Iterator[tuple[str, str]]:
+    for match in _re.finditer(r"('(?:[^']|'')+'|[^,'!]+)!([^,]+)", text):
+        sheet = match.group(1)
+        if sheet.startswith("'"):
+            sheet = sheet[1:-1].replace("''", "'")
+        yield sheet, match.group(2)
 
 
 class DefinedNameDict(dict):
@@ -987,6 +1000,486 @@ def _as_formula(text: str) -> str:
     return text if text.startswith("=") else "=" + text
 
 
+# ── formulas ───────────────────────────────────────────────────────────────
+
+
+class TokenizerError(Exception):
+    """``openpyxl.formula.tokenizer.TokenizerError``."""
+
+
+class TranslatorError(Exception):
+    """``openpyxl.formula.translate.TranslatorError``."""
+
+
+class Token:
+    LITERAL, OPERAND, FUNC, ARRAY, PAREN, SEP = "LITERAL", "OPERAND", "FUNC", "ARRAY", "PAREN", "SEP"
+    OP_PRE, OP_IN, OP_POST, WSPACE = "OPERATOR-PREFIX", "OPERATOR-INFIX", "OPERATOR-POSTFIX", "WHITE-SPACE"
+    TEXT, NUMBER, LOGICAL, ERROR, RANGE = "TEXT", "NUMBER", "LOGICAL", "ERROR", "RANGE"
+    OPEN, CLOSE, ARG, ROW = "OPEN", "CLOSE", "ARG", "ROW"
+
+    __slots__ = ("value", "type", "subtype")
+
+    def __init__(self, value: str, type_: str, subtype: str = "") -> None:
+        self.value, self.type, self.subtype = value, type_, subtype
+
+    def __repr__(self) -> str:
+        return f"<{self.type} {self.subtype} {self.value!r}>"
+
+
+_ERROR_CODES = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA")
+_NUMBER_RE = _re.compile(r"^(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?$")
+
+
+class Tokenizer:
+    """``openpyxl.formula.Tokenizer``: the tokens of a formula in ``.items``."""
+
+    def __init__(self, formula: str) -> None:
+        self.formula = formula
+        self.items: list[Token] = []
+        if not formula.startswith("="):
+            if formula:
+                self.items.append(Token(formula, Token.LITERAL))
+            return
+        self._run(formula[1:])
+
+    def _operand(self, text: str) -> None:
+        if not text:
+            return
+        if text.startswith('"'):
+            sub = Token.TEXT
+        elif text.startswith("#"):
+            sub = Token.ERROR
+        elif _NUMBER_RE.match(text):
+            sub = Token.NUMBER
+        elif text.upper() in ("TRUE", "FALSE"):
+            sub = Token.LOGICAL
+        else:
+            sub = Token.RANGE
+        self.items.append(Token(text, Token.OPERAND, sub))
+
+    def _run(self, text: str) -> None:
+        word = ""
+        stack: list[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            ch = text[i]
+            if ch in "\"'":
+                end = i + 1
+                while True:
+                    end = text.find(ch, end)
+                    if end < 0:
+                        raise TokenizerError(f"unterminated quote in ={text}")
+                    if text[end + 1 : end + 2] == ch:
+                        end += 2
+                        continue
+                    break
+                word += text[i : end + 1]
+                i = end + 1
+                continue
+            if ch == "[":
+                depth, end = 0, i
+                while end < n:
+                    depth += {"[": 1, "]": -1}.get(text[end], 0)
+                    if depth == 0:
+                        break
+                    end += 1
+                if depth:
+                    raise TokenizerError(f"unmatched '[' in ={text}")
+                word += text[i : end + 1]
+                i = end + 1
+                continue
+            if ch == "#" and not word:
+                code = next((c for c in _ERROR_CODES if text.startswith(c, i)), None)
+                if code:
+                    self._operand(code)
+                    i += len(code)
+                    continue
+            if ch in " \n":
+                self._operand(word)
+                word = ""
+                end = i
+                while end < n and text[end] in " \n":
+                    end += 1
+                self.items.append(Token(text[i:end], Token.WSPACE))
+                i = end
+                continue
+            if ch in "+-" and len(word) > 1 and word[-1] in "Ee" and _NUMBER_RE.match(word[:-1]):
+                word += ch
+                i += 1
+                continue
+            if ch == "(":
+                if word:
+                    self.items.append(Token(word + "(", Token.FUNC, Token.OPEN))
+                    stack.append(Token.FUNC)
+                    word = ""
+                else:
+                    self.items.append(Token("(", Token.PAREN, Token.OPEN))
+                    stack.append(Token.PAREN)
+            elif ch == "{":
+                self._operand(word)
+                word = ""
+                self.items.append(Token("{", Token.ARRAY, Token.OPEN))
+                stack.append(Token.ARRAY)
+            elif ch in ")}":
+                self._operand(word)
+                word = ""
+                if not stack:
+                    raise TokenizerError(f"unbalanced {ch!r} in ={text}")
+                self.items.append(Token(ch, stack.pop(), Token.CLOSE))
+            elif ch == ",":
+                self._operand(word)
+                word = ""
+                if stack and stack[-1] == Token.PAREN or not stack:
+                    self.items.append(Token(",", Token.OP_IN))
+                else:
+                    self.items.append(Token(",", Token.SEP, Token.ARG))
+            elif ch == ";":
+                self._operand(word)
+                word = ""
+                self.items.append(Token(";", Token.SEP, Token.ROW))
+            elif ch in "+-*/^&=<>%":
+                self._operand(word)
+                word = ""
+                if text[i : i + 2] in (">=", "<=", "<>"):
+                    self.items.append(Token(text[i : i + 2], Token.OP_IN))
+                    i += 2
+                    continue
+                if ch == "%":
+                    self.items.append(Token(ch, Token.OP_POST))
+                elif ch in "+-":
+                    prev = next((t for t in reversed(self.items) if t.type != Token.WSPACE), None)
+                    infix = prev is not None and (
+                        prev.type in (Token.OPERAND, Token.OP_POST) or prev.subtype == Token.CLOSE
+                    )
+                    self.items.append(Token(ch, Token.OP_IN if infix else Token.OP_PRE))
+                else:
+                    self.items.append(Token(ch, Token.OP_IN))
+            else:
+                word += ch
+            i += 1
+        self._operand(word)
+
+    def render(self) -> str:
+        if not self.items:
+            return ""
+        if self.items[0].type == Token.LITERAL:
+            return self.items[0].value
+        return "=" + "".join(t.value for t in self.items)
+
+
+_A1_PART_RE = _re.compile(r"^(\$?)([A-Za-z]{1,3})(\$?)(\d+)$")
+
+
+class Translator:
+    """``openpyxl.formula.translate.Translator``: move a formula's relative
+    references as copying it from *origin* to another cell would."""
+
+    def __init__(self, formula: str, origin: str) -> None:
+        self.row, self.col = _parse_cell(origin)
+        self.tokenizer = Tokenizer(formula)
+
+    @staticmethod
+    def _shift_row(text: str, rows: int) -> str:
+        if text.startswith("$"):
+            return text
+        row = int(text) + rows
+        if not 1 <= row <= 1048576:
+            raise TranslatorError("formula out of range")
+        return str(row)
+
+    @staticmethod
+    def _shift_col(text: str, cols: int) -> str:
+        if text.startswith("$"):
+            return text
+        col = column_index_from_string(text) + cols
+        if not 1 <= col <= 16384:
+            raise TranslatorError("formula out of range")
+        return get_column_letter(col)
+
+    @classmethod
+    def _shift_range(cls, text: str, rows: int, cols: int) -> str:
+        sheet, bang, ref = text.rpartition("!")
+        parts = ref.split(":")
+        out = []
+        for part in parts:
+            cell = _A1_PART_RE.match(part)
+            if cell:
+                c_abs, letters, r_abs, digits = cell.groups()
+                out.append(
+                    cls._shift_col(c_abs + letters, cols) + cls._shift_row(r_abs + digits, rows)
+                )
+            elif len(parts) == 2 and _COL_RE.match(part):
+                out.append(cls._shift_col(part, cols))
+            elif len(parts) == 2 and _ROW_RE.match(part):
+                out.append(cls._shift_row(part, rows))
+            else:
+                out.append(part)  # a defined name or a structured reference
+        return sheet + bang + ":".join(out)
+
+    def translate_formula(self, dest: str | None = None, row_delta: int = 0, col_delta: int = 0) -> str:
+        items = self.tokenizer.items
+        if not items:
+            return ""
+        if items[0].type == Token.LITERAL:
+            return items[0].value
+        if dest:
+            row, col = _parse_cell(dest)
+            row_delta, col_delta = row - self.row, col - self.col
+        return "=" + "".join(
+            self._shift_range(t.value, row_delta, col_delta)
+            if t.type == Token.OPERAND and t.subtype == Token.RANGE
+            else t.value
+            for t in items
+        )
+
+
+# ── utils ──────────────────────────────────────────────────────────────────
+
+
+class IllegalCharacterError(Exception):
+    """``openpyxl.utils.exceptions.IllegalCharacterError``."""
+
+
+class InvalidFileException(Exception):
+    """``openpyxl.utils.exceptions.InvalidFileException``."""
+
+
+_RANGE_PART_RE = _re.compile(r"^\$?([A-Za-z]{1,3})?\$?(\d+)?$")
+
+
+def range_boundaries(range_string: str) -> tuple:
+    """``"B2:C3"`` -> ``(min_col, min_row, max_col, max_row)``; whole columns
+    or rows give ``None`` for the missing ends."""
+    ref = range_string.rpartition("!")[2]
+    first, _, last = ref.partition(":")
+    bounds = []
+    for part in (first, last or first):
+        match = _RANGE_PART_RE.match(part)
+        if not match or not any(match.groups()):
+            raise ValueError(f"{range_string} is not a valid coordinate or range")
+        letters, digits = match.groups()
+        bounds.append(
+            (column_index_from_string(letters) if letters else None, int(digits) if digits else None)
+        )
+    (c1, r1), (c2, r2) = bounds
+    return c1, r1, c2, r2
+
+
+def quote_sheetname(sheetname: str) -> str:
+    """Quote a sheet name for use in a reference, as openpyxl does (always)."""
+    return "'{}'".format(sheetname.replace("'", "''"))
+
+
+def absolute_coordinate(coord_string: str) -> str:
+    """``"A1:B2"`` -> ``"$A$1:$B$2"``."""
+    def part(text: str) -> str:
+        match = _RANGE_PART_RE.match(text)
+        if not match:
+            raise ValueError(f"{coord_string} is not a valid coordinate range")
+        letters, digits = match.groups()
+        return ("$" + letters.upper() if letters else "") + ("$" + digits if digits else "")
+
+    return ":".join(part(p) for p in coord_string.split(":"))
+
+
+def coordinate_from_string(coord_string: str) -> tuple[str, int]:
+    row, col = _parse_cell(coord_string)
+    return get_column_letter(col), row
+
+
+def coordinate_to_tuple(coordinate: str) -> tuple[int, int]:
+    return _parse_cell(coordinate)
+
+
+def rows_from_range(range_string: str) -> Iterator[tuple[str, ...]]:
+    c1, r1, c2, r2 = range_boundaries(range_string)
+    for row in range(r1, r2 + 1):
+        yield tuple(f"{get_column_letter(c)}{row}" for c in range(c1, c2 + 1))
+
+
+def cols_from_range(range_string: str) -> Iterator[tuple[str, ...]]:
+    c1, r1, c2, r2 = range_boundaries(range_string)
+    for col in range(c1, c2 + 1):
+        yield tuple(f"{get_column_letter(col)}{r}" for r in range(r1, r2 + 1))
+
+
+def get_column_interval(start: "str | int", end: "str | int") -> list[str]:
+    if isinstance(start, str):
+        start = column_index_from_string(start)
+    if isinstance(end, str):
+        end = column_index_from_string(end)
+    return [get_column_letter(i) for i in range(start, end + 1)]
+
+
+CALENDAR_WINDOWS_1900 = _dt.datetime(1899, 12, 30)
+CALENDAR_MAC_1904 = _dt.datetime(1904, 1, 1)
+
+
+def from_excel(value: Any, epoch: _dt.datetime = CALENDAR_WINDOWS_1900, timedelta: bool = False) -> Any:
+    """An Excel date serial as a ``datetime`` (``time`` below 1)."""
+    if value is None:
+        return None
+    if timedelta:
+        return _dt.timedelta(milliseconds=round(value * 86_400_000))
+    day, fraction = divmod(value, 1)
+    diff = _dt.timedelta(milliseconds=round(fraction * 86_400_000))
+    if 0 <= value < 1 and diff.days == 0:
+        return (_dt.datetime.min + diff).time()
+    if 0 < value < 60 and epoch == CALENDAR_WINDOWS_1900:
+        day += 1
+    return epoch + _dt.timedelta(days=day) + diff
+
+
+def to_excel(dt: Any, epoch: _dt.datetime = CALENDAR_WINDOWS_1900) -> Any:
+    """A ``date``/``datetime``/``time`` as an Excel serial number."""
+    if isinstance(dt, _dt.time):
+        return (dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1e6) / 86400
+    if isinstance(dt, _dt.timedelta):
+        return dt.total_seconds() / 86400
+    if isinstance(dt, _dt.date) and not isinstance(dt, _dt.datetime):
+        dt = _dt.datetime(dt.year, dt.month, dt.day)
+    days = (dt - epoch).total_seconds() / 86400
+    if 0 < days <= 60 and epoch == CALENDAR_WINDOWS_1900:
+        days -= 1
+    return days
+
+
+def dataframe_to_rows(df: Any, index: bool = True, header: bool = True) -> Iterator[list]:
+    """Rows of a pandas DataFrame, ready for ``ws.append``."""
+    def clean(values: Iterable[Any]) -> list:
+        return [None if v is None or (isinstance(v, float) and v != v) else
+                getattr(v, "item", lambda: v)() for v in values]
+
+    if header:
+        levels = df.columns.nlevels
+        for level in range(levels):
+            names = df.columns.get_level_values(level).tolist()
+            yield ([None] if index else []) + names
+    if index:
+        yield list(df.index.names)
+    for label, row in zip(df.index, df.itertuples(index=False, name=None)):
+        labels = list(label) if isinstance(label, tuple) else [label]
+        yield (labels if index else []) + clean(row)
+
+
+class CellRange:
+    """``openpyxl.worksheet.cell_range.CellRange``."""
+
+    def __init__(
+        self, range_string: str | None = None, min_col: int | None = None,
+        min_row: int | None = None, max_col: int | None = None,
+        max_row: int | None = None, title: str | None = None,
+    ) -> None:
+        if range_string is not None:
+            head, bang, ref = range_string.rpartition("!")
+            if bang:
+                title = head.strip("'").replace("''", "'")
+            min_col, min_row, max_col, max_row = range_boundaries(ref)
+        self.min_col, self.min_row, self.title = min_col, min_row, title
+        self.max_col, self.max_row = max_col, max_row
+        if self.min_col > self.max_col or self.min_row > self.max_row:
+            raise ValueError(f"{self.coord} is not a valid range")
+
+    @property
+    def bounds(self) -> tuple[int, int, int, int]:
+        return self.min_col, self.min_row, self.max_col, self.max_row
+
+    @property
+    def coord(self) -> str:
+        first = f"{get_column_letter(self.min_col)}{self.min_row}"
+        last = f"{get_column_letter(self.max_col)}{self.max_row}"
+        return first if first == last else f"{first}:{last}"
+
+    @property
+    def size(self) -> dict[str, int]:
+        return {"rows": self.max_row - self.min_row + 1, "columns": self.max_col - self.min_col + 1}
+
+    def shift(self, col_shift: int = 0, row_shift: int = 0) -> None:
+        if self.min_col + col_shift < 1 or self.min_row + row_shift < 1:
+            raise ValueError("shift would move the range off the sheet")
+        self.min_col += col_shift
+        self.max_col += col_shift
+        self.min_row += row_shift
+        self.max_row += row_shift
+
+    def expand(self, right: int = 0, down: int = 0, left: int = 0, up: int = 0) -> None:
+        self.min_col, self.min_row = self.min_col - left, self.min_row - up
+        self.max_col, self.max_row = self.max_col + right, self.max_row + down
+
+    def shrink(self, right: int = 0, bottom: int = 0, left: int = 0, top: int = 0) -> None:
+        self.min_col, self.min_row = self.min_col + left, self.min_row + top
+        self.max_col, self.max_row = self.max_col - right, self.max_row - bottom
+
+    @property
+    def rows(self) -> Iterator[list[tuple[int, int]]]:
+        for row in range(self.min_row, self.max_row + 1):
+            yield [(row, col) for col in range(self.min_col, self.max_col + 1)]
+
+    @property
+    def cols(self) -> Iterator[list[tuple[int, int]]]:
+        for col in range(self.min_col, self.max_col + 1):
+            yield [(row, col) for row in range(self.min_row, self.max_row + 1)]
+
+    def __contains__(self, coord: str) -> bool:
+        other = coord if isinstance(coord, CellRange) else CellRange(coord)
+        return (
+            self.min_col <= other.min_col and other.max_col <= self.max_col
+            and self.min_row <= other.min_row and other.max_row <= self.max_row
+        )
+
+    def __str__(self) -> str:
+        return self.coord
+
+    def __repr__(self) -> str:
+        return f"<CellRange {self.coord}>"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, CellRange) and self.bounds == other.bounds and self.title == other.title
+
+    def __hash__(self) -> int:
+        return hash((self.bounds, self.title))
+
+
+class _FilterColumn:
+    def __init__(self, colId: int, values: list[str]) -> None:
+        self.colId = colId
+        self.vals = list(values)
+
+
+class _AutoFilter:
+    """``ws.auto_filter``."""
+
+    def __init__(self, ws: "Worksheet") -> None:
+        self._ws = ws
+
+    def _state(self) -> dict | None:
+        return self._ws._vm.autofilter(sheet=self._ws.title)
+
+    @property
+    def ref(self) -> str | None:
+        state = self._state()
+        return None if state is None else state["ref"]
+
+    @ref.setter
+    def ref(self, value: str | None) -> None:
+        if value is None:
+            self._ws._vm.remove_autofilter(sheet=self._ws.title)
+        else:
+            self._ws._vm.add_autofilter(value, sheet=self._ws.title)
+
+    @property
+    def filterColumn(self) -> list[_FilterColumn]:
+        state = self._state()
+        return [] if state is None else [
+            _FilterColumn(c.get("col_offset", 0), c.get("values", [])) for c in state["columns"]
+        ]
+
+    def add_filter_column(self, col_id: int, vals: Iterable[str], blank: bool = False) -> None:
+        if blank:
+            raise NotImplementedError("blank=True is not supported; use wb.vm.set_blank_filter")
+        self._ws._vm.set_equality_filter(col_id, [str(v) for v in vals], sheet=self._ws.title)
+
+
 # ── styles ─────────────────────────────────────────────────────────────────
 
 
@@ -1024,6 +1517,36 @@ class _Frozen:
     def __repr__(self) -> str:
         body = ", ".join(f"{n}={getattr(self, n)!r}" for n in self._fields)
         return f"{type(self).__name__}({body})"
+
+
+def _plain_style(style: dict) -> dict:
+    """*style* (from ``Vm.get_style``) with the different spellings of "not
+    set" made equal."""
+    font = dict(style["font"])
+    if font["color"] == "FF000000":
+        font["color"] = None
+    border = {
+        side: {**d, "style": None if d["style"] == "none" else d["style"]}
+        for side, d in style["border"].items()
+    }
+    return {**style, "font": font, "border": border}
+
+
+def _given(value: Any) -> Any:
+    """*value* without ``None`` entries, which ``Vm.set_style`` rejects."""
+    if isinstance(value, dict):
+        out = {k: _given(v) for k, v in value.items() if v is not None}
+        return {k: v for k, v in out.items() if v != {}}
+    return value
+
+
+_RESET_STYLE = {
+    "font": {"bold": False, "italic": False, "underline": False, "strike": False, "color": "FF000000"},
+    "fill": {"type": "none"},
+    "border": {side: {"style": "none"} for side in ("left", "right", "top", "bottom", "diagonal")},
+    "alignment": {"horizontal": "general", "vertical": "bottom", "wrap_text": False, "indent": 0},
+    "protection": {"locked": True, "hidden": False},
+}
 
 
 def _argb(color: Any) -> str | None:
@@ -1712,6 +2235,26 @@ class Cell:
     alignment = _style_property("alignment")
     protection = _style_property("protection")
 
+    @property
+    def data_type(self) -> str:
+        """``"s"``, ``"n"``, ``"b"``, ``"d"`` (date), ``"f"`` (formula) or
+        ``"e"`` (error), as openpyxl reports it."""
+        value = self.value
+        if isinstance(value, str):
+            if value.startswith("=") and len(value) > 1:
+                return "f"
+            return "e" if value in _ERROR_CODES else "s"
+        if isinstance(value, bool):
+            return "b"
+        if isinstance(value, (_dt.date, _dt.time, _dt.timedelta)):
+            return "d"
+        return "s" if isinstance(value, CellRichText) else "n"
+
+    @property
+    def has_style(self) -> bool:
+        default = self.parent._vm.get_style("XFD1048576", sheet=self.parent.title)
+        return _plain_style(self._style()) != _plain_style(default)
+
     def offset(self, row: int = 0, column: int = 0) -> "Cell":
         return self.parent.cell(self.row + row, self.column + column)
 
@@ -1945,6 +2488,62 @@ class Worksheet:
     def __setitem__(self, key: str, value: Any) -> None:
         row, col = _parse_cell(key)
         Cell(self, row, col).value = value
+
+    def __delitem__(self, key: str) -> None:
+        row, col = _parse_cell(key)
+        Cell(self, row, col).value = None
+
+    @property
+    def auto_filter(self) -> _AutoFilter:
+        return _AutoFilter(self)
+
+    def move_range(
+        self, cell_range: "str | CellRange", rows: int = 0, cols: int = 0, translate: bool = False
+    ) -> None:
+        """Move values and styles, like openpyxl: formulas keep their text
+        unless *translate* is set, and other cells' references do not follow.
+        (``wb.vm.move_range`` moves like Excel's cut and paste instead.)"""
+        if isinstance(cell_range, str):
+            cell_range = CellRange(cell_range)
+        if not rows and not cols:
+            return
+        if cell_range.min_row + rows < 1 or cell_range.min_col + cols < 1:
+            raise ValueError("the range cannot move off the sheet")
+        vm, title = self._vm, self._title
+        default = _plain_style(vm.get_style("XFD1048576", sheet=title))
+
+        def read(row: int, col: int) -> tuple:
+            formula, value, code = vm._cell_data(row, col, sheet=title)
+            style = _plain_style(vm.get_style(f"{get_column_letter(col)}{row}", sheet=title))
+            return formula, value, code, style
+
+        def restyle(coord: str, code: str | None, style: dict, old: tuple) -> None:
+            if style != old[3]:
+                vm.set_style(coord, sheet=title, **_RESET_STYLE)
+                if style != default:
+                    vm.set_style(coord, sheet=title, **_given(style))
+            if code != old[2]:
+                vm.set_number_format(coord, code or "General", sheet=title)
+
+        row_order = range(cell_range.min_row, cell_range.max_row + 1)
+        col_order = range(cell_range.min_col, cell_range.max_col + 1)
+        # Walk away from the destination so overlapping cells are read first.
+        for r in reversed(row_order) if rows > 0 else row_order:
+            for c in reversed(col_order) if cols > 0 else col_order:
+                source = f"{get_column_letter(c)}{r}"
+                target = f"{get_column_letter(c + cols)}{r + rows}"
+                moved = read(r, c)
+                formula, value, code, style = moved
+                restyle(target, code, style, read(r + rows, c + cols))
+                if formula is not None:
+                    text = _as_formula(formula)
+                    if translate:
+                        text = Translator(text, source).translate_formula(target)
+                    self._set_value(r + rows, c + cols, text)
+                else:
+                    vm.set_range(target, [[value]], sheet=title)
+                vm.set_range(source, [[None]], sheet=title)
+                restyle(source, None, default, moved)
 
     def _row_cells(self, row: int) -> tuple[Cell, ...]:
         return tuple(Cell(self, row, c) for c in range(1, self.max_column + 1))
@@ -2306,6 +2905,10 @@ class Workbook:
         return bool(self.vm.workbook_date1904)
 
     @property
+    def epoch(self) -> _dt.datetime:
+        return CALENDAR_MAC_1904 if self.epoch_1904 else CALENDAR_WINDOWS_1900
+
+    @property
     def sheetnames(self) -> list[str]:
         return list(self.vm.sheet_titles())
 
@@ -2518,7 +3121,13 @@ def load_workbook(
     kwargs.setdefault("external_links", "preserve" if keep_links else "reject")
     if not hasattr(filename, "read"):
         path = str(filename)
-        vm = _native.load_workbook(path, **kwargs)
+        try:
+            vm = _native.load_workbook(path, **kwargs)
+        except Exception as error:
+            suffix = _os.path.splitext(path)[1].lower()
+            if suffix in (".xlsx", ".xlsm") and _os.path.isfile(path) and not _zipfile.is_zipfile(path):
+                raise InvalidFileException(str(error)) from error
+            raise
         wb = Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
         wb._suffix = _os.path.splitext(path)[1].lower()
         if wb._suffix not in (".xlsx", ".xlsm", ".ods"):
@@ -2547,6 +3156,38 @@ def _submodule(name: str, **members: Any) -> Any:
     return module
 
 
+utils = _submodule(
+    "utils", get_column_letter=get_column_letter,
+    column_index_from_string=column_index_from_string,
+    range_boundaries=range_boundaries, quote_sheetname=quote_sheetname,
+    absolute_coordinate=absolute_coordinate, rows_from_range=rows_from_range,
+    cols_from_range=cols_from_range, get_column_interval=get_column_interval,
+    coordinate_to_tuple=coordinate_to_tuple,
+)
+utils.cell = _submodule(
+    "utils.cell", get_column_letter=get_column_letter,
+    column_index_from_string=column_index_from_string,
+    range_boundaries=range_boundaries, quote_sheetname=quote_sheetname,
+    absolute_coordinate=absolute_coordinate, rows_from_range=rows_from_range,
+    cols_from_range=cols_from_range, get_column_interval=get_column_interval,
+    coordinate_to_tuple=coordinate_to_tuple, coordinate_from_string=coordinate_from_string,
+)
+utils.datetime = _submodule(
+    "utils.datetime", from_excel=from_excel, to_excel=to_excel,
+    CALENDAR_WINDOWS_1900=CALENDAR_WINDOWS_1900, CALENDAR_MAC_1904=CALENDAR_MAC_1904,
+)
+utils.dataframe = _submodule("utils.dataframe", dataframe_to_rows=dataframe_to_rows)
+utils.exceptions = _submodule(
+    "utils.exceptions", IllegalCharacterError=IllegalCharacterError,
+    InvalidFileException=InvalidFileException,
+)
+formula = _submodule("formula", Tokenizer=Tokenizer, Token=Token, TokenizerError=TokenizerError)
+formula.tokenizer = _submodule(
+    "formula.tokenizer", Tokenizer=Tokenizer, Token=Token, TokenizerError=TokenizerError
+)
+formula.translate = _submodule(
+    "formula.translate", Translator=Translator, TranslatorError=TranslatorError
+)
 styles = _submodule(
     "styles", Color=Color, Font=Font, PatternFill=PatternFill, Side=Side,
     Border=Border, Alignment=Alignment, Protection=Protection,
@@ -2558,6 +3199,7 @@ formatting.rule = _submodule(
 )
 worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
 worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
+worksheet.cell_range = _submodule("worksheet.cell_range", CellRange=CellRange)
 _sys.modules[f"{__name__}.worksheet"] = worksheet
 chart = _submodule(
     "chart", Reference=Reference, Series=Series, BarChart=BarChart,
