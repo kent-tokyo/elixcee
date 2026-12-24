@@ -212,10 +212,8 @@ fn excel_operator_and_literal_grammar_evaluates() {
         ("=2.5e-1", Variant::Float(0.25)),
         ("=0^0", Variant::Error(elixcee::types::ExcelError::Num)),
         ("=0^-1", Variant::Error(elixcee::types::ExcelError::DivZero)),
-        (
-            "=(-8)^(1/3)",
-            Variant::Error(elixcee::types::ExcelError::Num),
-        ),
+        ("=(-8)^(1/3)", Variant::Integer(-2)),
+        ("=(-8)^0.3", Variant::Error(elixcee::types::ExcelError::Num)),
         (
             "=\"a\"^2",
             Variant::Error(elixcee::types::ExcelError::Value),

@@ -287,7 +287,10 @@ pub(super) fn func_sumx2py2(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
 }
 
 pub(super) fn func_sumxmy2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    paired_sum(args, cells, "SUMXMY2", |a, b| (a - b) * (a - b))
+    match paired_sum(args, cells, "SUMXMY2", |a, b| (a - b) * (a - b)) {
+        Err(error) if error.contains("equal length") => Ok(Variant::Error(ExcelError::NA)),
+        result => result,
+    }
 }
 
 pub(super) fn func_seriessum(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

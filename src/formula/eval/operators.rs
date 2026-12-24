@@ -207,7 +207,14 @@ pub(super) fn scalar_power(base: &Variant, exp: &Variant) -> Result<Variant, Str
     if b == 0.0 && e < 0.0 {
         return Ok(Variant::Error(ExcelError::DivZero));
     }
-    let result = b.powf(e);
+    // A negative number has a real root when the exponent is 1/odd.
+    let root = (1.0 / e).round();
+    let odd_root = b < 0.0 && root % 2.0 != 0.0 && (1.0 / e - root).abs() < 1e-9;
+    let result = if odd_root && e.fract() != 0.0 {
+        -(-b).powf(e)
+    } else {
+        b.powf(e)
+    };
     if !result.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -224,6 +231,23 @@ pub(super) fn broadcast_dimension(left: usize, right: usize) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// The cell formula `lhs + rhs` or `lhs - rhs`. Excel drops the cancellation
+/// noise of `=0.1+0.2-0.3` only in the last step of a formula.
+pub(super) fn eval_final_sum(
+    op: &BinOpKind,
+    lhs: &FormulaExpr,
+    rhs: &FormulaExpr,
+    cells: &CellMap,
+) -> Result<Variant, String> {
+    broadcast_binary(lhs, rhs, cells, &|l, r| {
+        let result = eval_scalar_binop(op, l, r)?;
+        Ok(match (&result, to_float(l), to_float(r)) {
+            (Variant::Float(x), Ok(a), Ok(b)) if snap_sum(*x, a, b) == 0.0 => Variant::Integer(0),
+            _ => result,
+        })
+    })
 }
 
 pub(super) fn eval_scalar_binop(
@@ -243,8 +267,8 @@ pub(super) fn eval_scalar_binop(
                 return Ok(Variant::Error(ExcelError::Value));
             };
             let result = match op {
-                BinOpKind::Add => snap_sum(lf + rf, lf, rf),
-                BinOpKind::Sub => snap_sum(lf - rf, lf, rf),
+                BinOpKind::Add => lf + rf,
+                BinOpKind::Sub => lf - rf,
                 BinOpKind::Mul => lf * rf,
                 BinOpKind::Div => {
                     if rf == 0.0 {
@@ -512,31 +536,40 @@ pub(super) fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec
     };
     let row_offset = integer_argument(&args[1], "row offset")?;
     let col_offset = integer_argument(&args[2], "column offset")?;
-    let height = args
+    let mut height = args
         .get(3)
         .map(|arg| integer_argument(arg, "height"))
         .transpose()?
         .unwrap_or(base_height);
-    let width = args
+    let mut width = args
         .get(4)
         .map(|arg| integer_argument(arg, "width"))
         .transpose()?
         .unwrap_or(base_width);
-    if height <= 0 || width <= 0 {
-        return Err("OFFSET: height and width must be positive".into());
-    }
-    let row = i64::from(base_row)
-        .checked_add(row_offset)
-        .ok_or_else(|| "OFFSET: row overflow".to_string())?;
-    let col = i64::from(base_col)
-        .checked_add(col_offset)
-        .ok_or_else(|| "OFFSET: column overflow".to_string())?;
-    if row < 1 || col < 1 {
+    if height == 0 || width == 0 {
         return Err("OFFSET: reference is outside the worksheet".into());
     }
+    let mut row = i64::from(base_row)
+        .checked_add(row_offset)
+        .ok_or_else(|| "OFFSET: row overflow".to_string())?;
+    let mut col = i64::from(base_col)
+        .checked_add(col_offset)
+        .ok_or_else(|| "OFFSET: column overflow".to_string())?;
+    // A negative size counts upwards or leftwards from that cell.
+    let flip = |start: &mut i64, size: &mut i64| {
+        if *size < 0 {
+            *start = start.saturating_add(*size).saturating_add(1);
+            *size = size.saturating_neg();
+        }
+    };
+    flip(&mut row, &mut height);
+    flip(&mut col, &mut width);
     let total = (height as u64)
         .checked_mul(width as u64)
         .ok_or_else(|| "OFFSET: range is too large".to_string())?;
+    if row < 1 || col < 1 {
+        return Err("OFFSET: reference is outside the worksheet".into());
+    }
     if total > 1_000_000 {
         return Err("OFFSET: range too large (maximum is 1,000,000 cells)".into());
     }

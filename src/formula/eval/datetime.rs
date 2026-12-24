@@ -209,7 +209,7 @@ pub(super) fn func_datedif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let s2 = to_float(&evaluate(&args[1], cells)?)? as i64;
     let unit = to_str(&evaluate(&args[2], cells)?).to_uppercase();
     if s1 > s2 {
-        return Err("DATEDIF: start_date > end_date".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     let (y1, m1, d1) = serial_to_ymd(s1);
     let (y2, m2, d2) = serial_to_ymd(s2);

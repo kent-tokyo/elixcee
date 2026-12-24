@@ -114,7 +114,8 @@ pub(crate) fn approximate_match(
     let (mut lo, mut hi) = (0, len);
     let mut best = None;
     while lo < hi {
-        let mid = lo + (hi - lo) / 2;
+        // Excel probes the lower of the two middle cells.
+        let mid = lo + (hi - lo - 1) / 2;
         let comparable = (mid..hi).find(|&i| class(&value(i)) == class(key));
         match comparable {
             Some(i) if operator_cmp(&value(i), key) != past => {
@@ -789,6 +790,9 @@ pub(super) enum ParsedCriteria {
 pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
     let s = match crit {
         Variant::Str(s) => s,
+        other @ (Variant::Integer(_) | Variant::Float(_)) => {
+            return ParsedCriteria::EqNum(other.clone());
+        }
         other => return ParsedCriteria::Direct(other.clone()),
     };
     let (op, rest) = if let Some(r) = s.strip_prefix(">=") {

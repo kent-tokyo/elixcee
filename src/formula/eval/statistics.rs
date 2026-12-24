@@ -2101,6 +2101,9 @@ pub(super) fn func_chisq_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Resul
 }
 
 pub(super) fn chisq_inverse(probability: f64, df: f64, right_tail: bool) -> f64 {
+    if right_tail && probability < 0.5 {
+        return invert_tail(probability, |x| reg_inc_gamma_q(df / 2.0, x / 2.0));
+    }
     let lower_probability = if right_tail {
         1.0 - probability
     } else {
@@ -2567,22 +2570,39 @@ pub(super) fn func_ttest(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 }
 
 pub(super) fn invert_t_probability(probability: f64, v: f64, two_tailed: bool) -> f64 {
-    let target = if two_tailed {
-        1.0 - probability / 2.0
+    // Solve for the smaller tail, which keeps its precision.
+    let (tail, sign) = if two_tailed {
+        (probability / 2.0, 1.0)
+    } else if probability > 0.5 {
+        (1.0 - probability, 1.0)
     } else {
-        probability
+        (probability, -1.0)
     };
-    let mut lo = -1.0e6;
-    let mut hi = 1.0e6;
-    for _ in 0..100 {
-        let mid = (lo + hi) / 2.0;
-        if t_dist_value(mid, v, true) < target {
+    if tail >= 0.5 {
+        return 0.0;
+    }
+    sign * invert_tail(tail, |t| t_right_tail(t, v))
+}
+
+/// The `x >= 0` at which the decreasing `right_tail` equals `tail`.
+fn invert_tail(tail: f64, right_tail: impl Fn(f64) -> f64) -> f64 {
+    let mut hi = 1.0;
+    while right_tail(hi) > tail && hi < 1e300 {
+        hi *= 2.0;
+    }
+    let mut lo = 0.0;
+    for _ in 0..2000 {
+        let mid = lo + (hi - lo) / 2.0;
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if right_tail(mid) > tail {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    (lo + hi) / 2.0
+    lo + (hi - lo) / 2.0
 }
 
 pub(super) fn func_t_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

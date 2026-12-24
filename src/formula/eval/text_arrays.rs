@@ -584,6 +584,40 @@ pub(crate) fn array_shape_for_expr(
                 .unwrap_or(1);
             (n, n)
         }
+        FormulaExpr::FuncCall { name, args }
+            if name.eq_ignore_ascii_case("MMULT") && args.len() == 2 =>
+        {
+            let size = |arg| {
+                let count = collect_values(arg, cells).map_or(0, |v| v.len());
+                array_shape_for_expr(arg, cells, count)
+            };
+            (size(&args[0]).0, size(&args[1]).1)
+        }
+        FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("MINVERSE") => {
+            let n = value_len.isqrt();
+            (n, n)
+        }
+        FormulaExpr::FuncCall { name, args }
+            if (name.eq_ignore_ascii_case("TREND") || name.eq_ignore_ascii_case("GROWTH"))
+                && !args.is_empty() =>
+        {
+            // One result per new x, laid out like the new x values.
+            let source = args
+                .iter()
+                .take(3)
+                .rev()
+                .find(|arg| !matches!(arg, FormulaExpr::Omitted))
+                .unwrap_or(&args[0]);
+            let (rows, cols) = array_shape_for_expr(source, cells, value_len);
+            if rows * cols == value_len {
+                (rows, cols)
+            } else {
+                (value_len, 1)
+            }
+        }
+        FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("FREQUENCY") => {
+            (value_len.max(1), 1)
+        }
         FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("VSTACK") => {
             let mut rows = 0usize;
             let mut cols = 0usize;

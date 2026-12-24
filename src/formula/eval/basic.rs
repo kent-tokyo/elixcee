@@ -763,7 +763,18 @@ pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         other => to_str(&other),
     };
     // A date/time format applied to a serial outside Excel's date range.
-    let number = |n: f64| crate::formula::numfmt::format_number_checked(n, &fmt);
+    let number = |n: f64| {
+        if fmt == "@" {
+            return Some(crate::formula::numfmt::general(n));
+        }
+        let text = crate::formula::numfmt::format_number_checked(n, &fmt)?;
+        // A negative number that rounds to zero shows no sign.
+        let zero = !text.bytes().any(|b| matches!(b, b'1'..=b'9'));
+        Some(match text.strip_prefix('-') {
+            Some(rest) if n < 0.0 && zero && !fmt.contains(';') => rest.to_string(),
+            _ => text,
+        })
+    };
     let text = match value {
         Variant::Error(error) => return Ok(Variant::Error(error)),
         Variant::Integer(n) => number(n as f64),

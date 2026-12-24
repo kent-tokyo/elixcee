@@ -1131,26 +1131,51 @@ fn render_fraction(toks: &[Tok], slash: usize, value: f64) -> String {
                 push_literal(&mut out, t);
             }
         }
-        if num == 0 {
+    }
+    // `?` placeholders keep their width, so that fractions line up.
+    let question = |toks: &[Tok]| toks.iter().filter(|t| **t == Tok::Question).count();
+    let numerator_width = question(&before[num_start..]);
+    let denominator_width = question(denom_toks);
+    if has_whole && num == 0 {
+        if denominator_width == 0 {
             return out.trim_end().to_string();
         }
+        out.push_str(&" ".repeat(numerator_width + 1 + denominator_width));
+        return out;
     }
-    out.push_str(&format!("{num}/{den}"));
+    if has_whole && whole == 0.0 && before[..num_start].contains(&Tok::Hash) {
+        out.remove(0);
+    }
+    out.push_str(&format!(
+        "{num:>numerator_width$}/{den:<denominator_width$}"
+    ));
     out
 }
 
+/// The last continued-fraction convergent of `x` whose denominator is at most
+/// `max_den`, which is what Excel shows.
 fn best_fraction(x: f64, max_den: u64) -> (u64, u64) {
-    let mut best = (0u64, 1u64);
-    let mut best_err = f64::MAX;
-    for den in 1..=max_den.max(1) {
-        let num = (x * den as f64).round() as u64;
-        let err = (x - num as f64 / den as f64).abs();
-        if err < best_err - 1e-12 {
-            best = (num, den);
-            best_err = err;
+    let sign = x < 0.0;
+    let mut rest = x.abs();
+    let (mut num, mut den) = ((rest.floor() as u64), 1u64);
+    let (mut previous_num, mut previous_den) = (1u64, 0u64);
+    for _ in 0..40 {
+        let fraction = rest - rest.floor();
+        if fraction < 1e-10 {
+            break;
         }
+        rest = 1.0 / fraction;
+        let term = rest.floor() as u64;
+        let next_den = term.saturating_mul(den).saturating_add(previous_den);
+        if next_den > max_den.max(1) {
+            break;
+        }
+        let next_num = term.saturating_mul(num).saturating_add(previous_num);
+        (previous_num, previous_den) = (num, den);
+        (num, den) = (next_num, next_den);
     }
-    best
+    // A negative value keeps its numerator 0, as a saturating cast would.
+    (if sign { 0 } else { num }, den)
 }
 
 /// `n` in kanji numerals: digit by digit (`二〇一九`) or positional (`十五`).

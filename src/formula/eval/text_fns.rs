@@ -338,7 +338,7 @@ pub(super) fn fixed_number(value: f64, decimals: i32, no_commas: bool) -> Result
     }
     let factor = 10_f64.powi(decimals.abs());
     let rounded = if decimals >= 0 {
-        (value * factor).round() / factor
+        sig15(value * factor).round() / factor
     } else {
         (value / factor).round() * factor
     };
@@ -865,9 +865,14 @@ pub(super) fn func_numbervalue(args: &[FormulaExpr], cells: &CellMap) -> Result<
     if text.trim().is_empty() {
         return Ok(Variant::Integer(0));
     }
-    let normalized = text.replace(grp.as_str(), "").replace(dec.as_str(), ".");
-    match normalized.parse::<f64>() {
-        Ok(n) => Ok(as_integer_if_whole(n)),
+    let mut normalized = text.replace(grp.as_str(), "").replace(dec.as_str(), ".");
+    normalized.retain(|c| !c.is_whitespace());
+    // Each trailing % divides by 100.
+    let percents = normalized.len() - normalized.trim_end_matches('%').len();
+    match normalized.trim_end_matches('%').parse::<f64>() {
+        Ok(n) => Ok(as_integer_if_whole(
+            n / 100f64.powi(i32::try_from(percents).unwrap_or(i32::MAX)),
+        )),
         Err(_) => Ok(Variant::Error(ExcelError::Value)),
     }
 }

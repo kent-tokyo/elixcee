@@ -1378,8 +1378,11 @@ pub(super) fn func_imsqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMSQRT")?;
     let magnitude = value.re.hypot(value.im);
-    let re = ((magnitude + value.re) / 2.0).sqrt();
-    let im = ((magnitude - value.re) / 2.0).sqrt().copysign(value.im);
+    // By the polar form, as Excel does: the square root of -1 keeps the
+    // tiny real part of cos(π/2).
+    let half = value.im.atan2(value.re) / 2.0;
+    let re = magnitude.sqrt() * half.cos();
+    let im = magnitude.sqrt() * half.sin();
     Ok(Variant::Str(
         complex_text(ComplexValue { re, im }, suffix).into(),
     ))
