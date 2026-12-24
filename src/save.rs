@@ -51,6 +51,8 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
         .map(|extension| {
             extension.eq_ignore_ascii_case("xlsx")
                 || extension.eq_ignore_ascii_case("xlsm")
+                || extension.eq_ignore_ascii_case("xltx")
+                || extension.eq_ignore_ascii_case("xltm")
                 || extension.eq_ignore_ascii_case("ods")
         })
         .unwrap_or(false);

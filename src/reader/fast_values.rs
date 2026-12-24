@@ -384,7 +384,9 @@ fn read_values_impl(
         .extension()
         .and_then(|value| value.to_str());
     if !extension.is_some_and(|value| {
-        value.eq_ignore_ascii_case("xlsx") || value.eq_ignore_ascii_case("xlsm")
+        ["xlsx", "xlsm", "xltx", "xltm"]
+            .iter()
+            .any(|known| value.eq_ignore_ascii_case(known))
     }) || !super::foreign::starts_like_zip(path)?
     {
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an

@@ -3189,6 +3189,9 @@ class Workbook:
         self, write_only: bool = False, *, _vm: Any = None, data_only: bool = False,
         rich_text: bool = False, iso_dates: bool = False,
     ) -> None:
+        self._loaded = _vm is not None
+        # Save as .xltx/.xltm to write a template; the file name decides.
+        self.template = False
         if _vm is None:
             _vm = _native.Vm()
             _vm.rename_sheet(_vm.active_sheet(), "Sheet")
@@ -3220,6 +3223,21 @@ class Workbook:
     @property
     def epoch(self) -> _dt.datetime:
         return CALENDAR_MAC_1904 if self.epoch_1904 else CALENDAR_WINDOWS_1900
+
+    @epoch.setter
+    def epoch(self, value: _dt.datetime) -> None:
+        if value not in (CALENDAR_WINDOWS_1900, CALENDAR_MAC_1904):
+            raise ValueError("epoch must be CALENDAR_WINDOWS_1900 or CALENDAR_MAC_1904")
+        if value == self.epoch:
+            return
+        # Dates are stored as serial numbers, which would shift by four years.
+        if self._loaded or any(
+            _is_date_format(code)
+            for title in self.sheetnames
+            for code in self.vm._number_formats(sheet=title).values()
+        ):
+            raise ValueError("set wb.epoch on a new workbook, before writing dates")
+        self.vm._set_date1904(value == CALENDAR_MAC_1904)
 
     @property
     def sheetnames(self) -> list[str]:
@@ -3443,12 +3461,13 @@ def load_workbook(
             vm = _native.load_workbook(path, **kwargs)
         except Exception as error:
             suffix = _os.path.splitext(path)[1].lower()
-            if suffix in (".xlsx", ".xlsm") and _os.path.isfile(path) and not _zipfile.is_zipfile(path):
+            if suffix in (".xlsx", ".xlsm", ".xltx", ".xltm") and _os.path.isfile(path) and not _zipfile.is_zipfile(path):
                 raise InvalidFileException(str(error)) from error
             raise
         wb = Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
         wb._suffix = _os.path.splitext(path)[1].lower()
-        if wb._suffix not in (".xlsx", ".xlsm", ".ods"):
+        wb.template = wb._suffix in (".xltx", ".xltm")
+        if wb._suffix not in (".xlsx", ".xlsm", ".xltx", ".xltm", ".ods"):
             wb._suffix = ".xlsx"
         return wb
     path, suffix = _spool(filename)

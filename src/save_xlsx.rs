@@ -32,9 +32,13 @@ pub(super) fn save_xlsx_impl(
 
     let passthrough_source = vm.loaded_workbook_path.as_deref().filter(|p| {
         let l = p.to_lowercase();
-        l.ends_with(".xlsx") || l.ends_with(".xlsm")
+        [".xlsx", ".xlsm", ".xltx", ".xltm"]
+            .iter()
+            .any(|ext| l.ends_with(ext))
     });
-    let is_xlsm_output = path.to_lowercase().ends_with(".xlsm");
+    let lower_path = path.to_lowercase();
+    let is_template_output = lower_path.ends_with(".xltx") || lower_path.ends_with(".xltm");
+    let is_xlsm_output = lower_path.ends_with(".xlsm") || lower_path.ends_with(".xltm");
 
     let mut passthrough: Vec<(String, Vec<u8>)> = Vec::new();
     let mut passthrough_source_names: Vec<String> = Vec::new();
@@ -1484,8 +1488,13 @@ pub(super) fn save_xlsx_impl(
         zip.start_file("[Content_Types].xml", deflated)
             .map_err(|e| e.to_string())?;
         zip.write_all(
-            build_xlsx_content_types(&worksheet_plans, is_xlsm_output, &carried_overrides)
-                .as_bytes(),
+            build_xlsx_content_types(
+                &worksheet_plans,
+                is_xlsm_output,
+                is_template_output,
+                &carried_overrides,
+            )
+            .as_bytes(),
         )
         .map_err(|e| e.to_string())?;
     }

@@ -632,6 +632,10 @@ impl PyVm {
         self.inner.get_cell_number_format(row, col)
     }
 
+    pub(super) fn _set_date1904(&mut self, value: bool) {
+        self.inner.set_workbook_date1904(value);
+    }
+
     /// Return whether the loaded workbook declares Excel's 1904 date system.
     /// New VMs and 1900-system workbooks return ``False``.
     #[getter]
