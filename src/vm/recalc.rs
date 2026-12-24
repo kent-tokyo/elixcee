@@ -109,14 +109,23 @@ impl Vm {
                 if live.len() != plan.cells.len() {
                     return true;
                 }
+                let cache = self.formula_ast_cache.get(&active);
                 plan.cells.iter().any(|(row, col, expr)| {
                     let Some(source) = live.get(&(*row, *col)) else {
                         return true;
                     };
+                    // Unchanged text keeps its cached parse: no need to
+                    // parse it again.
+                    if let Some((cached_source, Some(parsed))) =
+                        cache.and_then(|cache| cache.get(&(*row, *col)))
+                        && cached_source == source
+                    {
+                        return !std::sync::Arc::ptr_eq(parsed, expr) && parsed != expr;
+                    }
                     let Ok(parsed) = formula::parse(source) else {
                         return true;
                     };
-                    parsed != *expr
+                    parsed != **expr
                 })
             });
         if plan_stale {
@@ -178,31 +187,24 @@ impl Vm {
         // that formula's cached value is simply left as-is, same as it
         // already was for every cross-sheet formula before 0.14.0-A2 (when
         // all of them failed to parse at all).
-        let formula_sources: Vec<(u32, u32, String)> = {
-            self.cells()
-                .iter()
-                .filter_map(|((r, c), cell)| {
-                    cell.formula
-                        .as_ref()
-                        .map(|formula| (*r, *c, formula.clone()))
-                })
-                .collect()
-        };
-        let formula_cells: Vec<(u32, u32, formula::FormulaExpr)> = {
-            let live_positions: HashSet<(u32, u32)> = formula_sources
-                .iter()
-                .map(|(row, col, _)| (*row, *col))
-                .collect();
+        let formula_cells: Vec<(u32, u32, std::sync::Arc<formula::FormulaExpr>)> = {
+            let empty = CellMap::new();
+            let cells = self.sheets.get(&active).unwrap_or(&empty);
             let cache = self.formula_ast_cache.entry(active.clone()).or_default();
-            cache.retain(|position, _| live_positions.contains(position));
-            formula_sources
-                .into_iter()
-                .filter_map(|(row, col, source)| {
+            cache.retain(|position, _| {
+                cells
+                    .get(position)
+                    .is_some_and(|cell| cell.formula.is_some())
+            });
+            cells
+                .iter()
+                .filter_map(|(&(row, col), cell)| {
+                    let source = cell.formula.as_ref()?;
                     let parsed = match cache.get(&(row, col)) {
-                        Some((cached_source, parsed)) if cached_source == &source => parsed.clone(),
+                        Some((cached_source, parsed)) if cached_source == source => parsed.clone(),
                         _ => {
-                            let parsed = formula::parse(&source).ok();
-                            cache.insert((row, col), (source, parsed.clone()));
+                            let parsed = formula::parse(source).ok().map(std::sync::Arc::new);
+                            cache.insert((row, col), (source.clone(), parsed.clone()));
                             parsed
                         }
                     }?;
@@ -220,14 +222,16 @@ impl Vm {
 
         let mut reverse: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
         let mut range_dependents = Vec::new();
+        let mut refs = Vec::new();
+        let mut ranges = Vec::new();
         for (index, (_, _, expr)) in formula_cells.iter().enumerate() {
-            let mut refs = HashSet::new();
-            let mut ranges = Vec::new();
             collect_direct_formula_inputs(expr, &mut refs, &mut ranges);
-            for reference in refs {
+            refs.sort_unstable();
+            refs.dedup();
+            for reference in refs.drain(..) {
                 reverse.entry(reference).or_default().push(index);
             }
-            for range in ranges {
+            for range in ranges.drain(..) {
                 range_dependents.push((range, index));
             }
         }

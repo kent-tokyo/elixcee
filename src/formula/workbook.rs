@@ -18,7 +18,8 @@ use crate::vm::CellContent;
 type Position = (u32, u32);
 type SheetCells = CellMap;
 type NodeKey = (String, u32, u32);
-type RangeDependent = (u32, u32, u32, u32, NodeKey);
+/// A range `(r1, c1, r2, c2)` and the formula node that reads it.
+type RangeReader = (u32, u32, u32, u32, usize);
 
 pub(crate) const SHEET_ROW_STRIDE: u32 = 2_000_000;
 
@@ -333,17 +334,38 @@ pub(crate) fn recalculate(
         return Ok(false);
     }
     let order = tab_order(sheets, sheet_order);
-    let mut parsed: HashMap<NodeKey, FormulaExpr> = HashMap::new();
+    // Sheets are numbered in lower-case name order, so node keys sort as the
+    // names would without carrying or comparing any strings.
+    let mut sorted_sheets: Vec<(String, String)> = sheets
+        .keys()
+        .map(|name| (name.to_lowercase(), name.clone()))
+        .collect();
+    sorted_sheets.sort();
+    let sheet_ids: HashMap<&str, u32> = sorted_sheets
+        .iter()
+        .enumerate()
+        .map(|(id, (lower, _))| (lower.as_str(), id as u32))
+        .collect();
+
+    // Formula nodes in (sheet, row, column) order: cells iterate row-major.
+    let mut keys: Vec<(u32, u32, u32)> = Vec::new();
+    let mut exprs: Vec<FormulaExpr> = Vec::new();
     let mut needs_workbook_path = false;
-    for (sheet, cells) in sheets.iter() {
+    for (id, (lower, sheet)) in sorted_sheets.iter().enumerate() {
+        let cells = &sheets[sheet];
+        let local_names = scoped_named_ranges.get(lower);
         for (&(row, col), cell) in cells {
             let Some(source) = cell.formula.as_deref() else {
                 continue;
             };
-            let local_names = scoped_named_ranges.get(&sheet.to_lowercase());
-            let normalized_source =
-                normalize_structured_refs(source, structured_ranges, sheet, row);
-            let Ok(raw_expr) = parse(&normalized_source) else {
+            let normalized;
+            let source = if structured_ranges.is_empty() {
+                source
+            } else {
+                normalized = normalize_structured_refs(source, structured_ranges, sheet, row);
+                &normalized
+            };
+            let Ok(raw_expr) = parse(source) else {
                 continue;
             };
             let has_3d = contains_3d(&raw_expr);
@@ -359,7 +381,8 @@ pub(crate) fn recalculate(
             let Ok(expr) = expand_named_ranges(raw_expr, named_ranges, local_names) else {
                 continue;
             };
-            parsed.insert((sheet.to_lowercase(), row, col), expr);
+            keys.push((id as u32, row, col));
+            exprs.push(expr);
         }
     }
     if !needs_workbook_path {
@@ -378,10 +401,24 @@ pub(crate) fn recalculate(
             .ok_or_else(|| "too many worksheets for formula coordinate remapping".to_string())?;
         offsets.insert(name.to_lowercase(), offset);
     }
+    // Per sheet id: the actual name, the row offset and the SHEET() number.
+    let layout: Vec<(&str, u32, usize)> = sorted_sheets
+        .iter()
+        .map(|(lower, sheet)| {
+            let number = names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(sheet))
+                .map_or(1, |index| index + 1);
+            (sheet.as_str(), offsets[lower], number)
+        })
+        .collect();
 
     let mut merged = CellMap::new();
-    for (sheet, cells) in sheets.iter() {
-        let offset = offsets[&sheet.to_lowercase()];
+    for name in &names {
+        let Some(cells) = sheets.get(name) else {
+            continue;
+        };
+        let offset = offsets[&name.to_lowercase()];
         for (&(row, col), cell) in cells {
             let mapped_row = row.checked_add(offset).ok_or_else(|| {
                 "worksheet row overflows formula coordinate remapping".to_string()
@@ -390,135 +427,125 @@ pub(crate) fn recalculate(
         }
     }
 
-    let mut dependents: HashMap<NodeKey, Vec<NodeKey>> = HashMap::new();
-    // Index range dependencies by their source sheet. Dirty propagation only
-    // needs to inspect ranges on the sheet whose value changed; keeping one
-    // flat list made every cross-sheet write scan unrelated ranges as well.
-    let mut range_dependents: HashMap<String, Vec<RangeDependent>> = HashMap::new();
-    let mut indegree: HashMap<NodeKey, usize> = parsed.keys().map(|key| (key.clone(), 0)).collect();
-    let mut nodes_by_sheet: HashMap<String, Vec<NodeKey>> = HashMap::new();
-    for key in parsed.keys() {
-        nodes_by_sheet
-            .entry(key.0.clone())
+    let count = keys.len();
+    let index: HashMap<(u32, u32, u32), usize> =
+        keys.iter().enumerate().map(|(i, &key)| (key, i)).collect();
+    // Formula nodes by sheet and column, each column ordered by row.
+    let mut columns: Vec<std::collections::BTreeMap<u32, Vec<(u32, usize)>>> =
+        vec![Default::default(); sorted_sheets.len()];
+    for (i, &(sheet, row, col)) in keys.iter().enumerate() {
+        columns[sheet as usize]
+            .entry(col)
             .or_default()
-            .push(key.clone());
-    }
-    for (key, expr) in &parsed {
-        let mut refs = Vec::new();
-        let mut ranges = Vec::new();
-        collect_dependencies(expr, &key.0, &mut refs, &mut ranges);
-        let mut unique = HashSet::new();
-        for reference in refs {
-            if unique.insert(reference.clone()) {
-                if parsed.contains_key(&reference) {
-                    *indegree.get_mut(key).expect("parsed node has indegree") += 1;
-                }
-                // Keep reverse edges for value cells too. They do not
-                // participate in topological ordering, but a later write to
-                // such a cell must still select the formulas that depend on
-                // it during an incremental recalculation.
-                dependents.entry(reference).or_default().push(key.clone());
-            }
-        }
-        // Keep large ranges as intervals rather than expanding every covered
-        // cell. Only formula nodes can affect ordering, so an interval lookup
-        // over the sheet-local node index is sufficient and bounded by formula
-        // count on that sheet.
-        for (sheet, r1, c1, r2, c2) in ranges {
-            range_dependents
-                .entry(sheet.clone())
-                .or_default()
-                .push((r1, c1, r2, c2, key.clone()));
-            for reference in nodes_by_sheet
-                .get(&sheet)
-                .into_iter()
-                .flatten()
-                .filter(|(_, row, col)| r1 <= *row && *row <= r2 && c1 <= *col && *col <= c2)
-            {
-                if unique.insert(reference.clone()) {
-                    *indegree.get_mut(key).expect("parsed node has indegree") += 1;
-                    dependents
-                        .entry(reference.clone())
-                        .or_default()
-                        .push(key.clone());
-                }
-            }
-        }
+            .push((row, i));
     }
 
-    let mut queue = VecDeque::new();
-    let mut ready = indegree
-        .iter()
-        .filter_map(|(key, &degree)| (degree == 0).then_some(key.clone()))
-        .collect::<Vec<_>>();
-    ready.sort();
-    queue.extend(ready);
-    let mut order = Vec::with_capacity(parsed.len());
-    while let Some(key) = queue.pop_front() {
-        order.push(key.clone());
-        if let Some(children) = dependents.get(&key) {
-            let mut children = children.clone();
-            children.sort();
-            for child in children {
-                let degree = indegree.get_mut(&child).expect("dependent node exists");
-                *degree -= 1;
-                if *degree == 0 {
-                    queue.push_back(child);
-                }
+    // What a later write selects, only needed for an incremental pass.
+    let mut readers: HashMap<(u32, u32, u32), Vec<usize>> = HashMap::new();
+    // Indexed by source sheet: a write only checks ranges on its own sheet.
+    let mut range_readers: Vec<Vec<RangeReader>> = vec![Vec::new(); sorted_sheets.len()];
+    let mut indegree = vec![0usize; count];
+    // (j, i): formula i reads formula j. Built with i ascending.
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut refs = Vec::new();
+    let mut ranges = Vec::new();
+    let mut inputs = Vec::new();
+    for (i, expr) in exprs.iter().enumerate() {
+        collect_node_inputs(expr, keys[i].0, &sheet_ids, &mut refs, &mut ranges);
+        refs.sort_unstable();
+        refs.dedup();
+        for reference in refs.drain(..) {
+            if let Some(&j) = index.get(&reference) {
+                inputs.push(j);
+            }
+            if !force_full {
+                readers.entry(reference).or_default().push(i);
+            }
+        }
+        // Ranges stay intervals; only the formula cells inside them matter.
+        for (sheet, r1, c1, r2, c2) in ranges.drain(..) {
+            if !force_full {
+                range_readers[sheet as usize].push((r1, c1, r2, c2, i));
+            }
+            for (_, rows) in columns[sheet as usize].range(c1..=c2) {
+                let start = rows.partition_point(|&(row, _)| row < r1);
+                inputs.extend(
+                    rows[start..]
+                        .iter()
+                        .take_while(|&&(row, _)| row <= r2)
+                        .map(|&(_, j)| j),
+                );
+            }
+        }
+        inputs.sort_unstable();
+        inputs.dedup();
+        indegree[i] = inputs.len();
+        edges.extend(inputs.drain(..).map(|j| (j, i)));
+    }
+    // The formulas reading j are `children[starts[j]..starts[j + 1]]`, in
+    // ascending order.
+    let mut starts = vec![0usize; count + 1];
+    for &(j, _) in &edges {
+        starts[j + 1] += 1;
+    }
+    for j in 0..count {
+        starts[j + 1] += starts[j];
+    }
+    let mut next = starts.clone();
+    let mut children = vec![0usize; edges.len()];
+    for (j, i) in edges {
+        children[next[j]] = i;
+        next[j] += 1;
+    }
+
+    let mut queue: VecDeque<usize> = (0..count).filter(|&i| indegree[i] == 0).collect();
+    let mut evaluation = Vec::with_capacity(count);
+    while let Some(i) = queue.pop_front() {
+        evaluation.push(i);
+        for &child in &children[starts[i]..starts[i + 1]] {
+            indegree[child] -= 1;
+            if indegree[child] == 0 {
+                queue.push_back(child);
             }
         }
     }
     // Preserve the existing best-effort cycle behavior: cyclic formulas are
     // evaluated after acyclic formulas using their previous cached values.
-    let mut cyclic = if order.len() == parsed.len() {
-        Vec::new()
-    } else {
-        let ordered: HashSet<&NodeKey> = order.iter().collect();
-        parsed
-            .keys()
-            .filter(|key| !ordered.contains(*key))
-            .cloned()
-            .collect()
-    };
-    cyclic.sort();
-    for key in cyclic {
-        order.push(key);
+    if evaluation.len() != count {
+        evaluation.extend((0..count).filter(|&i| indegree[i] != 0));
     }
     // INDIRECT targets are unknown to the graph: evaluate those formulas
     // after everything else, like Excel's volatile pass.
-    let (indirect, mut order): (Vec<_>, Vec<_>) = order
+    let (indirect, mut evaluation): (Vec<_>, Vec<_>) = evaluation
         .into_iter()
-        .partition(|key| contains_indirect(&parsed[key]));
-    order.extend(indirect);
+        .partition(|&i| contains_indirect(&exprs[i]));
+    evaluation.extend(indirect);
 
     let selected = if force_full {
-        parsed.keys().cloned().collect()
+        vec![true; count]
     } else {
-        let mut selected = HashSet::new();
+        let mut selected = vec![false; count];
         let mut queue = VecDeque::new();
         if let Some(dirty_cells) = dirty_cells {
             for (sheet, cells) in dirty_cells {
-                let sheet = sheet.to_lowercase();
+                let Some(&sheet) = sheet_ids.get(sheet.to_lowercase().as_str()) else {
+                    continue;
+                };
                 for &(row, col) in cells {
-                    let input = (sheet.clone(), row, col);
-                    if let Some(children) = dependents.get(&input) {
-                        queue.extend(children.iter().cloned());
+                    if let Some(formulas) = readers.get(&(sheet, row, col)) {
+                        queue.extend(formulas.iter().copied());
                     }
-                    if let Some(ranges) = range_dependents.get(&sheet) {
-                        for (r1, c1, r2, c2, formula) in ranges {
-                            if *r1 <= row && row <= *r2 && *c1 <= col && col <= *c2 {
-                                queue.push_back(formula.clone());
-                            }
+                    for &(r1, c1, r2, c2, formula) in &range_readers[sheet as usize] {
+                        if r1 <= row && row <= r2 && c1 <= col && col <= c2 {
+                            queue.push_back(formula);
                         }
                     }
                 }
             }
         }
-        while let Some(key) = queue.pop_front() {
-            if selected.insert(key.clone())
-                && let Some(children) = dependents.get(&key)
-            {
-                queue.extend(children.iter().cloned());
+        while let Some(i) = queue.pop_front() {
+            if !std::mem::replace(&mut selected[i], true) {
+                queue.extend(children[starts[i]..starts[i + 1]].iter().copied());
             }
         }
         selected
@@ -526,11 +553,13 @@ pub(crate) fn recalculate(
     let offsets = std::rc::Rc::new(offsets);
     // `A1#` re-evaluates the anchor's formula, so keep every remapped
     // formula by its stacked position (only when a spill reference exists).
-    let anchors = if parsed.values().any(contains_anchor_array) {
+    let anchors = if exprs.iter().any(contains_anchor_array) {
         let mut anchors = HashMap::new();
-        for (key, expr) in &parsed {
-            let row = key.1 + offsets[&key.0.to_lowercase()];
-            anchors.insert((row, key.2), remap_expr(expr, &key.0, &offsets)?);
+        for (&(sheet, row, col), expr) in keys.iter().zip(&exprs) {
+            let offset = layout[sheet as usize].1;
+            let mut mapped = expr.clone();
+            remap_expr(&mut mapped, offset, &offsets)?;
+            anchors.insert((row + offset, col), mapped);
         }
         anchors
     } else {
@@ -538,56 +567,112 @@ pub(crate) fn recalculate(
     };
     let anchors = std::rc::Rc::new(anchors);
     let mut extent: Option<eval::UsedExtent> = None;
-    for key in order {
-        if !selected.contains(&key) {
+    for i in evaluation {
+        if !selected[i] {
             continue;
         }
-        let expr = &parsed[&key];
-        let mapped = remap_expr(expr, &key.0, &offsets)?;
-        let sheet_number = names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(&key.0))
-            .map_or(1, |index| index + 1);
-        let offset = offsets[&key.0.to_lowercase()];
+        let (sheet, row, col) = keys[i];
+        let (actual_sheet, offset, sheet_number) = layout[sheet as usize];
+        // Each formula is evaluated once, so it is remapped where it is.
+        let mapped = &mut exprs[i];
+        remap_expr(mapped, offset, &offsets)?;
         let value = eval::with_sheet_context(sheet_number, names.len(), || {
             eval::with_sheet_offsets(offset, &offsets, &anchors, || {
-                eval::with_caller_cell(key.1, key.2, || {
-                    if eval::is_whole_line(&mapped) {
+                eval::with_caller_cell(row, col, || {
+                    if eval::is_whole_line(mapped) {
                         // Values change during the loop but cell positions don't,
                         // so the used extent is computed once, on first need.
                         let extent = extent
                             .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
-                        eval::evaluate_cell(&eval::clamp_whole_lines(&mapped, extent), &merged)
+                        eval::evaluate_cell(&eval::clamp_whole_lines(mapped, extent), &merged)
                     } else {
-                        eval::evaluate_cell(&mapped, &merged)
+                        eval::evaluate_cell(mapped, &merged)
                     }
                 })
             })
         })?;
-        let mapped_row = key
-            .1
+        let mapped_row = row
             .checked_add(offset)
             .ok_or_else(|| "worksheet row overflows formula coordinate remapping".to_string())?;
         merged.insert(
-            (mapped_row, key.2),
+            (mapped_row, col),
             CellContent {
                 formula: Some(String::new()),
                 value: value.clone(),
             },
         );
-        let actual_sheet = sheets
-            .keys()
-            .find(|name| name.eq_ignore_ascii_case(&key.0))
-            .cloned();
-        if let Some(cell) = actual_sheet
-            .as_deref()
-            .and_then(|sheet| sheets.get_mut(sheet))
-            .and_then(|cells| cells.get_mut(&(key.1, key.2)))
+        if let Some(cell) = sheets
+            .get_mut(actual_sheet)
+            .and_then(|cells| cells.get_mut(&(row, col)))
         {
             cell.value = value;
         }
     }
     Ok(true)
+}
+
+/// The cells and ranges `expr`, on sheet `host`, reads. References to sheets
+/// the workbook does not have are left out.
+fn collect_node_inputs(
+    expr: &FormulaExpr,
+    host: u32,
+    sheet_ids: &HashMap<&str, u32>,
+    refs: &mut Vec<(u32, u32, u32)>,
+    ranges: &mut Vec<(u32, u32, u32, u32, u32)>,
+) {
+    let target = |sheet: &Option<SheetQualifier>| match sheet {
+        Some(sheet) => sheet_ids
+            .get(sheet.normalized_name.to_lowercase().as_str())
+            .copied(),
+        None => Some(host),
+    };
+    match expr {
+        FormulaExpr::CellRef {
+            col, row, sheet, ..
+        } => {
+            if let Some(sheet) = target(sheet) {
+                refs.push((sheet, *row, *col));
+            }
+        }
+        FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            sheet,
+            ..
+        } => {
+            if let Some(sheet) = target(sheet) {
+                ranges.push((
+                    sheet,
+                    (*r1).min(*r2),
+                    (*c1).min(*c2),
+                    (*r1).max(*r2),
+                    (*c1).max(*c2),
+                ));
+            }
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            collect_node_inputs(lhs, host, sheet_ids, refs, ranges);
+            collect_node_inputs(rhs, host, sheet_ids, refs, ranges);
+        }
+        FormulaExpr::UnaryMinus(inner) => collect_node_inputs(inner, host, sheet_ids, refs, ranges),
+        FormulaExpr::FuncCall { args, .. } => {
+            for arg in args {
+                collect_node_inputs(arg, host, sheet_ids, refs, ranges);
+            }
+        }
+        FormulaExpr::Call { callee, args } => {
+            collect_node_inputs(callee, host, sheet_ids, refs, ranges);
+            for arg in args {
+                collect_node_inputs(arg, host, sheet_ids, refs, ranges);
+            }
+        }
+        FormulaExpr::Number(_)
+        | FormulaExpr::Str(_)
+        | FormulaExpr::Bool(_)
+        | FormulaExpr::Omitted => {}
+    }
 }
 
 /// Detect whether the formula dependency graph contains a cycle.
@@ -1136,81 +1221,62 @@ fn collect_dependencies(
     }
 }
 
+/// Moves every reference in `expr`, on the sheet starting at row
+/// `host_offset`, into the stacked coordinates of the merged cell map.
 fn remap_expr(
-    expr: &FormulaExpr,
-    host: &str,
+    expr: &mut FormulaExpr,
+    host_offset: u32,
     offsets: &HashMap<String, u32>,
-) -> Result<FormulaExpr, String> {
-    let map_position = |sheet: Option<&SheetQualifier>, row: u32| -> Result<u32, String> {
-        let name = target_sheet(host, sheet);
-        let offset = offsets
-            .get(&name)
-            .ok_or_else(|| format!("unknown worksheet in formula reference: {name}"))?;
-        row.checked_add(*offset)
-            .ok_or_else(|| "worksheet row overflows formula coordinate remapping".to_string())
-    };
-    Ok(match expr {
-        FormulaExpr::CellRef {
-            col,
-            row,
-            abs_col,
-            abs_row,
-            sheet,
-        } => FormulaExpr::CellRef {
-            col: *col,
-            row: map_position(sheet.as_ref(), *row)?,
-            abs_col: *abs_col,
-            abs_row: *abs_row,
-            sheet: None,
-        },
-        FormulaExpr::Range {
-            c1,
-            r1,
-            c2,
-            r2,
-            abs_c1,
-            abs_r1,
-            abs_c2,
-            abs_r2,
-            sheet,
-        } => FormulaExpr::Range {
-            c1: *c1,
-            r1: map_position(sheet.as_ref(), *r1)?,
-            c2: *c2,
-            r2: map_position(sheet.as_ref(), *r2)?,
-            abs_c1: *abs_c1,
-            abs_r1: *abs_r1,
-            abs_c2: *abs_c2,
-            abs_r2: *abs_r2,
-            sheet: None,
-        },
-        FormulaExpr::BinOp { op, lhs, rhs } => FormulaExpr::BinOp {
-            op: op.clone(),
-            lhs: Box::new(remap_expr(lhs, host, offsets)?),
-            rhs: Box::new(remap_expr(rhs, host, offsets)?),
-        },
-        FormulaExpr::UnaryMinus(inner) => {
-            FormulaExpr::UnaryMinus(Box::new(remap_expr(inner, host, offsets)?))
+) -> Result<(), String> {
+    let offset_of = |sheet: &Option<SheetQualifier>| match sheet {
+        Some(sheet) => {
+            let name = sheet.normalized_name.to_lowercase();
+            offsets
+                .get(&name)
+                .copied()
+                .ok_or_else(|| format!("unknown worksheet in formula reference: {name}"))
         }
-        FormulaExpr::FuncCall { name, args } => FormulaExpr::FuncCall {
-            name: name.clone(),
-            args: args
-                .iter()
-                .map(|arg| remap_expr(arg, host, offsets))
-                .collect::<Result<_, _>>()?,
-        },
-        FormulaExpr::Call { callee, args } => FormulaExpr::Call {
-            callee: Box::new(remap_expr(callee, host, offsets)?),
-            args: args
-                .iter()
-                .map(|arg| remap_expr(arg, host, offsets))
-                .collect::<Result<_, _>>()?,
-        },
-        FormulaExpr::Number(n) => FormulaExpr::Number(*n),
-        FormulaExpr::Str(value) => FormulaExpr::Str(value.clone()),
-        FormulaExpr::Bool(value) => FormulaExpr::Bool(*value),
-        FormulaExpr::Omitted => FormulaExpr::Omitted,
-    })
+        None => Ok(host_offset),
+    };
+    let map = |row: &mut u32, offset: u32| {
+        *row = row
+            .checked_add(offset)
+            .ok_or_else(|| "worksheet row overflows formula coordinate remapping".to_string())?;
+        Ok::<_, String>(())
+    };
+    match expr {
+        FormulaExpr::CellRef { row, sheet, .. } => {
+            map(row, offset_of(sheet)?)?;
+            *sheet = None;
+        }
+        FormulaExpr::Range { r1, r2, sheet, .. } => {
+            let offset = offset_of(sheet)?;
+            map(r1, offset)?;
+            map(r2, offset)?;
+            *sheet = None;
+        }
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            remap_expr(lhs, host_offset, offsets)?;
+            remap_expr(rhs, host_offset, offsets)?;
+        }
+        FormulaExpr::UnaryMinus(inner) => remap_expr(inner, host_offset, offsets)?,
+        FormulaExpr::FuncCall { args, .. } => {
+            for arg in args {
+                remap_expr(arg, host_offset, offsets)?;
+            }
+        }
+        FormulaExpr::Call { callee, args } => {
+            remap_expr(callee, host_offset, offsets)?;
+            for arg in args {
+                remap_expr(arg, host_offset, offsets)?;
+            }
+        }
+        FormulaExpr::Number(_)
+        | FormulaExpr::Str(_)
+        | FormulaExpr::Bool(_)
+        | FormulaExpr::Omitted => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]

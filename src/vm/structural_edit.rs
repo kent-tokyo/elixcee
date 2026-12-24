@@ -1642,20 +1642,11 @@ impl Vm {
         self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
         self.shift_row_heights_for_structural_edit(key, edit);
         self.shift_row_styles_for_structural_edit(key, edit);
-        let to_move: Vec<((u32, u32), CellContent)> = self
-            .get_sheet_cells(key)
-            .into_iter()
-            .flatten()
-            .filter(|((r, _), _)| *r >= first)
-            .map(|((r, c), v)| ((*r, *c), v.clone()))
-            .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
         let errors = std::mem::take(&mut cells.opaque_errors);
-        for ((r, c), _) in &to_move {
-            cells.remove(&(*r, *c));
-        }
+        let to_move = take_cells(cells, |row| row >= first, |_| false);
         // `check_structural_edit` already refused if real content would fall
         // off the sheet; what's left past the limit is an empty placeholder.
         for ((r, c), v) in to_move {
@@ -1714,18 +1705,11 @@ impl Vm {
         self.shift_row_heights_for_structural_edit(key, edit);
         self.shift_row_styles_for_structural_edit(key, edit);
         let last = first + count - 1;
-        let to_move: Vec<((u32, u32), CellContent)> = self
-            .get_sheet_cells(key)
-            .into_iter()
-            .flatten()
-            .filter(|((r, _), _)| *r > last)
-            .map(|((r, c), v)| ((*r, *c), v.clone()))
-            .collect();
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
         let errors = std::mem::take(&mut cells.opaque_errors);
-        cells.retain(|&(row, _), _| row < first);
+        let to_move = take_cells(cells, |row| row > last, |row| row >= first);
         for ((r, c), v) in to_move {
             cells.insert((r - count, c), v);
         }
@@ -1918,4 +1902,27 @@ impl Vm {
         let key = self.active_sheet.clone();
         self.insert_cols_on_sheet(&key, first, count)
     }
+}
+
+/// Removes the cells of the rows `moving` or `dropped` accept and returns the
+/// moving ones, without copying their contents.
+fn take_cells(
+    cells: &mut CellMap,
+    moving: impl Fn(u32) -> bool,
+    dropped: impl Fn(u32) -> bool,
+) -> Vec<((u32, u32), CellContent)> {
+    let mut taken = Vec::new();
+    cells.retain(|&(row, col), cell| {
+        if moving(row) {
+            let empty = CellContent {
+                formula: None,
+                value: Variant::Empty,
+            };
+            taken.push(((row, col), std::mem::replace(cell, empty)));
+            false
+        } else {
+            !dropped(row)
+        }
+    });
+    taken
 }

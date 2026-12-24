@@ -710,21 +710,26 @@ impl Vm {
                 (row, col)
             }
         };
-        let mut hits: Vec<(u32, u32)> = cells
-            .iter()
-            .filter(|&(&(row, col), _)| {
-                range
-                    .areas
-                    .iter()
-                    .any(|area| rect_has_cell(*area, row, col))
-            })
-            .filter(|(_, content)| settings.matches(content))
-            .map(|(&cell, _)| cell)
-            .collect();
+        let mut matches = settings.matcher();
+        let mut hits: Vec<(u32, u32)> = Vec::new();
+        // Only the rows of each area are visited; overlapping areas list a
+        // cell once after the sort and dedup below.
+        for area in &range.areas {
+            hits.extend(
+                cells
+                    .iter_in(
+                        (area.start_row, area.start_col),
+                        (area.end_row, area.end_col),
+                    )
+                    .filter(|(_, content)| matches(content))
+                    .map(|(&cell, _)| cell),
+            );
+        }
         if hits.is_empty() {
             return ObjectRef::Nothing;
         }
         hits.sort_by_key(|&cell| order_key(cell));
+        hits.dedup();
         let start = after.unwrap_or_else(|| {
             range
                 .areas

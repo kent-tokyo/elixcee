@@ -1117,7 +1117,8 @@ pub const OBJECT_NOT_SET: &str = "Object variable or With block variable not set
 pub(super) const COLLECTION_INVALID_INDEX: &str = "Invalid procedure call or argument";
 pub(super) const COLLECTION_DUPLICATE_KEY: &str =
     "This key is already associated with an element of this collection";
-pub(super) type CachedFormulaAst = (String, Option<formula::FormulaExpr>);
+/// A formula's source text and its parse, shared with the `FormulaPlan`.
+pub(super) type CachedFormulaAst = (String, Option<std::sync::Arc<formula::FormulaExpr>>);
 pub(super) type FormulaAstCache = HashMap<String, HashMap<(u32, u32), CachedFormulaAst>>;
 
 /// A bounded, explicit edit to one existing chart series. Formulas use the
@@ -1563,7 +1564,7 @@ pub(super) fn merge_style_attr_edit(existing: &mut StyleAttrEdit, edit: &StyleAt
 
 #[derive(Clone)]
 pub(super) struct FormulaPlan {
-    pub(super) cells: Vec<(u32, u32, formula::FormulaExpr)>,
+    pub(super) cells: Vec<(u32, u32, std::sync::Arc<formula::FormulaExpr>)>,
     pub(super) order: Vec<usize>,
     pub(super) position_to_index: HashMap<(u32, u32), usize>,
     pub(super) reverse: HashMap<(u32, u32), Vec<usize>>,
@@ -1780,28 +1781,42 @@ pub(super) struct FindSettings {
 }
 
 impl FindSettings {
-    pub(super) fn matches(&self, content: &CellContent) -> bool {
-        let text = match (&content.formula, self.formulas) {
-            (Some(formula), true) => formula.clone(),
-            _ => match &content.value {
-                Variant::Empty => return false,
-                value => vba_to_str(value),
-            },
-        };
-        let fold = |text: &str| -> Vec<char> {
-            if self.match_case {
-                text.chars().collect()
+    /// A test for one cell, with the pattern and a text buffer built once for
+    /// the whole search.
+    pub(super) fn matcher(&self) -> impl FnMut(&CellContent) -> bool + '_ {
+        let fold_into = |text: &str, out: &mut Vec<char>, match_case: bool| {
+            out.clear();
+            if match_case {
+                out.extend(text.chars());
+            } else if text.is_ascii() {
+                out.extend(text.bytes().map(|b| b.to_ascii_lowercase() as char));
             } else {
-                text.to_lowercase().chars().collect()
+                out.extend(text.to_lowercase().chars());
             }
         };
-        let text = fold(&text);
-        let mut pattern = fold(&self.what);
+        let mut pattern = Vec::new();
+        fold_into(&self.what, &mut pattern, self.match_case);
         if !self.whole {
             pattern.insert(0, '*');
             pattern.push('*');
         }
-        find_wildcard_match(&text, &pattern)
+        let mut buffer = Vec::new();
+        move |content| {
+            let owned;
+            let text: &str = match (&content.formula, self.formulas) {
+                (Some(formula), true) => formula,
+                _ => match &content.value {
+                    Variant::Empty => return false,
+                    Variant::Str(text) => text,
+                    value => {
+                        owned = vba_to_str(value);
+                        &owned
+                    }
+                },
+            };
+            fold_into(text, &mut buffer, self.match_case);
+            find_wildcard_match(&buffer, &pattern)
+        }
     }
 }
 

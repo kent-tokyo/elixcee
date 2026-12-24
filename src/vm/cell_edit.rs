@@ -459,7 +459,7 @@ impl Vm {
         self.formula_ast_cache
             .entry(active)
             .or_default()
-            .insert((row, col), (source, expr));
+            .insert((row, col), (source, expr.map(std::sync::Arc::new)));
         self.workbook_formula_dirty
             .entry(self.active_sheet.clone())
             .or_default()
