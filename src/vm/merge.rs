@@ -96,11 +96,8 @@ impl Vm {
         // Keep only the upper-left value.
         let anchor = (r1, c1);
         let occupied = self.get_sheet_cells(sheet).is_some_and(|cells| {
-            cells.iter().any(|(&(row, col), cell)| {
-                (row, col) != anchor
-                    && (r1..=r2).contains(&row)
-                    && (c1..=c2).contains(&col)
-                    && (cell.formula.is_some() || !matches!(cell.value, Variant::Empty))
+            cells.iter_in((r1, c1), (r2, c2)).any(|(&key, cell)| {
+                key != anchor && (cell.formula.is_some() || !matches!(cell.value, Variant::Empty))
             })
         });
         if occupied {

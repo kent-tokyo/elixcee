@@ -1,0 +1,129 @@
+//! Behaviour of VBA paths that have a shortcut: `CurrentRegion`, `ReDim
+//! Preserve`, `t = t & ...`, `Range.Replace`, ClearContents, Merge and the
+//! `WorksheetFunction` lookups.
+
+use elixcee::parser;
+use elixcee::vm::Vm;
+use elixcee_types::Variant;
+
+fn run(body: &str) -> Result<Vm, String> {
+    let program = parser::parse(&format!("Sub Main()\n{body}\nEnd Sub\n"))?;
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main")?;
+    Ok(vm)
+}
+
+fn text(vm: &Vm, row: u32, col: u32) -> String {
+    match vm.get_cell(row, col) {
+        Variant::Str(s) => s.to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn current_region_reaches_cells_touching_only_diagonally() {
+    // B2 -> C3 -> D2 -> E1 are linked by corners; G1 is two columns away.
+    let vm = run(
+        "Range(\"B2\").Value = 1\nRange(\"C3\").Value = 1\nRange(\"D2\").Value = 1\n\
+         Range(\"E1\").Value = 1\nRange(\"G1\").Value = 1\n\
+         Range(\"A10\").Value = Range(\"B2\").CurrentRegion.Address\n\
+         Range(\"A11\").Value = Range(\"H9\").CurrentRegion.Address",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 10, 1), "$B$1:$E$3");
+    assert_eq!(text(&vm, 11, 1), "$H$9");
+}
+
+#[test]
+fn current_region_grows_back_up_after_growing_sideways() {
+    // Down column A, across row 5, then up column B from row 5 to row 1.
+    let vm = run(
+        "Range(\"A1:A5\").Value = 1\nRange(\"B5\").Value = 1\nRange(\"C1:C5\").Value = 1\n\
+         Range(\"E10\").Value = Range(\"A1\").CurrentRegion.Address",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 10, 5), "$A$1:$C$5");
+}
+
+#[test]
+fn redim_preserve_keeps_values_when_growing_and_shrinking() {
+    let vm = run(
+        "Dim a() As Variant\nFor i = 1 To 50\nReDim Preserve a(1 To i)\na(i) = i * 2\nNext i\n\
+         Range(\"A1\").Value = a(50)\nReDim Preserve a(1 To 3)\nRange(\"A2\").Value = UBound(a)\n\
+         ReDim Preserve a(1 To 5)\nRange(\"A3\").Value = a(3)\nRange(\"A4\").Value = IsEmpty(a(4))",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 1), "100");
+    assert_eq!(text(&vm, 2, 1), "3");
+    assert_eq!(text(&vm, 3, 1), "6");
+    assert_eq!(text(&vm, 4, 1), "True");
+}
+
+#[test]
+fn redim_preserve_cannot_move_the_lower_bound() {
+    let error = run("Dim a() As Variant\nReDim a(1 To 3)\nReDim Preserve a(0 To 3)")
+        .err()
+        .unwrap();
+    assert!(error.contains("Subscript out of range"), "{error}");
+}
+
+#[test]
+fn appending_to_a_text_variable() {
+    let vm = run(
+        "Dim t As String\nDim u As String\nFor i = 1 To 30\nt = t & i & \";\"\nNext i\n\
+         u = t\nt = t & \"end\" & Null & 1.5 & True\nRange(\"A1\").Value = Len(u)\n\
+         Range(\"A2\").Value = Right(t, 14)\nt = t & t\nRange(\"A3\").Value = Len(t)\n\
+         Range(\"A4\").Value = Right(u, 4)",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 1), "81");
+    assert_eq!(text(&vm, 2, 1), ";30;end1.5True");
+    assert_eq!(text(&vm, 3, 1), "182");
+    assert_eq!(text(&vm, 4, 1), ";30;");
+}
+
+#[test]
+fn appending_uses_the_text_read_before_the_right_side_runs() {
+    let program = parser::parse(
+        "Sub Main()\nDim t As String\nt = \"a long enough starting text\"\n\
+         t = t & Grow(t)\nRange(\"A1\").Value = t\nEnd Sub\n\
+         Function Grow(ByRef s As String) As String\ns = \"changed\"\nGrow = \"!\"\nEnd Function\n",
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(text(&vm, 1, 1), "a long enough starting text!");
+}
+
+#[test]
+fn replace_clear_and_merge_stay_inside_their_area() {
+    let vm = run(
+        "Range(\"A1:C3\").Value = \"ab\"\nRange(\"A1:B3\").Replace \"a\", \"z\"\n\
+         Range(\"B2\").ClearContents\nRange(\"A1:A2\").Merge",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 1), "zb");
+    assert_eq!(text(&vm, 1, 3), "ab");
+    assert_eq!(vm.get_cell(2, 2), Variant::Empty);
+    assert_eq!(vm.get_cell(2, 1), Variant::Empty);
+    assert_eq!(text(&vm, 3, 2), "zb");
+}
+
+#[test]
+fn worksheet_functions_over_ranges_with_gaps() {
+    let vm = run(
+        "Range(\"A1\").Value = 5\nRange(\"A3\").Value = 7\nRange(\"B1\").Value = 1\n\
+         Range(\"B3\").Value = 2\n\
+         Range(\"D1\").Value = Application.WorksheetFunction.CountIf(Range(\"A1:A4\"), \">4\")\n\
+         Range(\"D2\").Value = Application.WorksheetFunction.Match(7, Range(\"A1:A4\"), 0)\n\
+         Range(\"D3\").Value = Application.WorksheetFunction.SumIf(Range(\"A1:A4\"), \">5\", Range(\"B1:B4\"))\n\
+         Range(\"D4\").Value = Application.WorksheetFunction.CountA(Range(\"A1:B4\"))\n\
+         Range(\"D5\").Value = Application.WorksheetFunction.Index(Range(\"A1:A4\"), 3)",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 4), "2");
+    assert_eq!(text(&vm, 2, 4), "3");
+    assert_eq!(text(&vm, 3, 4), "2");
+    assert_eq!(text(&vm, 4, 4), "4");
+    assert_eq!(text(&vm, 5, 4), "7");
+}

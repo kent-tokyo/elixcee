@@ -858,6 +858,33 @@ pub(super) fn split_part_count(text: &str, delimiters: &[String], ignore_empty: 
     parts
 }
 
+/// `redim_preserve` for one dimension, resizing the array where it is so a
+/// `ReDim Preserve` in a loop does not copy every element each time.
+pub(super) fn redim_preserve_in_place(
+    array: &mut VbaArray,
+    new_bound: ArrayBound,
+    max_elements: Option<usize>,
+) -> Result<(), String> {
+    if array.bounds[0].lower != new_bound.lower {
+        return Err("Subscript out of range".to_string());
+    }
+    let len = new_bound.len();
+    if len > elixcee_types::MAX_ARRAY_ELEMENTS as i64 {
+        return Err("Out of memory".to_string());
+    }
+    let len = len as usize;
+    if let Some(limit) = max_elements
+        && len > limit
+    {
+        return Err(format!(
+            "BUDGET: VBA array element limit exceeded ({len}; maximum is {limit})"
+        ));
+    }
+    array.elements.resize(len, Variant::Empty);
+    array.bounds[0] = new_bound;
+    Ok(())
+}
+
 /// `ReDim Preserve arr(...)` on an array of the same rank as `new_bounds`.
 /// Real VBA only allows the *last* dimension's *upper* bound to change under
 /// `Preserve`; every other dimension (and the last one's lower bound) keeps
@@ -955,6 +982,15 @@ pub(super) fn flat_nums(vals: &[Variant]) -> Vec<f64> {
         }
     }
     out
+}
+
+/// [`flat_all`] without copying the values.
+pub(super) fn flat_iter(vals: &[Variant]) -> impl Iterator<Item = &Variant> {
+    vals.iter().flat_map(|v| match v {
+        Variant::Array(a) => a.as_slice(),
+        Variant::VbaArray(a) => a.elements.as_slice(),
+        other => std::slice::from_ref(other),
+    })
 }
 
 pub(super) fn flat_all(vals: &[Variant]) -> Vec<Variant> {

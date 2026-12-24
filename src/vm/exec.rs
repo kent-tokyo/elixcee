@@ -224,9 +224,11 @@ impl Vm {
                 }
             }
             Stmt::Assignment { var, value } => {
-                let v = self.eval_expr(value)?;
-                self.check_variant_budget(&v)?;
-                self.assign_scalar_variable(var, v)?;
+                if !self.append_to_variable(var, value)? {
+                    let v = self.eval_expr(value)?;
+                    self.check_variant_budget(&v)?;
+                    self.assign_scalar_variable(var, v)?;
+                }
             }
             Stmt::CellWrite { row, col, value } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;

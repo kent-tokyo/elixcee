@@ -166,6 +166,32 @@ impl CellMap {
         (&row.keys[start..end], &row.cells[start..end])
     }
 
+    /// The non-empty rows numbered `first..=last`, looked up one by one for a
+    /// short span and filtered from all rows for a long one.
+    fn rows_between(&self, first: u32, last: u32) -> Box<dyn Iterator<Item = &Row> + '_> {
+        if u64::from(last.saturating_sub(first)) < 1024 {
+            Box::new((first..=last).filter_map(|row| self.row(row).filter(|r| r.len() > 0)))
+        } else {
+            Box::new(
+                self.rows()
+                    .filter(move |row| (first..=last).contains(&row.keys[0].0)),
+            )
+        }
+    }
+
+    /// Every cell in rows `r1..=r2`, columns `c1..=c2`, in no promised order.
+    pub(crate) fn iter_in(
+        &self,
+        (r1, c1): (u32, u32),
+        (r2, c2): (u32, u32),
+    ) -> impl Iterator<Item = (&(u32, u32), &CellContent)> {
+        self.rows_between(r1, r2).flat_map(move |row| {
+            let start = row.keys.partition_point(|&(_, c)| c < c1);
+            let end = row.keys.partition_point(|&(_, c)| c <= c2).max(start);
+            row.keys[start..end].iter().zip(&row.cells[start..end])
+        })
+    }
+
     /// The last row at or above `max_row` whose cell in `col` has a value.
     pub(crate) fn last_value_row(&self, col: u32, max_row: u32) -> Option<u32> {
         let has_value = |row: &Row| {
@@ -304,6 +330,24 @@ impl CellMap {
                 .flatten()
                 .flat_map(|page| page.iter().rev())
                 .find_map(hit)
+        })
+    }
+
+    /// The smallest and largest row and column among cells with a value,
+    /// looking only at the two ends of each row.
+    pub(crate) fn value_bounds(&self) -> Option<((u32, u32), (u32, u32))> {
+        let has_value = |cell: &CellContent| !matches!(cell.value, Variant::Empty);
+        self.rows().fold(None, |bounds, row| {
+            let Some(first) = row.cells.iter().position(has_value) else {
+                return bounds;
+            };
+            let last = row.cells.iter().rposition(has_value).unwrap_or(first);
+            let (r, c1) = row.keys[first];
+            let c2 = row.keys[last].1;
+            Some(match bounds {
+                None => ((r, c1), (r, c2)),
+                Some(((top, left), (_, right))) => ((top, left.min(c1)), (r, right.max(c2))),
+            })
         })
     }
 

@@ -410,29 +410,43 @@ impl Vm {
                 .get(&(row, col))
                 .is_some_and(|cell| !matches!(cell.value, Variant::Empty) || cell.formula.is_some())
         };
+        // Whether a row (column) has a filled cell between two columns (rows).
+        let row_hit = |row: u32, left: u32, right: u32| {
+            let (_, row_cells) = cells.row_span(row, left, right);
+            row_cells
+                .iter()
+                .any(|cell| !matches!(cell.value, Variant::Empty) || cell.formula.is_some())
+        };
+        let col_hit = |col: u32, top: u32, bottom: u32| (top..=bottom).any(|r| filled(r, col));
+        // The region is the smallest rectangle around `start` whose border is
+        // empty, so each side can be pushed out as far as it goes before the
+        // others, instead of one ring at a time.
         let mut rect = start;
         loop {
-            let top = rect.start_row.saturating_sub(1).max(1);
-            let bottom = (rect.end_row + 1).min(MAX_ROW);
-            let left = rect.start_col.saturating_sub(1).max(1);
-            let right = (rect.end_col + 1).min(MAX_COL);
-            let mut next = rect;
-            if rect.start_row > 1 && (left..=right).any(|c| filled(top, c)) {
-                next.start_row = top;
+            let before = rect;
+            let (left, right) = (
+                rect.start_col.saturating_sub(1).max(1),
+                (rect.end_col + 1).min(MAX_COL),
+            );
+            while rect.end_row < MAX_ROW && row_hit(rect.end_row + 1, left, right) {
+                rect.end_row += 1;
             }
-            if rect.end_row < MAX_ROW && (left..=right).any(|c| filled(bottom, c)) {
-                next.end_row = bottom;
+            while rect.start_row > 1 && row_hit(rect.start_row - 1, left, right) {
+                rect.start_row -= 1;
             }
-            if rect.start_col > 1 && (top..=bottom).any(|r| filled(r, left)) {
-                next.start_col = left;
+            let (top, bottom) = (
+                rect.start_row.saturating_sub(1).max(1),
+                (rect.end_row + 1).min(MAX_ROW),
+            );
+            while rect.end_col < MAX_COL && col_hit(rect.end_col + 1, top, bottom) {
+                rect.end_col += 1;
             }
-            if rect.end_col < MAX_COL && (top..=bottom).any(|r| filled(r, right)) {
-                next.end_col = right;
+            while rect.start_col > 1 && col_hit(rect.start_col - 1, top, bottom) {
+                rect.start_col -= 1;
             }
-            if next == rect {
+            if rect == before {
                 break;
             }
-            rect = next;
         }
         if rect == start && start.rows() == 1 && start.cols() == 1 {
             return start;
