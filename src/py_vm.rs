@@ -1960,6 +1960,21 @@ impl PyVm {
             .collect())
     }
 
+    #[pyo3(signature = (row, col, sheet = None))]
+    pub(super) fn _mark_error_cell(
+        &mut self,
+        row: u32,
+        col: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.mark_error_cell(&key, (row, col));
+        Ok(())
+    }
+
     /// Positions of Excel error cells whose codes are not modeled by the VM.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn _opaque_error_cells(&self, sheet: Option<&str>) -> PyResult<Vec<(u32, u32)>> {

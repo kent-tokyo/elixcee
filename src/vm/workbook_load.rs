@@ -142,6 +142,15 @@ impl Vm {
         })
     }
 
+    /// Saves the text at `position` as an error value (`t="e"`), the way
+    /// openpyxl stores a string that names one.
+    #[cfg(feature = "python")]
+    pub(crate) fn mark_error_cell(&mut self, sheet: &str, position: (u32, u32)) {
+        if let Some(cells) = self.sheets.get_mut(sheet) {
+            cells.opaque_errors.insert(position);
+        }
+    }
+
     /// Whether the loaded workbook declares Excel's 1904 date system.
     /// `false` is the default for new VMs and 1900-system workbooks.
     pub fn workbook_date1904(&self) -> bool {

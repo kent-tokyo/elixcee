@@ -2744,6 +2744,8 @@ class Worksheet:
             self._vm.set_cell_formula(row, col, value)
             return
         self._vm.set_range(coord, [[value]], sheet=self._title)
+        if type(value) is str and value in _ERROR_CODES:
+            self._vm._mark_error_cell(row, col, sheet=self._title)
 
     def _number_format(self, row: int, col: int) -> str | None:
         return self._vm._cell_data(row, col, sheet=self._title)[2]
@@ -2951,7 +2953,7 @@ class Worksheet:
         if all(
             v is None
             or type(v) in (int, float, bool)
-            or (type(v) is str and not v.startswith("="))
+            or (type(v) is str and not v.startswith(("=", "#")))
             for v in values
         ):
             for v in values:
