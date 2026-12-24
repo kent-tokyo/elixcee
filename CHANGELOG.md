@@ -11,6 +11,10 @@ All notable changes to this project are documented in this file, following the [
   formulas: about 0.96 s to 0.02 s).
 
 ### Added
+- `elixcee.openpyxl`: `formatting.rule.Rule` with `styles.differential.DifferentialStyle`,
+  `cell._style` copying, `ws.sheet_view.selection`, and the sheet-local defined
+  names of a loaded workbook. Error strings such as `"#N/A"` are saved as error
+  cells, and control characters raise `IllegalCharacterError`.
 - `elixcee.openpyxl`: openpyxl's `utils` (range and coordinate helpers, date
   serials, `dataframe_to_rows`, exceptions), `formula.Tokenizer` and
   `Translator`, `CellRange`, `ws.move_range`, `ws.auto_filter`, `del ws["A1"]`,
