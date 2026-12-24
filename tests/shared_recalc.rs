@@ -64,6 +64,8 @@ fn shared_ranges_give_the_same_results_as_single_formulas() {
         formulas.push(format!("=RANK(C{k},{c})"));
         formulas.push(format!("=RANK(C{k},{c},1)"));
     }
+    // A number the range doesn't hold has no rank.
+    formulas.push(format!("=IFERROR(RANK(999,{c}),\"none\")"));
     for name in ["SUM", "AVERAGE", "MAX", "MIN", "COUNT", "COUNTA", "MEDIAN"] {
         formulas.push(format!("={name}({c})"));
     }

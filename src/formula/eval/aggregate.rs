@@ -408,6 +408,9 @@ pub(super) fn func_rank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     }
     let num = to_float(&evaluate(&args[0], cells)?)?;
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[1]) {
+        if !sorted.contains(&num) {
+            return Ok(Variant::Error(ExcelError::NA));
+        }
         let ascending = args.len() == 3 && to_float(&evaluate(&args[2], cells)?)? != 0.0;
         let before = if ascending {
             sorted.partition_point(|&v| v < num)
