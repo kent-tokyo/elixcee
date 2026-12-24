@@ -2484,6 +2484,8 @@ class Cell:
         """``"s"``, ``"n"``, ``"b"``, ``"d"`` (date), ``"f"`` (formula) or
         ``"e"`` (error), as openpyxl reports it."""
         value = self.value
+        if isinstance(value, _native.ExcelError):
+            return "e"
         if isinstance(value, str):
             if value.startswith("=") and len(value) > 1:
                 return "f"
