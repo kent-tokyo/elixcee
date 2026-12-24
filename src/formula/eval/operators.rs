@@ -243,8 +243,8 @@ pub(super) fn eval_scalar_binop(
                 return Ok(Variant::Error(ExcelError::Value));
             };
             let result = match op {
-                BinOpKind::Add => lf + rf,
-                BinOpKind::Sub => lf - rf,
+                BinOpKind::Add => snap_sum(lf + rf, lf, rf),
+                BinOpKind::Sub => snap_sum(lf - rf, lf, rf),
                 BinOpKind::Mul => lf * rf,
                 BinOpKind::Div => {
                     if rf == 0.0 {
@@ -254,6 +254,12 @@ pub(super) fn eval_scalar_binop(
                 }
                 _ => unreachable!(),
             };
+            if !result.is_finite() {
+                return Ok(Variant::Error(ExcelError::Num));
+            }
+            if result.is_subnormal() {
+                return Ok(Variant::Integer(0));
+            }
             Ok(as_integer_if_whole(result))
         }
         BinOpKind::Concat => {
@@ -262,14 +268,24 @@ pub(super) fn eval_scalar_binop(
             {
                 return Ok(Variant::Error(ExcelError::Value));
             }
-            Ok(Variant::Str(format!("{}{}", l, r).into()))
+            Ok(Variant::Str(format!("{}{}", to_str(l), to_str(r)).into()))
         }
-        BinOpKind::Eq => Ok(Variant::Boolean(variant_eq(l, r))),
-        BinOpKind::Ne => Ok(Variant::Boolean(!variant_eq(l, r))),
+        BinOpKind::Eq => Ok(Variant::Boolean(operator_eq(l, r))),
+        BinOpKind::Ne => Ok(Variant::Boolean(!operator_eq(l, r))),
         BinOpKind::Lt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Less)),
         BinOpKind::Le => Ok(Variant::Boolean(operator_cmp(l, r) != Ordering::Greater)),
         BinOpKind::Gt => Ok(Variant::Boolean(operator_cmp(l, r) == Ordering::Greater)),
         BinOpKind::Ge => Ok(Variant::Boolean(operator_cmp(l, r) != Ordering::Less)),
+    }
+}
+
+/// The `=` operator: unlike a lookup, a blank cell equals 0, "" and FALSE.
+pub(super) fn operator_eq(l: &Variant, r: &Variant) -> bool {
+    match (l, r) {
+        (Variant::Empty | Variant::Null, _) | (_, Variant::Empty | Variant::Null) => {
+            operator_cmp(l, r) == Ordering::Equal
+        }
+        _ => variant_eq(l, r),
     }
 }
 
@@ -303,12 +319,10 @@ pub(super) fn operator_cmp(l: &Variant, r: &Variant) -> Ordering {
     // The common cases, without building the keys below.
     match (l, r) {
         (Variant::Integer(x), Variant::Integer(y)) => {
-            return (*x as f64)
-                .partial_cmp(&(*y as f64))
-                .unwrap_or(Ordering::Equal);
+            return x.cmp(y);
         }
         (Variant::Float(x), Variant::Float(y)) => {
-            return x.partial_cmp(y).unwrap_or(Ordering::Equal);
+            return num_cmp(*x, *y);
         }
         (Variant::Str(x), Variant::Str(y)) if x.is_ascii() && y.is_ascii() => {
             return x
@@ -325,7 +339,7 @@ pub(super) fn operator_cmp(l: &Variant, r: &Variant) -> Ordering {
     };
     let (a, b) = (key(l, r), key(r, l));
     match (&a, &b) {
-        (Key::Num(x), Key::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Key::Num(x), Key::Num(y)) => num_cmp(*x, *y),
         (Key::Text(x), Key::Text(y)) => x.cmp(y),
         (Key::Bool(x), Key::Bool(y)) => x.cmp(y),
         _ => rank(&a).cmp(&rank(&b)),
@@ -346,16 +360,9 @@ pub(super) fn to_float(v: &Variant) -> Result<f64, String> {
         // never stored in a cell -- see the write path, which treats it as
         // blank). Grouped with Empty for the same reason a blank cell is 0.
         Variant::Null => Ok(0.0),
-        Variant::Str(s) => s
-            .parse::<f64>()
-            .or_else(|e| {
-                // `"１２３"+1`: full-width digits count as numbers, as in
-                // Excel on a Japanese system.
-                crate::formula::cjk::normalize_fullwidth_number(s)
-                    .and_then(|ascii| ascii.trim().parse::<f64>().ok())
-                    .ok_or(e)
-            })
-            .map_err(|_| format!("Cannot convert '{}' to a number", s)),
+        Variant::Str(s) => {
+            text_to_number(s).ok_or_else(|| format!("Cannot convert '{}' to a number", s))
+        }
         Variant::Array(_) | Variant::VbaArray(_) => Err("Cannot convert array to number".into()),
         Variant::Record(_) => Err("Cannot convert record to number".into()),
     }
@@ -365,7 +372,7 @@ pub(super) fn to_str(v: &Variant) -> String {
     match v {
         Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
-        Variant::Float(f) => f.to_string(),
+        Variant::Float(f) => number_to_text(*f),
         Variant::Boolean(b) => {
             if *b {
                 "TRUE".into()
@@ -373,7 +380,7 @@ pub(super) fn to_str(v: &Variant) -> String {
                 "FALSE".into()
             }
         }
-        Variant::Date(s) => serial_to_display(*s),
+        Variant::Date(s) => s.to_string(),
         Variant::Error(e) => e.as_str().to_string(),
         Variant::Empty | Variant::Null => String::new(),
         Variant::Array(a) => a.iter().map(to_str).collect::<Vec<_>>().join(", "),
@@ -400,9 +407,9 @@ pub(super) fn is_truthy(v: &Variant) -> bool {
 pub(super) fn variant_eq(a: &Variant, b: &Variant) -> bool {
     match (a, b) {
         (Variant::Integer(x), Variant::Integer(y)) => x == y,
-        (Variant::Float(x), Variant::Float(y)) => x == y,
-        (Variant::Integer(x), Variant::Float(y)) => (*x as f64) == *y,
-        (Variant::Float(x), Variant::Integer(y)) => *x == (*y as f64),
+        (Variant::Float(x), Variant::Float(y)) => num_eq(*x, *y),
+        (Variant::Integer(x), Variant::Float(y)) => num_eq(*x as f64, *y),
+        (Variant::Float(x), Variant::Integer(y)) => num_eq(*x, *y as f64),
         (Variant::Date(x), Variant::Date(y)) => x == y,
         (Variant::Date(x), Variant::Integer(y)) => x == y,
         (Variant::Integer(x), Variant::Date(y)) => x == y,
@@ -412,12 +419,6 @@ pub(super) fn variant_eq(a: &Variant, b: &Variant) -> bool {
         (Variant::Error(_), _) | (_, Variant::Error(_)) => false,
         _ => false,
     }
-}
-
-/// Ordering for approximate lookups (VLOOKUP/HLOOKUP/MATCH/LOOKUP): Excel's
-/// operator order, so text keys and mixed columns work.
-pub(super) fn lookup_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {
-    Ok(operator_cmp(a, b))
 }
 
 pub(super) fn variant_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {

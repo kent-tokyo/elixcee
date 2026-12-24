@@ -188,7 +188,7 @@ pub(super) fn func_averageif(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
             }
         }
         if nums.is_empty() {
-            return Err("AVERAGEIF: no matching values".into());
+            return Ok(Variant::Error(ExcelError::DivZero));
         }
         return Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64));
     }
@@ -211,7 +211,7 @@ pub(super) fn func_averageif(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
         }
     }
     if nums.is_empty() {
-        return Err("AVERAGEIF: no matching values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
 }
@@ -250,7 +250,7 @@ pub(super) fn func_averageifs(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         }
     }
     if nums.is_empty() {
-        return Err("AVERAGEIFS: no matching values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
 }
@@ -260,7 +260,7 @@ pub(super) fn func_int(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         return Err("INT requires 1 argument".into());
     }
     let n = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(as_integer_if_whole(n.floor()))
+    Ok(as_integer_if_whole(sig15(n).floor()))
 }
 
 pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -270,7 +270,7 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
         let k = to_float(&evaluate(&args[1], cells)?)? as usize;
         if k == 0 || k > sorted.len() {
-            return Err("LARGE: k out of range".into());
+            return Ok(Variant::Error(ExcelError::Num));
         }
         return Ok(as_integer_if_whole(sorted[sorted.len() - k]));
     }
@@ -280,7 +280,7 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         .collect();
     let k = to_float(&evaluate(&args[1], cells)?)? as usize;
     if k == 0 || k > nums.len() {
-        return Err("LARGE: k out of range".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     nums.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
     Ok(as_integer_if_whole(nums[k - 1]))
@@ -293,7 +293,7 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
         let k = to_float(&evaluate(&args[1], cells)?)? as usize;
         if k == 0 || k > sorted.len() {
-            return Err("SMALL: k out of range".into());
+            return Ok(Variant::Error(ExcelError::Num));
         }
         return Ok(as_integer_if_whole(sorted[k - 1]));
     }
@@ -303,7 +303,7 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         .collect();
     let k = to_float(&evaluate(&args[1], cells)?)? as usize;
     if k == 0 || k > nums.len() {
-        return Err("SMALL: k out of range".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     Ok(as_integer_if_whole(nums[k - 1]))
@@ -326,9 +326,7 @@ pub(super) fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
                 best = Some(best.map_or(number, |current| current.max(number)));
             }
         }
-        return best
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "MAXIFS: no matching values".into());
+        return Ok(as_integer_if_whole(best.unwrap_or(0.0)));
     }
     let max_vals = flatten_values(collect_values(&args[0], cells)?);
     let max_shape = expression_shape(&args[0], cells)?;
@@ -359,8 +357,7 @@ pub(super) fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
             }
         }
     }
-    max.map(as_integer_if_whole)
-        .ok_or_else(|| "MAXIFS: no matching values".into())
+    Ok(as_integer_if_whole(max.unwrap_or(0.0)))
 }
 
 pub(super) fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -380,9 +377,7 @@ pub(super) fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
                 best = Some(best.map_or(number, |current| current.min(number)));
             }
         }
-        return best
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "MINIFS: no matching values".into());
+        return Ok(as_integer_if_whole(best.unwrap_or(0.0)));
     }
     let min_vals = flatten_values(collect_values(&args[0], cells)?);
     let min_shape = expression_shape(&args[0], cells)?;
@@ -413,8 +408,7 @@ pub(super) fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
             }
         }
     }
-    min.map(as_integer_if_whole)
-        .ok_or_else(|| "MINIFS: no matching values".into())
+    Ok(as_integer_if_whole(min.unwrap_or(0.0)))
 }
 
 pub(super) fn func_mod(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -424,9 +418,17 @@ pub(super) fn func_mod(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     let n = to_float(&evaluate(&args[0], cells)?)?;
     let d = to_float(&evaluate(&args[1], cells)?)?;
     if d == 0.0 {
-        return Err("MOD: division by zero".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
-    Ok(as_integer_if_whole(n - d * (n / d).floor()))
+    // Excel gives up once the quotient passes about 1.1E+12.
+    if (n / d).abs() >= 1.125e12 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let mut r = n % d;
+    if r != 0.0 && (r < 0.0) != (d < 0.0) {
+        r += d;
+    }
+    Ok(as_integer_if_whole(r))
 }
 
 pub(super) fn func_percentile(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -439,10 +441,10 @@ pub(super) fn func_percentile(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         .collect();
     let k = to_float(&evaluate(&args[1], cells)?)?;
     if !(0.0..=1.0).contains(&k) {
-        return Err("PERCENTILE: k must be 0 to 1".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     if nums.is_empty() {
-        return Err("PERCENTILE: no numeric values".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let pos = k * (nums.len() - 1) as f64;
@@ -479,7 +481,7 @@ pub(super) fn func_percentrank(args: &[FormulaExpr], cells: &CellMap) -> Result<
     let mut nums = nums;
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     if !x.is_finite() || x < nums[0] || x > nums[nums.len() - 1] {
-        return Err("PERCENTRANK: value is outside the array".into());
+        return Ok(Variant::Error(ExcelError::NA));
     }
     let rank = if nums.len() == 1 {
         1.0
@@ -506,7 +508,7 @@ pub(super) fn percentile_value(
     exclusive: bool,
 ) -> Result<Variant, String> {
     if nums.is_empty() || !k.is_finite() {
-        return Err("PERCENTILE: no numeric values or invalid k".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let n = nums.len() as f64;
@@ -516,7 +518,7 @@ pub(super) fn percentile_value(
         k * (n - 1.0) + 1.0
     };
     if pos < 1.0 || pos > n {
-        return Err("PERCENTILE: k is out of range".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     let index = pos - 1.0;
     let lo = index.floor() as usize;
@@ -566,7 +568,7 @@ pub(super) fn func_percentrank_exc(
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     if x < nums[0] || x > nums[nums.len() - 1] {
-        return Err("PERCENTRANK.EXC: x is out of range".into());
+        return Ok(Variant::Error(ExcelError::NA));
     }
     let upper = nums.partition_point(|v| *v <= x);
     let rank = if upper == 0 {
@@ -639,7 +641,7 @@ pub(super) fn func_sumsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 pub(super) fn func_geomean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "GEOMEAN")?;
     if nums.iter().any(|v| *v <= 0.0) {
-        return Err("GEOMEAN: values must be positive".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(Variant::Float(
         (nums.iter().map(|v| v.ln()).sum::<f64>() / nums.len() as f64).exp(),
@@ -649,7 +651,7 @@ pub(super) fn func_geomean(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 pub(super) fn func_harmean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "HARMEAN")?;
     if nums.iter().any(|v| *v <= 0.0) {
-        return Err("HARMEAN: values must be positive".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(Variant::Float(
         nums.len() as f64 / nums.iter().map(|v| 1.0 / v).sum::<f64>(),
@@ -693,7 +695,7 @@ pub(super) fn func_trimmean(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
 pub(super) fn func_skew(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "SKEW")?;
     if nums.len() < 3 {
-        return Err("SKEW requires at least 3 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     let sum_sq = nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
@@ -710,7 +712,7 @@ pub(super) fn func_skew(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
 pub(super) fn func_skew_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "SKEW.P")?;
     if nums.len() < 2 {
-        return Err("SKEW.P requires at least 2 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let n = nums.len() as f64;
     let mean = nums.iter().sum::<f64>() / n;
@@ -725,7 +727,7 @@ pub(super) fn func_skew_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
 pub(super) fn func_kurt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let nums = numeric_args(args, cells, "KURT")?;
     if nums.len() < 4 {
-        return Err("KURT requires at least 4 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let n = nums.len() as f64;
     let mean = nums.iter().sum::<f64>() / n;
@@ -775,13 +777,21 @@ pub(super) fn func_sumproduct(args: &[FormulaExpr], cells: &CellMap) -> Result<V
     if args.is_empty() {
         return Err("SUMPRODUCT requires at least 1 argument".into());
     }
-    let arrays: Vec<Vec<f64>> = args
-        .iter()
-        .map(|a| {
-            collect_values(a, cells)
-                .map(|vals| vals.iter().map(|v| to_float(v).unwrap_or(0.0)).collect())
-        })
-        .collect::<Result<_, _>>()?;
+    // Text, logical values and blanks count as 0, even text that reads as a
+    // number; an error value is the result.
+    let mut arrays: Vec<Vec<f64>> = Vec::with_capacity(args.len());
+    for arg in args {
+        let values = flatten_values(collect_values(arg, cells)?);
+        let mut numbers = Vec::with_capacity(values.len());
+        for value in &values {
+            numbers.push(match value {
+                Variant::Error(error) => return Ok(Variant::Error(error.clone())),
+                Variant::Date(d) => *d as f64,
+                value => as_f64(value).unwrap_or(0.0),
+            });
+        }
+        arrays.push(numbers);
+    }
     let len = arrays[0].len();
     let sum: f64 = (0..len)
         .map(|i| {
@@ -805,9 +815,11 @@ pub(super) fn func_trunc(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         0
     };
     let mult = 10_f64.powi(digits);
-    Ok(as_integer_if_whole(
-        num.signum() * (num.abs() * mult).floor() / mult,
-    ))
+    let scaled = sig15(sig15(num) * mult);
+    if !scaled.is_finite() {
+        return Ok(as_integer_if_whole(num));
+    }
+    Ok(as_integer_if_whole(scaled.trunc() / mult))
 }
 
 pub(super) fn func_aggregate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -966,7 +978,7 @@ pub(super) fn func_aggregate(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
             let mut data = aggregate_nums(&rest[0])?;
             let k = to_float(&evaluate(&rest[1], cells)?)?;
             if !k.is_finite() || k.fract() != 0.0 || k < 1.0 || k > data.len() as f64 {
-                return Err("AGGREGATE: k out of range".into());
+                return Ok(Variant::Error(ExcelError::Num));
             }
             data.sort_by(|left, right| left.partial_cmp(right).unwrap_or(Ordering::Equal));
             let index = k as usize - 1;

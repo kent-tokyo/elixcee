@@ -144,8 +144,8 @@ pub(super) struct Index {
 }
 
 fn number_key(value: f64) -> u64 {
-    // -0 and 0 compare equal.
-    (value + 0.0).to_bits()
+    // Numbers compare to 15 significant digits, and -0 equals 0.
+    (sig15(value) + 0.0).to_bits()
 }
 
 impl Index {
@@ -201,6 +201,12 @@ pub(super) fn index(cells: &CellMap, area: Area) -> Option<Rc<Index>> {
                         .entry(number_key(*d as f64))
                         .or_default()
                         .push(offset),
+                    // A numeric criteria also matches the number as text.
+                    Some(Variant::Str(s)) => {
+                        if let Ok(n) = s.trim().parse::<f64>() {
+                            index.numbers.entry(number_key(n)).or_default().push(offset);
+                        }
+                    }
                     _ => {}
                 }
                 let text = match value {

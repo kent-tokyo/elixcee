@@ -448,7 +448,7 @@ fn parse_section(src: &str) -> Section {
                     {
                         locale = found;
                     }
-                } else if let Some(n @ (b'1' | b'2' | b'3')) = low
+                } else if let Some(n @ b'1'..=b'3') = low
                     .strip_prefix("dbnum")
                     .filter(|d| d.len() == 1)
                     .map(|d| d.as_bytes()[0])

@@ -262,31 +262,15 @@ pub(super) fn func_lookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         return Ok(Variant::Error(ExcelError::Value));
     }
 
-    let mut sorted = true;
-    for pair in lookup.windows(2) {
-        let order = match lookup_cmp(&pair[0], &pair[1]) {
-            Ok(order) => order,
-            Err(_) => return Ok(Variant::Error(ExcelError::Value)),
-        };
-        if order == std::cmp::Ordering::Greater {
-            sorted = false;
-            break;
-        }
-    }
-    if !sorted {
-        return Ok(Variant::Error(ExcelError::NA));
-    }
-
-    let mut best: Option<usize> = None;
-    for (i, v) in lookup.iter().enumerate() {
-        match lookup_cmp(v, &key) {
-            Ok(std::cmp::Ordering::Less) | Ok(std::cmp::Ordering::Equal) => best = Some(i),
-            _ => break,
-        }
-    }
-    best.and_then(|i| result.get(i).cloned())
-        .map(Ok)
-        .unwrap_or(Ok(Variant::Error(ExcelError::NA)))
+    approximate_match(
+        lookup.len(),
+        |i| lookup[i].clone(),
+        &key,
+        std::cmp::Ordering::Greater,
+    )
+    .and_then(|i| result.get(i).cloned())
+    .map(Ok)
+    .unwrap_or(Ok(Variant::Error(ExcelError::NA)))
 }
 
 pub(super) fn func_xmatch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -713,9 +697,12 @@ pub(super) fn collect_nums(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<
 }
 
 pub(super) fn func_stdev_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = collect_nums(args, cells)?;
+    let nums = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
     if nums.len() < 2 {
-        return Err("STDEV requires at least 2 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     let var = nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (nums.len() - 1) as f64;
@@ -723,9 +710,12 @@ pub(super) fn func_stdev_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 }
 
 pub(super) fn func_stdev_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = collect_nums(args, cells)?;
+    let nums = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
     if nums.is_empty() {
-        return Err("STDEVP requires at least 1 value".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     let var = nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / nums.len() as f64;
@@ -733,9 +723,12 @@ pub(super) fn func_stdev_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 }
 
 pub(super) fn func_var_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = collect_nums(args, cells)?;
+    let nums = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
     if nums.len() < 2 {
-        return Err("VAR requires at least 2 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(Variant::Float(
@@ -744,9 +737,12 @@ pub(super) fn func_var_s(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 }
 
 pub(super) fn func_var_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let nums = collect_nums(args, cells)?;
+    let nums = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
     if nums.is_empty() {
-        return Err("VARP requires at least 1 value".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     Ok(Variant::Float(
@@ -760,7 +756,7 @@ pub(super) fn func_var_a(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         Err(error) => return Ok(Variant::Error(error)),
     };
     if values.len() < 2 {
-        return Err("VARA requires at least 2 values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     Ok(Variant::Float(
