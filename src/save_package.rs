@@ -68,6 +68,7 @@ pub(crate) const XLSX_STYLES: &str = concat!(
 pub(super) fn build_xlsx_content_types(
     worksheet_plans: &[WorksheetOutputPlan],
     is_xlsm_output: bool,
+    is_template_output: bool,
     carried_overrides: &[(String, String)],
 ) -> String {
     let mut out = String::from(concat!(
@@ -83,10 +84,15 @@ pub(super) fn build_xlsx_content_types(
     // function did originally) declares the WRONG content type for the very common case
     // of an .xlsm workbook with no macros, which Excel treats as a fatal extension/format
     // mismatch and refuses to open at all -- not even a repair prompt.
-    let workbook_ct = if is_xlsm_output {
-        "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
-    } else {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    let workbook_ct = match (is_template_output, is_xlsm_output) {
+        (false, false) => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+        }
+        (false, true) => "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+        (true, false) => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml"
+        }
+        (true, true) => "application/vnd.ms-excel.template.macroEnabled.main+xml",
     };
     out.push_str(&format!(
         "<Override PartName=\"/xl/workbook.xml\" ContentType=\"{}\"/>\n",

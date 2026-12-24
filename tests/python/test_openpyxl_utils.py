@@ -95,10 +95,38 @@ def check_write_only() -> None:
     assert ws.column_dimensions["A"].width == 33
 
 
+def check_file_features() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        wb = openpyxl.Workbook()
+        wb.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+        ws = wb.active
+        ws["A1"] = dt.datetime(2020, 1, 1)
+        ws["B1"] = "#N/A"
+        ws.defined_names["local"] = openpyxl.workbook.defined_name.DefinedName(
+            "local", attr_text="Sheet!$A$1"
+        )
+        path = directory + "/t.xltx"
+        wb.save(path)
+        loaded = openpyxl.load_workbook(path)
+        assert loaded.template
+        assert loaded.active["A1"].value == dt.datetime(2020, 1, 1)
+        assert loaded.active["B1"].data_type == "e"
+        assert "local" in loaded.active.defined_names
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = dt.datetime(2020, 1, 1)
+    try:
+        wb.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("changing the epoch would shift stored dates")
+
+
 if __name__ == "__main__":
     check_utils()
     check_translator()
     check_sheet_apis()
     check_load_error()
     check_write_only()
+    check_file_features()
     print("ok")

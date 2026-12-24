@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file, following the [
   formulas: about 0.96 s to 0.02 s).
 
 ### Added
+- `.xltx` and `.xltm` templates can be saved and loaded, and `wb.epoch` can be
+  set on a new workbook before dates are written.
 - `elixcee.openpyxl`: `formatting.rule.Rule` with `styles.differential.DifferentialStyle`,
   `cell._style` copying, `ws.sheet_view.selection`, and the sheet-local defined
   names of a loaded workbook. Error strings such as `"#N/A"` are saved as error
