@@ -3,6 +3,12 @@
 use super::*;
 
 impl Vm {
+    /// Where the active sheet's cell map lives, to tie a `range_cache` scope
+    /// to it.
+    fn cells_address(&self) -> usize {
+        self.cells() as *const CellMap as usize
+    }
+
     /// Under automatic calculation, brings formula results up to date before
     /// a macro reads cells of `rect` on `sheet` that hold a formula, the way
     /// Excel recalculates after every write. Reads of plain values never
@@ -154,6 +160,7 @@ impl Vm {
                 }
             }
             let extent = std::cell::OnceCell::new();
+            let _shared = formula::range_cache::Scope::for_address(self.cells_address());
             for &idx in &plan.order {
                 self.check_recalc_interrupted()?;
                 if !dirty_indices[idx] {
@@ -173,6 +180,7 @@ impl Vm {
                     .and_then(|m| m.get_mut(&(row, col)))
                 {
                     cell.value = value;
+                    formula::range_cache::note_write(row, col);
                 }
             }
             self.formula_plan.insert(active, plan);
@@ -237,6 +245,7 @@ impl Vm {
         }
         // Update cell values directly, bypassing cells_mut() to avoid N dirty-flag sets.
         let extent = std::cell::OnceCell::new();
+        let _shared = formula::range_cache::Scope::for_address(self.cells_address());
         for &idx in &order {
             self.check_recalc_interrupted()?;
             let (row, col, ref expr) = formula_cells[idx];
@@ -253,6 +262,7 @@ impl Vm {
                 .and_then(|m| m.get_mut(&(row, col)))
             {
                 cell.value = value;
+                formula::range_cache::note_write(row, col);
             }
         }
         self.formula_dirty_cells.remove(&active);

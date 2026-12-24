@@ -409,6 +409,60 @@ impl Vm {
         })
     }
 
+    /// Adds a new formula to the sheet's dependency plan instead of dropping
+    /// the plan, so a macro that writes a formula and then reads a cell does not
+    /// rebuild it for every formula. Only for a formula no other formula reads:
+    /// it can then be evaluated last without reordering anything.
+    fn extend_formula_plan(
+        &mut self,
+        sheet: &str,
+        position: (u32, u32),
+        expr: &formula::FormulaExpr,
+    ) -> bool {
+        if self.spill_rects.get(sheet).is_some_and(|r| !r.is_empty())
+            || formula::references_another_sheet(expr)
+            || !reads_only_its_references(expr)
+        {
+            return false;
+        }
+        let Some(plan) = self.formula_plan.get_mut(sheet) else {
+            return false;
+        };
+        let covers = |&(r1, c1, r2, c2): &(u32, u32, u32, u32)| {
+            r1 <= position.0 && position.0 <= r2 && c1 <= position.1 && position.1 <= c2
+        };
+        if !plan.value_edit_safe
+            || plan.position_to_index.contains_key(&position)
+            || plan.reverse.contains_key(&position)
+            || plan.range_dependents.iter().any(|(range, _)| covers(range))
+        {
+            return false;
+        }
+        let mut refs = Vec::new();
+        let mut ranges = Vec::new();
+        collect_direct_formula_inputs(expr, &mut refs, &mut ranges);
+        if refs.contains(&position) || ranges.iter().any(covers) {
+            return false;
+        }
+        refs.sort_unstable();
+        refs.dedup();
+        let index = plan.cells.len();
+        plan.cells
+            .push((position.0, position.1, std::sync::Arc::new(expr.clone())));
+        plan.order.push(index);
+        plan.position_to_index.insert(position, index);
+        for reference in refs {
+            plan.reverse.entry(reference).or_default().push(index);
+        }
+        plan.range_dependents
+            .extend(ranges.into_iter().map(|range| (range, index)));
+        self.formula_dirty_cells
+            .entry(sheet.to_string())
+            .or_default()
+            .insert(position);
+        true
+    }
+
     pub fn set_cell_formula(&mut self, row: u32, col: u32, formula: &str) -> Result<(), String> {
         validate_cell_coordinates(row, col)?;
         let active = self.active_sheet.clone();
@@ -444,9 +498,15 @@ impl Vm {
         );
         let mut spill_changed = Vec::new();
         self.clear_spill_for_anchor(&active, (row, col), &mut spill_changed);
-        self.formula_plan.remove(&active);
+        let extended = spill_changed.is_empty()
+            && expr
+                .as_ref()
+                .is_some_and(|expr| self.extend_formula_plan(&active, (row, col), expr));
+        if !extended {
+            self.formula_plan.remove(&active);
+            self.formula_dirty_cells.remove(&active);
+        }
         self.recalc_pending.insert(active.to_string());
-        self.formula_dirty_cells.remove(&active);
         let source = formula.to_string();
         self.formula_cells_present = true;
         self.cells_mut().insert(

@@ -8,6 +8,9 @@ pub(super) fn func_countif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if args.len() != 2 {
         return Err("COUNTIF requires 2 arguments".into());
     }
+    if let Some((offsets, _)) = range_cache::matching(&[(&args[0], &args[1])], None, cells)? {
+        return Ok(Variant::Integer(offsets.len() as i64));
+    }
     let vals = flatten_values(collect_values(&args[0], cells)?);
     let count = |crit: &Variant| {
         let pcrit = parse_criteria(crit);
@@ -23,6 +26,12 @@ pub(super) fn func_countif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("SUMIF requires 2 or 3 arguments".into());
+    }
+    let sum_range = args.get(2).unwrap_or(&args[0]);
+    if let Some((offsets, Some(area))) =
+        range_cache::matching(&[(&args[0], &args[1])], Some(sum_range), cells)?
+    {
+        return sum_at(&offsets, area, cells);
     }
     if let Some(result) = sumif_over_cells(args, cells)? {
         return Ok(result);
@@ -59,6 +68,36 @@ pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         total
     };
     Ok(as_integer_if_whole(total))
+}
+
+/// Sums the cells of `area` at `offsets`, stopping at the first error value.
+fn sum_at(offsets: &[u32], area: range_cache::Area, cells: &CellMap) -> Result<Variant, String> {
+    let mut total = 0.0;
+    for &offset in offsets {
+        let Some(value) = range_cache::value_at(cells, area, offset) else {
+            continue;
+        };
+        if let Variant::Error(error) = value {
+            return Ok(Variant::Error(error.clone()));
+        }
+        if let Ok(number) = to_float(value) {
+            total += number;
+        }
+    }
+    Ok(as_integer_if_whole(total))
+}
+
+/// The `(range, criteria)` pairs starting at `args[from]`.
+pub(super) fn criteria_pairs(
+    args: &[FormulaExpr],
+    from: usize,
+) -> Vec<(&FormulaExpr, &FormulaExpr)> {
+    args[from..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[range, criteria]| (range, criteria))
+        .collect()
 }
 
 /// `SUMIF` over two plain ranges, reading the cells in place instead of
@@ -114,6 +153,11 @@ pub(super) fn func_sumifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("SUMIFS requires sum_range then pairs of (range,criteria)".into());
     }
+    if let Some((offsets, Some(area))) =
+        range_cache::matching(&criteria_pairs(args, 1), Some(&args[0]), cells)?
+    {
+        return sum_at(&offsets, area, cells);
+    }
     let sum_vals = flatten_values(collect_values(&args[0], cells)?);
     let sum_shape = expression_shape(&args[0], cells)?;
     let n = sum_vals.len();
@@ -149,6 +193,9 @@ pub(super) fn func_sumifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
 pub(super) fn func_countifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 || !args.len().is_multiple_of(2) {
         return Err("COUNTIFS requires pairs of (range,criteria)".into());
+    }
+    if let Some((offsets, _)) = range_cache::matching(&criteria_pairs(args, 0), None, cells)? {
+        return Ok(Variant::Integer(offsets.len() as i64));
     }
     let first_shape = expression_shape(&args[0], cells)?;
     let mut ranges = Vec::new();
@@ -360,6 +407,15 @@ pub(super) fn func_rank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         return Err("RANK requires 2 or 3 arguments".into());
     }
     let num = to_float(&evaluate(&args[0], cells)?)?;
+    if let Some(sorted) = range_cache::sorted_numbers(cells, &args[1]) {
+        let ascending = args.len() == 3 && to_float(&evaluate(&args[2], cells)?)? != 0.0;
+        let before = if ascending {
+            sorted.partition_point(|&v| v < num)
+        } else {
+            sorted.len() - sorted.partition_point(|&v| v <= num)
+        };
+        return Ok(Variant::Integer(before as i64 + 1));
+    }
     let vals: Vec<f64> = collect_values(&args[1], cells)?
         .iter()
         .filter_map(as_f64)
