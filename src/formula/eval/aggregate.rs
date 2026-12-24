@@ -24,6 +24,9 @@ pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() < 2 || args.len() > 3 {
         return Err("SUMIF requires 2 or 3 arguments".into());
     }
+    if let Some(result) = sumif_over_cells(args, cells)? {
+        return Ok(result);
+    }
     let range_vals = flatten_values(collect_values(&args[0], cells)?);
     let pcrit = parse_criteria(&evaluate(&args[1], cells)?);
     let total: f64 = if args.len() == 3 {
@@ -56,6 +59,54 @@ pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         total
     };
     Ok(as_integer_if_whole(total))
+}
+
+/// `SUMIF` over two plain ranges, reading the cells in place instead of
+/// copying both ranges first. `None` for any other argument shape.
+fn sumif_over_cells(args: &[FormulaExpr], cells: &CellMap) -> Result<Option<Variant>, String> {
+    let bounds = |expr: &FormulaExpr| match expr {
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => {
+            let (top, left) = (*r1.min(r2), *c1.min(c2));
+            let (bottom, right) = (*r1.max(r2), *c1.max(c2));
+            let size = u64::from(bottom - top + 1) * u64::from(right - left + 1);
+            (size <= 1_000_000).then_some((top, left, bottom, right))
+        }
+        _ => None,
+    };
+    let Some(range) = bounds(&args[0]) else {
+        return Ok(None);
+    };
+    let sum = match args.get(2) {
+        Some(expr) => match bounds(expr) {
+            // The ranges pair up cell by cell only when they have one shape.
+            Some(sum)
+                if sum.2 - sum.0 == range.2 - range.0 && sum.3 - sum.1 == range.3 - range.1 =>
+            {
+                sum
+            }
+            _ => return Ok(None),
+        },
+        None => range,
+    };
+    let criteria = parse_criteria(&evaluate(&args[1], cells)?);
+    let empty = Variant::Empty;
+    let mut total = 0.0;
+    for row in 0..=range.2 - range.0 {
+        for col in 0..=range.3 - range.1 {
+            let tested = cell_ref(cells, range.0 + row, range.1 + col).unwrap_or(&empty);
+            if !matches_parsed(tested, &criteria) {
+                continue;
+            }
+            let added = cell_ref(cells, sum.0 + row, sum.1 + col).unwrap_or(&empty);
+            if let Variant::Error(error) = added {
+                return Ok(Some(Variant::Error(error.clone())));
+            }
+            if let Ok(number) = to_float(added) {
+                total += number;
+            }
+        }
+    }
+    Ok(Some(as_integer_if_whole(total)))
 }
 
 pub(super) fn func_sumifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

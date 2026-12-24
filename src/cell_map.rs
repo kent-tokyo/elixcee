@@ -236,9 +236,17 @@ impl CellMap {
         row.find(key.1).ok().map(|i| &row.cells[i])
     }
 
+    /// Drops the preserved error text of a cell about to change. Almost no
+    /// workbook has any, so the key is only hashed when one does.
+    fn forget_error(&mut self, key: &(u32, u32)) {
+        if !self.opaque_errors.is_empty() {
+            self.opaque_errors.remove(key);
+        }
+    }
+
     /// The cell at `key`, mutably.
     pub fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut CellContent> {
-        self.opaque_errors.remove(key);
+        self.forget_error(key);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i])
     }
@@ -262,7 +270,7 @@ impl CellMap {
 
     /// Stores `value` at `key`, returning the cell it replaced.
     pub fn insert(&mut self, key: (u32, u32), value: CellContent) -> Option<CellContent> {
-        self.opaque_errors.remove(&key);
+        self.forget_error(&key);
         let row = self.row_or_insert(key.0);
         match row.find(key.1) {
             Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
@@ -281,7 +289,7 @@ impl CellMap {
 
     /// Removes and returns the key and cell at `key`.
     pub fn remove_entry(&mut self, key: &(u32, u32)) -> Option<((u32, u32), CellContent)> {
-        self.opaque_errors.remove(key);
+        self.forget_error(key);
         let row = self.row_mut(key.0)?;
         let i = row.find(key.1).ok()?;
         let removed = (row.keys.remove(i), row.cells.remove(i));
@@ -404,7 +412,9 @@ impl CellMap {
                     }
                     write += 1;
                 } else {
-                    errors.remove(&row.keys[read]);
+                    if !errors.is_empty() {
+                        errors.remove(&row.keys[read]);
+                    }
                 }
             }
             row.keys.truncate(write);
@@ -487,7 +497,7 @@ impl<'a> Entry<'a> {
     /// The cell, inserting `make()` first if there is none.
     pub fn or_insert_with(self, make: impl FnOnce() -> CellContent) -> &'a mut CellContent {
         let key = self.key;
-        self.map.opaque_errors.remove(&key);
+        self.map.forget_error(&key);
         let row = self.map.row_or_insert(key.0);
         let i = match row.find(key.1) {
             Ok(i) => i,

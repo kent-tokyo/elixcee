@@ -6541,25 +6541,13 @@ fn range_dependencies_preserve_both_edges_of_a_real_multi_cell_cycle() {
         (1, 1, formula::parse("=SUM(A2:A100000)").unwrap()),
         (2, 1, formula::parse("=A1").unwrap()),
     ];
-    let positions: HashMap<(u32, u32), usize> = [((1, 1), 0), ((2, 1), 1)].into_iter().collect();
-    let positions_by_row: BTreeMap<u32, BTreeMap<u32, usize>> = [
-        (1, [(1, 0)].into_iter().collect()),
-        (2, [(1, 1)].into_iter().collect()),
-    ]
-    .into_iter()
-    .collect();
-    let mut first = HashSet::new();
-    collect_formula_dependencies(&cells[0].2, &positions, &positions_by_row, None, &mut first);
-    let mut second = HashSet::new();
-    collect_formula_dependencies(
-        &cells[1].2,
-        &positions,
-        &positions_by_row,
-        None,
-        &mut second,
-    );
-    assert_eq!(first, [1].into_iter().collect());
-    assert_eq!(second, [0].into_iter().collect());
+    let index = FormulaIndex::new([(1, 1), (2, 1)].into_iter());
+    let mut first = Vec::new();
+    collect_formula_dependencies(&cells[0].2, &index, None, &mut first);
+    let mut second = Vec::new();
+    collect_formula_dependencies(&cells[1].2, &index, None, &mut second);
+    assert_eq!(first, [1]);
+    assert_eq!(second, [0]);
     assert_eq!(topo_sort_formulas(&cells, None).unwrap().len(), 2);
 }
 

@@ -685,13 +685,13 @@ pub(super) fn nested_set(target: &mut Variant, fields: &[String], value: Variant
 
 pub(super) fn collect_direct_formula_inputs(
     expr: &formula::FormulaExpr,
-    refs: &mut HashSet<(u32, u32)>,
+    refs: &mut Vec<(u32, u32)>,
     ranges: &mut Vec<(u32, u32, u32, u32)>,
 ) {
     use formula::FormulaExpr::*;
     match expr {
         CellRef { col, row, .. } => {
-            refs.insert((*row, *col));
+            refs.push((*row, *col));
         }
         Range { c1, r1, c2, r2, .. } => ranges.push((
             (*r1).min(*r2),
@@ -826,16 +826,39 @@ pub(super) fn reads_only_its_references(expr: &formula::FormulaExpr) -> bool {
     }
 }
 
+/// The formula cells of one sheet, findable by position and by column.
+pub(super) struct FormulaIndex {
+    positions: HashMap<(u32, u32), usize>,
+    /// Column -> its formula cells as `(row, index)`, ordered by row.
+    by_col: BTreeMap<u32, Vec<(u32, usize)>>,
+}
+
+impl FormulaIndex {
+    pub(super) fn new(positions: impl ExactSizeIterator<Item = (u32, u32)>) -> Self {
+        let mut index = FormulaIndex {
+            positions: HashMap::with_capacity(positions.len()),
+            by_col: BTreeMap::new(),
+        };
+        for (i, (row, col)) in positions.enumerate() {
+            index.positions.insert((row, col), i);
+            index.by_col.entry(col).or_default().push((row, i));
+        }
+        for rows in index.by_col.values_mut() {
+            rows.sort_unstable();
+        }
+        index
+    }
+}
+
 /// Collect only references that point at another formula cell. Large ordinary
-/// data ranges must not be expanded into one HashSet entry per coordinate just
-/// to discover that almost none of those coordinates participate in the
-/// dependency graph.
+/// data ranges must not be expanded into one entry per coordinate just to
+/// discover that almost none of those coordinates participate in the
+/// dependency graph. `out` may repeat an index.
 pub(super) fn collect_formula_dependencies(
     expr: &formula::FormulaExpr,
-    positions: &HashMap<(u32, u32), usize>,
-    positions_by_row: &BTreeMap<u32, BTreeMap<u32, usize>>,
+    index: &FormulaIndex,
     spill_rects: Option<&HashMap<(u32, u32), SpillRect>>,
-    out: &mut HashSet<usize>,
+    out: &mut Vec<usize>,
 ) {
     use formula::FormulaExpr::*;
     match expr {
@@ -847,44 +870,46 @@ pub(super) fn collect_formula_dependencies(
                         .find_map(|(anchor, rect)| rect.contains((*row, *col)).then_some(*anchor))
                 })
                 .unwrap_or((*row, *col));
-            if let Some(&index) = positions.get(&position) {
-                out.insert(index);
+            if let Some(&i) = index.positions.get(&position) {
+                out.push(i);
             }
         }
         Range { c1, r1, c2, r2, .. } => {
-            let (rmin, rmax) = (r1.min(r2), r1.max(r2));
-            let (cmin, cmax) = (c1.min(c2), c1.max(c2));
-            for (_, columns) in positions_by_row.range(*rmin..=*rmax) {
-                for (_, &index) in columns.range(*cmin..=*cmax) {
-                    out.insert(index);
-                }
+            let (rmin, rmax) = (*r1.min(r2), *r1.max(r2));
+            let (cmin, cmax) = (*c1.min(c2), *c1.max(c2));
+            for (_, rows) in index.by_col.range(cmin..=cmax) {
+                let start = rows.partition_point(|&(row, _)| row < rmin);
+                out.extend(
+                    rows[start..]
+                        .iter()
+                        .take_while(|&&(row, _)| row <= rmax)
+                        .map(|&(_, i)| i),
+                );
             }
             if let Some(rects) = spill_rects {
                 for (anchor, rect) in rects {
-                    if spill_rect_overlaps_range(rect, *rmin, *cmin, *rmax, *cmax)
-                        && let Some(&index) = positions.get(anchor)
+                    if spill_rect_overlaps_range(rect, rmin, cmin, rmax, cmax)
+                        && let Some(&i) = index.positions.get(anchor)
                     {
-                        out.insert(index);
+                        out.push(i);
                     }
                 }
             }
         }
         BinOp { lhs, rhs, .. } => {
-            collect_formula_dependencies(lhs, positions, positions_by_row, spill_rects, out);
-            collect_formula_dependencies(rhs, positions, positions_by_row, spill_rects, out);
+            collect_formula_dependencies(lhs, index, spill_rects, out);
+            collect_formula_dependencies(rhs, index, spill_rects, out);
         }
-        UnaryMinus(inner) => {
-            collect_formula_dependencies(inner, positions, positions_by_row, spill_rects, out)
-        }
+        UnaryMinus(inner) => collect_formula_dependencies(inner, index, spill_rects, out),
         FuncCall { args, .. } => {
             for arg in args {
-                collect_formula_dependencies(arg, positions, positions_by_row, spill_rects, out);
+                collect_formula_dependencies(arg, index, spill_rects, out);
             }
         }
         Call { callee, args } => {
-            collect_formula_dependencies(callee, positions, positions_by_row, spill_rects, out);
+            collect_formula_dependencies(callee, index, spill_rects, out);
             for arg in args {
-                collect_formula_dependencies(arg, positions, positions_by_row, spill_rects, out);
+                collect_formula_dependencies(arg, index, spill_rects, out);
             }
         }
         Number(_) | Str(_) | Bool(_) | Omitted => {}
@@ -895,43 +920,45 @@ pub(super) fn collect_formula_dependencies(
 /// Returns indices into `cells` in safe evaluation order.
 /// Cells with no inter-formula dependencies appear first.
 /// Returns `Err` if a circular reference is detected.
-pub(super) fn topo_sort_formulas(
-    cells: &[(u32, u32, formula::FormulaExpr)],
+pub(super) fn topo_sort_formulas<E: std::borrow::Borrow<formula::FormulaExpr>>(
+    cells: &[(u32, u32, E)],
     spill_rects: Option<&HashMap<(u32, u32), SpillRect>>,
 ) -> Result<Vec<usize>, String> {
     let n = cells.len();
-    // map (row, col) → index in cells slice
-    let pos: HashMap<(u32, u32), usize> = cells
-        .iter()
-        .enumerate()
-        .map(|(i, (r, c, _))| ((*r, *c), i))
-        .collect();
-    let mut positions_by_row: BTreeMap<u32, BTreeMap<u32, usize>> = BTreeMap::new();
-    for (&(row, col), &index) in &pos {
-        positions_by_row.entry(row).or_default().insert(col, index);
-    }
+    let index = FormulaIndex::new(cells.iter().map(|(row, col, _)| (*row, *col)));
 
     // in_degree[i] = number of formula cells that i depends on
     let mut in_degree = vec![0usize; n];
-    // adj[j] = list of formula cells that depend on j
-    let mut adj: Vec<Vec<usize>> = vec![vec![]; n];
-
+    // (j, i): formula i depends on formula j
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut dependencies = Vec::new();
     for (i, (_, _, expr)) in cells.iter().enumerate() {
-        let mut dependencies = HashSet::new();
-        collect_formula_dependencies(
-            expr,
-            &pos,
-            &positions_by_row,
-            spill_rects,
-            &mut dependencies,
-        );
-        for j in dependencies {
+        dependencies.clear();
+        collect_formula_dependencies(expr.borrow(), &index, spill_rects, &mut dependencies);
+        dependencies.sort_unstable();
+        dependencies.dedup();
+        for &j in &dependencies {
             if j != i {
                 // skip self-reference
-                adj[j].push(i);
+                edges.push((j, i));
                 in_degree[i] += 1;
             }
         }
+    }
+    // One flat list instead of a `Vec` per formula: `dependents` holds the
+    // formulas that depend on j at `starts[j]..starts[j + 1]`.
+    let mut starts = vec![0usize; n + 1];
+    for &(j, _) in &edges {
+        starts[j + 1] += 1;
+    }
+    for j in 0..n {
+        starts[j + 1] += starts[j];
+    }
+    let mut next = starts.clone();
+    let mut dependents = vec![0usize; edges.len()];
+    for (j, i) in edges {
+        dependents[next[j]] = i;
+        next[j] += 1;
     }
 
     // Kahn's algorithm
@@ -939,7 +966,7 @@ pub(super) fn topo_sort_formulas(
     let mut order = Vec::with_capacity(n);
     while let Some(i) = queue.pop_front() {
         order.push(i);
-        for &j in &adj[i] {
+        for &j in &dependents[starts[i]..starts[i + 1]] {
             in_degree[j] -= 1;
             if in_degree[j] == 0 {
                 queue.push_back(j);

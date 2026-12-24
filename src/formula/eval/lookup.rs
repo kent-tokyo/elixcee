@@ -122,8 +122,9 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     }
 
     if exact {
+        let empty = Variant::Empty;
         for row in r1..=r2 {
-            if variant_eq(&cell_val(cells, row, c1), &key) {
+            if variant_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key) {
                 return Ok(cell_val(cells, row, ret_col as u32));
             }
         }

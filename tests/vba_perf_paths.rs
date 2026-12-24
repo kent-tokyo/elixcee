@@ -127,3 +127,42 @@ fn worksheet_functions_over_ranges_with_gaps() {
     assert_eq!(text(&vm, 4, 4), "4");
     assert_eq!(text(&vm, 5, 4), "7");
 }
+
+#[test]
+fn find_wraps_and_ignores_case_across_overlapping_areas() {
+    let vm = run(
+        "Range(\"A1\").Value = \"Alpha\"\nRange(\"A3\").Value = \"ALPHA\"\n\
+         Range(\"C1\").Value = Range(\"A1:A3\").Find(\"alpha\").Address\n\
+         Range(\"C2\").Value = Range(\"A1:A3,A1:A2\").Find(\"alp\", LookAt:=xlPart).Address",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 3), "$A$3");
+    assert_eq!(text(&vm, 2, 3), "$A$3");
+}
+
+#[test]
+fn inserting_and_deleting_rows_moves_values_and_formulas() {
+    let vm = run(
+        "For i = 1 To 6\nCells(i, 1).Value = i\nNext i\nRange(\"B6\").Formula = \"=A6*2\"\n\
+         Rows(2).Insert\nRows(4).Delete\nRange(\"D1\").Value = Range(\"A3\").Value\n\
+         Range(\"D2\").Value = Range(\"A4\").Value\nRange(\"D3\").Value = Range(\"B6\").Value",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 4), "2");
+    assert_eq!(text(&vm, 2, 4), "4");
+    assert_eq!(text(&vm, 3, 4), "12");
+}
+
+#[test]
+fn recalculation_orders_range_readers_across_sheets() {
+    let mut vm = run(
+        "Worksheets.Add\nActiveSheet.Name = \"Data\"\nRange(\"A1\").Value = 2\n\
+         Range(\"A2\").Formula = \"=A1*3\"\nRange(\"A3\").Formula = \"=SUM(A1:A2)\"\n\
+         Worksheets(1).Activate\nRange(\"A1\").Formula = \"=SUM(Data!A1:A3)\"\n\
+         Range(\"A2\").Formula = \"=SUMIF(Data!A1:A3,\"\">5\"\")\"",
+    )
+    .unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(text(&vm, 1, 1), "16");
+    assert_eq!(text(&vm, 2, 1), "14");
+}
