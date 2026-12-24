@@ -206,14 +206,10 @@ impl Vm {
                     .len();
                 self.check_collection_capacity(current_len)?;
                 if let Some(ref candidate) = key
-                    && self.collections.get(&id).is_some_and(|collection| {
-                        collection.items.iter().any(|entry| {
-                            entry
-                                .key
-                                .as_deref()
-                                .is_some_and(|existing| existing.eq_ignore_ascii_case(candidate))
-                        })
-                    })
+                    && self
+                        .collections
+                        .get(&id)
+                        .is_some_and(|collection| collection.key_position(candidate).is_some())
                 {
                     return Err(COLLECTION_DUPLICATE_KEY.to_string());
                 }
@@ -227,7 +223,6 @@ impl Vm {
                 self.collections
                     .get_mut(&id)
                     .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                    .items
                     .insert(position, CollectionEntry { value: item, key });
             }
             Stmt::CollectionRemove { target, index } => {
@@ -257,7 +252,6 @@ impl Vm {
                 self.collections
                     .get_mut(&id)
                     .ok_or_else(|| OBJECT_NOT_SET.to_string())?
-                    .items
                     .remove(position);
                 self.reclaim_unreachable_collections();
             }

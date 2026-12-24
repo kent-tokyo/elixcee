@@ -141,7 +141,6 @@ impl Vm {
                 }
                 let key = sheet_name.to_lowercase();
                 self.active_sheet = key.clone();
-                self.cell_index_dirty = true;
                 // Pushes onto the runtime With stack *as well as* swapping
                 // the active sheet: the swap is what makes an ordinary
                 // `Range(...)`/`Cells(...)` statement in the body land on
@@ -151,7 +150,6 @@ impl Vm {
                 // find an empty stack).
                 let result = self.run_with_body(WithValue::Sheet(key), body);
                 self.active_sheet = prev;
-                self.cell_index_dirty = true;
                 result?;
             }
             Stmt::SheetsAdd => {

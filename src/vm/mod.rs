@@ -497,12 +497,6 @@ pub struct Vm {
     pub(crate) scoped_named_ranges: HashMap<String, HashMap<String, String>>,
     /// User-defined types: lowercase type name → vec of (field_name, vba_type).
     type_defs: HashMap<String, Vec<(String, String)>>,
-    /// Lazy index for Cells.End queries: col → sorted set of non-empty rows.
-    col_rows: HashMap<u32, BTreeSet<u32>>,
-    /// Lazy index for Cells.End queries: row → sorted set of non-empty cols.
-    row_cols: HashMap<u32, BTreeSet<u32>>,
-    /// Set to true whenever cells change; triggers index rebuild on next End query.
-    cell_index_dirty: bool,
     /// Lazily materialized 32x32 value tiles for repeated large rectangle reads.
     /// Thread-safe interior mutability keeps the established `read_rect(&self, ...)` API
     /// and preserves the `Send + Sync` contract of the Python wrapper.
@@ -1207,9 +1201,6 @@ impl Vm {
             binary_source_sheet_order: Vec::new(),
             scoped_named_ranges: HashMap::new(),
             type_defs: HashMap::new(),
-            col_rows: HashMap::new(),
-            row_cols: HashMap::new(),
-            cell_index_dirty: true,
             cell_tile_cache: Arc::new(Mutex::new(HashMap::new())),
             cell_tile_cache_clock: Arc::new(AtomicU64::new(0)),
             next_append_rows: HashMap::new(),

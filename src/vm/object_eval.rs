@@ -998,7 +998,6 @@ impl Vm {
             self.check_area_cells(area)?;
             let prev = self.active_sheet.clone();
             self.active_sheet = r.sheet.clone();
-            self.cell_index_dirty = true;
             self.auto_event_suppression_depth += 1;
             let result = (|| -> Result<(), String> {
                 for row in area.start_row..=area.end_row {
@@ -1012,7 +1011,6 @@ impl Vm {
             let notify = result
                 .and_then(|()| self.dispatch_worksheet_change_after_range_write(&r.sheet, area));
             self.active_sheet = prev;
-            self.cell_index_dirty = true;
             notify
         } else {
             self.set_scalar_range_on_sheet(&r.sheet, area, v)?;

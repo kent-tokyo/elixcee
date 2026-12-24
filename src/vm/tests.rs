@@ -8265,8 +8265,7 @@ fn test_vba_cmp_strings() {
 }
 
 #[test]
-fn test_sheet_cells_mut_dirty_flag() {
-    // Writing via Sheets("sheet1").Cells() must invalidate the End-query index
+fn end_queries_see_cells_written_after_an_earlier_query() {
     let mut vm = Vm::new();
     vm.cells_mut().insert(
         (1, 1),
@@ -8275,10 +8274,7 @@ fn test_sheet_cells_mut_dirty_flag() {
             value: Variant::Integer(10),
         },
     );
-    // Force index rebuild
-    let _ = vm.last_nonempty_row(1, 1_048_576);
-    assert!(!vm.cell_index_dirty);
-    // Write via sheet_cells_mut (simulated by inserting through the public method)
+    assert_eq!(vm.last_nonempty_row(1, 1_048_576), 1);
     vm.cells_mut().insert(
         (5, 1),
         CellContent {
@@ -8286,9 +8282,6 @@ fn test_sheet_cells_mut_dirty_flag() {
             value: Variant::Integer(50),
         },
     );
-    // dirty flag must be set
-    assert!(vm.cell_index_dirty);
-    // Next query should rebuild and find row 5
     assert_eq!(vm.last_nonempty_row(1, 1_048_576), 5);
 }
 
@@ -12897,15 +12890,11 @@ fn write_rect_into_a_protected_sheet_does_not_error() {
 }
 
 #[test]
-fn write_rect_invalidates_the_lazy_cell_index_used_by_end_xlup() {
-    // `last_nonempty_row`/`last_nonempty_col` (VBA's `End(xlUp)`/
-    // `End(xlToLeft)`) are backed by a lazily-rebuilt index gated on
-    // `cell_index_dirty`. `write_rect` goes through `sheet_cells_mut`,
-    // which already flips that flag unconditionally -- this test pins
-    // that behavior so a bulk write followed by a VBA-side `End(xlUp)`
-    // in the same `Vm` can't silently see stale data.
+fn end_xlup_sees_a_bulk_write() {
+    // `last_nonempty_row` is VBA's `End(xlUp)`: a bulk write followed by it
+    // in the same `Vm` must not see stale data.
     let mut vm = Vm::new();
-    assert_eq!(vm.last_nonempty_row(1, 100), 1); // builds+caches the index at "empty"
+    assert_eq!(vm.last_nonempty_row(1, 100), 1);
     vm.write_rect("sheet1", (10, 1), &[vec![Variant::Integer(42)]]);
     assert_eq!(vm.last_nonempty_row(1, 100), 10);
 }
@@ -16129,4 +16118,51 @@ fn dictionary_remove_keeps_later_keys_findable() {
     assert_eq!(vm.variables["c"], Variant::Integer(3));
     assert_eq!(vm.variables["c2"], Variant::Integer(30));
     assert_eq!(vm.variables["gone"], Variant::Boolean(false));
+}
+
+#[test]
+fn end_queries_skip_empty_cells_and_far_apart_rows() {
+    let mut vm = Vm::new();
+    let cells = vm.cells_mut();
+    for (position, value) in [
+        ((3, 2), Variant::Integer(1)),
+        ((700, 2), Variant::Integer(2)),
+        ((900, 2), Variant::Empty),
+        ((5000, 1), Variant::Integer(3)),
+        ((7, 9), Variant::Empty),
+    ] {
+        cells.insert(
+            position,
+            CellContent {
+                formula: None,
+                value,
+            },
+        );
+    }
+    assert_eq!(vm.last_nonempty_row(2, 1_048_576), 700);
+    assert_eq!(vm.last_nonempty_row(2, 699), 3);
+    assert_eq!(vm.last_nonempty_row(2, 2), 1);
+    assert_eq!(vm.last_nonempty_row(4, 1_048_576), 1);
+    assert_eq!(vm.last_nonempty_col(3, 16_384), 2);
+    assert_eq!(vm.last_nonempty_col(7, 16_384), 1);
+}
+
+#[test]
+fn collection_keys_stay_correct_after_inserts_and_removes() {
+    let vm = run("Sub MySub()\n\
+                Dim c As New Collection\n\
+                c.Add 1, \"a\"\n\
+                c.Add 2, \"b\"\n\
+                c.Add 3, \"c\", \"a\"\n\
+                c.Remove \"a\"\n\
+                x = c(\"C\")\n\
+                y = c(\"b\")\n\
+                first = c(1)\n\
+                c.Add 4, \"a\"\n\
+                z = c(\"a\")\n\
+            End Sub\n");
+    assert_eq!(vm.variables["x"], Variant::Integer(3));
+    assert_eq!(vm.variables["y"], Variant::Integer(2));
+    assert_eq!(vm.variables["first"], Variant::Integer(3));
+    assert_eq!(vm.variables["z"], Variant::Integer(4));
 }

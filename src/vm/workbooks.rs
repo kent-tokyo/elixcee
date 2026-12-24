@@ -152,7 +152,6 @@ impl Vm {
             sheet_keys,
             open: true,
         });
-        self.cell_index_dirty = true;
         Ok(())
     }
 

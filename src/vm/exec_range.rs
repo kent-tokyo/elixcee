@@ -239,10 +239,8 @@ impl Vm {
                     self.ensure_sheet(&key);
                 }
                 self.active_sheet = key;
-                self.cell_index_dirty = true;
                 let result = self.do_paste(dest_addr, false);
                 self.active_sheet = prev;
-                self.cell_index_dirty = true;
                 result?;
             }
             _ => unreachable!("not a range statement"),

@@ -39,7 +39,6 @@ impl Vm {
     }
 
     pub fn cells_mut(&mut self) -> &mut CellMap {
-        self.cell_index_dirty = true;
         self.workbook_formula_tracking_valid = false;
         self.recalc_pending.insert(self.active_sheet.clone());
         self.cell_tile_cache
@@ -1918,21 +1917,5 @@ impl Vm {
     pub(super) fn insert_cols(&mut self, first: u32, count: u32) -> Result<(), String> {
         let key = self.active_sheet.clone();
         self.insert_cols_on_sheet(&key, first, count)
-    }
-
-    pub(super) fn rebuild_cell_index(&mut self) {
-        let pairs: Vec<(u32, u32)> = self
-            .cells()
-            .iter()
-            .filter(|(_, cell)| !matches!(cell.value, Variant::Empty))
-            .map(|(&(r, c), _)| (r, c))
-            .collect();
-        self.col_rows.clear();
-        self.row_cols.clear();
-        for (r, c) in pairs {
-            self.col_rows.entry(c).or_default().insert(r);
-            self.row_cols.entry(r).or_default().insert(c);
-        }
-        self.cell_index_dirty = false;
     }
 }

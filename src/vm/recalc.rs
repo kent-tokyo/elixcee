@@ -87,7 +87,6 @@ impl Vm {
             self.workbook_formula_dirty.clear();
             self.workbook_formula_tracking_valid = true;
             self.workbook_formula_structure_dirty = false;
-            self.cell_index_dirty = true;
             self.recalc_pending.clear();
             return Ok(());
         }
@@ -166,7 +165,6 @@ impl Vm {
                     cell.value = value;
                 }
             }
-            self.cell_index_dirty = true;
             self.formula_plan.insert(active, plan);
             return Ok(());
         }
@@ -251,10 +249,6 @@ impl Vm {
             {
                 cell.value = value;
             }
-        }
-        // Mark index dirty once (formula values changed, End queries may be stale)
-        if !formula_cells.is_empty() {
-            self.cell_index_dirty = true;
         }
         self.formula_dirty_cells.remove(&active);
         let position_to_index = formula_cells
@@ -497,7 +491,6 @@ impl Vm {
                 }
             }
         }
-        self.cell_index_dirty = true;
         self.next_append_rows.remove(&active);
         self.workbook_formula_dirty
             .entry(active.clone())
@@ -557,25 +550,12 @@ impl Vm {
     }
 
     /// Find the last non-empty row in `col` at or above `max_row` (xlUp).
-    /// Find the last non-empty row in `col` at or above `max_row` (xlUp).
     pub fn last_nonempty_row(&mut self, col: u32, max_row: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        self.col_rows
-            .get(&col)
-            .and_then(|rows| rows.range(..=max_row).next_back().copied())
-            .unwrap_or(1)
+        self.cells().last_value_row(col, max_row).unwrap_or(1)
     }
 
     /// Find the last non-empty column in `row` at or left of `max_col` (xlToLeft).
     pub fn last_nonempty_col(&mut self, row: u32, max_col: u32) -> u32 {
-        if self.cell_index_dirty {
-            self.rebuild_cell_index();
-        }
-        self.row_cols
-            .get(&row)
-            .and_then(|cols| cols.range(..=max_col).next_back().copied())
-            .unwrap_or(1)
+        self.cells().last_value_col(row, max_col).unwrap_or(1)
     }
 }
