@@ -179,30 +179,12 @@ pub(super) fn func_yearfrac(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     } else {
         0
     };
-    if basis == 0 || basis == 4 {
-        return Ok(Variant::Float(
-            days360_serial(start, end, basis == 4) as f64 / 360.0,
-        ));
+    if !(0..=4).contains(&basis) {
+        return Ok(Variant::Error(ExcelError::Num));
     }
-    let days = (end - start) as f64;
-    let denom = match basis {
-        2 => 360.0,
-        3 => 365.0,
-        1 => {
-            let (y1, _, _) = serial_to_ymd(start);
-            let (y2, _, _) = serial_to_ymd(end);
-            if y1 == y2 {
-                if is_leap(y1) { 366.0 } else { 365.0 }
-            } else {
-                (y1..=y2)
-                    .map(|y| if is_leap(y) { 366.0 } else { 365.0 })
-                    .sum::<f64>()
-                    / (y2 - y1 + 1) as f64
-            }
-        }
-        _ => return Ok(Variant::Error(ExcelError::Num)),
-    };
-    Ok(Variant::Float(days / denom))
+    Ok(Variant::Float(super::financial::year_fraction(
+        start, end, basis,
+    )))
 }
 
 pub(super) fn func_edate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

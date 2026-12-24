@@ -5145,7 +5145,8 @@ fn test_financial_functions() {
     assert!(
         matches!(calc("=INTRATE(1,181,95,100,2)", &c), Variant::Float(value) if (value - (100.0 / 95.0 - 1.0) / 0.5).abs() < 1e-12)
     );
-    let price_mat = 108.0 / 1.05;
+    // Less the half year of interest accrued before settlement.
+    let price_mat = 108.0 / 1.05 - 4.0;
     assert!(
         matches!(calc("=PRICEMAT(DATE(2020,7,1),DATE(2021,1,1),DATE(2020,1,1),0.08,0.1,0)", &c), Variant::Float(value) if (value - price_mat).abs() < 1e-12)
     );
@@ -5200,7 +5201,7 @@ fn test_financial_functions() {
         Variant::Float(value) if (value - 0.1).abs() < 1e-9
     ));
     let odd_last_price = match calc(
-        "=ODDLPRICE(DATE(2024,2,1),DATE(2025,3,1),DATE(2024,7,1),0.08,0.1,100,2,0)",
+        "=ODDLPRICE(DATE(2024,8,1),DATE(2025,3,1),DATE(2024,7,1),0.08,0.1,100,2,0)",
         &c,
     ) {
         Variant::Float(value) => value,
@@ -5210,7 +5211,7 @@ fn test_financial_functions() {
     assert!(matches!(
         calc(
             &format!(
-                "=ODDLYIELD(DATE(2024,2,1),DATE(2025,3,1),DATE(2024,7,1),0.08,{odd_last_price},100,2,0)"
+                "=ODDLYIELD(DATE(2024,8,1),DATE(2025,3,1),DATE(2024,7,1),0.08,{odd_last_price},100,2,0)"
             ),
             &c
         ),
@@ -5226,10 +5227,10 @@ fn test_financial_functions() {
         matches!(calc("=AMORLINC(1000,DATE(2020,1,1),DATE(2020,7,1),0,5,0.2,0)", &c), Variant::Float(value) if (value - 100.0).abs() < 1e-12)
     );
     assert!(
-        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,0,0.2,0)", &c), Variant::Float(value) if (value - 100.0).abs() < 1e-12)
+        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,0,0.2,0)", &c), Variant::Float(value) if (value - 200.0).abs() < 1e-12)
     );
     assert!(
-        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,1,0.2,0)", &c), Variant::Float(value) if (value - 360.0).abs() < 1e-12)
+        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,1,0.2,0)", &c), Variant::Float(value) if (value - 320.0).abs() < 1e-12)
     );
 }
 
