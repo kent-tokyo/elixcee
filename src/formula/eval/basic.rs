@@ -147,8 +147,16 @@ pub(super) fn collect_a_values(
     cells: &CellMap,
 ) -> Result<Vec<f64>, ExcelError> {
     let mut values = Vec::new();
-    for value in collect_all(args, cells).map_err(|_| ExcelError::Value)? {
-        append_a_value(value, &mut values)?;
+    for arg in args {
+        let is_reference = matches!(arg, FormulaExpr::Range { .. })
+            || matches!(arg, FormulaExpr::FuncCall { name, .. } if name == "OFFSET");
+        for value in collect_values(arg, cells).map_err(|_| ExcelError::Value)? {
+            match value {
+                // Text in a reference counts as 0, even text that reads as a number.
+                Variant::Str(_) if is_reference => values.push(0.0),
+                value => append_a_value(value, &mut values)?,
+            }
+        }
     }
     Ok(values)
 }
@@ -159,7 +167,7 @@ pub(super) fn func_averagea(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         Err(error) => return Ok(Variant::Error(error)),
     };
     if values.is_empty() {
-        return Err("AVERAGEA: no values".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     Ok(Variant::Float(
         values.iter().sum::<f64>() / values.len() as f64,
@@ -167,27 +175,33 @@ pub(super) fn func_averagea(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
 }
 
 pub(super) fn func_min(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.is_empty() {
+        return Err("MIN requires at least 1 argument".into());
+    }
     // Excel coerces numeric text and logical values supplied directly to MIN;
     // the same values inside a referenced range remain excluded.
     let values = match collect_direct_numeric_args(args, cells, true) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
     };
-    let min = values.into_iter().reduce(f64::min);
-    min.map(as_integer_if_whole)
-        .ok_or_else(|| "MIN: no numeric values".into())
+    Ok(as_integer_if_whole(
+        values.into_iter().reduce(f64::min).unwrap_or(0.0),
+    ))
 }
 
 pub(super) fn func_max(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.is_empty() {
+        return Err("MAX requires at least 1 argument".into());
+    }
     // Keep direct-argument coercion aligned with Excel while preserving
     // reference semantics for text and logical cells.
     let values = match collect_direct_numeric_args(args, cells, true) {
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
     };
-    let max = values.into_iter().reduce(f64::max);
-    max.map(as_integer_if_whole)
-        .ok_or_else(|| "MAX: no numeric values".into())
+    Ok(as_integer_if_whole(
+        values.into_iter().reduce(f64::max).unwrap_or(0.0),
+    ))
 }
 
 pub(super) fn func_mina(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -347,7 +361,14 @@ pub(super) fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
         }
         return Ok(Variant::Array(result.into()));
     }
-    if is_truthy(&condition) {
+    let truth = match &condition {
+        Variant::Str(_) => match condition_text(&condition) {
+            Some(truth) => truth,
+            None => return Ok(Variant::Error(ExcelError::Value)),
+        },
+        other => is_truthy(other),
+    };
+    if truth {
         evaluate(&args[1], cells)
     } else if args.len() == 3 {
         evaluate(&args[2], cells)
@@ -357,77 +378,61 @@ pub(super) fn func_if(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
 }
 
 pub(super) fn func_and(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let mut first_error = None;
-    let mut result = true;
-    for a in args {
-        match evaluate(a, cells)? {
-            Variant::Error(error) => {
-                first_error.get_or_insert(error);
-            }
-            Variant::Array(values) => {
-                for value in values {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value => result &= is_truthy(&value),
-                    }
-                }
-            }
-            Variant::VbaArray(array) => {
-                for value in array.elements {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value => result &= is_truthy(&value),
-                    }
-                }
-            }
-            value => result &= is_truthy(&value),
-        };
-    }
-    if let Some(error) = first_error {
-        return Ok(Variant::Error(error));
-    }
-    Ok(Variant::Boolean(result))
+    logical_fold(args, cells, true, |result, value| result && value)
 }
 
 pub(super) fn func_or(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    logical_fold(args, cells, false, |result, value| result || value)
+}
+
+/// AND/OR: text and blanks inside a reference are ignored, and an argument
+/// list with no logical value at all is `#VALUE!`.
+fn logical_fold(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    start: bool,
+    fold: fn(bool, bool) -> bool,
+) -> Result<Variant, String> {
     let mut first_error = None;
-    let mut result = false;
+    let mut result = start;
+    let mut seen = false;
     for a in args {
-        match evaluate(a, cells)? {
-            Variant::Error(error) => {
-                first_error.get_or_insert(error);
-            }
-            Variant::Array(values) => {
-                for value in values {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value => result |= is_truthy(&value),
-                    }
+        let is_reference = matches!(a, FormulaExpr::Range { .. })
+            || matches!(a, FormulaExpr::FuncCall { name, .. } if name == "OFFSET");
+        let values = if is_reference {
+            collect_values(a, cells)?
+        } else {
+            variant_values(evaluate(a, cells)?)
+        };
+        for value in values {
+            match value {
+                Variant::Error(error) => {
+                    first_error.get_or_insert(error);
+                }
+                Variant::Str(_) | Variant::Empty if is_reference => {}
+                value => {
+                    seen = true;
+                    result = fold(result, is_truthy(&value));
                 }
             }
-            Variant::VbaArray(array) => {
-                for value in array.elements {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value => result |= is_truthy(&value),
-                    }
-                }
-            }
-            value => result |= is_truthy(&value),
         }
     }
     if let Some(error) = first_error {
         return Ok(Variant::Error(error));
     }
+    if !seen {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     Ok(Variant::Boolean(result))
+}
+
+/// A scalar condition of IF/NOT: text must read TRUE or FALSE.
+fn condition_text(value: &Variant) -> Option<bool> {
+    match value {
+        Variant::Str(s) if s.eq_ignore_ascii_case("true") => Some(true),
+        Variant::Str(s) if s.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn func_not(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -456,6 +461,10 @@ pub(super) fn func_not(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
                 })
                 .collect(),
         )),
+        value @ Variant::Str(_) => Ok(match condition_text(&value) {
+            Some(truth) => Variant::Boolean(!truth),
+            None => Variant::Error(ExcelError::Value),
+        }),
         value => Ok(Variant::Boolean(!is_truthy(&value))),
     }
 }
@@ -684,48 +693,37 @@ pub(super) fn func_midb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
 
 // ── Rounding ──────────────────────────────────────────────────────────────────
 
-pub(super) fn round_multiplier(num_digits: i32) -> f64 {
-    10_f64.powi(num_digits)
+/// ROUND, ROUNDUP and ROUNDDOWN work on the 15 digits Excel shows, so
+/// `ROUND(1.005,2)` is 1.01 although the stored double is below 1.005.
+fn round_to(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    name: &str,
+    round: fn(f64) -> f64,
+) -> Result<Variant, String> {
+    if args.len() != 2 {
+        return Err(format!("{name} requires 2 arguments"));
+    }
+    let num = to_float(&evaluate(&args[0], cells)?)?;
+    let digits = to_float(&evaluate(&args[1], cells)?)? as i32;
+    let mult = 10_f64.powi(digits);
+    let scaled = sig15(sig15(num) * mult);
+    if !scaled.is_finite() {
+        return Ok(as_integer_if_whole(num));
+    }
+    Ok(as_integer_if_whole(round(scaled) / mult))
 }
 
 pub(super) fn func_round(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 2 {
-        return Err("ROUND requires 2 arguments".into());
-    }
-    let num = to_float(&evaluate(&args[0], cells)?)?;
-    let digits = to_float(&evaluate(&args[1], cells)?)? as i32;
-    let mult = round_multiplier(digits);
-    Ok(as_integer_if_whole((num * mult).round() / mult))
+    round_to(args, cells, "ROUND", f64::round)
 }
 
 pub(super) fn func_roundup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 2 {
-        return Err("ROUNDUP requires 2 arguments".into());
-    }
-    let num = to_float(&evaluate(&args[0], cells)?)?;
-    let digits = to_float(&evaluate(&args[1], cells)?)? as i32;
-    let mult = round_multiplier(digits);
-    let result = if num >= 0.0 {
-        (num * mult).ceil()
-    } else {
-        (num * mult).floor()
-    };
-    Ok(as_integer_if_whole(result / mult))
+    round_to(args, cells, "ROUNDUP", |x| x.abs().ceil().copysign(x))
 }
 
 pub(super) fn func_rounddown(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 2 {
-        return Err("ROUNDDOWN requires 2 arguments".into());
-    }
-    let num = to_float(&evaluate(&args[0], cells)?)?;
-    let digits = to_float(&evaluate(&args[1], cells)?)? as i32;
-    let mult = round_multiplier(digits);
-    let result = if num >= 0.0 {
-        (num * mult).floor()
-    } else {
-        (num * mult).ceil()
-    };
-    Ok(as_integer_if_whole(result / mult))
+    round_to(args, cells, "ROUNDDOWN", f64::trunc)
 }
 
 pub(super) fn func_concatenate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

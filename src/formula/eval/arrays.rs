@@ -7,8 +7,8 @@ use super::*;
 /// Element-wise boolean comparison op (for array FILTER conditions).
 pub(super) fn compare_element(op: &BinOpKind, l: &Variant, r: &Variant) -> bool {
     match op {
-        BinOpKind::Eq => variant_eq(l, r),
-        BinOpKind::Ne => !variant_eq(l, r),
+        BinOpKind::Eq => operator_eq(l, r),
+        BinOpKind::Ne => !operator_eq(l, r),
         BinOpKind::Lt => operator_cmp(l, r) == Ordering::Less,
         BinOpKind::Le => operator_cmp(l, r) != Ordering::Greater,
         BinOpKind::Gt => operator_cmp(l, r) == Ordering::Greater,

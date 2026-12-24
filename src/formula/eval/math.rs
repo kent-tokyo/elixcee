@@ -15,13 +15,16 @@ pub(super) fn func_floor(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         1.0
     };
     if sig == 0.0 {
-        return Ok(Variant::Integer(0));
+        return Ok(match num == 0.0 {
+            true => Variant::Integer(0),
+            false => Variant::Error(ExcelError::DivZero),
+        });
     }
     // A positive number with a negative significance is #NUM! in Excel.
     if num > 0.0 && sig < 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(as_integer_if_whole((num / sig).floor() * sig))
+    Ok(as_integer_if_whole(sig15(num / sig).floor() * sig))
 }
 
 /// `FLOOR.MATH(number, [significance], [mode])` and `CEILING.MATH`. The sign of
@@ -54,7 +57,7 @@ pub(super) fn func_round_math(
     if sig == 0.0 {
         return Ok(Variant::Integer(0));
     }
-    let q = num / sig;
+    let q = sig15(num / sig);
     let up = if num < 0.0 && mode != 0.0 {
         !ceiling
     } else {
@@ -81,7 +84,7 @@ pub(super) fn func_ceiling(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if num > 0.0 && sig < 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(as_integer_if_whole((num / sig).ceil() * sig))
+    Ok(as_integer_if_whole(sig15(num / sig).ceil() * sig))
 }
 
 pub(super) fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -96,7 +99,7 @@ pub(super) fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if (num < 0.0) != (mult < 0.0) {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(as_integer_if_whole((num / mult).round() * mult))
+    Ok(as_integer_if_whole(sig15(num / mult).round() * mult))
 }
 
 pub(super) fn func_precise_round(
@@ -124,7 +127,7 @@ pub(super) fn func_precise_round(
     if significance == 0.0 || num == 0.0 {
         return Ok(Variant::Integer(0));
     }
-    let quotient = num / significance;
+    let quotient = sig15(num / significance);
     let magnitude = if ceiling {
         quotient.ceil() * significance
     } else {
@@ -146,7 +149,7 @@ pub(super) fn func_even_odd(
     if !num.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let mut magnitude = num.abs().ceil();
+    let mut magnitude = sig15(num.abs()).ceil();
     if even {
         if (magnitude as i64) % 2 != 0 {
             magnitude += 1.0;
@@ -200,7 +203,11 @@ pub(super) fn func_exp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if args.len() != 1 {
         return Err("EXP requires 1 argument".into());
     }
-    Ok(Variant::Float(to_float(&evaluate(&args[0], cells)?)?.exp()))
+    let result = to_float(&evaluate(&args[0], cells)?)?.exp();
+    Ok(match result.is_finite() {
+        true => Variant::Float(result),
+        false => Variant::Error(ExcelError::Num),
+    })
 }
 
 pub(super) fn func_log(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -216,7 +223,10 @@ pub(super) fn func_log(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     } else {
         10.0
     };
-    if base <= 0.0 || base == 1.0 {
+    if base == 1.0 {
+        return Ok(Variant::Error(ExcelError::DivZero));
+    }
+    if base <= 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(Variant::Float(n.log(base)))

@@ -297,7 +297,6 @@ fn every_dispatched_function_survives_an_argument_sweep() {
     assert_eq!(
         zero_arg_values,
         [
-            "=AND() => Boolean(true)",
             "=CONCAT() => Str(\"\")",
             "=CONCATENATE() => Str(\"\")",
             "=COUNT() => Integer(0)",
@@ -306,7 +305,6 @@ fn every_dispatched_function_survives_an_argument_sweep() {
             "=LAMBDA() => Str(\"#LAMBDA\")",
             "=MAXA() => Integer(0)",
             "=MINA() => Integer(0)",
-            "=OR() => Boolean(false)",
             "=SUM() => Integer(0)",
         ]
     );

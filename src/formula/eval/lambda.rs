@@ -20,7 +20,23 @@ pub(super) fn func_trig1(
         return Err("Trig function requires 1 argument".into());
     }
     let n = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(as_integer_if_whole(f(n)))
+    let result = f(n);
+    if !result.is_finite() {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    Ok(as_integer_if_whole(result))
+}
+
+/// SIN, COS and TAN: Excel refuses arguments of 2^27 and beyond.
+pub(super) fn func_periodic(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    f: fn(f64) -> f64,
+) -> Result<Variant, String> {
+    if args.len() == 1 && to_float(&evaluate(&args[0], cells)?)?.abs() >= 134_217_728.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    func_trig1(args, cells, f)
 }
 
 pub(super) fn func_atan2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

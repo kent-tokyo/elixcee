@@ -29,6 +29,7 @@ mod combinatorics;
 mod database;
 mod datetime;
 mod engineering;
+mod excel_num;
 mod financial;
 mod info;
 mod lambda;
@@ -40,6 +41,7 @@ mod reference;
 mod statistics;
 mod text_arrays;
 mod text_fns;
+mod text_number;
 mod volatile;
 use aggregate::*;
 use arrays::*;
@@ -48,6 +50,7 @@ use combinatorics::*;
 use database::*;
 use datetime::*;
 use engineering::*;
+use excel_num::*;
 use financial::*;
 pub(crate) use info::*;
 pub(crate) use lambda::*;
@@ -59,6 +62,7 @@ pub(crate) use reference::*;
 use statistics::*;
 pub(crate) use text_arrays::*;
 use text_fns::*;
+use text_number::*;
 pub(crate) use volatile::*;
 
 // ── LET/LAMBDA name-binding stack ────────────────────────────────────────────
@@ -871,9 +875,9 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "IMCOTH" => func_imcoth(args, cells),
         // ── Trigonometry ──────────────────────────────────────────────────────
         "PI" => func_pi(args, cells),
-        "SIN" => func_trig1(args, cells, f64::sin),
-        "COS" => func_trig1(args, cells, f64::cos),
-        "TAN" => func_trig1(args, cells, f64::tan),
+        "SIN" => func_periodic(args, cells, f64::sin),
+        "COS" => func_periodic(args, cells, f64::cos),
+        "TAN" => func_periodic(args, cells, f64::tan),
         "ASIN" => func_trig1(args, cells, f64::asin),
         "ACOS" => func_trig1(args, cells, f64::acos),
         "ATAN" => func_trig1(args, cells, f64::atan),

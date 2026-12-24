@@ -102,7 +102,10 @@ fn percentrank_interpolates_between_values() {
     approx("=PERCENTRANK({1,2,2,3},2)", 0.333);
     approx("=PERCENTRANK({1,2,3,4,5,6,7,8,9,10},4.5)", 0.388);
     approx("=PERCENTRANK({5},5)", 1.0);
-    assert!(calc("=PERCENTRANK({1,2,3},9)").is_err());
+    assert_eq!(
+        calc("=PERCENTRANK({1,2,3},9)"),
+        Ok(Variant::Error(ExcelError::NA))
+    );
     assert!(calc("=PERCENTRANK({1,2,3},2,0)").is_err());
 }
 

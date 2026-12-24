@@ -37,7 +37,7 @@ pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
                 if let Variant::Error(error) = sv {
                     return Ok(Variant::Error(error.clone()));
                 }
-                if let Ok(value) = to_float(sv) {
+                if let Some(value) = as_f64(sv) {
                     total += value;
                 }
             }
@@ -51,7 +51,7 @@ pub(super) fn func_sumif(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
                 if let Variant::Error(error) = value {
                     return Ok(Variant::Error(error.clone()));
                 }
-                if let Ok(number) = to_float(value) {
+                if let Some(number) = as_f64(value) {
                     total += number;
                 }
             }
@@ -76,17 +76,18 @@ fn sumif_over_cells(args: &[FormulaExpr], cells: &CellMap) -> Result<Option<Vari
     let Some(range) = bounds(&args[0]) else {
         return Ok(None);
     };
+    // The sum range starts at its first cell and takes the criteria range's
+    // shape, whatever size was written.
     let sum = match args.get(2) {
-        Some(expr) => match bounds(expr) {
-            // The ranges pair up cell by cell only when they have one shape.
-            Some(sum)
-                if sum.2 - sum.0 == range.2 - range.0 && sum.3 - sum.1 == range.3 - range.1 =>
-            {
-                sum
-            }
-            _ => return Ok(None),
-        },
-        None => range,
+        Some(expr) => {
+            let (top, left) = match expr {
+                FormulaExpr::Range { c1, r1, c2, r2, .. } => (*r1.min(r2), *c1.min(c2)),
+                FormulaExpr::CellRef { col, row, .. } => (*row, *col),
+                _ => return Ok(None),
+            };
+            (top, left)
+        }
+        None => (range.0, range.1),
     };
     let criteria = parse_criteria(&evaluate(&args[1], cells)?);
     let empty = Variant::Empty;
@@ -101,7 +102,7 @@ fn sumif_over_cells(args: &[FormulaExpr], cells: &CellMap) -> Result<Option<Vari
             if let Variant::Error(error) = added {
                 return Ok(Some(Variant::Error(error.clone())));
             }
-            if let Ok(number) = to_float(added) {
+            if let Some(number) = as_f64(added) {
                 total += number;
             }
         }
@@ -214,7 +215,7 @@ pub(super) fn func_median(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         Err(error) => return Ok(Variant::Error(error)),
     };
     if nums.is_empty() {
-        return Err("MEDIAN: no numeric values".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let mid = nums.len() / 2;

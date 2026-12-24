@@ -95,6 +95,38 @@ pub(super) fn lookup_mode(value: &Variant) -> Result<i32, String> {
     Ok(number as i32)
 }
 
+/// Excel's approximate match: a binary search that assumes sorted data and
+/// steps over cells of another type, so unsorted data still gives the same
+/// answer as Excel rather than an error. Returns the last index whose value
+/// does not sort `past` the key.
+pub(crate) fn approximate_match(
+    len: usize,
+    value: impl Fn(usize) -> Variant,
+    key: &Variant,
+    past: Ordering,
+) -> Option<usize> {
+    let class = |v: &Variant| match v {
+        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => 0,
+        Variant::Str(_) => 1,
+        Variant::Boolean(_) => 2,
+        _ => 3,
+    };
+    let (mut lo, mut hi) = (0, len);
+    let mut best = None;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let comparable = (mid..hi).find(|&i| class(&value(i)) == class(key));
+        match comparable {
+            Some(i) if operator_cmp(&value(i), key) != past => {
+                best = Some(i);
+                lo = i + 1;
+            }
+            _ => hi = mid,
+        }
+    }
+    best
+}
+
 pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 4 {
         return Err("VLOOKUP requires 3 or 4 arguments".into());
@@ -130,39 +162,14 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         }
         Ok(Variant::Error(ExcelError::NA))
     } else {
-        let mut sorted = true;
-        for row in r1..r2 {
-            let left = cell_val(cells, row, c1);
-            let right = cell_val(cells, row + 1, c1);
-            let order = match lookup_cmp(&left, &right) {
-                Ok(order) => order,
-                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
-            };
-            if order == Ordering::Greater {
-                sorted = false;
-                break;
-            }
-        }
-        if !sorted {
-            return Ok(Variant::Error(ExcelError::NA));
-        }
-        // Binary search for largest row where cell <= key (data assumed sorted ascending)
-        let (mut lo, mut hi) = (r1 as i64, r2 as i64);
-        let mut best: Option<u32> = None;
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            match lookup_cmp(&cell_val(cells, mid as u32, c1), &key) {
-                Ok(Ordering::Less) | Ok(Ordering::Equal) => {
-                    best = Some(mid as u32);
-                    lo = mid + 1;
-                }
-                _ => {
-                    hi = mid - 1;
-                }
-            }
-        }
-        Ok(best
-            .map(|row| cell_val(cells, row, ret_col as u32))
+        let at = approximate_match(
+            (r2 - r1 + 1) as usize,
+            |i| cell_val(cells, r1 + i as u32, c1),
+            &key,
+            Ordering::Greater,
+        );
+        Ok(at
+            .map(|i| cell_val(cells, r1 + i as u32, ret_col as u32))
             .unwrap_or(Variant::Error(ExcelError::NA)))
     }
 }
@@ -202,39 +209,14 @@ pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         }
         Ok(Variant::Error(ExcelError::NA))
     } else {
-        let mut sorted = true;
-        for col in c1..c2 {
-            let left = cell_val(cells, r1, col);
-            let right = cell_val(cells, r1, col + 1);
-            let order = match lookup_cmp(&left, &right) {
-                Ok(order) => order,
-                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
-            };
-            if order == Ordering::Greater {
-                sorted = false;
-                break;
-            }
-        }
-        if !sorted {
-            return Ok(Variant::Error(ExcelError::NA));
-        }
-        // Binary search for largest col where cell <= key (data assumed sorted ascending)
-        let (mut lo, mut hi) = (c1 as i64, c2 as i64);
-        let mut best: Option<u32> = None;
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            match lookup_cmp(&cell_val(cells, r1, mid as u32), &key) {
-                Ok(Ordering::Less) | Ok(Ordering::Equal) => {
-                    best = Some(mid as u32);
-                    lo = mid + 1;
-                }
-                _ => {
-                    hi = mid - 1;
-                }
-            }
-        }
-        Ok(best
-            .map(|col| cell_val(cells, ret_row, col))
+        let at = approximate_match(
+            (c2 - c1 + 1) as usize,
+            |i| cell_val(cells, r1, c1 + i as u32),
+            &key,
+            Ordering::Greater,
+        );
+        Ok(at
+            .map(|i| cell_val(cells, ret_row, c1 + i as u32))
             .unwrap_or(Variant::Error(ExcelError::NA)))
     }
 }
@@ -405,56 +387,16 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         None => vals,
     };
 
-    if matches!(mtype, 1 | -1) {
-        let ascending = mtype == 1;
-        let mut sorted = true;
-        for pair in vals.windows(2) {
-            let order = match lookup_cmp(&pair[0], &pair[1]) {
-                Ok(order) => order,
-                Err(_) => return Ok(Variant::Error(ExcelError::Value)),
-            };
-            if (ascending && order == Ordering::Greater) || (!ascending && order == Ordering::Less)
-            {
-                sorted = false;
-                break;
-            }
-        }
-        if !sorted {
-            return Ok(Variant::Error(ExcelError::NA));
-        }
-    }
-
-    match mtype {
-        1 => {
-            let mut best = None;
-            for (i, v) in vals.iter().enumerate() {
-                if matches!(
-                    lookup_cmp(v, &key),
-                    Ok(Ordering::Less) | Ok(Ordering::Equal)
-                ) {
-                    best = Some(i);
-                }
-            }
-            Ok(best
-                .map(|i| Variant::Integer((i + 1) as i64))
-                .unwrap_or(Variant::Error(ExcelError::NA)))
-        }
-        -1 => {
-            let mut best = None;
-            for (i, v) in vals.iter().enumerate() {
-                if matches!(
-                    lookup_cmp(v, &key),
-                    Ok(Ordering::Greater) | Ok(Ordering::Equal)
-                ) {
-                    best = Some(i);
-                }
-            }
-            Ok(best
-                .map(|i| Variant::Integer((i + 1) as i64))
-                .unwrap_or(Variant::Error(ExcelError::NA)))
-        }
-        _t => Ok(Variant::Error(ExcelError::Value)),
-    }
+    let past = match mtype {
+        1 => Ordering::Greater,
+        _ => Ordering::Less,
+    };
+    Ok(found(approximate_match(
+        vals.len(),
+        |i| vals[i].clone(),
+        &key,
+        past,
+    )))
 }
 
 pub(super) fn pivot_reference_bounds(expr: &FormulaExpr) -> Option<(u32, u32, u32, u32)> {
@@ -797,6 +739,7 @@ pub(super) enum ParsedCriteria {
     Wildcard(String),        // "a*b": wildcard (pre-uppercased)
     CompNum(CompOp, f64),    // ">5", ">=3": numeric comparison
     CompStr(CompOp, String), // ">b": case-insensitive text comparison
+    NotWildcard(String),     // "<>a*"
 }
 
 pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
@@ -826,7 +769,11 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
             if let Ok(n) = rest.parse::<f64>() {
                 ParsedCriteria::CompNum(CompOp::Ne, n)
             } else {
-                ParsedCriteria::NeStr(rest.to_string())
+                if rest.contains('*') || rest.contains('?') {
+                    ParsedCriteria::NotWildcard(rest.to_uppercase())
+                } else {
+                    ParsedCriteria::NeStr(rest.to_string())
+                }
             }
         }
         Some(op) => match rest.parse::<f64>() {
@@ -849,7 +796,14 @@ pub(super) fn parse_criteria(crit: &Variant) -> ParsedCriteria {
 pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
     match crit {
         ParsedCriteria::Direct(v) => variant_eq(val, v),
-        ParsedCriteria::EqNum(v) => variant_eq(val, v),
+        ParsedCriteria::EqNum(v) => match val {
+            Variant::Str(s) => s
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|n| variant_eq(&Variant::Float(n), v)),
+            _ => variant_eq(val, v),
+        },
+        ParsedCriteria::NotWildcard(p) => !wildcard_match(&to_str(val).to_uppercase(), p),
         ParsedCriteria::EqStr(s) => match val {
             Variant::Str(vs) => vs.eq_ignore_ascii_case(s),
             Variant::Empty => s.is_empty(),
@@ -861,16 +815,20 @@ pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
             _ => !to_str(val).eq_ignore_ascii_case(s),
         },
         ParsedCriteria::Wildcard(p) => wildcard_match(&to_str(val).to_uppercase(), p),
-        ParsedCriteria::CompNum(op, n) => match to_float(val) {
-            Ok(v) => match op {
-                CompOp::Gt => v > *n,
-                CompOp::Ge => v >= *n,
-                CompOp::Lt => v < *n,
-                CompOp::Le => v <= *n,
-                CompOp::Ne => (v - n).abs() > f64::EPSILON,
-            },
-            Err(_) => false,
-        },
+        ParsedCriteria::CompNum(op, n) => {
+            let number = match val {
+                Variant::Date(d) => Some(*d as f64),
+                value => as_f64(value),
+            };
+            match (op, number) {
+                (CompOp::Ne, v) => v.is_none_or(|v| !num_eq(v, *n)),
+                (_, None) => false,
+                (CompOp::Gt, Some(v)) => num_cmp(v, *n) == Ordering::Greater,
+                (CompOp::Ge, Some(v)) => num_cmp(v, *n) != Ordering::Less,
+                (CompOp::Lt, Some(v)) => num_cmp(v, *n) == Ordering::Less,
+                (CompOp::Le, Some(v)) => num_cmp(v, *n) != Ordering::Greater,
+            }
+        }
         ParsedCriteria::CompStr(op, text) => match val {
             Variant::Str(value) => {
                 let value = value.to_uppercase();

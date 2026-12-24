@@ -347,8 +347,8 @@
 =SUBTOTAL(111,D1:D8,E1:E8) => #DIV/0!
 =SUBTOTAL(111,D1:D8) => 525
 =AGGREGATE(14,6,E1:E8) => ERR AGGREGATE LARGE/SMALL requires ref and k
-=AGGREGATE(14,6,E1:E8,9) => ERR AGGREGATE: k out of range
-=AGGREGATE(16,6,E1:E8,2) => ERR PERCENTILE: k is out of range
+=AGGREGATE(14,6,E1:E8,9) => #NUM!
+=AGGREGATE(16,6,E1:E8,2) => #NUM!
 =AGGREGATE(20,0,D1:D8) => ERR AGGREGATE PERCENTRANK requires ref, x, and optional significance
 =AGGREGATE(1,8,D1:D8) => #VALUE!
 =AGGREGATE(1,0) => ERR AGGREGATE requires at least 3 arguments

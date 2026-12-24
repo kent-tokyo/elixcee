@@ -6,11 +6,7 @@ use super::*;
 // is_leap/days_in_month/serial_to_ymd moved to elixcee-types (Phase 2A),
 // imported near the top of this file; serial_to_ymd_pub (a pure wrapper
 // around serial_to_ymd) is dropped now that serial_to_ymd is itself pub.
-// date_to_serial and serial_to_display below are eval.rs-local and stay —
-// serial_to_display in particular is a separate, pre-existing private
-// duplicate of elixcee-types::serial_to_display (same computation, kept
-// as-is rather than deleted, since removing it is a behavior-affecting
-// edit beyond what a pure extraction covers).
+// date_to_serial below is eval.rs-local and stays.
 
 /// Excel serial date: Jan 1 1900 = 1. Includes the Excel leap-year bug (Feb 29 1900 = 60).
 pub(super) fn date_to_serial(y: i32, m: u32, d: u32) -> i64 {
@@ -29,11 +25,6 @@ pub(super) fn date_to_serial(y: i32, m: u32, d: u32) -> i64 {
         serial += 1;
     }
     serial
-}
-
-pub(super) fn serial_to_display(s: i64) -> String {
-    let (y, m, d) = serial_to_ymd(s);
-    format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
 pub(super) fn today_serial() -> i64 {

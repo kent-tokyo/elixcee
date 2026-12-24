@@ -1,27 +1,27 @@
 =DATEVALUE("5 Jan 2020") => Date(43835)
-=MONTH("Jan 5, 2020") => ERR Cannot convert 'Jan 5, 2020' to a number
+=MONTH("Jan 5, 2020") => 1
 =DATEVALUE("5 February 2020") => Date(43866)
-=MONTH("February 5, 2020") => ERR Cannot convert 'February 5, 2020' to a number
+=MONTH("February 5, 2020") => 2
 =DATEVALUE("5 mar 2020") => Date(43895)
-=MONTH("mar 5, 2020") => ERR Cannot convert 'mar 5, 2020' to a number
+=MONTH("mar 5, 2020") => 3
 =DATEVALUE("5 April 2020") => Date(43926)
-=MONTH("April 5, 2020") => ERR Cannot convert 'April 5, 2020' to a number
+=MONTH("April 5, 2020") => 4
 =DATEVALUE("5 May 2020") => Date(43956)
-=MONTH("May 5, 2020") => ERR Cannot convert 'May 5, 2020' to a number
+=MONTH("May 5, 2020") => 5
 =DATEVALUE("5 jun 2020") => Date(43987)
-=MONTH("jun 5, 2020") => ERR Cannot convert 'jun 5, 2020' to a number
+=MONTH("jun 5, 2020") => 6
 =DATEVALUE("5 July 2020") => Date(44017)
-=MONTH("July 5, 2020") => ERR Cannot convert 'July 5, 2020' to a number
+=MONTH("July 5, 2020") => 7
 =DATEVALUE("5 Aug 2020") => Date(44048)
-=MONTH("Aug 5, 2020") => ERR Cannot convert 'Aug 5, 2020' to a number
+=MONTH("Aug 5, 2020") => 8
 =DATEVALUE("5 Sept 2020") => Date(44079)
 =MONTH("Sept 5, 2020") => ERR Cannot convert 'Sept 5, 2020' to a number
 =DATEVALUE("5 October 2020") => Date(44109)
-=MONTH("October 5, 2020") => ERR Cannot convert 'October 5, 2020' to a number
+=MONTH("October 5, 2020") => 10
 =DATEVALUE("5 nov 2020") => Date(44140)
-=MONTH("nov 5, 2020") => ERR Cannot convert 'nov 5, 2020' to a number
+=MONTH("nov 5, 2020") => 11
 =DATEVALUE("5 December 2020") => Date(44170)
-=MONTH("December 5, 2020") => ERR Cannot convert 'December 5, 2020' to a number
+=MONTH("December 5, 2020") => 12
 =DATEVALUE("5 Foo 2020") => ERR DATEVALUE: cannot parse '5 Foo 2020'
 =MONTH("Foo 5, 2020") => ERR Cannot convert 'Foo 5, 2020' to a number
 =EUROCONVERT(100,"BEF","EUR") => 2.48

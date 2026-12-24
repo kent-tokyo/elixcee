@@ -971,10 +971,7 @@ fn test_match_exact() {
         calc("=MATCH(25,A1:A3,-1)", &descending),
         Variant::Integer(1)
     );
-    assert_eq!(
-        calc("=MATCH(25,A1:A3,1)", &descending),
-        Variant::Error(ExcelError::NA)
-    );
+    assert_eq!(calc("=MATCH(25,A1:A3,1)", &descending), Variant::Integer(3));
 
     let incomparable = cells_from(&[
         ((1, 1), Variant::Integer(10)),
@@ -2170,10 +2167,7 @@ fn test_lookup_xmatch() {
         ((2, 1), Variant::Integer(3)),
         ((3, 1), Variant::Integer(2)),
     ]);
-    assert_eq!(
-        calc("=LOOKUP(2,A1:A3,B1:B3)", &unsorted),
-        Variant::Error(ExcelError::NA)
-    );
+    assert_eq!(calc("=LOOKUP(2,A1:A3,B1:B3)", &unsorted), Variant::Empty);
 
     let errored = cells_from(&[
         ((1, 1), Variant::Integer(1)),
@@ -3064,7 +3058,7 @@ fn test_hlookup_row_index_bounds() {
 }
 
 #[test]
-fn test_approximate_lookup_requires_sorted_keys() {
+fn test_approximate_lookup_binary_searches_unsorted_keys() {
     let vlookup = cells_from(&[
         ((1, 1), Variant::Integer(1)),
         ((1, 2), Variant::Str("one".into())),
@@ -3075,7 +3069,7 @@ fn test_approximate_lookup_requires_sorted_keys() {
     ]);
     assert_eq!(
         calc("=VLOOKUP(2,A1:B3,2,TRUE)", &vlookup),
-        Variant::Error(ExcelError::NA)
+        Variant::Str("one".into())
     );
 
     let hlookup = cells_from(&[
@@ -3088,7 +3082,7 @@ fn test_approximate_lookup_requires_sorted_keys() {
     ]);
     assert_eq!(
         calc("=HLOOKUP(2,A1:C2,2,TRUE)", &hlookup),
-        Variant::Error(ExcelError::NA)
+        Variant::Str("one".into())
     );
 }
 
