@@ -548,9 +548,8 @@ impl Vm {
             return Err("ShowAllData method of Worksheet class failed (Error 1004)".to_string());
         }
         if let Some(((r1, _), (r2, _))) = self.advanced_filters.remove(sheet) {
-            for row in (r1 + 1)..=r2 {
-                self.set_row_hidden_on_sheet(sheet, row, false);
-            }
+            let shown: Vec<_> = ((r1 + 1)..=r2).map(|row| (row, false)).collect();
+            self.set_rows_hidden_on_sheet(sheet, &shown);
         }
         self.show_all_autofilter_data(sheet)
     }
@@ -647,9 +646,10 @@ impl Vm {
                     keep
                 };
                 let kept: HashSet<u32> = keep.into_iter().collect();
-                for row in (list.start_row + 1)..=list.end_row {
-                    self.set_row_hidden_on_sheet(&sheet, row, !kept.contains(&row));
-                }
+                let changes: Vec<_> = ((list.start_row + 1)..=list.end_row)
+                    .map(|row| (row, !kept.contains(&row)))
+                    .collect();
+                self.set_rows_hidden_on_sheet(&sheet, &changes);
                 self.advanced_filters.insert(sheet, merge_rect(list));
                 Ok(())
             }

@@ -173,6 +173,25 @@ pub(super) fn func_averageif(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     if args.len() < 2 || args.len() > 3 {
         return Err("AVERAGEIF requires 2 or 3 arguments".into());
     }
+    let avg_range = args.get(2).unwrap_or(&args[0]);
+    if let Some((offsets, Some(area))) =
+        range_cache::matching(&[(&args[0], &args[1])], Some(avg_range), cells)?
+    {
+        let mut nums = Vec::new();
+        for &offset in &offsets {
+            let value = range_cache::value_at(cells, area, offset).unwrap_or(&Variant::Empty);
+            if let Variant::Error(error) = value {
+                return Ok(Variant::Error(error.clone()));
+            }
+            if let Ok(number) = to_float(value) {
+                nums.push(number);
+            }
+        }
+        if nums.is_empty() {
+            return Err("AVERAGEIF: no matching values".into());
+        }
+        return Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64));
+    }
     let range_vals = flatten_values(collect_values(&args[0], cells)?);
     let pcrit = parse_criteria(&evaluate(&args[1], cells)?);
     let avg_vals = if args.len() == 3 {
@@ -248,6 +267,13 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 2 {
         return Err("LARGE requires 2 arguments".into());
     }
+    if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
+        let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+        if k == 0 || k > sorted.len() {
+            return Err("LARGE: k out of range".into());
+        }
+        return Ok(as_integer_if_whole(sorted[sorted.len() - k]));
+    }
     let mut nums: Vec<f64> = collect_values(&args[0], cells)?
         .iter()
         .filter_map(as_f64)
@@ -264,6 +290,13 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 2 {
         return Err("SMALL requires 2 arguments".into());
     }
+    if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
+        let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+        if k == 0 || k > sorted.len() {
+            return Err("SMALL: k out of range".into());
+        }
+        return Ok(as_integer_if_whole(sorted[k - 1]));
+    }
     let mut nums: Vec<f64> = collect_values(&args[0], cells)?
         .iter()
         .filter_map(as_f64)
@@ -279,6 +312,23 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 pub(super) fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("MAXIFS requires max_range then pairs".into());
+    }
+    if let Some((offsets, Some(area))) =
+        range_cache::matching(&criteria_pairs(args, 1), Some(&args[0]), cells)?
+    {
+        let mut best: Option<f64> = None;
+        for &offset in &offsets {
+            let value = range_cache::value_at(cells, area, offset).unwrap_or(&Variant::Empty);
+            if let Variant::Error(error) = value {
+                return Ok(Variant::Error(error.clone()));
+            }
+            if let Some(number) = as_f64(value) {
+                best = Some(best.map_or(number, |current| current.max(number)));
+            }
+        }
+        return best
+            .map(as_integer_if_whole)
+            .ok_or_else(|| "MAXIFS: no matching values".into());
     }
     let max_vals = flatten_values(collect_values(&args[0], cells)?);
     let max_shape = expression_shape(&args[0], cells)?;
@@ -316,6 +366,23 @@ pub(super) fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
 pub(super) fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len().is_multiple_of(2) {
         return Err("MINIFS requires min_range then pairs".into());
+    }
+    if let Some((offsets, Some(area))) =
+        range_cache::matching(&criteria_pairs(args, 1), Some(&args[0]), cells)?
+    {
+        let mut best: Option<f64> = None;
+        for &offset in &offsets {
+            let value = range_cache::value_at(cells, area, offset).unwrap_or(&Variant::Empty);
+            if let Variant::Error(error) = value {
+                return Ok(Variant::Error(error.clone()));
+            }
+            if let Some(number) = as_f64(value) {
+                best = Some(best.map_or(number, |current| current.min(number)));
+            }
+        }
+        return best
+            .map(as_integer_if_whole)
+            .ok_or_else(|| "MINIFS: no matching values".into());
     }
     let min_vals = flatten_values(collect_values(&args[0], cells)?);
     let min_shape = expression_shape(&args[0], cells)?;

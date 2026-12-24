@@ -567,6 +567,7 @@ pub(crate) fn recalculate(
     };
     let anchors = std::rc::Rc::new(anchors);
     let mut extent: Option<eval::UsedExtent> = None;
+    let _shared = eval::range_cache::Scope::new(&merged);
     for i in evaluation {
         if !selected[i] {
             continue;
@@ -601,6 +602,7 @@ pub(crate) fn recalculate(
                 value: value.clone(),
             },
         );
+        eval::range_cache::note_write(mapped_row, col);
         if let Some(cell) = sheets
             .get_mut(actual_sheet)
             .and_then(|cells| cells.get_mut(&(row, col)))
