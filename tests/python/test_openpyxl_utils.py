@@ -83,9 +83,22 @@ def check_load_error() -> None:
         raise AssertionError("a broken file must raise InvalidFileException")
 
 
+def check_write_only() -> None:
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Data")
+    bold = openpyxl.cell.WriteOnlyCell(ws, value=3)
+    bold.font = openpyxl.styles.Font(bold=True)
+    ws.append([1, bold])
+    assert wb.sheetnames == ["Data"] and ws["B1"].value == 3 and ws["B1"].font.bold
+    size = openpyxl.worksheet.dimensions.ColumnDimension(ws, index="A", width=33)
+    ws.column_dimensions["A"] = size
+    assert ws.column_dimensions["A"].width == 33
+
+
 if __name__ == "__main__":
     check_utils()
     check_translator()
     check_sheet_apis()
     check_load_error()
+    check_write_only()
     print("ok")

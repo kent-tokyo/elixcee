@@ -1154,6 +1154,9 @@ pub(crate) struct ChartCreation {
     pub to_col: u32,
     /// Name of the first series (`add_chart` calls it "Series 1").
     pub first_title: Option<String>,
+    pub first_sizes: String,
+    pub first_size_cache: Vec<Variant>,
+    pub first_style: SeriesStyle,
     pub options: ChartOptions,
 }
 
@@ -1170,6 +1173,52 @@ pub struct ChartOptions {
     pub legend: Option<String>,
     /// Size in EMUs; used only by charts anchored on one cell.
     pub size_emu: (u64, u64),
+    /// Data labels on every series.
+    pub labels: Option<DataLabels>,
+    /// Scale, number format and visibility of the category (or x) axis.
+    pub x_axis: AxisStyle,
+    /// The same for the value axis.
+    pub y_axis: AxisStyle,
+}
+
+/// What a chart's data labels show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DataLabels {
+    pub value: bool,
+    pub category: bool,
+    pub series_name: bool,
+    pub percent: bool,
+}
+
+/// Settings for one chart axis; the default is Excel's automatic axis.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AxisStyle {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub number_format: Option<String>,
+    pub hide_gridlines: bool,
+    pub hidden: bool,
+}
+
+/// How one series is drawn. Colors are `RRGGBB`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SeriesStyle {
+    pub fill: Option<String>,
+    pub line: Option<String>,
+    /// Line width in EMUs.
+    pub line_width: Option<u32>,
+    pub smooth: bool,
+    /// Marker symbol such as `circle`, `square` or `none`.
+    pub marker: Option<String>,
+    /// Fill colors of single points, by 0-based index.
+    pub points: Vec<(u32, String)>,
+    /// `exp`, `linear`, `log`, `movingAvg`, `poly` or `power`.
+    pub trendline: Option<String>,
+    /// Draw this series as another chart type over the main one (`bar`,
+    /// `line` or `area`).
+    pub kind: Option<String>,
+    /// Plot this series against a second value axis on the right.
+    pub secondary: bool,
 }
 
 /// One series of a chart added with `add_sheet_chart`. A `title` starting
@@ -1180,6 +1229,9 @@ pub struct SheetChartSeries {
     /// Category labels, or the x values of a scatter chart.
     pub categories: String,
     pub title: Option<String>,
+    /// Bubble sizes of a bubble chart.
+    pub sizes: String,
+    pub style: SeriesStyle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1189,6 +1241,9 @@ pub(crate) struct ChartCreationSeries {
     pub category_cache: Vec<Variant>,
     pub value_cache: Vec<Variant>,
     pub title: Option<String>,
+    pub sizes: String,
+    pub size_cache: Vec<Variant>,
+    pub style: SeriesStyle,
 }
 
 /// A bounded edit to the textual title of one existing chart part.
@@ -1513,6 +1568,12 @@ pub(super) struct FormulaPlan {
     pub(super) position_to_index: HashMap<(u32, u32), usize>,
     pub(super) reverse: HashMap<(u32, u32), Vec<usize>>,
     pub(super) range_dependents: Vec<((u32, u32, u32, u32), usize)>,
+    /// Every formula uses only functions whose inputs `reverse` and
+    /// `range_dependents` list in full, so a value edit cannot change a result
+    /// the plan does not know about.
+    pub(super) value_edit_safe: bool,
+    /// Single-cell edits tracked since the last recalculation.
+    pub(super) tracked_edits: u32,
 }
 
 pub(super) const MAX_EDIT_HISTORY: usize = 128;

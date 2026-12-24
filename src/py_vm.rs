@@ -1043,9 +1043,9 @@ impl PyVm {
     /// Add a chart to a sheet, with its top-left corner on *cell*. *series* is
     /// a list of dicts with ``values``, ``categories`` and ``title``.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (chart_type, series, cell = "E2", title = None, x_title = None, y_title = None, legend = Some("r"), grouping = None, horizontal = false, width = 15.0, height = 7.5, sheet = None))]
+    #[pyo3(signature = (chart_type, series, cell = "E2", title = None, x_title = None, y_title = None, legend = Some("r"), grouping = None, horizontal = false, width = 15.0, height = 7.5, sheet = None, options = None))]
     #[pyo3(
-        text_signature = "($self, chart_type, series, cell=\"E2\", title=None, x_title=None, y_title=None, legend=\"r\", grouping=None, horizontal=False, width=15.0, height=7.5, sheet=None)"
+        text_signature = "($self, chart_type, series, cell=\"E2\", title=None, x_title=None, y_title=None, legend=\"r\", grouping=None, horizontal=False, width=15.0, height=7.5, sheet=None, options=None)"
     )]
     pub(super) fn add_sheet_chart(
         &mut self,
@@ -1061,6 +1061,7 @@ impl PyVm {
         width: f64,
         height: f64,
         sheet: Option<&str>,
+        options: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let value_error = PyErr::new::<pyo3::exceptions::PyValueError, _>;
         let (anchor, _) = validate_range_addr(cell).map_err(value_error)?;
@@ -1078,18 +1079,25 @@ impl PyVm {
                         .ok_or_else(|| value_error("a series needs values".into()))?,
                     categories: dict_str(item, "categories")?.unwrap_or_default(),
                     title: dict_str(item, "title")?,
+                    sizes: dict_str(item, "sizes")?.unwrap_or_default(),
+                    style: series_style(item)?,
                 })
             })
             .collect::<PyResult<Vec<_>>>()?;
         const EMU_PER_CM: f64 = 360_000.0;
-        let options = vm::ChartOptions {
+        let extra = options;
+        let mut options = vm::ChartOptions {
             horizontal,
             grouping: grouping.map(str::to_owned),
             x_title,
             y_title,
             legend: legend.map(str::to_owned),
             size_emu: ((width * EMU_PER_CM) as u64, (height * EMU_PER_CM) as u64),
+            ..Default::default()
         };
+        if let Some(extra) = extra {
+            apply_chart_options(&extra, &mut options)?;
+        }
         self.inner
             .add_chart_on_sheet(&key, chart_type, series, anchor, title, options)
             .map_err(value_error)
@@ -1950,6 +1958,21 @@ impl PyVm {
             .sheet_number_formats(&key)
             .map(|(&pos, code)| (pos, code.clone()))
             .collect())
+    }
+
+    #[pyo3(signature = (row, col, sheet = None))]
+    pub(super) fn _mark_error_cell(
+        &mut self,
+        row: u32,
+        col: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<()> {
+        let key = self
+            .inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        self.inner.mark_error_cell(&key, (row, col));
+        Ok(())
     }
 
     /// Positions of Excel error cells whose codes are not modeled by the VM.
@@ -4556,6 +4579,18 @@ impl PyVm {
         self.inner
             .set_defined_name(name, sheet, refers_to)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    #[pyo3(signature = (sheet))]
+    pub(super) fn _local_defined_names(
+        &self,
+        sheet: &str,
+    ) -> PyResult<std::collections::HashMap<String, String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(Some(sheet))
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        Ok(self.inner.local_defined_names(&key))
     }
 
     /// Removes the defined name *name* (workbook scope, or local to *sheet*).

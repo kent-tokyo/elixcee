@@ -495,6 +495,9 @@ pub struct Vm {
     pub(crate) binary_source_sheet_order: Vec<String>,
     /// Sheet-local named ranges: lowercase sheet key -> lowercase name -> A1 range.
     pub(crate) scoped_named_ranges: HashMap<String, HashMap<String, String>>,
+    /// Every sheet-local name of the loaded file, as written:
+    /// `(sheet key, name, formula text)`.
+    pub(crate) loaded_local_names: Vec<(String, String, String)>,
     /// User-defined types: lowercase type name → vec of (field_name, vba_type).
     type_defs: HashMap<String, Vec<(String, String)>>,
     /// Lazily materialized 32x32 value tiles for repeated large rectangle reads.
@@ -1200,6 +1203,7 @@ impl Vm {
             binary_source_defined_names: Vec::new(),
             binary_source_sheet_order: Vec::new(),
             scoped_named_ranges: HashMap::new(),
+            loaded_local_names: Vec::new(),
             type_defs: HashMap::new(),
             cell_tile_cache: Arc::new(Mutex::new(HashMap::new())),
             cell_tile_cache_clock: Arc::new(AtomicU64::new(0)),

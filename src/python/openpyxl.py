@@ -542,12 +542,23 @@ _SHEET_VIEW_FIELDS = {
 }
 
 
+class _Selection:
+    def __init__(self, cell: str) -> None:
+        self.activeCell = self.sqref = cell
+
+
 class _SheetView:
     """``ws.sheet_view``: zoomScale, showGridLines, showRowColHeaders,
     showZeros, rightToLeft."""
 
     def __init__(self, ws: "Worksheet") -> None:
         object.__setattr__(self, "_ws", ws)
+
+    @property
+    def selection(self) -> list:
+        """The cursor cell of each pane (read only)."""
+        frozen = self._ws.freeze_panes
+        return [_Selection(frozen or "A1")]
 
     def __getattr__(self, name: str) -> Any:
         key = _SHEET_VIEW_FIELDS.get(name)
@@ -1236,6 +1247,15 @@ class Translator:
 # ── utils ──────────────────────────────────────────────────────────────────
 
 
+# The control characters XML cannot hold, as openpyxl rejects them.
+_ILLEGAL_RE = _re.compile(r"[\000-\010\013\014\016-\037]")
+
+
+def _check_text(value: str) -> None:
+    if _ILLEGAL_RE.search(value):
+        raise IllegalCharacterError(f"{value!r} cannot be used in worksheets.")
+
+
 class IllegalCharacterError(Exception):
     """``openpyxl.utils.exceptions.IllegalCharacterError``."""
 
@@ -1789,12 +1809,12 @@ def _style_property(part: str) -> property:
     kind = _STYLE_PARTS[part]
 
     def get(cell: "Cell") -> Any:
-        return kind._from_dict(cell._style()[part])
+        return kind._from_dict(cell._style_dict()[part])
 
     def set_(cell: "Cell", value: Any) -> None:
         if not isinstance(value, kind):
             raise TypeError(f"cell.{part} must be a {kind.__name__}")
-        current = cell._style()[part]
+        current = cell._style_dict()[part]
         cell.parent._vm.set_style(
             cell.coordinate, sheet=cell.parent.title, **{part: value._to_dict(current)}
         )
@@ -1900,6 +1920,50 @@ def FormulaRule(
         stop_if_true=bool(stopIfTrue),
         **_rule_style(font, fill),
     )
+
+
+class DifferentialStyle:
+    """``openpyxl.styles.differential.DifferentialStyle``: the font and fill a
+    conditional format applies."""
+
+    def __init__(self, font: "Font | None" = None, fill: "PatternFill | None" = None,
+                 border: Any = None) -> None:
+        if border is not None:
+            raise ValueError("borders in conditional formats are not supported")
+        self.font, self.fill = font, fill
+
+
+def Rule(
+    type: str,
+    dxf: DifferentialStyle | None = None,
+    operator: str | None = None,
+    formula: list | None = None,
+    text: str | None = None,
+    stopIfTrue: bool | None = None,
+    rank: int | None = None,
+    percent: bool | None = None,
+    bottom: bool | None = None,
+    aboveAverage: bool | None = None,
+) -> _Rule:
+    """``openpyxl.formatting.rule.Rule`` for the rule types elixcee writes."""
+    formula = [str(f) for f in formula or []]
+    kwargs: dict = {"stop_if_true": bool(stopIfTrue)}
+    if type in ("containsText", "notContainsText", "beginsWith", "endsWith"):
+        kwargs["text"] = text
+    elif type == "cellIs":
+        kwargs.update(operator=operator, formula=formula[0] if formula else None,
+                      formula2=formula[1] if len(formula) > 1 else None)
+    elif type == "expression":
+        kwargs["formula"] = formula[0] if formula else None
+    elif type == "top10":
+        kwargs.update(rank=10 if rank is None else rank, percent=bool(percent), bottom=bool(bottom))
+    elif type == "aboveAverage":
+        kwargs["above"] = aboveAverage is None or bool(aboveAverage)
+    elif type not in ("duplicateValues", "uniqueValues"):
+        raise ValueError(f"conditional format type {type!r} is not supported")
+    if dxf is not None:
+        kwargs.update(_rule_style(dxf.font, dxf.fill))
+    return _Rule(type, **kwargs)
 
 
 def _fixed_scale(start_type: Any, mid_type: Any, mid_value: Any, end_type: Any) -> None:
@@ -2009,6 +2073,76 @@ class Reference:
         return self._formula(self.min_col, self.min_row, self.max_col, self.max_row)
 
 
+def _hex_color(value: Any) -> str | None:
+    """The ``RRGGBB`` of a chart color given as a hex string or :class:`Color`."""
+    if value is None:
+        return None
+    return _argb(value)[2:]
+
+
+class LineProperties:
+    """``openpyxl.drawing.line.LineProperties``: color and width (EMU)."""
+
+    def __init__(self, w: int | None = None, solidFill: Any = None, noFill: bool = False) -> None:
+        self.width, self.solidFill, self.noFill = w, solidFill, noFill
+
+    w = property(lambda self: self.width, lambda self, value: setattr(self, "width", value))
+
+
+class GraphicalProperties:
+    """``openpyxl.chart.shapes.GraphicalProperties``."""
+
+    def __init__(self, solidFill: Any = None, ln: LineProperties | None = None) -> None:
+        self.solidFill = solidFill
+        self.line = ln or LineProperties()
+
+    ln = property(lambda self: self.line, lambda self, value: setattr(self, "line", value))
+
+
+class Marker:
+    """``openpyxl.chart.marker.Marker``; *symbol* such as ``"circle"``."""
+
+    def __init__(self, symbol: str | None = None, size: int | None = None) -> None:
+        self.symbol, self.size = symbol, size
+        self.graphicalProperties = GraphicalProperties()
+
+
+class DataPoint:
+    """``openpyxl.chart.series.DataPoint``: one point with its own fill."""
+
+    def __init__(self, idx: int = 0, spPr: GraphicalProperties | None = None, **kwargs: Any) -> None:
+        self.idx = idx
+        self.graphicalProperties = spPr or GraphicalProperties()
+
+
+class Trendline:
+    """``openpyxl.chart.trendline.Trendline``."""
+
+    def __init__(self, trendlineType: str = "linear", **kwargs: Any) -> None:
+        self.trendlineType = trendlineType
+
+
+class DataLabelList:
+    """``openpyxl.chart.label.DataLabelList``: what the labels show."""
+
+    def __init__(self, showVal: bool = False, showCatName: bool = False,
+                 showSerName: bool = False, showPercent: bool = False, **kwargs: Any) -> None:
+        self.showVal, self.showCatName = showVal, showCatName
+        self.showSerName, self.showPercent = showSerName, showPercent
+
+    def _names(self) -> list[str]:
+        flags = {"value": self.showVal, "category": self.showCatName,
+                 "series_name": self.showSerName, "percent": self.showPercent}
+        return [name for name, on in flags.items() if on]
+
+
+class Scaling:
+    """``openpyxl.chart.axis.Scaling``."""
+
+    def __init__(self, min: float | None = None, max: float | None = None, **kwargs: Any) -> None:
+        self.min, self.max = min, max
+
+
 class Series:
     """``openpyxl.chart.Series``. *title* is literal text."""
 
@@ -2020,9 +2154,13 @@ class Series:
         title: str | None = None,
         title_from_data: bool = False,
     ) -> None:
-        if zvalues is not None:
-            raise ValueError("bubble charts are not supported")
         self.values = values
+        self.zvalues = zvalues
+        self.graphicalProperties = GraphicalProperties()
+        self.marker = Marker()
+        self.smooth: bool | None = None
+        self.dPt: list[DataPoint] = []
+        self.trendline: Trendline | None = None
         self.xvalues = xvalues
         self.title = title
         self._title_ref: str | None = None
@@ -2036,9 +2174,41 @@ class Series:
                 raise ValueError("title_from_data needs a single column of at least two cells")
 
 
+    def _style(self) -> dict:
+        line = self.graphicalProperties.line
+        out = {
+            "fill": _hex_color(self.graphicalProperties.solidFill),
+            "line": _hex_color(line.solidFill),
+            "line_width": None if line.width is None else int(line.width),
+            "smooth": bool(self.smooth),
+            "marker": self.marker.symbol,
+            "points": [(int(p.idx), _hex_color(p.graphicalProperties.solidFill))
+                       for p in self.dPt if p.graphicalProperties.solidFill is not None],
+            "trendline": self.trendline.trendlineType if self.trendline else None,
+        }
+        return {k: v for k, v in out.items() if v is not None}
+
+
 class _Axis:
-    def __init__(self) -> None:
+    def __init__(self, axId: int = 0) -> None:
         self.title: str | None = None
+        self.axId = axId
+        self.scaling = Scaling()
+        self.number_format: str | None = None
+        # openpyxl's gridlines object; None removes the lines.
+        self.majorGridlines: Any = True
+        self.delete = False
+        self.crosses: str | None = None
+
+    def _options(self, prefix: str) -> dict:
+        out = {
+            f"{prefix}_min": self.scaling.min,
+            f"{prefix}_max": self.scaling.max,
+            f"{prefix}_number_format": self.number_format,
+            f"{prefix}_gridlines": self.majorGridlines is not None,
+            f"{prefix}_hidden": bool(self.delete),
+        }
+        return {k: v for k, v in out.items() if v is not None}
 
 
 class _Legend:
@@ -2052,8 +2222,10 @@ class _Chart:
     def __init__(self) -> None:
         self.series: list[Series] = []
         self.title: str | None = None
-        self.x_axis = _Axis()
-        self.y_axis = _Axis()
+        self.x_axis = _Axis(10)
+        self.y_axis = _Axis(100)
+        self.dataLabels: DataLabelList | None = None
+        self._overlays: list["_Chart"] = []
         self.legend: _Legend | None = _Legend()
         self.width = 15.0  # cm, openpyxl's defaults
         self.height = 7.5
@@ -2093,18 +2265,40 @@ class _Chart:
     def append(self, series: Series) -> None:
         self.series.append(series)
 
-    def _write(self, ws: "Worksheet") -> None:
+    def __add__(self, other: "_Chart") -> "_Chart":
+        """Draw *other* over this chart (``bar + line``)."""
+        if not isinstance(other, _Chart):
+            return NotImplemented
+        self._overlays.append(other)
+        return self
+
+    def _items(self, chart: "_Chart", categories: Any) -> list[dict]:
         items = []
-        for series in self.series:
-            item = {"values": str(series.values)}
-            x = series.xvalues or self._categories
+        for series in chart.series:
+            item = {"values": str(series.values), **series._style()}
+            x = series.xvalues or categories
             if x is not None:
                 item["categories"] = str(x)
+            if series.zvalues is not None:
+                item["sizes"] = str(series.zvalues)
             if series._title_ref is not None:
                 item["title"] = "=" + series._title_ref
             elif series.title is not None:
                 item["title"] = str(series.title)
             items.append(item)
+        return items
+
+    def _write(self, ws: "Worksheet") -> None:
+        items = self._items(self, self._categories)
+        for overlay in self._overlays:
+            extra = self._items(overlay, overlay._categories or self._categories)
+            for item in extra:
+                item["kind"] = overlay._type
+                item["secondary"] = overlay.y_axis.axId != self.y_axis.axId
+            items += extra
+        options = {**self.x_axis._options("x"), **self.y_axis._options("y")}
+        if self.dataLabels is not None:
+            options["labels"] = self.dataLabels._names()
         grouping = self.grouping
         if grouping in ("clustered", "standard"):
             grouping = None
@@ -2121,6 +2315,7 @@ class _Chart:
             width=float(self.width),
             height=float(self.height),
             sheet=ws.title,
+            options=options,
         )
 
 
@@ -2144,6 +2339,42 @@ class AreaChart(_Chart):
 
 class PieChart(_Chart):
     _type = "pie"
+
+
+class BarChart3D(BarChart):
+    _type = "bar3d"
+
+
+class LineChart3D(LineChart):
+    _type = "line3d"
+
+
+class AreaChart3D(AreaChart):
+    _type = "area3d"
+
+
+class PieChart3D(PieChart):
+    _type = "pie3d"
+
+
+class ProjectedPieChart(PieChart):
+    """A pie with its small slices in a second pie."""
+
+    _type = "ofpie"
+
+
+class BubbleChart(_Chart):
+    _type = "bubble"
+
+
+class SurfaceChart(_Chart):
+    _type = "surface"
+
+
+class StockChart(_Chart):
+    """Three series are high, low and close; four add the open first."""
+
+    _type = "stock"
 
 
 class DoughnutChart(_Chart):
@@ -2226,8 +2457,21 @@ class Cell:
     def is_date(self) -> bool:
         return _is_date_format(self.parent._number_format(self.row, self.column))
 
-    def _style(self) -> dict:
+    def _style_dict(self) -> dict:
         return self.parent._vm.get_style(self.coordinate, sheet=self.parent.title)
+
+    @property
+    def _style(self) -> tuple:
+        """What ``other._style = copy(cell._style)`` carries over."""
+        return _plain_style(self._style_dict()), self.parent._number_format(self.row, self.column)
+
+    @_style.setter
+    def _style(self, value: tuple) -> None:
+        style, code = value
+        vm, title, coord = self.parent._vm, self.parent.title, self.coordinate
+        vm.set_style(coord, sheet=title, **_RESET_STYLE)
+        vm.set_style(coord, sheet=title, **_given(style))
+        vm.set_number_format(coord, code or "General", sheet=title)
 
     font = _style_property("font")
     fill = _style_property("fill")
@@ -2253,7 +2497,7 @@ class Cell:
     @property
     def has_style(self) -> bool:
         default = self.parent._vm.get_style("XFD1048576", sheet=self.parent.title)
-        return _plain_style(self._style()) != _plain_style(default)
+        return _plain_style(self._style_dict()) != _plain_style(default)
 
     def offset(self, row: int = 0, column: int = 0) -> "Cell":
         return self.parent.cell(self.row + row, self.column + column)
@@ -2263,6 +2507,46 @@ class Cell:
 
 
 _CellModule.Cell = Cell
+
+
+class WriteOnlyCell:
+    """``openpyxl.cell.WriteOnlyCell``: a value with styles, for ``ws.append``."""
+
+    def __init__(self, ws: Any = None, value: Any = None) -> None:
+        self.value = value
+        self.font = self.fill = self.border = self.alignment = self.protection = None
+        self.number_format: str | None = None
+        self.hyperlink: str | None = None
+        self.comment: Comment | None = None
+
+    def _write(self, cell: "Cell") -> None:
+        cell.value = self.value
+        for name in ("number_format", "font", "fill", "border", "alignment",
+                     "protection", "hyperlink", "comment"):
+            item = getattr(self, name)
+            if item is not None:
+                setattr(cell, name, item)
+
+
+_CellModule.WriteOnlyCell = WriteOnlyCell
+
+
+class ColumnDimension:
+    """``openpyxl.worksheet.dimensions.ColumnDimension``, assigned to
+    ``ws.column_dimensions[letter]``."""
+
+    def __init__(self, worksheet: Any = None, index: str = "A", width: float | None = None,
+                 hidden: bool = False, **kwargs: Any) -> None:
+        self.index, self.width, self.hidden = index, width, hidden
+
+
+class RowDimension:
+    """``openpyxl.worksheet.dimensions.RowDimension``."""
+
+    def __init__(self, worksheet: Any = None, index: int = 0, ht: float | None = None,
+                 hidden: bool = False, height: float | None = None, **kwargs: Any) -> None:
+        self.index, self.hidden = index, hidden
+        self.height = ht if height is None else height
 
 
 class _Dimension:
@@ -2286,6 +2570,9 @@ class _Dimension:
     @height.setter
     def height(self, value: float | None) -> None:
         self._ws._vm.set_row_height(self._key, value, sheet=self._ws.title)
+
+    # Excel fits these itself; accepted so openpyxl scripts run.
+    bestFit = auto_size = property(lambda self: False, lambda self, value: None)
 
     @property
     def outline_level(self) -> int:
@@ -2340,6 +2627,14 @@ class _Dimensions:
         elif not isinstance(key, int) or key < 1:
             raise KeyError(key)
         return _Dimension(self._ws, key, self._axis)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        target = self[key]
+        size = "height" if self._axis == "row" else "width"
+        if getattr(value, size) is not None:
+            setattr(target, size, getattr(value, size))
+        if value.hidden:
+            target.hidden = True
 
 
 class _MergedCells:
@@ -2442,11 +2737,15 @@ class Worksheet:
             value = value.total_seconds() / 86400.0
         elif value is not None and not isinstance(value, (str, int, float, bool)):
             value = str(value)
+        if isinstance(value, str):
+            _check_text(value)
         if isinstance(value, str) and value.startswith("=") and len(value) > 1:
             self._activate()
             self._vm.set_cell_formula(row, col, value)
             return
         self._vm.set_range(coord, [[value]], sheet=self._title)
+        if type(value) is str and value in _ERROR_CODES:
+            self._vm._mark_error_cell(row, col, sheet=self._title)
 
     def _number_format(self, row: int, col: int) -> str | None:
         return self._vm._cell_data(row, col, sheet=self._title)[2]
@@ -2642,14 +2941,24 @@ class Worksheet:
                 self.cell(row, col).value = value
             return
         values = list(iterable)
+        if any(isinstance(v, WriteOnlyCell) for v in values):
+            for col, value in enumerate(values, start=1):
+                if isinstance(value, WriteOnlyCell):
+                    value._write(self.cell(row, col))
+                elif value is not None:
+                    self.cell(row, col).value = value
+            return
         # A row of plain values is written in one call. Formulas, dates and
         # rich text need the per-cell path.
         if all(
             v is None
             or type(v) in (int, float, bool)
-            or (type(v) is str and not v.startswith("="))
+            or (type(v) is str and not v.startswith(("=", "#")))
             for v in values
         ):
+            for v in values:
+                if type(v) is str:
+                    _check_text(v)
             if any(v is not None for v in values):
                 self._vm.append_row(values, sheet=self._title)
             return
@@ -2855,9 +3164,8 @@ class Worksheet:
 
     @property
     def defined_names(self) -> DefinedNameDict:
-        """Names local to this sheet. Assigning and ``del`` work; existing
-        sheet-local names of a loaded file are kept on save but not listed."""
-        return DefinedNameDict(self._vm, self._title, {})
+        """Names local to this sheet; assigning and ``del`` change them."""
+        return DefinedNameDict(self._vm, self._title, self._vm._local_defined_names(self._title))
 
     @property
     def column_dimensions(self) -> _Dimensions:
@@ -2878,12 +3186,17 @@ class Workbook:
     """A workbook. ``Workbook()`` starts empty with one sheet named ``"Sheet"``."""
 
     def __init__(
-        self, *, _vm: Any = None, data_only: bool = False, rich_text: bool = False
+        self, write_only: bool = False, *, _vm: Any = None, data_only: bool = False,
+        rich_text: bool = False, iso_dates: bool = False,
     ) -> None:
         if _vm is None:
             _vm = _native.Vm()
             _vm.rename_sheet(_vm.active_sheet(), "Sheet")
         self.vm = _vm
+        self.write_only = write_only
+        # A write-only workbook starts without sheets: the first one created
+        # takes over the default sheet.
+        self._placeholder = write_only
         self._data_only = data_only
         # Return the loaded file's rich text as CellRichText (openpyxl's
         # load_workbook(rich_text=True)); rich text set in this session always is.
@@ -2960,6 +3273,11 @@ class Workbook:
         return self.sheetnames.index(worksheet.title)
 
     def create_sheet(self, title: str | None = None, index: int | None = None) -> Worksheet:
+        if self._placeholder:
+            self._placeholder = False
+            if title is not None:
+                self.active.title = title
+            return self.active
         if title is None:
             n = 1
             while f"Sheet{n}" in self:
@@ -3195,14 +3513,26 @@ styles = _submodule(
 formatting = _submodule("formatting")
 formatting.rule = _submodule(
     "formatting.rule", CellIsRule=CellIsRule, FormulaRule=FormulaRule,
-    ColorScaleRule=ColorScaleRule, DataBarRule=DataBarRule,
+    ColorScaleRule=ColorScaleRule, DataBarRule=DataBarRule, Rule=Rule,
 )
+styles.differential = _submodule("styles.differential", DifferentialStyle=DifferentialStyle)
 worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
 worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
 worksheet.cell_range = _submodule("worksheet.cell_range", CellRange=CellRange)
+worksheet.dimensions = _submodule(
+    "worksheet.dimensions", ColumnDimension=ColumnDimension, RowDimension=RowDimension
+)
 _sys.modules[f"{__name__}.worksheet"] = worksheet
 chart = _submodule(
     "chart", Reference=Reference, Series=Series, BarChart=BarChart,
     LineChart=LineChart, AreaChart=AreaChart, PieChart=PieChart,
     DoughnutChart=DoughnutChart, ScatterChart=ScatterChart, RadarChart=RadarChart,
+    BarChart3D=BarChart3D, LineChart3D=LineChart3D, AreaChart3D=AreaChart3D,
+    PieChart3D=PieChart3D, ProjectedPieChart=ProjectedPieChart, BubbleChart=BubbleChart,
+    SurfaceChart=SurfaceChart, StockChart=StockChart,
 )
+chart.series = _submodule("chart.series", Series=Series, DataPoint=DataPoint)
+chart.label = _submodule("chart.label", DataLabelList=DataLabelList)
+chart.marker = _submodule("chart.marker", Marker=Marker, DataPoint=DataPoint)
+chart.trendline = _submodule("chart.trendline", Trendline=Trendline)
+chart.axis = _submodule("chart.axis", Scaling=Scaling)

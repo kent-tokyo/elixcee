@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import tempfile
+import os
 import zipfile
 
 import openpyxl as real
@@ -88,7 +90,7 @@ def main() -> None:
     with zipfile.ZipFile(out) as archive:
         drawing = archive.read("xl/drawings/drawing1.xml").decode()
     assert "<xdr:row>3</xdr:row>" in drawing, drawing
-    for bad in (dict(chart_type="bubble", series=[{"values": "A1"}]), dict(chart_type="bar", series=[])):
+    for bad in (dict(chart_type="gantt", series=[{"values": "A1"}]), dict(chart_type="bar", series=[])):
         try:
             vm.add_sheet_chart(**bad)
         except ValueError:
@@ -99,5 +101,54 @@ def main() -> None:
     print("openpyxl charts: ok")
 
 
+def check_styled_and_combined_charts() -> None:
+    """Chart types, series styles and a second axis survive a round trip."""
+    from elixcee.openpyxl.chart import BarChart, BubbleChart, LineChart, StockChart, Series, Reference
+    from elixcee.openpyxl.chart.series import DataPoint
+    from elixcee.openpyxl.chart.trendline import Trendline
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for row in [["x", "a", "b", "c"], [1, 2, 3, 4], [2, 4, 5, 6], [3, 6, 7, 8]]:
+        ws.append(row)
+
+    def data(chart, last):
+        chart.add_data(Reference(ws, min_col=2, max_col=last, min_row=1, max_row=4), titles_from_data=True)
+
+    bar = BarChart()
+    data(bar, 2)
+    bar.y_axis.scaling.max = 50
+    bar.y_axis.majorGridlines = None
+    line = LineChart()
+    data(line, 3)
+    line.y_axis.axId = 200
+    point = DataPoint(idx=1)
+    point.graphicalProperties.solidFill = "00FF00"
+    bar.series[0].dPt.append(point)
+    bar.series[0].trendline = Trendline("linear")
+    ws.add_chart(bar + line, "F2")
+    bubble = BubbleChart()
+    bubble.series.append(Series(Reference(ws, min_col=2, min_row=2, max_row=4),
+                                Reference(ws, min_col=1, min_row=2, max_row=4),
+                                zvalues=Reference(ws, min_col=3, min_row=2, max_row=4)))
+    ws.add_chart(bubble, "F20")
+    stock = StockChart()
+    data(stock, 4)
+    ws.add_chart(stock, "F40")
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "c.xlsx")
+        wb.save(path)
+        with zipfile.ZipFile(path) as archive:
+            parts = [archive.read(n).decode() for n in sorted(archive.namelist())
+                     if n.startswith("xl/charts/chart") and n.endswith(".xml")]
+    combo = next(p for p in parts if "<c:barChart>" in p)
+    for text in ["<c:lineChart>", '<c:max val="50"/>', '<c:crosses val="max"/>',
+                 '<c:trendlineType val="linear"/>', "00FF00"]:
+        assert text in combo, text
+    assert any("<c:bubbleSize>" in p for p in parts)
+    assert any("<c:stockChart>" in p and "<c:hiLowLines/>" in p for p in parts)
+
+
 if __name__ == "__main__":
     main()
+    check_styled_and_combined_charts()

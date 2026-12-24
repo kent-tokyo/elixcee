@@ -6461,6 +6461,48 @@ fn dirty_recalculation_matches_a_forced_full_formula_rescan() {
 }
 
 #[test]
+fn single_value_edit_keeps_the_plan_and_recalculates_dependents() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 3, "=SUM(A1:B1)").unwrap();
+    vm.set_cell_formula(1, 4, "=C1*2").unwrap();
+    vm.recalculate_all().unwrap();
+
+    vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
+    assert!(vm.formula_plan.contains_key("sheet1"));
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 4), Variant::Integer(10));
+
+    // Overwriting a formula changes the graph.
+    vm.set_cell_value(1, 3, Variant::Integer(7)).unwrap();
+    assert!(!vm.formula_plan.contains_key("sheet1"));
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 4), Variant::Integer(14));
+}
+
+#[test]
+fn macro_reads_see_a_value_edit_that_kept_the_plan() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 2, "=A1+1").unwrap();
+    vm.recalculate_all().unwrap();
+    let program = parser::parse(
+        "Sub t()\nRange(\"C1\").Value = Range(\"B1\").Value\nRange(\"A1\").Value = 10\nRange(\"D1\").Value = Range(\"B1\").Value\nEnd Sub",
+    )
+    .unwrap();
+    vm.run_sub(&program, "t").unwrap();
+    assert_eq!(vm.get_cell(1, 4), Variant::Integer(11));
+}
+
+#[test]
+fn single_value_edit_rebuilds_when_a_formula_has_hidden_inputs() {
+    let mut vm = Vm::new();
+    vm.set_cell_formula(1, 3, "=OFFSET(A1,1,0)").unwrap();
+    vm.recalculate_all().unwrap();
+    vm.set_cell_value(2, 1, Variant::Integer(9)).unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 3), Variant::Integer(9));
+}
+
+#[test]
 fn dirty_formula_recalculation_respects_manual_to_automatic_transition() {
     let mut vm = Vm::new();
     vm.set_cell_formula(1, 2, "=A1+1").unwrap();

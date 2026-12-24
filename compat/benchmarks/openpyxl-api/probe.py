@@ -149,7 +149,7 @@ def chart_combo_secondary():
     C=sub("chart"); wb,ws=new(); c=C.BarChart(); c.add_data(C.Reference(ws,min_col=1,min_row=1,max_row=4),titles_from_data=True); l=C.LineChart(); l.add_data(C.Reference(ws,min_col=2,min_row=1,max_row=4),titles_from_data=True); l.y_axis.axId=200; l.y_axis.crosses="max"; c+=l; ws.add_chart(c,"E5"); eq(len(rt(wb).active._charts[0]._charts),2)
 @t
 def chart_series_style():
-    r=chart("LineChart",lambda c,C:(setattr(c.series[0].graphicalProperties.line,"solidFill","FF0000"),setattr(c.series[0].graphicalProperties.line,"width",20000),setattr(c.series[0],"smooth",True))); eq(r.series[0].graphicalProperties.line.solidFill.srgbClr.val,"FF0000")
+    r=chart("LineChart",lambda c,C:(setattr(c.series[0].graphicalProperties.line,"solidFill","FF0000"),setattr(c.series[0].graphicalProperties.line,"width",20000),setattr(c.series[0],"smooth",True))); f=r.series[0].graphicalProperties.line.solidFill; eq(getattr(f.srgbClr,"val",f.srgbClr),"FF0000")
 @t
 def chart_marker():
     r=chart("LineChart",lambda c,C:setattr(c.series[0].marker,"symbol","circle")); eq(r.series[0].marker.symbol,"circle")

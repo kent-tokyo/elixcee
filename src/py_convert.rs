@@ -639,3 +639,58 @@ pub(super) fn text_run_dict<'py>(
     }
     Ok(d)
 }
+
+#[cfg(feature = "python")]
+fn dict_value<'py, T>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>>
+where
+    T: for<'a> pyo3::FromPyObject<'a, 'py>,
+{
+    match dict.get_item(key)? {
+        Some(v) if !v.is_none() => Ok(Some(v.extract::<T>().map_err(|_| {
+            PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!("{key:?} has the wrong type"))
+        })?)),
+        _ => Ok(None),
+    }
+}
+
+/// The drawing settings of one `add_sheet_chart` series dict.
+#[cfg(feature = "python")]
+pub(super) fn series_style(item: &Bound<'_, PyDict>) -> PyResult<vm::SeriesStyle> {
+    Ok(vm::SeriesStyle {
+        fill: dict_value(item, "fill")?,
+        line: dict_value(item, "line")?,
+        line_width: dict_value(item, "line_width")?,
+        smooth: dict_value(item, "smooth")?.unwrap_or(false),
+        marker: dict_value(item, "marker")?,
+        points: dict_value(item, "points")?.unwrap_or_default(),
+        trendline: dict_value(item, "trendline")?,
+        kind: dict_value(item, "kind")?,
+        secondary: dict_value(item, "secondary")?.unwrap_or(false),
+    })
+}
+
+/// The data labels and axis settings in `add_sheet_chart`'s *options* dict.
+#[cfg(feature = "python")]
+pub(super) fn apply_chart_options(
+    extra: &Bound<'_, PyDict>,
+    options: &mut vm::ChartOptions,
+) -> PyResult<()> {
+    if let Some(labels) = dict_value::<Vec<String>>(extra, "labels")? {
+        let has = |name: &str| labels.iter().any(|label| label == name);
+        options.labels = Some(vm::DataLabels {
+            value: has("value"),
+            category: has("category"),
+            series_name: has("series_name"),
+            percent: has("percent"),
+        });
+    }
+    for (axis, prefix) in [(&mut options.x_axis, "x"), (&mut options.y_axis, "y")] {
+        axis.min = dict_value(extra, &format!("{prefix}_min"))?;
+        axis.max = dict_value(extra, &format!("{prefix}_max"))?;
+        axis.number_format = dict_value(extra, &format!("{prefix}_number_format"))?;
+        axis.hide_gridlines =
+            !dict_value::<bool>(extra, &format!("{prefix}_gridlines"))?.unwrap_or(true);
+        axis.hidden = dict_value(extra, &format!("{prefix}_hidden"))?.unwrap_or(false);
+    }
+    Ok(())
+}

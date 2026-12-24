@@ -4,12 +4,24 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Performance
+- Recalculating after a single value edit (`Vm.set_cell`, VBA cell writes) now
+  evaluates only the formulas that depend on that cell, on a single-sheet
+  workbook whose formulas read nothing but their own references (300,000
+  formulas: about 0.96 s to 0.02 s).
+
 ### Added
+- `elixcee.openpyxl`: `formatting.rule.Rule` with `styles.differential.DifferentialStyle`,
+  `cell._style` copying, `ws.sheet_view.selection`, and the sheet-local defined
+  names of a loaded workbook. Error strings such as `"#N/A"` are saved as error
+  cells, and control characters raise `IllegalCharacterError`.
 - `elixcee.openpyxl`: openpyxl's `utils` (range and coordinate helpers, date
   serials, `dataframe_to_rows`, exceptions), `formula.Tokenizer` and
   `Translator`, `CellRange`, `ws.move_range`, `ws.auto_filter`, `del ws["A1"]`,
   `cell.data_type`, `cell.has_style`, `wb.epoch` and
   `DefinedName.destinations`. A broken `.xlsx` raises `InvalidFileException`.
+- `elixcee.openpyxl`: `Workbook(write_only=True)`, `WriteOnlyCell`,
+  `ColumnDimension` / `RowDimension` assignment.
 - `elixcee.openpyxl`: `cell.font`, `fill`, `border`, `alignment` and `protection`
   read and write with `Font`, `PatternFill`, `Border`, `Side`, `Alignment` and
   `Protection` objects (also `Vm.get_style`); `load_workbook` and `save` accept
@@ -18,6 +30,9 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee.openpyxl.chart`: `BarChart`, `LineChart`, `AreaChart`, `PieChart`,
   `DoughnutChart`, `ScatterChart`, `RadarChart` and `ws.add_chart`, on new or
   loaded workbooks (`Vm.add_sheet_chart`).
+  Also 3-D, bubble, surface, stock and pie-of-pie charts, combined charts with
+  a second axis, series colors, markers, point colors, trendlines, data labels
+  and axis limits and formats.
 - `USDOLLAR` formula function (same as `DOLLAR`).
 - `Vm.set_style(fill={"type": "none"})` removes a cell's fill.
 
