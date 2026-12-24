@@ -93,8 +93,10 @@ pub(super) fn criteria_pairs(
     from: usize,
 ) -> Vec<(&FormulaExpr, &FormulaExpr)> {
     args[from..]
-        .chunks_exact(2)
-        .map(|p| (&p[0], &p[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[range, criteria]| (range, criteria))
         .collect()
 }
 
