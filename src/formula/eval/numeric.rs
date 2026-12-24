@@ -188,7 +188,7 @@ pub(super) fn func_averageif(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
             }
         }
         if nums.is_empty() {
-            return Err("AVERAGEIF: no matching values".into());
+            return Ok(Variant::Error(ExcelError::DivZero));
         }
         return Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64));
     }
@@ -270,7 +270,7 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
         let k = to_float(&evaluate(&args[1], cells)?)? as usize;
         if k == 0 || k > sorted.len() {
-            return Err("LARGE: k out of range".into());
+            return Ok(Variant::Error(ExcelError::Num));
         }
         return Ok(as_integer_if_whole(sorted[sorted.len() - k]));
     }
@@ -293,7 +293,7 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
         let k = to_float(&evaluate(&args[1], cells)?)? as usize;
         if k == 0 || k > sorted.len() {
-            return Err("SMALL: k out of range".into());
+            return Ok(Variant::Error(ExcelError::Num));
         }
         return Ok(as_integer_if_whole(sorted[k - 1]));
     }
@@ -326,9 +326,7 @@ pub(super) fn func_maxifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
                 best = Some(best.map_or(number, |current| current.max(number)));
             }
         }
-        return best
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "MAXIFS: no matching values".into());
+        return Ok(as_integer_if_whole(best.unwrap_or(0.0)));
     }
     let max_vals = flatten_values(collect_values(&args[0], cells)?);
     let max_shape = expression_shape(&args[0], cells)?;
@@ -379,9 +377,7 @@ pub(super) fn func_minifs(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
                 best = Some(best.map_or(number, |current| current.min(number)));
             }
         }
-        return best
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "MINIFS: no matching values".into());
+        return Ok(as_integer_if_whole(best.unwrap_or(0.0)));
     }
     let min_vals = flatten_values(collect_values(&args[0], cells)?);
     let min_shape = expression_shape(&args[0], cells)?;

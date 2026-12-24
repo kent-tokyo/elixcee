@@ -80,7 +80,7 @@ fn sum_at(offsets: &[u32], area: range_cache::Area, cells: &CellMap) -> Result<V
         if let Variant::Error(error) = value {
             return Ok(Variant::Error(error.clone()));
         }
-        if let Ok(number) = to_float(value) {
+        if let Some(number) = as_f64(value) {
             total += number;
         }
     }
