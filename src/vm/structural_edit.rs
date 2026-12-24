@@ -74,20 +74,17 @@ impl Vm {
     {
         for (host_key, cells) in self.sheets.iter_mut() {
             let updates: Vec<((u32, u32), String)> = cells
-                .iter()
-                .filter_map(|(&pos, content)| {
-                    let f = content.formula.as_ref()?;
-                    match rewrite_fn(host_key, f) {
-                        Ok(Some(new_f)) => {
-                            let final_f = if f.trim_start().starts_with('=') {
-                                format!("={new_f}")
-                            } else {
-                                new_f
-                            };
-                            Some((pos, final_f))
-                        }
-                        _ => None,
+                .formulas()
+                .filter_map(|(pos, f)| match rewrite_fn(host_key, f) {
+                    Ok(Some(new_f)) => {
+                        let final_f = if f.trim_start().starts_with('=') {
+                            format!("={new_f}")
+                        } else {
+                            new_f
+                        };
+                        Some((pos, final_f))
                     }
+                    _ => None,
                 })
                 .collect();
             for (pos, new_f) in updates {
@@ -1646,12 +1643,13 @@ impl Vm {
             return Ok(());
         };
         let errors = std::mem::take(&mut cells.opaque_errors);
-        let to_move = take_cells(cells, |row| row >= first, |_| false);
         // `check_structural_edit` already refused if real content would fall
         // off the sheet; what's left past the limit is an empty placeholder.
-        for ((r, c), v) in to_move {
-            if r + count <= formula::StructuralEdit::MAX_ROW {
-                cells.insert((r + count, c), v);
+        if !cells.insert_row_band(first, count, formula::StructuralEdit::MAX_ROW) {
+            for ((r, c), v) in take_cells(cells, |row| row >= first, |_| false) {
+                if r + count <= formula::StructuralEdit::MAX_ROW {
+                    cells.insert((r + count, c), v);
+                }
             }
         }
         cells.opaque_errors = errors
@@ -1709,9 +1707,10 @@ impl Vm {
             return Ok(());
         };
         let errors = std::mem::take(&mut cells.opaque_errors);
-        let to_move = take_cells(cells, |row| row > last, |row| row >= first);
-        for ((r, c), v) in to_move {
-            cells.insert((r - count, c), v);
+        if !cells.delete_row_band(first, count) {
+            for ((r, c), v) in take_cells(cells, |row| row > last, |row| row >= first) {
+                cells.insert((r - count, c), v);
+            }
         }
         cells.opaque_errors = errors
             .into_iter()

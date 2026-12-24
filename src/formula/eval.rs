@@ -334,6 +334,14 @@ impl UsedExtent {
             stride: stride.max(1),
             ..Default::default()
         };
+        // One band covers the whole sheet: the map keeps the answer.
+        if stride == u32::MAX {
+            if let Some((row, col)) = cells.used_ends() {
+                extent.max_row.insert(0, row);
+                extent.max_col.insert(0, col);
+            }
+            return extent;
+        }
         for (row, col) in cells.row_ends() {
             let band = row.saturating_sub(1) / extent.stride;
             let r = extent.max_row.entry(band).or_insert(0);
