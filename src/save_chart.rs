@@ -166,10 +166,10 @@ pub(super) fn render_created_chart_xml(chart: &vm::ChartCreation, chart_index: u
     }
     plots.retain(|(_, _, list)| !list.is_empty());
 
-    let category_axis_id = 10_000 + chart_index * 4;
+    let category_axis_id = 10_000 + chart_index * 2;
     let value_axis_id = category_axis_id + 1;
-    let second_category_id = category_axis_id + 2;
-    let second_value_id = category_axis_id + 3;
+    let second_category_id = 100_000 + chart_index * 2;
+    let second_value_id = second_category_id + 1;
     // A surface chart and a 3-D line chart draw along a third, series axis.
     let series_axis_id = 500_000 + chart_index;
 
