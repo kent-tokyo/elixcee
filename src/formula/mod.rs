@@ -16,6 +16,7 @@ pub use eval::evaluate;
 pub(crate) use eval::evaluate_formula;
 pub(crate) use eval::evaluate_formula_lazy;
 pub(crate) use eval::let_reference_body;
+pub(crate) use eval::range_cache;
 pub(crate) use eval::references_another_sheet;
 pub(crate) use eval::wildcard_match;
 pub(crate) use eval::{HiddenRows, HiddenRowsGuard, SheetHiddenRows};

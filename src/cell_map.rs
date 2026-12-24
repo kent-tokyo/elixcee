@@ -341,6 +341,11 @@ impl CellMap {
         })
     }
 
+    /// Every row that holds a cell, as `(row, last_col)`, visiting rows rather than cells.
+    pub(crate) fn row_ends(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.rows().filter_map(|row| row.keys.last().copied())
+    }
+
     /// The smallest and largest row and column among cells with a value,
     /// looking only at the two ends of each row.
     pub(crate) fn value_bounds(&self) -> Option<((u32, u32), (u32, u32))> {

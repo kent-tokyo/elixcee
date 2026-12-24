@@ -36,6 +36,7 @@ mod lookup;
 mod math;
 mod numeric;
 mod operators;
+pub(crate) mod range_cache;
 mod reference;
 mod statistics;
 mod text_arrays;
@@ -328,7 +329,7 @@ impl UsedExtent {
             stride: stride.max(1),
             ..Default::default()
         };
-        for &(row, col) in cells.keys() {
+        for (row, col) in cells.row_ends() {
             let band = row.saturating_sub(1) / extent.stride;
             let r = extent.max_row.entry(band).or_insert(0);
             *r = (*r).max(row);
@@ -506,7 +507,7 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
             {
                 return Ok(v);
             }
-            eval_func(name, args, cells)
+            range_cache::shared_result(name, args, cells, || eval_func(name, args, cells))
         }
         FormulaExpr::Call { callee, args } => evaluate_lambda_call(callee, args, cells),
     }

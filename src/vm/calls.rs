@@ -524,7 +524,12 @@ impl Vm {
     }
 
     pub(super) fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
-        self.call_sub_def_with_bindings(sub, args, &vec![None; sub.params.len()], &HashSet::new())
+        self.call_sub_def_with_bindings(
+            sub,
+            args.to_vec(),
+            &vec![None; sub.params.len()],
+            &HashSet::new(),
+        )
     }
 
     /// Calls a user Sub from expression arguments while retaining the
@@ -679,7 +684,7 @@ impl Vm {
             targets.push(target);
             arg_index += 1;
         }
-        self.call_sub_def_with_bindings(sub, &values, &targets, &missing)
+        self.call_sub_def_with_bindings(sub, values, &targets, &missing)
     }
 
     /// Object-aware binder for ordinary (standard-module) Subs.  The legacy
@@ -946,17 +951,17 @@ impl Vm {
     pub(super) fn call_sub_def_with_bindings(
         &mut self,
         sub: &SubDef,
-        args: &[Variant],
+        args: Vec<Variant>,
         byref_targets: &[Option<String>],
         missing: &HashSet<String>,
     ) -> Result<(), String> {
         self.check_call_depth()?;
-        for value in args {
+        for value in &args {
             self.check_variant_budget(value)?;
         }
         let entered_frame = self.enter_local_frame();
         for (p, v) in sub.params.iter().zip(args) {
-            self.variables.insert(p.clone(), v.clone());
+            self.variables.insert(p.clone(), v);
         }
         // A fresh frame per call — real VBA's `On Error` scope is the
         // procedure, not the call site, so this callee starts with no
@@ -1008,15 +1013,20 @@ impl Vm {
         self.current_module_scope = previous_module_scope;
         self.option_compare = previous_option_compare;
         self.call_stack.pop();
-        let updated: Vec<Option<Variant>> = sub
+        // The frame is dropped next, so the values are moved out of it.
+        let mut updated: Vec<Option<Variant>> = sub
             .params
             .iter()
-            .map(|name| self.variables.get(name).cloned())
+            .enumerate()
+            .map(|(index, name)| {
+                byref_targets.get(index)?.as_ref()?;
+                self.variables.remove(name)
+            })
             .collect();
         self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
-                && let Some(value) = updated.get(index).and_then(Option::clone)
+                && let Some(value) = updated.get_mut(index).and_then(Option::take)
             {
                 self.assign_declared_byref_target(
                     target,
@@ -1446,7 +1456,7 @@ impl Vm {
             targets.push(target);
             arg_index += 1;
         }
-        self.call_func_def_with_bindings(func, &values, &targets, &missing)
+        self.call_func_def_with_bindings(func, values, &targets, &missing)
     }
 
     /// Variant-returning Function counterpart to
@@ -1725,17 +1735,17 @@ impl Vm {
     pub(super) fn call_func_def_with_bindings(
         &mut self,
         func: &FuncDef,
-        args: &[Variant],
+        args: Vec<Variant>,
         byref_targets: &[Option<String>],
         missing: &HashSet<String>,
     ) -> Result<Variant, String> {
         self.check_call_depth()?;
-        for value in args {
+        for value in &args {
             self.check_variant_budget(value)?;
         }
         let entered_frame = self.enter_local_frame();
         for (p, v) in func.params.iter().zip(args) {
-            self.variables.insert(p.clone(), v.clone());
+            self.variables.insert(p.clone(), v);
         }
         let ret_name = func.name.clone();
         self.variables.insert(
@@ -1789,15 +1799,20 @@ impl Vm {
         self.option_compare = previous_option_compare;
         self.call_stack.pop();
         let ret_val = self.variables.remove(&ret_name).unwrap_or(Variant::Empty);
-        let updated: Vec<Option<Variant>> = func
+        // The frame is dropped next, so the values are moved out of it.
+        let mut updated: Vec<Option<Variant>> = func
             .params
             .iter()
-            .map(|name| self.variables.get(name).cloned())
+            .enumerate()
+            .map(|(index, name)| {
+                byref_targets.get(index)?.as_ref()?;
+                self.variables.remove(name)
+            })
             .collect();
         self.leave_local_frame(entered_frame);
         for (index, target) in byref_targets.iter().enumerate() {
             if let Some(target) = target
-                && let Some(value) = updated.get(index).and_then(Option::clone)
+                && let Some(value) = updated.get_mut(index).and_then(Option::take)
             {
                 self.assign_declared_byref_target(
                     target,

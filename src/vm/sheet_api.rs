@@ -330,9 +330,8 @@ impl Vm {
             return;
         };
         let ((r1, _), (r2, _)) = af.ref_range;
-        for row in (r1 + 1)..=r2 {
-            self.set_row_hidden_on_sheet(key, row, false);
-        }
+        let shown: Vec<_> = ((r1 + 1)..=r2).map(|row| (row, false)).collect();
+        self.set_rows_hidden_on_sheet(key, &shown);
         self.autofilters_touched.insert(key.to_string());
     }
 
@@ -505,6 +504,7 @@ impl Vm {
             })
             .collect();
 
+        let mut changes = Vec::with_capacity((r2.saturating_sub(r1)) as usize);
         for row in (r1 + 1)..=r2 {
             let passes = columns.iter().all(|col| {
                 let value = cell(self, row, c1 + col.col_offset);
@@ -528,8 +528,79 @@ impl Vm {
                 }
                 filter_column_matches(&col.criteria, &value)
             });
-            self.set_row_hidden_on_sheet(key, row, !passes);
+            changes.push((row, !passes));
         }
+        self.set_rows_hidden_on_sheet(key, &changes);
+    }
+
+    /// `set_row_hidden_on_sheet` for many distinct rows at once: the hidden
+    /// intervals are searched and rewritten once, not once per row.
+    pub(crate) fn set_rows_hidden_on_sheet(&mut self, key: &str, changes: &[(u32, bool)]) {
+        let current = self
+            .sheet_visibility
+            .get(key)
+            .map(|vis| vis.hidden_rows.clone())
+            .unwrap_or_default();
+        // Merged and sorted, for lookups only.
+        let mut merged: Vec<(u32, u32)> = current.iter().map(|iv| (iv.start, iv.end)).collect();
+        merged.sort_unstable();
+        merged.dedup_by(|next, last| {
+            let overlaps = next.0 <= last.1;
+            if overlaps {
+                last.1 = last.1.max(next.1);
+            }
+            overlaps
+        });
+        let hidden = |row: u32| {
+            let after = merged.partition_point(|&(start, _)| start <= row);
+            after > 0 && row <= merged[after - 1].1
+        };
+        let mut hide = Vec::new();
+        let mut show = Vec::new();
+        for &(row, wanted) in changes {
+            match (wanted, hidden(row)) {
+                (true, false) => hide.push(row),
+                (false, true) => show.push(row),
+                _ => {}
+            }
+        }
+        if hide.is_empty() && show.is_empty() {
+            return;
+        }
+        show.sort_unstable();
+        let vis = self.sheet_visibility.entry(key.to_string()).or_default();
+        if !show.is_empty() {
+            let mut kept = Vec::with_capacity(vis.hidden_rows.len());
+            for iv in &vis.hidden_rows {
+                let mut start = iv.start;
+                let mut open = true;
+                for &row in &show[show.partition_point(|&row| row < iv.start)..] {
+                    if row > iv.end {
+                        break;
+                    }
+                    if row > start {
+                        kept.push(Interval {
+                            start,
+                            end: row - 1,
+                        });
+                    }
+                    if row == iv.end {
+                        open = false;
+                        break;
+                    }
+                    start = row + 1;
+                }
+                if open {
+                    kept.push(Interval { start, end: iv.end });
+                }
+            }
+            vis.hidden_rows = kept;
+        }
+        vis.hidden_rows.extend(hide.into_iter().map(|row| Interval {
+            start: row,
+            end: row,
+        }));
+        self.invalidate_formula_results();
     }
 
     /// Every hidden row number on `key`, flattened from `hidden_rows`'

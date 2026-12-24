@@ -123,6 +123,23 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 
     if exact {
         let empty = Variant::Empty;
+        let column = (r1.min(r2), c1, r1.max(r2), c1);
+        if r1 <= r2
+            && matches!(
+                key,
+                Variant::Str(_) | Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)
+            )
+            && let Some(index) = range_cache::index(cells, column)
+            && let Some(candidates) = index.candidates(&ParsedCriteria::Direct(key.clone()))
+        {
+            return Ok(candidates
+                .iter()
+                .map(|&offset| r1 + offset)
+                .find(|&row| variant_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key))
+                .map_or(Variant::Error(ExcelError::NA), |row| {
+                    cell_val(cells, row, ret_col as u32)
+                }));
+        }
         for row in r1..=r2 {
             if variant_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key) {
                 return Ok(cell_val(cells, row, ret_col as u32));
@@ -395,6 +412,23 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
             .unwrap_or(Variant::Error(ExcelError::NA))
     };
     if mtype == 0 {
+        let wildcard = matches!(&key, Variant::Str(s) if s.contains(['*', '?', '~']));
+        if !wildcard
+            && matches!(
+                key,
+                Variant::Str(_) | Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)
+            )
+            && let Some(area) = area
+            && let Some(rect) = range_cache::area_of(&args[1])
+            && let Some(index) = range_cache::index(cells, rect)
+            && let Some(candidates) = index.candidates(&ParsedCriteria::Direct(key.clone()))
+        {
+            let first = candidates
+                .iter()
+                .map(|&offset| offset as usize)
+                .find(|&i| matches_exactly(area.get(cells, i)));
+            return Ok(found(first));
+        }
         return Ok(found(match area {
             Some(area) => (0..area.len).find(|&i| matches_exactly(area.get(cells, i))),
             None => vals.iter().position(matches_exactly),
