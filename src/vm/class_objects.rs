@@ -341,6 +341,77 @@ impl Vm {
         Ok(())
     }
 
+    /// `t = t & a & b` on a local text `t`: appends to the text it already
+    /// holds, so a string built in a loop is not copied on every pass.
+    /// Returns `false`, having evaluated nothing, for any other statement.
+    pub(super) fn append_to_variable(&mut self, var: &str, value: &Expr) -> Result<bool, String> {
+        let mut first = value;
+        let mut parts = 0;
+        while let Expr::BinOp {
+            op: VbaBinOp::Concat,
+            lhs,
+            ..
+        } = first
+        {
+            first = lhs;
+            parts += 1;
+        }
+        if parts == 0 || !matches!(first, Expr::Var(name) if name == var) {
+            return Ok(false);
+        }
+        let Some(Variant::Str(text)) = self.variables.get(var) else {
+            return Ok(false);
+        };
+        if self.is_module_constant(var) {
+            return Ok(false);
+        }
+        // Holding this clone makes any change to the variable while the
+        // parts are evaluated move its text elsewhere.
+        let before = text.clone();
+        let mut tail = String::new();
+        self.eval_concat_tail(value, parts, &mut tail)?;
+        self.check_string_len(before.len().saturating_add(tail.len()))?;
+        match self.variables.get_mut(var) {
+            Some(Variant::Str(current))
+                if current.as_ptr() == before.as_ptr() && current.len() == before.len() =>
+            {
+                drop(before);
+                current.push_str(&tail);
+            }
+            // A short text, or one a called procedure changed: `&` uses the
+            // value read first.
+            _ => {
+                let mut joined = before;
+                joined.push_str(&tail);
+                self.assign_scalar_variable(var, Variant::Str(joined))?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Writes the last `parts` operands of a `&` chain to `tail`, left to right.
+    fn eval_concat_tail(
+        &mut self,
+        expr: &Expr,
+        parts: usize,
+        tail: &mut String,
+    ) -> Result<(), String> {
+        let Expr::BinOp { lhs, rhs, .. } = expr else {
+            return Ok(());
+        };
+        if parts > 1 {
+            self.eval_concat_tail(lhs, parts - 1, tail)?;
+        }
+        match self.eval_expr(rhs)? {
+            Variant::Null => {}
+            part => {
+                use std::fmt::Write;
+                write!(tail, "{part}").expect("writing to a String");
+            }
+        }
+        self.check_string_len(tail.len())
+    }
+
     pub(super) fn assign_scalar_variable(
         &mut self,
         name: &str,

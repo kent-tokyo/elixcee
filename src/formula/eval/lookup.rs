@@ -604,9 +604,11 @@ pub(super) fn func_getpivotdata(args: &[FormulaExpr], cells: &CellMap) -> Result
 
 // ── Criteria matching (for COUNTIF / SUMIF / COUNTIFS / SUMIFS) ──────────────
 
-/// COUNTIF-style criteria matching, for hosts outside the formula engine.
-pub(crate) fn criteria_matches(val: &Variant, criteria: &Variant) -> bool {
-    matches_parsed(val, &parse_criteria(criteria))
+/// COUNTIF-style criteria matching, for hosts outside the formula engine:
+/// the criteria is parsed once for all the values.
+pub(crate) fn criteria_matcher(criteria: &Variant) -> impl Fn(&Variant) -> bool {
+    let parsed = parse_criteria(criteria);
+    move |val| matches_parsed(val, &parsed)
 }
 
 pub(super) fn matches_criteria(val: &Variant, criteria: &Variant) -> bool {

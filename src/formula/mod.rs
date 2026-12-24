@@ -10,7 +10,7 @@ mod xlfn;
 
 pub use ast::{FormulaExpr, SheetQualifier};
 pub(crate) use eval::array_shape_for_expr;
-pub(crate) use eval::criteria_matches;
+pub(crate) use eval::criteria_matcher;
 pub(crate) use eval::database_criteria_matches;
 pub use eval::evaluate;
 pub(crate) use eval::evaluate_formula;

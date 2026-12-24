@@ -959,10 +959,16 @@ impl Vm {
         if area.start_row == area.end_row && area.start_col == area.end_col {
             Ok(get(area.start_row, area.start_col))
         } else {
-            let arr = (area.start_row..=area.end_row)
-                .flat_map(|row| (area.start_col..=area.end_col).map(move |col| (row, col)))
-                .map(|(row, col)| get(row, col))
-                .collect();
+            // Only occupied cells are visited; the rest stay Empty.
+            let cols = area.cols() as usize;
+            let mut arr = vec![Variant::Empty; area.rows() as usize * cols];
+            if let Some(cells) = sheet_cells {
+                let first = (area.start_row, area.start_col);
+                for (&(row, col), cell) in cells.iter_in(first, (area.end_row, area.end_col)) {
+                    let index = (row - first.0) as usize * cols + (col - first.1) as usize;
+                    arr[index] = cell.value.clone();
+                }
+            }
             Ok(range_value_array(area.rows(), area.cols(), arr))
         }
     }

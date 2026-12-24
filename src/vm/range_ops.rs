@@ -100,9 +100,14 @@ impl Vm {
             .transpose()?
             .is_some_and(|n| n == 1);
         let match_case = values[4].as_ref().is_some_and(is_truthy);
+        // Compiled once for the whole range; a pattern too large to compile
+        // changes nothing.
+        let pattern = replace_regex(&what, whole, match_case);
         let replace = |text: &str| -> Option<String> {
-            let out = replace_text(text, &what, &replacement, whole, match_case);
-            (out != text).then_some(out)
+            let out = pattern
+                .as_ref()?
+                .replace_all(text, regex::NoExpand(&replacement));
+            (out != text).then(|| out.into_owned())
         };
         self.check_sheet_not_protected(&range.sheet, &range.sheet)?;
         for area in range.areas.clone() {
@@ -406,8 +411,19 @@ fn column_offset(n: i64, width: i64) -> Result<usize, String> {
     }
 }
 
-/// Excel's Replace on one cell's text: `*` and `?` are wildcards, `~`
-/// escapes them; `whole` replaces only when the whole text matches.
+/// Excel's Replace pattern: `*` and `?` are wildcards, `~` escapes them;
+/// `whole` matches only the whole text.
+fn replace_regex(what: &str, whole: bool, match_case: bool) -> Option<regex::Regex> {
+    let pattern = wildcard_regex(what, whole);
+    let pattern = if match_case {
+        pattern
+    } else {
+        format!("(?i){pattern}")
+    };
+    regex::Regex::new(&pattern).ok()
+}
+
+#[cfg(test)]
 fn replace_text(
     text: &str,
     what: &str,
@@ -415,17 +431,11 @@ fn replace_text(
     whole: bool,
     match_case: bool,
 ) -> String {
-    let pattern = wildcard_regex(what, whole);
-    let pattern = if match_case {
-        pattern
-    } else {
-        format!("(?i){pattern}")
-    };
-    match regex::Regex::new(&pattern) {
-        Ok(re) => re
+    match replace_regex(what, whole, match_case) {
+        Some(re) => re
             .replace_all(text, regex::NoExpand(replacement))
             .into_owned(),
-        Err(_) => text.to_string(),
+        None => text.to_string(),
     }
 }
 

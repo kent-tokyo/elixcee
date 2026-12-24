@@ -92,6 +92,19 @@ impl Vm {
                     self.reclaim_unreachable_collections();
                     return Ok(());
                 }
+                if *preserve && let [bound] = bounds.as_slice() {
+                    let max_elements = self.max_array_elements;
+                    let existing = match self.module_variable_key(name) {
+                        Some(key) => self.module_variables.get_mut(&key),
+                        None => self.variables.get_mut(name),
+                    };
+                    if let Some(Variant::VbaArray(array)) = existing
+                        && array.rank() == 1
+                    {
+                        redim_preserve_in_place(array, *bound, max_elements)?;
+                        return Ok(());
+                    }
+                }
                 if let Some(key) = self.module_variable_key(name) {
                     let new_arr = if *preserve {
                         match self.module_variables.get(&key) {

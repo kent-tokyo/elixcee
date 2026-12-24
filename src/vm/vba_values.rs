@@ -34,22 +34,19 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
             ))
         }
         "count" => {
-            let n = flat_all(vals)
-                .iter()
+            let n = flat_iter(vals)
                 .filter(|v| matches!(v, Variant::Integer(_) | Variant::Float(_)))
                 .count();
             Ok(Variant::Integer(n as i64))
         }
         "counta" => {
-            let n = flat_all(vals)
-                .iter()
+            let n = flat_iter(vals)
                 .filter(|v| !matches!(v, Variant::Empty))
                 .count();
             Ok(Variant::Integer(n as i64))
         }
         "countblank" => {
-            let n = flat_all(vals)
-                .iter()
+            let n = flat_iter(vals)
                 .filter(|v| matches!(v, Variant::Empty))
                 .count();
             Ok(Variant::Integer(n as i64))
@@ -58,12 +55,10 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
             if vals.len() < 2 {
                 return Err("WorksheetFunction.CountIf requires 2 arguments".into());
             }
-            let range = flat_all(&vals[..1]);
-            let criteria = &vals[1];
-            let n = range
-                .iter()
-                .filter(|v| wsf_criteria_match(v, criteria))
-                .count();
+            // the same rules as the COUNTIF/SUMIF formulas: operators,
+            // "=x", text comparisons and wildcards
+            let matches = formula::criteria_matcher(&vals[1]);
+            let n = flat_iter(&vals[..1]).filter(|v| matches(v)).count();
             Ok(Variant::Integer(n as i64))
         }
         "sumif" => {
@@ -71,17 +66,15 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
             if vals.len() < 2 {
                 return Err("WorksheetFunction.SumIf requires at least 2 arguments".into());
             }
-            let crit_range = flat_all(&vals[..1]);
-            let criteria = &vals[1];
+            let matches = formula::criteria_matcher(&vals[1]);
             let sum_range = if vals.len() >= 3 {
-                flat_all(&vals[2..3])
+                &vals[2..3]
             } else {
-                crit_range.clone()
+                &vals[..1]
             };
-            let total: f64 = crit_range
-                .iter()
-                .zip(sum_range.iter())
-                .filter(|(cv, _)| wsf_criteria_match(cv, criteria))
+            let total: f64 = flat_iter(&vals[..1])
+                .zip(flat_iter(sum_range))
+                .filter(|(cv, _)| matches(cv))
                 .filter_map(|(_, sv)| to_f64_excel(sv).ok())
                 .sum();
             Ok(as_int_if_whole(total))
@@ -241,9 +234,7 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
                 return Err("Match: requires at least 2 arguments".into());
             }
             let target = &vals[0];
-            let arr = flat_all(&vals[1..2]);
-            let pos = arr
-                .iter()
+            let pos = flat_iter(&vals[1..2])
                 .position(|v| vba_eq(v, target))
                 .map(|i| Variant::Integer(i as i64 + 1))
                 .unwrap_or(Variant::Error(ExcelError::NA));
@@ -254,10 +245,9 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
             if vals.len() < 2 {
                 return Err("Index: requires at least 2 arguments".into());
             }
-            let arr = flat_all(&vals[0..1]);
             let idx = (to_f64_excel(&vals[1])? as usize).saturating_sub(1);
-            Ok(arr
-                .get(idx)
+            Ok(flat_iter(&vals[0..1])
+                .nth(idx)
                 .cloned()
                 .unwrap_or(Variant::Error(ExcelError::Ref)))
         }
@@ -296,12 +286,6 @@ pub fn is_known_builtin_function(name: &str) -> bool {
 pub fn builtin_call_error(name: &str) -> Option<String> {
     let mut vm = Vm::new();
     vm.eval_vba_func(name, &[]).err()
-}
-
-pub(super) fn wsf_criteria_match(v: &Variant, criteria: &Variant) -> bool {
-    // the same rules as the COUNTIF/SUMIF formulas: operators, "=x",
-    // text comparisons and wildcards
-    formula::criteria_matches(v, criteria)
 }
 
 /// VBA's `n`/`nn` (minutes) as Excel's `m`/`mm`, outside quoted text.

@@ -211,21 +211,27 @@ impl Vm {
             return Err(format!("sheet '{}' not found", sheet));
         };
         let cell_area = cells
-            .keys()
-            .fold(None::<((u32, u32), (u32, u32))>, |bounds, &(r, c)| {
-                Some(match bounds {
-                    None => ((r, c), (r, c)),
-                    Some(((r1, c1), (r2, c2))) => ((r1.min(r), c1.min(c)), (r2.max(r), c2.max(c))),
-                })
-            })
-            .map(|((top, left), (bottom, right))| Rect {
-                start_row: area.start_row.max(top),
-                start_col: area.start_col.max(left),
-                end_row: area.end_row.min(bottom),
-                end_col: area.end_col.min(right),
-            })
-            .filter(|rect| rect.start_row <= rect.end_row && rect.start_col <= rect.end_col);
-        // An empty sheet has no cells to visit: `(1, 0)` gives an empty range.
+            .iter_in(
+                (area.start_row, area.start_col),
+                (area.end_row, area.end_col),
+            )
+            .fold(None::<Rect>, |bounds, (&(row, col), _)| {
+                Some(bounds.map_or(
+                    Rect {
+                        start_row: row,
+                        start_col: col,
+                        end_row: row,
+                        end_col: col,
+                    },
+                    |rect| Rect {
+                        start_row: rect.start_row.min(row),
+                        start_col: rect.start_col.min(col),
+                        end_row: rect.end_row.max(row),
+                        end_col: rect.end_col.max(col),
+                    },
+                ))
+            });
+        // No occupied cell in the area: `(1, 0)` gives an empty range.
         let (row_lo, row_hi, col_lo, col_hi) = cell_area.map_or((1, 0, 1, 0), |rect| {
             (rect.start_row, rect.end_row, rect.start_col, rect.end_col)
         });

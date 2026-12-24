@@ -298,18 +298,7 @@ impl Vm {
     /// existing behavior; it is not a new inconsistency introduced here, but
     /// it is a real, disclosed surprise -- see the gap-audit doc.
     pub fn sheet_used_range(&self, key: &str) -> Option<((u32, u32), (u32, u32))> {
-        let cells = self.get_sheet_cells(key)?;
-        let mut bounds: Option<((u32, u32), (u32, u32))> = None;
-        for (&(r, c), content) in cells {
-            if matches!(content.value, Variant::Empty) {
-                continue;
-            }
-            bounds = Some(match bounds {
-                None => ((r, c), (r, c)),
-                Some(((r1, c1), (r2, c2))) => ((r1.min(r), c1.min(c)), (r2.max(r), c2.max(c))),
-            });
-        }
-        bounds
+        self.get_sheet_cells(key)?.value_bounds()
     }
 
     /// The last row of `sheet_used_range`, without scanning the whole sheet.
