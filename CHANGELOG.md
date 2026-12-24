@@ -4,11 +4,30 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
-### Performance
-- Recalculating after a single value edit (`Vm.set_cell`, VBA cell writes) now
-  evaluates only the formulas that depend on that cell, on a single-sheet
-  workbook whose formulas read nothing but their own references (300,000
-  formulas: about 0.96 s to 0.02 s).
+## [1.3.0] - 2026-12-25
+
+### Changed
+- Formulas match real Excel (Excel for Mac 16.108) much more often: 1,305 of
+  1,370 reference formulas, up from 926. **Some formulas now return a different
+  result or error value than in 1.2.2.** The main areas:
+  - Comparisons and number-to-text conversion use 15 significant digits. Text
+    such as `"50%"`, `"1,000"` or a date converts to a number as in Excel, and
+    an empty cell equals `0`, `""` and `FALSE`.
+  - Floating-point noise (`=0.1+0.2-0.3`) is dropped only in the last step of a
+    formula, so `=0.1+0.2-0.3=0` is `FALSE`.
+  - `AND`, `OR`, `MIN`, `MAX`, `AVERAGEA` and the statistics functions treat
+    text, booleans and blanks in ranges as Excel does; so do criteria such as
+    `"<>a*"`.
+  - Rounding functions, `MOD` and out-of-range errors.
+  - Approximate `VLOOKUP`, `HLOOKUP`, `MATCH` and `LOOKUP` use Excel's binary
+    search, so unsorted data gives Excel's result instead of an error.
+  - Distribution functions are computed to full double precision, and legacy
+    names such as `NORMSDIST` and `CHIDIST` take their own arguments.
+  - `CONVERT` units, date and time parsing, `ROMAN`, complex numbers, `TEXT`
+    fractions, `ADDRESS`, and bond, coupon and depreciation functions.
+- VBA source nested deeper than 64 levels, with more than 512 operators or
+  chained members in one statement, or with more than 512 `ElseIf` branches is
+  rejected with a parse error.
 
 ### Added
 - `.xltx` and `.xltm` templates can be saved and loaded, and `wb.epoch` can be
@@ -38,22 +57,49 @@ All notable changes to this project are documented in this file, following the [
 - `USDOLLAR` formula function (same as `DOLLAR`).
 - `Vm.set_style(fill={"type": "none"})` removes a cell's fill.
 
+### Security
+- Extremely nested VBA source no longer overflows the stack and aborts the host
+  process.
+- Macros and formulas can no longer exhaust memory with oversized strings,
+  arrays, ranges or retained data (1 GiB per run by default,
+  `Vm::max_retained_bytes`). Formula text results are capped at 16 MiB. See
+  [resource limits](docs/limits.md).
+- Long-running formula functions are bounded, and recalculation respects
+  deadlines, including in the MCP server.
+- `repair` and delimited conversion refuse to write through symbolic links.
+- Added a [security policy](SECURITY.md).
+
 ### Fixed
 - `Vm.add_chart`: area charts no longer write a marker element the chart schema
   does not allow, and bar series use literal colors so they show in workbooks
   without a theme.
-
-### Performance
-- `elixcee.openpyxl` is much faster on large sheets: `ws.append` no longer scans
-  the whole sheet for every row (100,000 rows now take under a second instead of
-  more than 90), and reading a cell is one call instead of three.
-- Release builds now use full LTO with one codegen unit (CLI, MCP server, Python wheels), and cell parsing in the `.xlsx` reader and VBA local-variable assignment are cheaper. Measured on 1M cells (4 vCPU Linux, median): `load_workbook` and edit+save about 20% faster, `read_values` and in-memory write about 6-9% faster, streaming write unchanged; VBA loop benchmarks about 20% faster. Crates that depend on `elixcee` use their own profile and only get the code changes.
-
-### Fixed
 - A chain of operators on a range, such as `=1<A1:D9*2+3-4`, took twice as long
   for every added operator (a 65-character formula could run for half an hour);
   each operand is now evaluated once. Mixing a column and a row in such a chain,
   as in `=(A1:A3*B1:D1)+1`, now gives the full grid instead of `#VALUE!`.
+- `INDEX` works on the results of `TREND`, `GROWTH`, `FREQUENCY`, `MMULT` and
+  `MINVERSE`, and `LARGE`/`SMALL` accept an array of `k`.
+
+### Performance
+- Recalculating after a single value edit (`Vm.set_cell`, VBA cell writes) now
+  evaluates only the formulas that depend on that cell, on a single-sheet
+  workbook whose formulas read nothing but their own references (300,000
+  formulas: about 0.96 s to 0.02 s).
+- Full recalculation is faster, most of all when many formulas read the same
+  range (8,000 `COUNTIF`/`SUMIF`-style formulas: seconds to about 0.04 s), and in
+  workbooks with cross-sheet references or defined names (about 3 times).
+- VBA: `End(xlUp)`, `CurrentRegion`, `ClearContents`, `Merge`, `ReDim Preserve`,
+  `Range.Replace`, `Range.Find`, string appends, row insert/delete, AutoFilter,
+  Dictionary and Collection lookups, and array access and arguments no longer
+  repeat work that grew with the sheet or collection size.
+- `elixcee.openpyxl` is much faster on large sheets: `ws.append` no longer scans
+  the whole sheet for every row (100,000 rows now take under a second instead of
+  more than 90), and reading a cell is one call instead of three.
+- Release builds (CLI, MCP server, Python wheels) use full LTO with one codegen
+  unit, and cell parsing in the `.xlsx` reader is cheaper. On 1M cells (4 vCPU
+  Linux, median), `load_workbook` and edit+save were about 20% faster, and
+  `read_values` and in-memory write about 6-9% faster. Crates that depend on
+  `elixcee` use their own profile and only get the code changes.
 
 ## [1.2.2] - 2026-12-20
 

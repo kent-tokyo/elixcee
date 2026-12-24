@@ -1,11 +1,16 @@
 # Documentation map
 
-Documentation version: **1.2.2**. API/coverage pages describe this version;
+Documentation version: **1.3.0**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.2.2
-contract ends at the `[1.2.2]` section of the changelog.
+The current branch may contain unreleased changes; the published 1.3.0
+contract ends at the `[1.3.0]` section of the changelog.
+1.3.0 matches real Excel in many more formulas, adds openpyxl-style styles,
+charts, tables and write-only mode to `elixcee.openpyxl`, makes recalculation
+and VBA much faster, and limits the memory and time that macros and formulas
+can use. Some formulas return a different result than in 1.2.2 (see the
+changelog).
 1.2.2 adds [Parquet and JSON Lines interchange](tabular-interchange.md) for Python.
 1.2.1 fixes F.DIST density results, preserves new worksheet error codes on
 XLSX save, and moves direct cell formats with sorted rows or columns.
