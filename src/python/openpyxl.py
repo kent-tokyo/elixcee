@@ -542,12 +542,23 @@ _SHEET_VIEW_FIELDS = {
 }
 
 
+class _Selection:
+    def __init__(self, cell: str) -> None:
+        self.activeCell = self.sqref = cell
+
+
 class _SheetView:
     """``ws.sheet_view``: zoomScale, showGridLines, showRowColHeaders,
     showZeros, rightToLeft."""
 
     def __init__(self, ws: "Worksheet") -> None:
         object.__setattr__(self, "_ws", ws)
+
+    @property
+    def selection(self) -> list:
+        """The cursor cell of each pane (read only)."""
+        frozen = self._ws.freeze_panes
+        return [_Selection(frozen or "A1")]
 
     def __getattr__(self, name: str) -> Any:
         key = _SHEET_VIEW_FIELDS.get(name)
@@ -1236,6 +1247,15 @@ class Translator:
 # ── utils ──────────────────────────────────────────────────────────────────
 
 
+# The control characters XML cannot hold, as openpyxl rejects them.
+_ILLEGAL_RE = _re.compile(r"[\000-\010\013\014\016-\037]")
+
+
+def _check_text(value: str) -> None:
+    if _ILLEGAL_RE.search(value):
+        raise IllegalCharacterError(f"{value!r} cannot be used in worksheets.")
+
+
 class IllegalCharacterError(Exception):
     """``openpyxl.utils.exceptions.IllegalCharacterError``."""
 
@@ -1789,12 +1809,12 @@ def _style_property(part: str) -> property:
     kind = _STYLE_PARTS[part]
 
     def get(cell: "Cell") -> Any:
-        return kind._from_dict(cell._style()[part])
+        return kind._from_dict(cell._style_dict()[part])
 
     def set_(cell: "Cell", value: Any) -> None:
         if not isinstance(value, kind):
             raise TypeError(f"cell.{part} must be a {kind.__name__}")
-        current = cell._style()[part]
+        current = cell._style_dict()[part]
         cell.parent._vm.set_style(
             cell.coordinate, sheet=cell.parent.title, **{part: value._to_dict(current)}
         )
@@ -1900,6 +1920,50 @@ def FormulaRule(
         stop_if_true=bool(stopIfTrue),
         **_rule_style(font, fill),
     )
+
+
+class DifferentialStyle:
+    """``openpyxl.styles.differential.DifferentialStyle``: the font and fill a
+    conditional format applies."""
+
+    def __init__(self, font: "Font | None" = None, fill: "PatternFill | None" = None,
+                 border: Any = None) -> None:
+        if border is not None:
+            raise ValueError("borders in conditional formats are not supported")
+        self.font, self.fill = font, fill
+
+
+def Rule(
+    type: str,
+    dxf: DifferentialStyle | None = None,
+    operator: str | None = None,
+    formula: list | None = None,
+    text: str | None = None,
+    stopIfTrue: bool | None = None,
+    rank: int | None = None,
+    percent: bool | None = None,
+    bottom: bool | None = None,
+    aboveAverage: bool | None = None,
+) -> _Rule:
+    """``openpyxl.formatting.rule.Rule`` for the rule types elixcee writes."""
+    formula = [str(f) for f in formula or []]
+    kwargs: dict = {"stop_if_true": bool(stopIfTrue)}
+    if type in ("containsText", "notContainsText", "beginsWith", "endsWith"):
+        kwargs["text"] = text
+    elif type == "cellIs":
+        kwargs.update(operator=operator, formula=formula[0] if formula else None,
+                      formula2=formula[1] if len(formula) > 1 else None)
+    elif type == "expression":
+        kwargs["formula"] = formula[0] if formula else None
+    elif type == "top10":
+        kwargs.update(rank=10 if rank is None else rank, percent=bool(percent), bottom=bool(bottom))
+    elif type == "aboveAverage":
+        kwargs["above"] = aboveAverage is None or bool(aboveAverage)
+    elif type not in ("duplicateValues", "uniqueValues"):
+        raise ValueError(f"conditional format type {type!r} is not supported")
+    if dxf is not None:
+        kwargs.update(_rule_style(dxf.font, dxf.fill))
+    return _Rule(type, **kwargs)
 
 
 def _fixed_scale(start_type: Any, mid_type: Any, mid_value: Any, end_type: Any) -> None:
@@ -2393,8 +2457,21 @@ class Cell:
     def is_date(self) -> bool:
         return _is_date_format(self.parent._number_format(self.row, self.column))
 
-    def _style(self) -> dict:
+    def _style_dict(self) -> dict:
         return self.parent._vm.get_style(self.coordinate, sheet=self.parent.title)
+
+    @property
+    def _style(self) -> tuple:
+        """What ``other._style = copy(cell._style)`` carries over."""
+        return _plain_style(self._style_dict()), self.parent._number_format(self.row, self.column)
+
+    @_style.setter
+    def _style(self, value: tuple) -> None:
+        style, code = value
+        vm, title, coord = self.parent._vm, self.parent.title, self.coordinate
+        vm.set_style(coord, sheet=title, **_RESET_STYLE)
+        vm.set_style(coord, sheet=title, **_given(style))
+        vm.set_number_format(coord, code or "General", sheet=title)
 
     font = _style_property("font")
     fill = _style_property("fill")
@@ -2420,7 +2497,7 @@ class Cell:
     @property
     def has_style(self) -> bool:
         default = self.parent._vm.get_style("XFD1048576", sheet=self.parent.title)
-        return _plain_style(self._style()) != _plain_style(default)
+        return _plain_style(self._style_dict()) != _plain_style(default)
 
     def offset(self, row: int = 0, column: int = 0) -> "Cell":
         return self.parent.cell(self.row + row, self.column + column)
@@ -2660,6 +2737,8 @@ class Worksheet:
             value = value.total_seconds() / 86400.0
         elif value is not None and not isinstance(value, (str, int, float, bool)):
             value = str(value)
+        if isinstance(value, str):
+            _check_text(value)
         if isinstance(value, str) and value.startswith("=") and len(value) > 1:
             self._activate()
             self._vm.set_cell_formula(row, col, value)
@@ -2875,6 +2954,9 @@ class Worksheet:
             or (type(v) is str and not v.startswith("="))
             for v in values
         ):
+            for v in values:
+                if type(v) is str:
+                    _check_text(v)
             if any(v is not None for v in values):
                 self._vm.append_row(values, sheet=self._title)
             return
@@ -3430,8 +3512,9 @@ styles = _submodule(
 formatting = _submodule("formatting")
 formatting.rule = _submodule(
     "formatting.rule", CellIsRule=CellIsRule, FormulaRule=FormulaRule,
-    ColorScaleRule=ColorScaleRule, DataBarRule=DataBarRule,
+    ColorScaleRule=ColorScaleRule, DataBarRule=DataBarRule, Rule=Rule,
 )
+styles.differential = _submodule("styles.differential", DifferentialStyle=DifferentialStyle)
 worksheet.datavalidation = _submodule("worksheet.datavalidation", DataValidation=DataValidation)
 worksheet.table = _submodule("worksheet.table", Table=Table, TableStyleInfo=TableStyleInfo)
 worksheet.cell_range = _submodule("worksheet.cell_range", CellRange=CellRange)
