@@ -496,23 +496,15 @@ pub(super) fn bond_day_fraction(
     {
         return Err(Variant::Error(ExcelError::Num));
     }
-    let basis = basis as i32;
-    let start = settlement.trunc() as i64;
-    let end = maturity.trunc() as i64;
-    let days = if basis == 0 || basis == 4 {
-        days360_serial(start, end, basis == 4) as f64
-    } else {
-        (maturity - settlement).trunc()
-    };
-    let denominator = match basis {
-        0 | 2 | 4 => 360.0,
-        1 | 3 => 365.0,
-        _ => unreachable!(),
-    };
-    if days <= 0.0 {
+    let fraction = year_fraction(
+        settlement.trunc() as i64,
+        maturity.trunc() as i64,
+        basis as i32,
+    );
+    if fraction <= 0.0 {
         return Err(Variant::Error(ExcelError::Num));
     }
-    Ok(days / denominator)
+    Ok(fraction)
 }
 
 pub(super) fn coupon_month_shift(serial: i64, months: i32) -> i64 {
@@ -520,7 +512,12 @@ pub(super) fn coupon_month_shift(serial: i64, months: i32) -> i64 {
     let total = year * 12 + month as i32 - 1 + months;
     let shifted_year = total.div_euclid(12);
     let shifted_month = (total.rem_euclid(12) + 1) as u32;
-    let shifted_day = day.min(days_in_month(shifted_year, shifted_month));
+    let last = days_in_month(shifted_year, shifted_month);
+    let shifted_day = if day == days_in_month(year, month) {
+        last
+    } else {
+        day.min(last)
+    };
     date_to_serial(shifted_year, shifted_month, shifted_day)
 }
 
@@ -573,8 +570,9 @@ pub(super) fn coupon_boundaries(
 ) -> Option<(i64, i64)> {
     let months = 12 / frequency;
     let mut next = maturity;
-    while next > settlement {
-        let previous = coupon_month_shift(next, -months);
+    for period in 1.. {
+        // Counted from maturity so that a short month doesn't move the day.
+        let previous = coupon_month_shift(maturity, -months * period);
         if previous >= next {
             return None;
         }
@@ -583,7 +581,81 @@ pub(super) fn coupon_boundaries(
         }
         next = previous;
     }
-    Some((next, coupon_month_shift(next, months)))
+    None
+}
+
+/// Days in a coupon period: 30/360 and actual/365 bases use a nominal year.
+pub(super) fn coupon_period_days(start: i64, end: i64, frequency: i32, basis: i32) -> f64 {
+    match basis {
+        1 => (end - start) as f64,
+        3 => 365.0 / f64::from(frequency),
+        _ => 360.0 / f64::from(frequency),
+    }
+}
+
+/// Days from settlement to the next coupon.
+pub(super) fn coupon_days_left(previous: i64, settlement: i64, next: i64, basis: i32) -> f64 {
+    if basis == 0 {
+        360.0 / coupons_per_year(previous, next) - coupon_day_count(previous, settlement, basis)
+    } else {
+        coupon_day_count(settlement, next, basis)
+    }
+}
+
+fn coupons_per_year(previous: i64, next: i64) -> f64 {
+    (365.0 / (next - previous) as f64).round()
+}
+
+/// True when February 29 falls after `start` and no later than `end`.
+fn covers_leap_day(start: i64, end: i64) -> bool {
+    (serial_to_ymd(start).0..=serial_to_ymd(end).0).any(|year| {
+        is_leap(year) && {
+            let leap_day = date_to_serial(year, 2, 29);
+            leap_day > start && leap_day <= end
+        }
+    })
+}
+
+/// YEARFRAC, in either order of the dates.
+pub(super) fn year_fraction(first: i64, second: i64, basis: i32) -> f64 {
+    let (start, end) = (first.min(second), first.max(second));
+    let (y1, m1, d1) = serial_to_ymd(start);
+    let (y2, m2, d2) = serial_to_ymd(end);
+    let days = (end - start) as f64;
+    match basis {
+        0 => {
+            let february_end = |y, m, d| m == 2 && d == days_in_month(y, m);
+            let (mut a, mut b) = (d1, d2);
+            if february_end(y1, m1, d1) && february_end(y2, m2, d2) {
+                b = 30;
+            }
+            if a == 31 || february_end(y1, m1, d1) {
+                a = 30;
+            }
+            if b == 31 && a >= 30 {
+                b = 30;
+            }
+            let months = (y2 - y1) * 12 + m2 as i32 - m1 as i32;
+            f64::from(months * 30 + b as i32 - a as i32) / 360.0
+        }
+        4 => days360_serial(start, end, true) as f64 / 360.0,
+        2 => days / 360.0,
+        3 => days / 365.0,
+        _ => {
+            let within_a_year = y1 == y2 || (y2 == y1 + 1 && (m2, d2) <= (m1, d1));
+            let year = if !within_a_year {
+                (y1..=y2)
+                    .map(|y| if is_leap(y) { 366.0 } else { 365.0 })
+                    .sum::<f64>()
+                    / f64::from(y2 - y1 + 1)
+            } else if (y1 == y2 && is_leap(y1)) || covers_leap_day(start - 1, end) {
+                366.0
+            } else {
+                365.0
+            };
+            days / year
+        }
+    }
 }
 
 pub(super) fn coupon_day_count(start: i64, end: i64, basis: i32) -> f64 {
@@ -647,16 +719,28 @@ pub(super) fn func_accrint(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     while next_coupon <= settlement {
         next_coupon = coupon_month_shift(next_coupon, months);
     }
-    let previous_coupon = coupon_month_shift(next_coupon, -months);
-    let period_days = coupon_day_count(previous_coupon, next_coupon, basis);
-    let accrual_start = issue.max(previous_coupon);
-    let accrued_days = coupon_day_count(accrual_start, settlement, basis);
-    if period_days <= 0.0 || accrued_days < 0.0 {
-        return Ok(Variant::Error(ExcelError::Num));
+    // Interest runs from the issue date, over every coupon period up to
+    // settlement: a whole period counts 1, a part of one by its days.
+    let first_start = coupon_month_shift(first_interest, -months);
+    let normal = coupon_period_days(first_start, first_interest, frequency, basis);
+    let mut periods = 0.0;
+    let mut end = next_coupon;
+    loop {
+        let start = coupon_month_shift(end, -months);
+        if start >= end || normal <= 0.0 {
+            return Ok(Variant::Error(ExcelError::Num));
+        }
+        periods += if issue <= start && settlement >= end {
+            1.0
+        } else {
+            coupon_day_count(issue.max(start), settlement.min(end), basis).max(0.0) / normal
+        };
+        if start <= issue {
+            break;
+        }
+        end = start;
     }
-    Ok(Variant::Float(
-        par * rate / frequency as f64 * accrued_days / period_days,
-    ))
+    Ok(Variant::Float(par * rate / frequency as f64 * periods))
 }
 
 pub(super) fn func_accrintm(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -701,15 +785,19 @@ pub(super) fn func_coupdays(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     let Some((previous, next)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
     };
-    Ok(Variant::Float(coupon_day_count(previous, next, basis)))
+    Ok(Variant::Float(coupon_period_days(
+        previous, next, frequency, basis,
+    )))
 }
 
 pub(super) fn func_coupdaysnc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (settlement, maturity, frequency, basis) = coupon_arguments(args, cells, "COUPDAYSNC")?;
-    let Some((_, next)) = coupon_boundaries(settlement, maturity, frequency) else {
+    let Some((previous, next)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Ok(Variant::Error(ExcelError::Num));
     };
-    Ok(Variant::Float(coupon_day_count(settlement, next, basis)))
+    Ok(Variant::Float(coupon_days_left(
+        previous, settlement, next, basis,
+    )))
 }
 
 pub(super) fn func_coupncd(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -814,6 +902,12 @@ pub(super) fn func_pricemat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
+    // Here `issue_fraction` runs from issue and `settlement_fraction` is what
+    // is left after settlement.
+    let accrued = match bond_day_fraction(issue, settlement, basis) {
+        Ok(value) => value,
+        Err(error) => return Ok(error),
+    };
     let denominator = 1.0 + yield_rate * settlement_fraction;
     if !rate.is_finite()
         || !yield_rate.is_finite()
@@ -824,7 +918,7 @@ pub(super) fn func_pricemat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(Variant::Float(
-        (100.0 + 100.0 * rate * issue_fraction) / denominator,
+        (100.0 + 100.0 * rate * issue_fraction) / denominator - 100.0 * rate * accrued,
     ))
 }
 
@@ -858,8 +952,13 @@ pub(super) fn func_yieldmat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
+    let accrued = match bond_day_fraction(issue, settlement, basis) {
+        Ok(value) => value,
+        Err(error) => return Ok(error),
+    };
+    let paid = price / 100.0 + rate * accrued;
     Ok(Variant::Float(
-        ((100.0 + 100.0 * rate * issue_fraction) / price - 1.0) / settlement_fraction,
+        (1.0 + rate * issue_fraction - paid) / paid / settlement_fraction,
     ))
 }
 
@@ -970,8 +1069,8 @@ pub(super) fn bond_price_for_yield(
     let Some((previous, next_coupon)) = coupon_boundaries(settlement, maturity, frequency) else {
         return Err(Variant::Error(ExcelError::Num));
     };
-    let period_days = coupon_day_count(previous, next_coupon, basis);
-    let first_days = coupon_day_count(settlement, next_coupon, basis);
+    let period_days = coupon_period_days(previous, next_coupon, frequency, basis);
+    let first_days = coupon_days_left(previous, settlement, next_coupon, basis);
     if period_days <= 0.0 || first_days <= 0.0 {
         return Err(Variant::Error(ExcelError::Num));
     }
@@ -981,6 +1080,25 @@ pub(super) fn bond_price_for_yield(
     let mut payment_date = next_coupon;
     let mut period_index = 0_i64;
     let mut dirty_price = 0.0;
+    let months = 12 / frequency;
+    // Coupons still to be paid, counted back from maturity.
+    let mut left = 0;
+    while coupon_month_shift(maturity, -months * left) > settlement {
+        left += 1;
+        if left > 10_000 {
+            return Err(Variant::Error(ExcelError::Num));
+        }
+    }
+    if left == 1 {
+        // The last period pays simple interest.
+        let price = (redemption + coupon) / (1.0 + first_days / period_days * rate_per_period)
+            - coupon * coupon_day_count(previous, settlement, basis) / period_days;
+        return if price.is_finite() && price > 0.0 {
+            Ok(price)
+        } else {
+            Err(Variant::Error(ExcelError::Num))
+        };
+    }
     while payment_date <= maturity {
         period_index += 1;
         let periods_from_settlement = (period_index - 1) as f64 + first_days / period_days;
@@ -992,10 +1110,10 @@ pub(super) fn bond_price_for_yield(
                 0.0
             };
         dirty_price += cashflow / discount;
-        payment_date = coupon_month_shift(payment_date, 12 / frequency);
-        if period_index > 10_000 {
-            return Err(Variant::Error(ExcelError::Num));
+        if payment_date == maturity {
+            break;
         }
+        payment_date = coupon_month_shift(maturity, -months * (left - 1 - period_index as i32));
     }
     let accrued = coupon * coupon_day_count(previous, settlement, basis) / period_days;
     let clean_price = dirty_price - accrued;
@@ -1379,44 +1497,32 @@ pub(super) fn odd_last_arguments(
     })
 }
 
+/// The odd last period in units of a normal one: from the last coupon to
+/// maturity, settlement to maturity, and the last coupon to settlement.
+pub(super) fn odd_last_periods(args: &OddLastBondArgs) -> Result<(f64, f64, f64), Variant> {
+    if args.settlement >= args.maturity || args.last_interest >= args.settlement {
+        return Err(Variant::Error(ExcelError::Num));
+    }
+    let months = 12 / args.frequency;
+    let next = coupon_month_shift(args.last_interest, months);
+    let normal = coupon_period_days(args.last_interest, next, args.frequency, args.basis);
+    let count = |a, b| coupon_day_count(a, b, args.basis) / normal;
+    Ok((
+        count(args.last_interest, args.maturity),
+        count(args.settlement, args.maturity),
+        count(args.last_interest, args.settlement),
+    ))
+}
+
 pub(super) fn odd_last_price_for_yield(
     args: &OddLastBondArgs,
     yield_rate: f64,
 ) -> Result<f64, Variant> {
-    if args.settlement >= args.maturity
-        || args.last_interest >= args.maturity
-        || args.settlement > args.last_interest
-        || !yield_rate.is_finite()
-        || yield_rate <= -(args.frequency as f64)
-    {
-        return Err(Variant::Error(ExcelError::Num));
-    }
-    let months = 12 / args.frequency;
-    let previous_coupon = coupon_month_shift(args.last_interest, -months);
-    let period_days = coupon_day_count(previous_coupon, args.last_interest, args.basis);
-    let odd_days = coupon_day_count(args.last_interest, args.maturity, args.basis);
-    let accrued_days = coupon_day_count(previous_coupon, args.settlement, args.basis);
-    if period_days <= 0.0 || odd_days <= 0.0 || accrued_days < 0.0 {
-        return Err(Variant::Error(ExcelError::Num));
-    }
-    let coupon = args.redemption * args.rate / args.frequency as f64;
-    let rate_per_period = yield_rate / args.frequency as f64;
-    let mut payment = coupon_month_shift(args.last_interest, months);
-    let mut dirty = 0.0;
-    let mut period_index = 0_u32;
-    while payment < args.maturity {
-        let periods = coupon_day_count(args.settlement, payment, args.basis) / period_days;
-        dirty += coupon / (1.0 + rate_per_period).powf(periods);
-        payment = coupon_month_shift(payment, months);
-        period_index += 1;
-        if period_index > 10_000 {
-            return Err(Variant::Error(ExcelError::Num));
-        }
-    }
-    let final_coupon = coupon * odd_days / period_days;
-    let final_periods = coupon_day_count(args.settlement, args.maturity, args.basis) / period_days;
-    dirty += (final_coupon + args.redemption) / (1.0 + rate_per_period).powf(final_periods);
-    let clean = dirty - coupon * accrued_days / period_days;
+    let (odd, left, accrued) = odd_last_periods(args)?;
+    let frequency = f64::from(args.frequency);
+    let coupon = args.redemption * args.rate / frequency;
+    let clean =
+        (args.redemption + odd * coupon) / (1.0 + left * yield_rate / frequency) - accrued * coupon;
     if clean.is_finite() && clean > 0.0 {
         Ok(clean)
     } else {
@@ -1434,24 +1540,16 @@ pub(super) fn func_oddlprice(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
 
 pub(super) fn func_oddlyield(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let bond = odd_last_arguments(args, cells, "ODDLYIELD", false)?;
-    let low = -(bond.frequency as f64) + 1e-10;
-    let high = 10.0;
-    let low_price = odd_last_price_for_yield(&bond, low).unwrap_or(0.0);
-    let high_price = odd_last_price_for_yield(&bond, high).unwrap_or(0.0);
-    if bond.price_or_yield > low_price || bond.price_or_yield < high_price {
-        return Ok(Variant::Error(ExcelError::Num));
-    }
-    let mut lo = low;
-    let mut hi = high;
-    for _ in 0..100 {
-        let mid = (lo + hi) / 2.0;
-        if odd_last_price_for_yield(&bond, mid).unwrap_or(0.0) > bond.price_or_yield {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(Variant::Float((lo + hi) / 2.0))
+    let (odd, left, accrued) = match odd_last_periods(&bond) {
+        Ok(periods) => periods,
+        Err(error) => return Ok(error),
+    };
+    let frequency = f64::from(bond.frequency);
+    let coupon = bond.redemption * bond.rate / frequency;
+    let paid = bond.price_or_yield + accrued * coupon;
+    Ok(Variant::Float(
+        (bond.redemption + odd * coupon - paid) / paid * frequency / left,
+    ))
 }
 
 pub(super) fn func_pduration(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1633,7 +1731,21 @@ pub(super) fn func_tbilleq(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if !discount.is_finite() || !(0.0..1.0).contains(&discount) || denominator <= 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(365.0 * discount / denominator))
+    let days = days.round();
+    if days <= 182.0 {
+        return Ok(Variant::Float(365.0 * discount / denominator));
+    }
+    // Past half a year the bill is compared with a note paying twice a year.
+    let price = 1.0 - discount * days / 360.0;
+    let (start, end) = (settlement as i64, maturity as i64);
+    let year = if covers_leap_day(start, end) {
+        366.0
+    } else {
+        365.0
+    };
+    let t = days / year;
+    let root = (t * t - (2.0 * t - 1.0) * (1.0 - 1.0 / price)).sqrt();
+    Ok(Variant::Float(2.0 * (root - t) / (2.0 * t - 1.0)))
 }
 
 pub(super) fn func_npv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1683,7 +1795,12 @@ pub(super) fn func_irr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
             break;
         }
         let delta = f / df;
-        r -= delta;
+        // A step to -100% or beyond goes halfway there instead.
+        r = if r - delta <= -1.0 {
+            (r - 1.0) / 2.0
+        } else {
+            r - delta
+        };
         if delta.abs() < 1e-10 {
             return Ok(Variant::Float(r));
         }
@@ -1977,7 +2094,13 @@ pub(super) fn func_db(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
     let years = period.ceil() as i64;
     for year in 1..=years {
         let months = if year == 1 { month } else { 12.0 };
-        depreciation = (book * factor * months / 12.0).min((book - salvage).max(0.0));
+        // A first year cut short leaves its other months for one extra year.
+        let months = if year as f64 > life {
+            12.0 - month
+        } else {
+            months
+        };
+        depreciation = book * factor * months / 12.0;
         book -= depreciation;
     }
     Ok(Variant::Float(depreciation))
@@ -2019,13 +2142,7 @@ pub(super) fn func_amorlinc(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     let first_period = first_period as i64;
     let period = period as u64;
     let basis = basis as i32;
-    let year_days = match basis {
-        0 | 2 | 4 => 360.0,
-        1 | 3 => 365.0,
-        _ => unreachable!(),
-    };
-    let first_days = coupon_day_count(purchased, first_period, basis);
-    let first_depreciation = cost * rate * first_days / year_days;
+    let first_depreciation = cost * rate * year_fraction(purchased, first_period, basis);
     let regular_depreciation = cost * rate;
     let prior = if period == 0 {
         0.0
@@ -2078,30 +2195,31 @@ pub(super) fn func_amordegrc(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     let first_period = first_period as i64;
     let period = period as u64;
     let basis = basis as i32;
-    let year_days = match basis {
-        0 | 2 | 4 => 360.0,
-        1 | 3 => 365.0,
-        _ => unreachable!(),
-    };
-    let first_days = coupon_day_count(purchased, first_period, basis);
-    let first_depreciation = cost * rate * first_days / year_days;
     let life = 1.0 / rate;
     let factor = if life < 3.0 {
         1.0
     } else if life < 5.0 {
         1.5
-    } else {
+    } else if life <= 6.0 {
         2.0
+    } else {
+        2.5
     };
-    let mut book = cost;
-    let mut depreciation = 0.0;
-    for current in 0..=period {
-        let remaining = (book - salvage).max(0.0);
-        depreciation = if current == 0 {
-            first_depreciation.min(remaining)
-        } else {
-            (book * rate * factor).min(remaining)
-        };
+    let rate = rate * factor;
+    let mut depreciation = (cost * rate * year_fraction(purchased, first_period, basis)).round();
+    let mut book = cost - depreciation;
+    let mut rest = book - salvage;
+    for current in 0..period.min(MAX_PERIODS as u64) {
+        depreciation = (rate * book).round();
+        rest -= depreciation;
+        if rest < 0.0 {
+            // The last two periods share what is left.
+            return Ok(Variant::Float(if period - current <= 1 {
+                (book * 0.5).round()
+            } else {
+                0.0
+            }));
+        }
         book -= depreciation;
     }
     Ok(Variant::Float(depreciation))

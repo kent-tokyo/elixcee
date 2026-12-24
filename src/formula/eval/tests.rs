@@ -181,7 +181,7 @@ fn test_complex_number_functions() {
     }
     assert_eq!(
         calc("=IMARGUMENT(\"0\")", &c),
-        Variant::Error(ExcelError::Num)
+        Variant::Error(ExcelError::DivZero)
     );
     assert_eq!(calc("=IMABS(\"3+4i\")", &c), Variant::Integer(5));
     assert_eq!(
@@ -628,19 +628,16 @@ fn test_unit_and_roman_conversions() {
     );
     assert!(matches!(
         calc("=CONVERT(1,\"m\",\"N\")", &c),
-        Variant::Error(ExcelError::Num)
+        Variant::Error(ExcelError::NA)
     ));
     assert_eq!(
         calc("=CONVERT(1,\"m\",\"s\")", &c),
-        Variant::Error(ExcelError::Num)
+        Variant::Error(ExcelError::NA)
     );
     assert_eq!(calc("=ROMAN(1999)", &c), Variant::Str("MCMXCIX".into()));
     assert_eq!(calc("=ARABIC(\"mcmxcix\")", &c), Variant::Integer(1999));
     assert_eq!(calc("=ROMAN(4000)", &c), Variant::Error(ExcelError::Value));
-    assert_eq!(
-        calc("=ARABIC(\"IC\")", &c),
-        Variant::Error(ExcelError::Value)
-    );
+    assert_eq!(calc("=ARABIC(\"IC\")", &c), Variant::Integer(99));
 }
 
 #[test]
@@ -1982,7 +1979,7 @@ fn test_datevalue_timevalue() {
     assert_eq!(calc("=DATEVALUE(\"1 Jan 2000\")", &c), Variant::Date(36526));
     assert_eq!(
         calc("=DATEVALUE(\"2020-02-31\")", &c),
-        Variant::Date(date_to_serial(2020, 3, 2))
+        Variant::Error(ExcelError::Value)
     );
     if let Variant::Float(v) = calc("=TIMEVALUE(\"12:00:00\")", &c) {
         assert!((v - 0.5).abs() < 1e-9);
@@ -1999,8 +1996,8 @@ fn test_datevalue_timevalue() {
     } else {
         panic!("TIMEVALUE should accept AM notation");
     }
-    let invalid = evaluate(&fparse("=TIMEVALUE(\"24:00\")").unwrap(), &c);
-    assert!(invalid.is_err());
+    // Hours past a day wrap around, as in Excel.
+    assert_eq!(calc("=TIMEVALUE(\"24:00\")", &c), Variant::Float(0.0));
 }
 
 #[test]
@@ -5148,7 +5145,8 @@ fn test_financial_functions() {
     assert!(
         matches!(calc("=INTRATE(1,181,95,100,2)", &c), Variant::Float(value) if (value - (100.0 / 95.0 - 1.0) / 0.5).abs() < 1e-12)
     );
-    let price_mat = 108.0 / 1.05;
+    // Less the half year of interest accrued before settlement.
+    let price_mat = 108.0 / 1.05 - 4.0;
     assert!(
         matches!(calc("=PRICEMAT(DATE(2020,7,1),DATE(2021,1,1),DATE(2020,1,1),0.08,0.1,0)", &c), Variant::Float(value) if (value - price_mat).abs() < 1e-12)
     );
@@ -5203,7 +5201,7 @@ fn test_financial_functions() {
         Variant::Float(value) if (value - 0.1).abs() < 1e-9
     ));
     let odd_last_price = match calc(
-        "=ODDLPRICE(DATE(2024,2,1),DATE(2025,3,1),DATE(2024,7,1),0.08,0.1,100,2,0)",
+        "=ODDLPRICE(DATE(2024,8,1),DATE(2025,3,1),DATE(2024,7,1),0.08,0.1,100,2,0)",
         &c,
     ) {
         Variant::Float(value) => value,
@@ -5213,7 +5211,7 @@ fn test_financial_functions() {
     assert!(matches!(
         calc(
             &format!(
-                "=ODDLYIELD(DATE(2024,2,1),DATE(2025,3,1),DATE(2024,7,1),0.08,{odd_last_price},100,2,0)"
+                "=ODDLYIELD(DATE(2024,8,1),DATE(2025,3,1),DATE(2024,7,1),0.08,{odd_last_price},100,2,0)"
             ),
             &c
         ),
@@ -5229,10 +5227,10 @@ fn test_financial_functions() {
         matches!(calc("=AMORLINC(1000,DATE(2020,1,1),DATE(2020,7,1),0,5,0.2,0)", &c), Variant::Float(value) if (value - 100.0).abs() < 1e-12)
     );
     assert!(
-        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,0,0.2,0)", &c), Variant::Float(value) if (value - 100.0).abs() < 1e-12)
+        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,0,0.2,0)", &c), Variant::Float(value) if (value - 200.0).abs() < 1e-12)
     );
     assert!(
-        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,1,0.2,0)", &c), Variant::Float(value) if (value - 360.0).abs() < 1e-12)
+        matches!(calc("=AMORDEGRC(1000,DATE(2020,1,1),DATE(2020,7,1),0,1,0.2,0)", &c), Variant::Float(value) if (value - 320.0).abs() < 1e-12)
     );
 }
 
@@ -6618,10 +6616,7 @@ fn test_distribution_functions() {
         calc("=BINOM.DIST(5,4,0.5,FALSE)", &cells),
         Variant::Error(ExcelError::Num)
     );
-    assert_eq!(
-        calc("=POISSON.DIST(1,0,TRUE)", &cells),
-        Variant::Error(ExcelError::Num)
-    );
+    assert_eq!(calc("=POISSON.DIST(1,0,TRUE)", &cells), Variant::Float(1.0));
     assert!(
         matches!(calc("=GAMMA.DIST(3,2,3,TRUE)", &cells), Variant::Float(v) if (v - 0.2642411176571153).abs() < 1e-6)
     );

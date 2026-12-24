@@ -8,7 +8,11 @@ pub(super) fn func_year(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     if args.len() != 1 {
         return Err("YEAR requires 1 argument".into());
     }
-    let s = to_float(&evaluate(&args[0], cells)?)? as i64;
+    let serial = to_float(&evaluate(&args[0], cells)?)?;
+    if serial < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let s = serial as i64;
     Ok(Variant::Integer(serial_to_ymd(s).0 as i64))
 }
 
@@ -16,7 +20,11 @@ pub(super) fn func_month(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 1 {
         return Err("MONTH requires 1 argument".into());
     }
-    let s = to_float(&evaluate(&args[0], cells)?)? as i64;
+    let serial = to_float(&evaluate(&args[0], cells)?)?;
+    if serial < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let s = serial as i64;
     Ok(Variant::Integer(serial_to_ymd(s).1 as i64))
 }
 
@@ -24,7 +32,11 @@ pub(super) fn func_day(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if args.len() != 1 {
         return Err("DAY requires 1 argument".into());
     }
-    let s = to_float(&evaluate(&args[0], cells)?)? as i64;
+    let serial = to_float(&evaluate(&args[0], cells)?)?;
+    if serial < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let s = serial as i64;
     Ok(Variant::Integer(serial_to_ymd(s).2 as i64))
 }
 
@@ -167,30 +179,12 @@ pub(super) fn func_yearfrac(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     } else {
         0
     };
-    if basis == 0 || basis == 4 {
-        return Ok(Variant::Float(
-            days360_serial(start, end, basis == 4) as f64 / 360.0,
-        ));
+    if !(0..=4).contains(&basis) {
+        return Ok(Variant::Error(ExcelError::Num));
     }
-    let days = (end - start) as f64;
-    let denom = match basis {
-        2 => 360.0,
-        3 => 365.0,
-        1 => {
-            let (y1, _, _) = serial_to_ymd(start);
-            let (y2, _, _) = serial_to_ymd(end);
-            if y1 == y2 {
-                if is_leap(y1) { 366.0 } else { 365.0 }
-            } else {
-                (y1..=y2)
-                    .map(|y| if is_leap(y) { 366.0 } else { 365.0 })
-                    .sum::<f64>()
-                    / (y2 - y1 + 1) as f64
-            }
-        }
-        _ => return Ok(Variant::Error(ExcelError::Num)),
-    };
-    Ok(Variant::Float(days / denom))
+    Ok(Variant::Float(super::financial::year_fraction(
+        start, end, basis,
+    )))
 }
 
 pub(super) fn func_edate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -296,6 +290,9 @@ pub(super) fn func_datevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
                 .and_then(|index| trimmed[index..].contains(':').then_some(&trimmed[..index]))
         })
         .unwrap_or(trimmed);
+    if let Some(serial) = super::text_number::date(date_part) {
+        return Ok(Variant::Date(serial as i64));
+    }
     let named_tokens: Vec<&str> = date_part
         .split(|c: char| c == ',' || c.is_ascii_whitespace())
         .filter(|token| !token.is_empty())
@@ -341,7 +338,15 @@ pub(super) fn func_datevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
         ))
     })();
     match parsed {
-        Some((year, month, day)) => normalize_date_components(year, month, day),
+        // A day the month doesn't have is not a date.
+        Some((year, month, day))
+            if (1.0..=12.0).contains(&month)
+                && day >= 1.0
+                && day <= f64::from(days_in_month(year as i32, month as u32)) =>
+        {
+            normalize_date_components(year, month, day)
+        }
+        Some(_) => Ok(Variant::Error(ExcelError::Value)),
         None => Err(format!("DATEVALUE: cannot parse '{}'", original)),
     }
 }
@@ -366,7 +371,11 @@ pub(super) fn func_time_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let h = to_float(&evaluate(&args[0], cells)?)?;
     let m = to_float(&evaluate(&args[1], cells)?)?;
     let s = to_float(&evaluate(&args[2], cells)?)?;
-    Ok(Variant::Float((h * 3600.0 + m * 60.0 + s) / 86400.0))
+    let seconds = h.trunc() * 3600.0 + m.trunc() * 60.0 + s.trunc();
+    if seconds < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    Ok(Variant::Float(seconds % 86400.0 / 86400.0))
 }
 
 pub(super) fn func_timevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -375,80 +384,46 @@ pub(super) fn func_timevalue(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     }
     let original = to_str(&evaluate(&args[0], cells)?);
     let trimmed = original.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let (clock, meridiem) = if let Some(clock) = lower.strip_suffix("am") {
-        (clock.trim(), Some(false))
-    } else if let Some(clock) = lower.strip_suffix("pm") {
-        (clock.trim(), Some(true))
-    } else {
-        (lower.as_str(), None)
-    };
-    let parts: Vec<&str> = clock.split(':').collect();
-    if parts.len() < 2 || parts.len() > 3 {
-        return Err(format!("TIMEVALUE: cannot parse '{}'", original));
+    match super::text_number::text_to_number(trimmed).filter(|_| trimmed.contains(':')) {
+        Some(serial) => Ok(Variant::Float(serial.fract())),
+        None => Err(format!("TIMEVALUE: cannot parse '{}'", original)),
     }
-    let parsed = (
-        parts[0].trim().parse::<f64>(),
-        parts[1].trim().parse::<f64>(),
-        parts
-            .get(2)
-            .map_or(Ok(0.0), |part| part.trim().parse::<f64>()),
-    );
-    let (mut hour, minute, second) = match parsed {
-        (Ok(hour), Ok(minute), Ok(second))
-            if hour.is_finite()
-                && minute.is_finite()
-                && second.is_finite()
-                && (0.0..60.0).contains(&minute)
-                && (0.0..60.0).contains(&second) =>
-        {
-            (hour, minute, second)
-        }
-        _ => return Err(format!("TIMEVALUE: cannot parse '{}'", original)),
-    };
-    if let Some(is_pm) = meridiem {
-        if !(1.0..=12.0).contains(&hour) {
-            return Err(format!("TIMEVALUE: cannot parse '{}'", original));
-        }
-        if is_pm && hour < 12.0 {
-            hour += 12.0;
-        } else if !is_pm && hour == 12.0 {
-            hour = 0.0;
-        }
-    } else if !(0.0..24.0).contains(&hour) {
-        return Err(format!("TIMEVALUE: cannot parse '{}'", original));
-    }
-    Ok(Variant::Float(
-        (hour * 3600.0 + minute * 60.0 + second) / 86400.0,
-    ))
 }
 
 pub(super) fn serial_frac(v: f64) -> f64 {
     v.fract().abs()
 }
 
-pub(super) fn func_hour(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+/// HOUR, MINUTE and SECOND: part `(seconds / unit) % wrap` of the time of
+/// day, rounded to the nearest second.
+fn clock_part(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    name: &str,
+    unit: i64,
+    wrap: i64,
+) -> Result<Variant, String> {
     if args.len() != 1 {
-        return Err("HOUR requires 1 argument".into());
+        return Err(format!("{name} requires 1 argument"));
     }
     let v = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(Variant::Integer((serial_frac(v) * 24.0) as i64))
+    if v < 0.0 {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let seconds = (serial_frac(v) * 86400.0).round() as i64;
+    Ok(Variant::Integer(seconds / unit % wrap))
+}
+
+pub(super) fn func_hour(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    clock_part(args, cells, "HOUR", 3600, 24)
 }
 
 pub(super) fn func_minute(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("MINUTE requires 1 argument".into());
-    }
-    let v = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(Variant::Integer(((serial_frac(v) * 1440.0) % 60.0) as i64))
+    clock_part(args, cells, "MINUTE", 60, 60)
 }
 
 pub(super) fn func_second(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("SECOND requires 1 argument".into());
-    }
-    let v = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(Variant::Integer(((serial_frac(v) * 86400.0) % 60.0) as i64))
+    clock_part(args, cells, "SECOND", 1, 60)
 }
 
 pub(super) fn parse_weekend_mask(v: &Variant) -> Result<[bool; 7], String> {

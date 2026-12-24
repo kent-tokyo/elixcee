@@ -157,7 +157,7 @@ pub(super) fn func_choose(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     }
     let choose_index = |index: &Variant| -> Result<Option<usize>, String> {
         let index = to_float(index)?;
-        if !index.is_finite() || index.fract() != 0.0 {
+        if !index.is_finite() {
             return Ok(None);
         }
         let idx = index as i64;
@@ -516,6 +516,18 @@ pub(super) fn func_iserror(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     )))
 }
 
+/// ISERR: an error other than #N/A.
+pub(super) fn func_iserr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    if args.len() != 1 {
+        return Err("ISERR requires 1 argument".into());
+    }
+    Ok(Variant::Boolean(match evaluate(&args[0], cells) {
+        Ok(Variant::Error(error)) => error != ExcelError::NA,
+        Ok(_) => false,
+        Err(_) => true,
+    }))
+}
+
 pub(super) fn func_isna(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 1 {
         return Err("ISNA requires 1 argument".into());
@@ -805,8 +817,7 @@ pub(super) fn func_ftest(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         return Ok(Variant::Error(ExcelError::DivZero));
     }
     let ratio = (first_variance / second_variance).max(second_variance / first_variance);
-    let p =
-        (2.0 * (1.0 - f_cdf(ratio, (first.len() - 1) as f64, (second.len() - 1) as f64))).min(1.0);
+    let p = (2.0 * f_cdf_rt(ratio, (first.len() - 1) as f64, (second.len() - 1) as f64)).min(1.0);
     Ok(Variant::Float(p))
 }
 
@@ -841,7 +852,10 @@ pub(super) fn func_chitest(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if degrees <= 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(1.0 - chisq_cdf(statistic, degrees)))
+    Ok(Variant::Float(reg_inc_gamma_q(
+        degrees / 2.0,
+        statistic / 2.0,
+    )))
 }
 
 pub(super) fn func_stdev_a(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

@@ -64,11 +64,17 @@ pub(super) fn regression_slope(a: &[f64], b: &[f64]) -> Result<f64, String> {
 
 pub(super) fn func_slope(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "SLOPE")?;
+    if known_x.iter().all(|x| *x == known_x[0]) {
+        return Ok(Variant::Error(ExcelError::DivZero));
+    }
     regression_slope(&known_y, &known_x).map(Variant::Float)
 }
 
 pub(super) fn func_intercept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (known_y, known_x) = collect_paired(args, cells, "INTERCEPT")?;
+    if known_x.iter().all(|x| *x == known_x[0]) {
+        return Ok(Variant::Error(ExcelError::DivZero));
+    }
     let slope = regression_slope(&known_y, &known_x)?;
     let my = known_y.iter().sum::<f64>() / known_y.len() as f64;
     let mx = known_x.iter().sum::<f64>() / known_x.len() as f64;
@@ -1262,7 +1268,7 @@ pub(super) fn func_z_test(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         return Ok(Variant::Error(ExcelError::Num));
     }
     let z = (mean - target) / (standard_dev / (values.len() as f64).sqrt());
-    Ok(Variant::Float(1.0 - norm_cdf(z.abs(), 0.0, 1.0)))
+    Ok(Variant::Float(norm_cdf(-z, 0.0, 1.0)))
 }
 
 pub(super) fn func_confidence_norm(
@@ -1301,10 +1307,13 @@ pub(super) fn func_confidence_t(args: &[FormulaExpr], cells: &CellMap) -> Result
         || !size.is_finite()
         || !(0.0..1.0).contains(&alpha)
         || standard_dev <= 0.0
-        || size < 2.0
+        || size < 1.0
         || size.fract() != 0.0
     {
         return Ok(Variant::Error(ExcelError::Num));
+    }
+    if size < 2.0 {
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let critical = invert_t_probability(alpha, size - 1.0, true).abs();
     Ok(Variant::Float(critical * standard_dev / size.sqrt()))
@@ -1341,22 +1350,54 @@ pub(super) fn func_covariance_p(args: &[FormulaExpr], cells: &CellMap) -> Result
     Ok(Variant::Float(cov))
 }
 
-/// Error function (Horner's method, Abramowitz & Stegun 7.1.26, max error 1.5e-7)
+/// Error function, to full double precision.
 pub(super) fn stat_erf(x: f64) -> f64 {
-    if x == 0.0 {
-        return 0.0;
+    if x.abs() < 1.5 {
+        erf_series(x)
+    } else if x > 0.0 {
+        1.0 - erfc_fraction(x)
+    } else {
+        erfc_fraction(-x) - 1.0
     }
-    let t = 1.0 / (1.0 + 0.3275911 * x.abs());
-    let p = t
-        * (0.254829592
-            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    let r = 1.0 - p * (-x * x).exp();
-    if x >= 0.0 { r } else { -r }
 }
 
-/// Normal CDF: Φ(x) = 0.5*(1 + erf(x/√2))
+/// Complementary error function, keeping its precision far into the tail.
+pub(super) fn stat_erfc(x: f64) -> f64 {
+    if x.abs() < 1.5 {
+        1.0 - erf_series(x)
+    } else if x > 0.0 {
+        erfc_fraction(x)
+    } else {
+        2.0 - erfc_fraction(-x)
+    }
+}
+
+/// erf(x) = 2x e^(-x²)/√π · Σ (2x²)ⁿ / (1·3·…·(2n+1))
+fn erf_series(x: f64) -> f64 {
+    let mut term = 1.0;
+    let mut sum = 1.0;
+    for n in 1..100 {
+        term *= 2.0 * x * x / (2 * n + 1) as f64;
+        sum += term;
+        if term < sum * 1e-17 {
+            break;
+        }
+    }
+    std::f64::consts::FRAC_2_SQRT_PI * x * (-x * x).exp() * sum
+}
+
+/// Laplace's continued fraction for erfc, x > 0.
+fn erfc_fraction(x: f64) -> f64 {
+    let mut tail = 0.0;
+    for n in (1..=80).rev() {
+        tail = n as f64 / 2.0 / (x + tail);
+    }
+    (-x * x).exp() / (x + tail) * std::f64::consts::FRAC_2_SQRT_PI / 2.0
+}
+
+/// Normal CDF: Φ(x) = 0.5*erfc(-x/√2)
 pub(super) fn norm_cdf(x: f64, mean: f64, std: f64) -> f64 {
-    0.5 * (1.0 + stat_erf((x - mean) / (std * std::f64::consts::SQRT_2)))
+    0.5 * stat_erfc(-(x - mean) / (std * std::f64::consts::SQRT_2))
 }
 
 /// Normal PDF
@@ -1365,22 +1406,29 @@ pub(super) fn norm_pdf(x: f64, mean: f64, std: f64) -> f64 {
     (-0.5 * z * z).exp() / (std * (2.0 * std::f64::consts::PI).sqrt())
 }
 
-/// Rational approximation for inverse normal CDF (Abramowitz & Stegun 26.2.23)
-/// then refined with one Newton step for accuracy ~1e-9
+/// Inverse normal CDF: a rational first guess, then Halley's method.
 pub(super) fn norm_ppf(p: f64) -> f64 {
     if p <= 0.0 || p >= 1.0 {
         return f64::NAN;
     }
-    let (sign, q) = if p < 0.5 { (-1.0, p) } else { (1.0, 1.0 - p) };
-    let t = (-2.0 * q.ln()).sqrt();
+    if p == 0.5 {
+        return 0.0;
+    }
+    // Solve in the lower half, where the CDF keeps its relative precision.
+    if p > 0.5 {
+        return -norm_ppf(1.0 - p);
+    }
+    let t = (-2.0 * p.ln()).sqrt();
     let c = [2.515517_f64, 0.802853, 0.010328];
     let d = [1.432788_f64, 0.189269, 0.001308];
-    let mut z =
-        sign * (t - (c[0] + t * (c[1] + t * c[2])) / (1.0 + t * (d[0] + t * (d[1] + t * d[2]))));
-    // Newton-Raphson refinement
-    for _ in 0..3 {
-        let err = norm_cdf(z, 0.0, 1.0) - p;
-        z -= err / norm_pdf(z, 0.0, 1.0);
+    let mut z = (c[0] + t * (c[1] + t * c[2])) / (1.0 + t * (d[0] + t * (d[1] + t * d[2]))) - t;
+    for _ in 0..6 {
+        let step = (norm_cdf(z, 0.0, 1.0) - p) / norm_pdf(z, 0.0, 1.0);
+        let step = step / (1.0 + z * step / 2.0);
+        if !step.is_finite() {
+            break;
+        }
+        z -= step;
     }
     z
 }
@@ -1416,12 +1464,17 @@ pub(super) fn func_norm_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     Ok(Variant::Float(mean + std * norm_ppf(p)))
 }
 
-pub(super) fn func_norm_s_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 2 {
+pub(super) fn func_norm_s_dist(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    legacy: bool,
+) -> Result<Variant, String> {
+    // NORMSDIST has no cumulative flag.
+    if args.len() != if legacy { 1 } else { 2 } {
         return Err("NORM.S.DIST requires 2 arguments".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
-    let cumulative = is_truthy(&evaluate(&args[1], cells)?);
+    let cumulative = legacy || is_truthy(&evaluate(&args[1], cells)?);
     Ok(Variant::Float(if cumulative {
         norm_cdf(x, 0.0, 1.0)
     } else {
@@ -1442,7 +1495,7 @@ pub(super) fn func_gauss(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         return Err("GAUSS requires 1 argument".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(Variant::Float(norm_cdf(x, 0.0, 1.0) - 0.5))
+    Ok(Variant::Float(0.5 * stat_erf(x / std::f64::consts::SQRT_2)))
 }
 
 pub(super) fn func_norm_s_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1450,7 +1503,7 @@ pub(super) fn func_norm_s_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Err("NORM.S.INV requires 1 argument".into());
     }
     let p = to_float(&evaluate(&args[0], cells)?)?;
-    if !(0.0..1.0).contains(&p) {
+    if p <= 0.0 || p >= 1.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
     Ok(Variant::Float(norm_ppf(p)))
@@ -1589,13 +1642,13 @@ pub(super) fn func_binom_inv(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
 }
 
 pub(super) fn func_negbinom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 4 {
-        return Err("NEGBINOM.DIST requires 4 arguments".into());
+    if args.len() != 4 && args.len() != 3 {
+        return Err("NEGBINOM.DIST requires 3 or 4 arguments".into());
     }
     let failures = to_float(&evaluate(&args[0], cells)?)?;
     let successes = to_float(&evaluate(&args[1], cells)?)?;
     let probability = to_float(&evaluate(&args[2], cells)?)?;
-    let cumulative = is_truthy(&evaluate(&args[3], cells)?);
+    let cumulative = args.len() == 4 && is_truthy(&evaluate(&args[3], cells)?);
     if !failures.is_finite()
         || !successes.is_finite()
         || !probability.is_finite()
@@ -1626,14 +1679,14 @@ pub(super) fn func_negbinom_dist(args: &[FormulaExpr], cells: &CellMap) -> Resul
 }
 
 pub(super) fn func_hypgeom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 5 {
-        return Err("HYPGEOM.DIST requires 5 arguments".into());
+    if args.len() != 5 && args.len() != 4 {
+        return Err("HYPGEOM.DIST requires 4 or 5 arguments".into());
     }
     let sample_success = to_float(&evaluate(&args[0], cells)?)?;
     let sample_size = to_float(&evaluate(&args[1], cells)?)?;
     let population_success = to_float(&evaluate(&args[2], cells)?)?;
     let population_size = to_float(&evaluate(&args[3], cells)?)?;
-    let cumulative = is_truthy(&evaluate(&args[4], cells)?);
+    let cumulative = args.len() == 5 && is_truthy(&evaluate(&args[4], cells)?);
     let inputs = [
         sample_success,
         sample_size,
@@ -1657,16 +1710,39 @@ pub(super) fn func_hypgeom_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     if cumulative && (sample_success - lower) as f64 > MAX_SUM_TERMS {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    if sample_success < lower || sample_success > upper {
+    if sample_success > sample_size || sample_success > population_success {
+        return if cumulative {
+            Ok(Variant::Float(1.0))
+        } else {
+            Ok(Variant::Error(ExcelError::Num))
+        };
+    }
+    if sample_success < lower {
         return Ok(Variant::Error(ExcelError::Num));
     }
+    let sample_success = sample_success.min(upper);
+    // In log space when the coefficients themselves overflow.
+    let ln_choose = |n: i64, k: i64| {
+        lgamma(n as f64 + 1.0) - lgamma(k as f64 + 1.0) - lgamma((n - k) as f64 + 1.0)
+    };
     let probability = |successes: i64| {
-        binom_coeff(population_success, successes)
-            * binom_coeff(
-                population_size - population_success,
-                sample_size - successes,
-            )
-            / binom_coeff(population_size, sample_size)
+        let total = binom_coeff(population_size, sample_size);
+        if total.is_finite() {
+            binom_coeff(population_success, successes)
+                * binom_coeff(
+                    population_size - population_success,
+                    sample_size - successes,
+                )
+                / total
+        } else {
+            (ln_choose(population_success, successes)
+                + ln_choose(
+                    population_size - population_success,
+                    sample_size - successes,
+                )
+                - ln_choose(population_size, sample_size))
+            .exp()
+        }
     };
     let result = if cumulative {
         (lower..=sample_success).map(probability).sum()
@@ -1683,7 +1759,8 @@ pub(super) fn func_poisson_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     let x = to_float(&evaluate(&args[0], cells)?)?;
     let mean = to_float(&evaluate(&args[1], cells)?)?;
     let cumulative = is_truthy(&evaluate(&args[2], cells)?);
-    if !x.is_finite() || x.fract() != 0.0 || x < 0.0 || !mean.is_finite() || mean <= 0.0 {
+    let x = x.trunc();
+    if !x.is_finite() || x < 0.0 || !mean.is_finite() || mean < 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
     if cumulative && x > MAX_SUM_TERMS {
@@ -1693,7 +1770,12 @@ pub(super) fn func_poisson_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     // In log space: mean^k and k! overflow long before k reaches the
     // thousands, which made large inputs NaN (and the old running product
     // made the cumulative sum quadratic).
-    let probability = |k: i64| (k as f64 * mean.ln() - mean - lgamma(k as f64 + 1.0)).exp();
+    let probability = |k: i64| {
+        if mean == 0.0 {
+            return if k == 0 { 1.0 } else { 0.0 };
+        }
+        (k as f64 * mean.ln() - mean - lgamma(k as f64 + 1.0)).exp()
+    };
     let result = if cumulative {
         (0..=x).map(probability).sum()
     } else {
@@ -1725,28 +1807,50 @@ pub(super) fn func_gammaln(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     Ok(Variant::Float(lgamma(x)))
 }
 
-/// Regularized lower incomplete gamma P(a, x), using a series or continued fraction.
+/// Regularized lower incomplete gamma P(a, x).
 pub(super) fn reg_inc_gamma(a: f64, x: f64) -> f64 {
     if x <= 0.0 || a <= 0.0 {
         return 0.0;
     }
     if x < a + 1.0 {
-        let mut sum = 1.0 / a;
-        let mut term = sum;
-        for n in 1..=200 {
-            term *= x / (a + n as f64);
-            sum += term;
-            if term.abs() < sum.abs() * 3e-14 {
-                break;
-            }
-        }
-        return sum * (-x + a * x.ln() - lgamma(a)).exp();
+        gamma_series(a, x)
+    } else {
+        1.0 - gamma_fraction(a, x)
     }
+}
+
+/// Regularized upper incomplete gamma Q(a, x) = 1 - P(a, x), keeping its
+/// precision when it is small.
+pub(super) fn reg_inc_gamma_q(a: f64, x: f64) -> f64 {
+    if x <= 0.0 || a <= 0.0 {
+        return 1.0;
+    }
+    if x < a + 1.0 {
+        1.0 - gamma_series(a, x)
+    } else {
+        gamma_fraction(a, x)
+    }
+}
+
+fn gamma_series(a: f64, x: f64) -> f64 {
+    let mut sum = 1.0 / a;
+    let mut term = sum;
+    for n in 1..=500 {
+        term *= x / (a + n as f64);
+        sum += term;
+        if term.abs() < sum.abs() * 1e-17 {
+            break;
+        }
+    }
+    sum * (-x + a * x.ln() - lgamma(a)).exp()
+}
+
+fn gamma_fraction(a: f64, x: f64) -> f64 {
     let mut b = x + 1.0 - a;
     let mut c = 1e300;
     let mut d = 1.0 / b;
     let mut h = d;
-    for i in 1..=200 {
+    for i in 1..=500 {
         let fi = i as f64;
         let an = -fi * (fi - a);
         b += 2.0;
@@ -1761,28 +1865,34 @@ pub(super) fn reg_inc_gamma(a: f64, x: f64) -> f64 {
         d = 1.0 / d;
         let delta = d * c;
         h *= delta;
-        if (delta - 1.0).abs() < 3e-14 {
+        if (delta - 1.0).abs() < 4e-16 {
             break;
         }
     }
-    1.0 - (-x + a * x.ln() - lgamma(a)).exp() * h
+    (-x + a * x.ln() - lgamma(a)).exp() * h
 }
 
-pub(super) fn func_beta_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() < 4 || args.len() > 6 {
+pub(super) fn func_beta_dist(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    legacy: bool,
+) -> Result<Variant, String> {
+    // BETADIST has no cumulative flag.
+    let bounds = if legacy { 3 } else { 4 };
+    if args.len() < bounds || args.len() > bounds + 2 {
         return Err("BETA.DIST requires 4 to 6 arguments".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
     let alpha = to_float(&evaluate(&args[1], cells)?)?;
     let beta = to_float(&evaluate(&args[2], cells)?)?;
-    let cumulative = is_truthy(&evaluate(&args[3], cells)?);
-    let lower = if args.len() >= 5 {
-        to_float(&evaluate(&args[4], cells)?)?
+    let cumulative = legacy || is_truthy(&evaluate(&args[3], cells)?);
+    let lower = if args.len() > bounds {
+        to_float(&evaluate(&args[bounds], cells)?)?
     } else {
         0.0
     };
-    let upper = if args.len() == 6 {
-        to_float(&evaluate(&args[5], cells)?)?
+    let upper = if args.len() == bounds + 2 {
+        to_float(&evaluate(&args[bounds + 1], cells)?)?
     } else {
         1.0
     };
@@ -1839,14 +1949,16 @@ pub(super) fn func_chisq_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Err("CHISQ.DIST requires 3 arguments".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
-    let df = to_float(&evaluate(&args[1], cells)?)?;
+    let df = to_float(&evaluate(&args[1], cells)?)?.trunc();
     let cumulative = is_truthy(&evaluate(&args[2], cells)?);
-    if x < 0.0 || df <= 0.0 || !x.is_finite() || !df.is_finite() {
+    if x < 0.0 || df < 1.0 || !x.is_finite() || !df.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let a = df / 2.0;
     let result = if cumulative {
         reg_inc_gamma(a, x / 2.0)
+    } else if x == 0.0 && a == 1.0 {
+        0.5
     } else {
         ((a - 1.0) * x.ln() - x / 2.0 - a * 2.0_f64.ln() - lgamma(a)).exp()
     };
@@ -1981,11 +2093,11 @@ pub(super) fn func_chisq_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Resul
         return Err("CHISQ.DIST.RT requires 2 arguments".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
-    let df = to_float(&evaluate(&args[1], cells)?)?;
-    if !x.is_finite() || !df.is_finite() || x < 0.0 || df <= 0.0 {
+    let df = to_float(&evaluate(&args[1], cells)?)?.trunc();
+    if !x.is_finite() || !df.is_finite() || x < 0.0 || df < 1.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(1.0 - chisq_cdf(x, df)))
+    Ok(Variant::Float(reg_inc_gamma_q(df / 2.0, x / 2.0)))
 }
 
 pub(super) fn chisq_inverse(probability: f64, df: f64, right_tail: bool) -> f64 {
@@ -2037,6 +2149,13 @@ pub(super) fn f_cdf(x: f64, df1: f64, df2: f64) -> f64 {
     reg_inc_beta(z, df1 / 2.0, df2 / 2.0)
 }
 
+pub(super) fn f_cdf_rt(x: f64, df1: f64, df2: f64) -> f64 {
+    if x <= 0.0 {
+        return 1.0;
+    }
+    reg_inc_beta(df2 / (df1 * x + df2), df2 / 2.0, df1 / 2.0)
+}
+
 pub(super) fn func_f_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 3 {
         return Err("F.DIST.RT requires 3 arguments".into());
@@ -2048,7 +2167,7 @@ pub(super) fn func_f_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(1.0 - f_cdf(x, df1, df2)))
+    Ok(Variant::Float(f_cdf_rt(x, df1, df2)))
 }
 
 pub(super) fn func_f_dist_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -2062,7 +2181,7 @@ pub(super) fn func_f_dist_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float((2.0 * (1.0 - f_cdf(x, df1, df2))).min(1.0)))
+    Ok(Variant::Float((2.0 * f_cdf_rt(x, df1, df2)).min(1.0)))
 }
 
 pub(super) fn f_inverse(probability: f64, df1: f64, df2: f64, right_tail: bool) -> f64 {
@@ -2131,9 +2250,9 @@ pub(super) fn func_weibull_dist(args: &[FormulaExpr], cells: &CellMap) -> Result
     }
     let ratio = x / beta;
     let result = if cumulative {
-        1.0 - (-ratio.powf(alpha)).exp()
-    } else if x == 0.0 && alpha < 1.0 {
-        f64::INFINITY
+        -(-ratio.powf(alpha)).exp_m1()
+    } else if x == 0.0 {
+        0.0
     } else {
         alpha / beta * ratio.powf(alpha - 1.0) * (-ratio.powf(alpha)).exp()
     };
@@ -2154,7 +2273,7 @@ pub(super) fn func_expon_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Ok(Variant::Error(ExcelError::Num));
     }
     let result = if cumulative {
-        1.0 - (-lambda * x).exp()
+        -(-lambda * x).exp_m1()
     } else {
         lambda * (-lambda * x).exp()
     };
@@ -2162,13 +2281,13 @@ pub(super) fn func_expon_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<V
 }
 
 pub(super) fn func_lognorm_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 4 {
-        return Err("LOGNORM.DIST requires 4 arguments".into());
+    if args.len() != 4 && args.len() != 3 {
+        return Err("LOGNORM.DIST requires 3 or 4 arguments".into());
     }
     let x = to_float(&evaluate(&args[0], cells)?)?;
     let mean = to_float(&evaluate(&args[1], cells)?)?;
     let std = to_float(&evaluate(&args[2], cells)?)?;
-    let cumulative = is_truthy(&evaluate(&args[3], cells)?);
+    let cumulative = args.len() == 3 || is_truthy(&evaluate(&args[3], cells)?);
     if !x.is_finite() || !mean.is_finite() || !std.is_finite() || x <= 0.0 || std <= 0.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -2208,14 +2327,17 @@ pub(super) fn lgamma(x: f64) -> f64 {
         PI.ln() - (PI * x).sin().ln() - lgamma(1.0 - x)
     } else {
         let mut y = x;
-        let mut adj = 0.0;
-        while y < 7.0 {
-            adj -= y.ln();
+        let mut shifted = 1.0;
+        while y < 15.0 {
+            shifted *= y;
             y += 1.0;
         }
-        adj + (y - 0.5) * y.ln() - y + 0.5 * (2.0 * PI).ln() + 1.0 / (12.0 * y)
+        (y - 0.5) * y.ln() - y + 0.5 * (2.0 * PI).ln() + 1.0 / (12.0 * y)
             - 1.0 / (360.0 * y.powi(3))
             + 1.0 / (1260.0 * y.powi(5))
+            - 1.0 / (1680.0 * y.powi(7))
+            + 1.0 / (1188.0 * y.powi(9))
+            - f64::ln(shifted)
     }
 }
 
@@ -2231,7 +2353,7 @@ pub(super) fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
         return 1.0 - reg_inc_beta(1.0 - x, b, a);
     }
     let bt = (a * x.ln() + b * (1.0 - x).ln() + lgamma(a + b) - lgamma(a) - lgamma(b)).exp();
-    const EPS: f64 = 3e-10;
+    const EPS: f64 = 4e-16;
     const FPMIN: f64 = 1e-300;
     let (qab, qap, qam) = (a + b, a + 1.0, a - 1.0);
     let (mut c, mut d) = (1.0, 1.0 - qab * x / qap);
@@ -2240,7 +2362,7 @@ pub(super) fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     }
     d = 1.0 / d;
     let mut h = d;
-    for m in 1usize..=100 {
+    for m in 1usize..=500 {
         let mf = m as f64;
         let m2 = 2.0 * mf;
         let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
@@ -2283,7 +2405,7 @@ pub(super) fn func_t_dist(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if !t.is_finite() || !v.is_finite() || v < 1.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(t_dist_value(t, v, cum)))
+    Ok(Variant::Float(t_dist_value(t, v.trunc(), cum)))
 }
 
 pub(super) fn func_tdist_legacy(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -2303,12 +2425,18 @@ pub(super) fn func_tdist_legacy(args: &[FormulaExpr], cells: &CellMap) -> Result
     {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let right_tail = 1.0 - t_dist_value(x, degrees, true);
+    let right_tail = t_right_tail(x, degrees.trunc());
     Ok(Variant::Float(if tails == 1.0 {
         right_tail
     } else {
         (2.0 * right_tail).min(1.0)
     }))
+}
+
+/// P(T > t), computed directly so small tails keep their precision.
+fn t_right_tail(t: f64, v: f64) -> f64 {
+    let tail = 0.5 * reg_inc_beta(v / (v + t * t), v / 2.0, 0.5);
+    if t >= 0.0 { tail } else { 1.0 - tail }
 }
 
 pub(super) fn t_dist_value(t: f64, v: f64, cumulative: bool) -> f64 {
@@ -2332,7 +2460,8 @@ pub(super) fn func_t_dist_2t(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     if !t.is_finite() || !v.is_finite() || v < 1.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(2.0 * (1.0 - t_dist_value(t.abs(), v, true))))
+    let v = v.trunc();
+    Ok(Variant::Float(reg_inc_beta(v / (v + t * t), v / 2.0, 0.5)))
 }
 
 pub(super) fn func_t_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -2344,7 +2473,7 @@ pub(super) fn func_t_dist_rt(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     if !t.is_finite() || !v.is_finite() || v < 1.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(Variant::Float(1.0 - t_dist_value(t, v, true)))
+    Ok(Variant::Float(t_right_tail(t, v.trunc())))
 }
 
 pub(super) fn func_ttest(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

@@ -107,7 +107,12 @@ pub(super) fn func_date(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let year_value = to_float(&evaluate(&args[0], cells)?)?;
     let month_value = to_float(&evaluate(&args[1], cells)?)?;
     let day_value = to_float(&evaluate(&args[2], cells)?)?;
-    normalize_date_components(year_value, month_value, day_value)
+    // Excel counts 1900-02-29, a day that never was.
+    match (year_value.trunc(), month_value.trunc(), day_value.trunc()) {
+        (y, m, 29.0) if (y == 1900.0 || y == 0.0) && m == 2.0 => Ok(Variant::Date(60)),
+        (y, m, 0.0) if (y == 1900.0 || y == 0.0) && m == 1.0 => Ok(Variant::Date(0)),
+        _ => normalize_date_components(year_value, month_value, day_value),
+    }
 }
 
 pub(super) fn func_today(args: &[FormulaExpr], _cells: &CellMap) -> Result<Variant, String> {
