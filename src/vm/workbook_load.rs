@@ -201,6 +201,14 @@ impl Vm {
     ) -> Result<(), String> {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
+        self.loaded_local_names = declarations
+            .iter()
+            .filter(|decl| !decl.name.starts_with("_xlnm."))
+            .filter_map(|decl| {
+                let sheet = self.sheet_order.get(decl.local_sheet_id?)?;
+                Some((sheet.clone(), decl.name.clone(), decl.raw_text.clone()))
+            })
+            .collect();
         for decl in declarations {
             let address = decl.raw_text.trim().trim_start_matches('=').trim();
             let valid_address =
@@ -282,6 +290,26 @@ impl Vm {
             names.insert(added.name.clone(), added.refers_to.clone());
         }
         Ok(names)
+    }
+
+    /// The names local to the sheet with key `sheet`, as `{name: formula}`.
+    #[cfg(feature = "python")]
+    pub(crate) fn local_defined_names(&self, sheet: &str) -> HashMap<String, String> {
+        let mut names: HashMap<String, String> = self
+            .loaded_local_names
+            .iter()
+            .filter(|(key, ..)| key == sheet)
+            .map(|(_, name, text)| (name.clone(), text.clone()))
+            .collect();
+        let here = |n: &&page_setup::AddedName| n.local_sheet.as_deref() == Some(sheet);
+        for removed in self.removed_names.iter().filter(here) {
+            names.retain(|name, _| !name.eq_ignore_ascii_case(&removed.name));
+        }
+        for added in self.added_names.iter().filter(here) {
+            names.retain(|name, _| !name.eq_ignore_ascii_case(&added.name));
+            names.insert(added.name.clone(), added.refers_to.clone());
+        }
+        names
     }
 
     pub(super) fn loaded_defined_names(&self) -> Result<HashMap<String, String>, String> {

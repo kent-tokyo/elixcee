@@ -3164,9 +3164,8 @@ class Worksheet:
 
     @property
     def defined_names(self) -> DefinedNameDict:
-        """Names local to this sheet. Assigning and ``del`` work; existing
-        sheet-local names of a loaded file are kept on save but not listed."""
-        return DefinedNameDict(self._vm, self._title, {})
+        """Names local to this sheet; assigning and ``del`` change them."""
+        return DefinedNameDict(self._vm, self._title, self._vm._local_defined_names(self._title))
 
     @property
     def column_dimensions(self) -> _Dimensions:

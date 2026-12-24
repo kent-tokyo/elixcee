@@ -4581,6 +4581,18 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
+    #[pyo3(signature = (sheet))]
+    pub(super) fn _local_defined_names(
+        &self,
+        sheet: &str,
+    ) -> PyResult<std::collections::HashMap<String, String>> {
+        let key = self
+            .inner
+            .resolve_sheet_key(Some(sheet))
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        Ok(self.inner.local_defined_names(&key))
+    }
+
     /// Removes the defined name *name* (workbook scope, or local to *sheet*).
     /// Returns ``False`` when there was no such name.
     ///
