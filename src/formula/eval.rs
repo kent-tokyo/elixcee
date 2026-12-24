@@ -523,12 +523,46 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
 /// size limit), that cell becomes `#VALUE!` -- one bad cell never aborts a
 /// whole recalculation, as in Excel. Only cancellation still propagates.
 pub(crate) fn evaluate_cell(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
-    match evaluate(expr, cells) {
+    let result = match expr {
+        FormulaExpr::BinOp {
+            op: op @ (BinOpKind::Add | BinOpKind::Sub),
+            lhs,
+            rhs,
+        } if !references_another_sheet(expr) => eval_final_sum(op, lhs, rhs, cells),
+        FormulaExpr::FuncCall { name, args } if name == "SUM" => {
+            evaluate(expr, cells).map(|value| snap_final_sum(value, args, cells))
+        }
+        _ => evaluate(expr, cells),
+    };
+    match result {
         // A formula never shows a blank: `=A1` on an empty A1 is 0 in Excel.
         Ok(Variant::Empty) => Ok(Variant::Integer(0)),
         Ok(value) => Ok(value),
         Err(message) if message.starts_with("CANCELED") => Err(message),
         Err(_) => Ok(Variant::Error(ExcelError::Value)),
+    }
+}
+
+/// A `SUM` that is the whole formula and cancels to noise is 0, as in Excel.
+fn snap_final_sum(value: Variant, args: &[FormulaExpr], cells: &CellMap) -> Variant {
+    let Variant::Float(total) = value else {
+        return value;
+    };
+    // Cheap test first: only a total this small can be noise worth collecting
+    // the terms again for.
+    if total == 0.0 || total.abs() > 1e-6 {
+        return value;
+    }
+    let largest = args
+        .iter()
+        .filter_map(|arg| collect_values(arg, cells).ok())
+        .flatten()
+        .filter_map(|v| as_f64(&v))
+        .fold(0.0_f64, |m, v| m.max(v.abs()));
+    if total.abs() <= largest * (4.0 * f64::EPSILON) {
+        Variant::Integer(0)
+    } else {
+        value
     }
 }
 

@@ -111,40 +111,14 @@ pub(super) fn func_xor(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         return Err("XOR requires at least 1 argument".into());
     }
     let mut count = 0;
-    let mut first_error = None;
     for arg in args {
-        match evaluate(arg, cells)? {
-            Variant::Error(error) => {
-                first_error.get_or_insert(error);
+        for value in collect_values(arg, cells)? {
+            match value {
+                Variant::Error(error) => return Ok(Variant::Error(error)),
+                value if is_truthy(&value) => count += 1,
+                _ => {}
             }
-            Variant::Array(values) => {
-                for value in values {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value if is_truthy(&value) => count += 1,
-                        _ => {}
-                    }
-                }
-            }
-            Variant::VbaArray(array) => {
-                for value in array.elements {
-                    match value {
-                        Variant::Error(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                        value if is_truthy(&value) => count += 1,
-                        _ => {}
-                    }
-                }
-            }
-            value if is_truthy(&value) => count += 1,
-            _ => {}
         }
-    }
-    if let Some(error) = first_error {
-        return Ok(Variant::Error(error));
     }
     Ok(Variant::Boolean(count % 2 == 1))
 }
@@ -605,7 +579,8 @@ pub(super) fn func_type_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if args.len() != 1 {
         return Err("TYPE requires 1 argument".into());
     }
-    let code = match evaluate(&args[0], cells)? {
+    // A range can't be shown in one cell: its type is that of an error.
+    let code = match evaluate(&args[0], cells).unwrap_or(Variant::Error(ExcelError::Value)) {
         Variant::Integer(_)
         | Variant::Float(_)
         | Variant::Date(_)

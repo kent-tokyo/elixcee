@@ -267,8 +267,26 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 2 {
         return Err("LARGE requires 2 arguments".into());
     }
+    each_k(&evaluate(&args[1], cells)?, |k| large_of(args, cells, k))
+}
+
+/// LARGE and SMALL give one result for each `k` of an array.
+fn each_k(k: &Variant, one: impl Fn(f64) -> Result<Variant, String>) -> Result<Variant, String> {
+    match k {
+        Variant::Array(items) => Ok(Variant::Array(
+            items
+                .iter()
+                .map(|k| one(to_float(k)?))
+                .collect::<Result<Vec<_>, _>>()?
+                .into(),
+        )),
+        k => one(to_float(k)?),
+    }
+}
+
+fn large_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, String> {
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
-        let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+        let k = k as usize;
         if k == 0 || k > sorted.len() {
             return Ok(Variant::Error(ExcelError::Num));
         }
@@ -278,7 +296,7 @@ pub(super) fn func_large(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         .iter()
         .filter_map(as_f64)
         .collect();
-    let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+    let k = k as usize;
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -290,8 +308,12 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() != 2 {
         return Err("SMALL requires 2 arguments".into());
     }
+    each_k(&evaluate(&args[1], cells)?, |k| small_of(args, cells, k))
+}
+
+fn small_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, String> {
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
-        let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+        let k = k as usize;
         if k == 0 || k > sorted.len() {
             return Ok(Variant::Error(ExcelError::Num));
         }
@@ -301,7 +323,7 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         .iter()
         .filter_map(as_f64)
         .collect();
-    let k = to_float(&evaluate(&args[1], cells)?)? as usize;
+    let k = k as usize;
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
     }

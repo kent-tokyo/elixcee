@@ -212,7 +212,11 @@ fn test_complex_number_functions() {
     assert_eq!(calc("=IMLN(\"1\")", &c), Variant::Str("0".into()));
     assert_eq!(calc("=IMLOG10(\"1\")", &c), Variant::Str("0".into()));
     assert_eq!(calc("=IMLOG2(\"2\")", &c), Variant::Str("1".into()));
-    assert_eq!(calc("=IMSQRT(\"-1\")", &c), Variant::Str("i".into()));
+    // Excel goes through the polar form, so the real part is not quite 0.
+    assert_eq!(
+        calc("=IMSQRT(\"-1\")", &c),
+        Variant::Str("6.12323399573677E-17+i".into())
+    );
     assert_eq!(calc("=IMPOWER(\"2\",\"2\")", &c), Variant::Str("4".into()));
     assert_eq!(calc("=IMSIN(\"0\")", &c), Variant::Str("0".into()));
     assert_eq!(calc("=IMCOS(\"0\")", &c), Variant::Str("1".into()));

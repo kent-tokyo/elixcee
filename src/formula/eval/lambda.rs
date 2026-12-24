@@ -105,22 +105,57 @@ pub(super) fn func_countblank(args: &[FormulaExpr], cells: &CellMap) -> Result<V
 }
 
 pub(super) fn func_address(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() < 2 {
-        return Err("ADDRESS requires at least 2 arguments".into());
+    if args.len() < 2 || args.len() > 5 {
+        return Err("ADDRESS requires 2 to 5 arguments".into());
     }
-    let row = to_float(&evaluate(&args[0], cells)?)? as u32;
-    let col = to_float(&evaluate(&args[1], cells)?)? as u32;
+    let row = to_float(&evaluate(&args[0], cells)?)?;
+    let col = to_float(&evaluate(&args[1], cells)?)?;
     let abs_num = if args.len() >= 3 {
         to_float(&evaluate(&args[2], cells)?)? as i32
     } else {
         1
     };
-    let col_str = num_to_col_letter(col);
-    let addr = match abs_num {
-        1 => format!("${}${}", col_str, row),
-        2 => format!("{}${}", col_str, row),
-        3 => format!("${}{}", col_str, row),
-        _ => format!("{}{}", col_str, row),
+    let a1 = args.len() < 4 || is_truthy(&evaluate(&args[3], cells)?);
+    if !(1.0..1_048_577.0).contains(&row) || !(1.0..16_385.0).contains(&col) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let (row, col) = (row as u32, col as u32);
+    let (row_absolute, col_absolute) = match abs_num {
+        1 => (true, true),
+        2 => (true, false),
+        3 => (false, true),
+        _ => (false, false),
+    };
+    let addr = if a1 {
+        let mark = |absolute| if absolute { "$" } else { "" };
+        format!(
+            "{}{}{}{row}",
+            mark(col_absolute),
+            num_to_col_letter(col),
+            mark(row_absolute)
+        )
+    } else {
+        let part = |letter, n, absolute| {
+            if absolute {
+                format!("{letter}{n}")
+            } else {
+                format!("{letter}[{n}]")
+            }
+        };
+        part('R', row, row_absolute) + &part('C', col, col_absolute)
+    };
+    let addr = match args.get(4) {
+        Some(sheet) => {
+            let sheet = to_str(&evaluate(sheet, cells)?);
+            let plain = sheet.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !sheet.starts_with(|c: char| c.is_ascii_digit());
+            if plain {
+                format!("{sheet}!{addr}")
+            } else {
+                format!("'{}'!{addr}", sheet.replace('\'', "''"))
+            }
+        }
+        None => addr,
     };
     Ok(Variant::Str(addr.into()))
 }

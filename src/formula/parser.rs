@@ -544,7 +544,9 @@ impl FormulaParser {
         if s.starts_with('.') {
             s.insert(0, '0');
         }
-        s.parse::<f64>()
+        // Excel keeps 15 significant digits of a literal and drops the rest.
+        keep_15_digits(&s)
+            .parse::<f64>()
             .map(FormulaExpr::Number)
             .map_err(|e| e.to_string())
     }
@@ -1184,6 +1186,33 @@ fn validate_expr_shape(expr: &FormulaExpr, depth: usize, nodes: &mut usize) -> R
         | FormulaExpr::Range { .. } => {}
     }
     Ok(())
+}
+
+/// `text`, a number literal, with every significant digit past the 15th
+/// turned into 0.
+fn keep_15_digits(text: &str) -> std::borrow::Cow<'_, str> {
+    let mantissa = text.find(['e', 'E']).unwrap_or(text.len());
+    let significant = text[..mantissa]
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .skip_while(|&d| d == b'0')
+        .count();
+    if significant <= 15 {
+        return text.into();
+    }
+    let mut seen = 0;
+    text.char_indices()
+        .map(|(i, c)| {
+            if i < mantissa && c.is_ascii_digit() && (seen > 0 || c != '0') {
+                seen += 1;
+                if seen > 15 {
+                    return '0';
+                }
+            }
+            c
+        })
+        .collect::<String>()
+        .into()
 }
 
 #[cfg(test)]
