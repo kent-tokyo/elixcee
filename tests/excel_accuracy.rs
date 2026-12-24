@@ -5,7 +5,7 @@
 use elixcee::{reader, types::Variant, vm::Vm};
 
 const DIR: &str = "compat/oracle-excel-mac/accuracy";
-const FLOOR: usize = 1057;
+const FLOOR: usize = 1227;
 
 /// Rows Excel for Mac could not evaluate (`#NAME?`), so they are not evidence.
 const SKIP: [u32; 8] = [511, 1206, 1208, 1218, 1258, 1259, 1260, 1261];

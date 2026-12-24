@@ -737,7 +737,17 @@ pub(super) fn wildcard_match_prefix(text: &[char], pattern: &[char]) -> PrefixMa
         if pattern[p] == '*' {
             p += 1;
             star = Some((p, t));
-        } else if t < text.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+        } else if t < text.len()
+            && pattern[p] == '~'
+            && matches!(pattern.get(p + 1), Some('*' | '?' | '~'))
+            && pattern[p + 1] == text[t]
+        {
+            // `~*`, `~?` and `~~` stand for the character itself.
+            t += 1;
+            p += 2;
+        } else if t < text.len()
+            && (pattern[p] == '?' || (pattern[p] != '~' && pattern[p] == text[t]))
+        {
             t += 1;
             p += 1;
         } else if let Some((after_star, end)) = star {

@@ -142,7 +142,7 @@ pub(super) fn func_erfc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         return Err("ERFC requires 1 argument".into());
     }
     let value = to_float(&evaluate(&args[0], cells)?)?;
-    let result = 1.0 - stat_erf(value);
+    let result = stat_erfc(value);
     if !result.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -584,11 +584,6 @@ pub(super) fn unit_def(unit: &str) -> Option<UnitDef> {
             scale: 1_000.0,
             offset: 0.0,
         },
-        "sg" | "slug" | "slugs" => UnitDef {
-            category: "mass",
-            scale: 14.59390294,
-            offset: 0.0,
-        },
         "u" | "amu" => UnitDef {
             category: "mass",
             scale: 1.66053906660e-27,
@@ -864,7 +859,7 @@ pub(super) fn unit_def(unit: &str) -> Option<UnitDef> {
             scale: 1_000_000.0,
             offset: 0.0,
         },
-        "hp" | "horsepower" => UnitDef {
+        "horsepower" => UnitDef {
             category: "power",
             scale: 745.699871582,
             offset: 0.0,
@@ -916,15 +911,19 @@ pub(super) fn func_convert(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let value = to_float(&evaluate(&args[0], cells)?)?;
     let from = to_str(&evaluate(&args[1], cells)?);
     let to = to_str(&evaluate(&args[2], cells)?);
-    let from_def = match unit_def(&from) {
+    let lookup = |name: &str| super::units::excel_unit(name).or_else(|| unit_def(name));
+    let from_def = match lookup(&from) {
         Some(def) => def,
         None => return Ok(Variant::Error(ExcelError::NA)),
     };
-    let to_def = match unit_def(&to) {
+    let to_def = match lookup(&to) {
         Some(def) => def,
         None => return Ok(Variant::Error(ExcelError::NA)),
     };
-    if !value.is_finite() || from_def.category != to_def.category {
+    if from_def.category != to_def.category {
+        return Ok(Variant::Error(ExcelError::NA));
+    }
+    if !value.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let base_value = (value + from_def.offset) * from_def.scale;
@@ -935,28 +934,36 @@ pub(super) fn func_convert(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     Ok(as_integer_if_whole(result))
 }
 
-pub(super) fn roman_value(number: i64) -> String {
-    const VALUES: &[(i64, &str)] = &[
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut remaining = number;
+/// ROMAN's text. A higher `form` allows more subtractive pairs: VL and LD
+/// (1), XD and IL (2), VM (3), IM (4).
+pub(super) fn roman_value(number: i64, form: i64) -> String {
+    const CHARS: [char; 7] = ['M', 'D', 'C', 'L', 'X', 'V', 'I'];
+    const VALUES: [i64; 7] = [1000, 500, 100, 50, 10, 5, 1];
+    let mut rest = number;
     let mut result = String::new();
-    for &(value, symbol) in VALUES {
-        while remaining >= value {
-            result.push_str(symbol);
-            remaining -= value;
+    // Thousands, hundreds, tens and ones.
+    for decade in 0..4 {
+        let mut index = 2 * decade;
+        let digit = rest / VALUES[index];
+        if digit % 5 == 4 {
+            let larger = if digit == 4 { index - 1 } else { index - 2 };
+            for _ in 0..form {
+                if index >= 6 || VALUES[larger] - VALUES[index + 1] > rest {
+                    break;
+                }
+                index += 1;
+            }
+            result.push(CHARS[index]);
+            result.push(CHARS[larger]);
+            rest += VALUES[index] - VALUES[larger];
+        } else {
+            if digit > 4 {
+                result.push(CHARS[index - 1]);
+            }
+            for _ in 0..digit % 5 {
+                result.push(CHARS[index]);
+            }
+            rest %= VALUES[index];
         }
     }
     result
@@ -966,17 +973,22 @@ pub(super) fn func_roman(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.is_empty() || args.len() > 2 {
         return Err("ROMAN requires 1 or 2 arguments".into());
     }
-    let number = to_float(&evaluate(&args[0], cells)?)?;
-    if !number.is_finite() || number.fract() != 0.0 || !(1.0..=3999.0).contains(&number) {
+    let number = to_float(&evaluate(&args[0], cells)?)?.trunc();
+    if !number.is_finite() || !(0.0..=3999.0).contains(&number) {
         return Ok(Variant::Error(ExcelError::Value));
     }
+    let mut form = 0;
     if args.len() == 2 {
-        let form = to_float(&evaluate(&args[1], cells)?)?;
-        if !form.is_finite() || form.fract() != 0.0 || !(0.0..=4.0).contains(&form) {
+        // TRUE is the classic form and FALSE the most concise.
+        form = match evaluate(&args[1], cells)? {
+            Variant::Boolean(classic) => i64::from(!classic) * 4,
+            value => to_float(&value)? as i64,
+        };
+        if !(0..=4).contains(&form) {
             return Ok(Variant::Error(ExcelError::Value));
         }
     }
-    Ok(Variant::Str(roman_value(number as i64).into()))
+    Ok(Variant::Str(roman_value(number as i64, form).into()))
 }
 
 pub(super) fn roman_digit(value: char) -> Option<i64> {
@@ -998,7 +1010,7 @@ pub(super) fn func_arabic(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     }
     let text = to_str(&evaluate(&args[0], cells)?).to_ascii_uppercase();
     if text.is_empty() {
-        return Ok(Variant::Error(ExcelError::Value));
+        return Ok(Variant::Integer(0));
     }
     let digits: Vec<i64> = match text.chars().map(roman_digit).collect() {
         Some(digits) => digits,
@@ -1012,7 +1024,8 @@ pub(super) fn func_arabic(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
             digits[i]
         };
     }
-    if !(1..=3999).contains(&total) || roman_value(total) != text {
+    let forms = (0..=4).any(|form| roman_value(total, form) == text);
+    if !(1..=3999).contains(&total) || !forms {
         return Ok(Variant::Error(ExcelError::Value));
     }
     Ok(Variant::Integer(total))
@@ -1078,10 +1091,8 @@ pub(super) fn parse_complex(text: &str) -> Result<ComplexValue, String> {
 pub(super) fn complex_number(value: f64) -> String {
     if value == 0.0 {
         "0".into()
-    } else if value.fract() == 0.0 {
-        (value as i64).to_string()
     } else {
-        value.to_string()
+        super::excel_num::number_to_text(value)
     }
 }
 
@@ -1167,7 +1178,7 @@ pub(super) fn func_imargument(args: &[FormulaExpr], cells: &CellMap) -> Result<V
     }
     let value = complex_argument(&args[0], cells, "IMARGUMENT")?;
     if value.re == 0.0 && value.im == 0.0 {
-        return Ok(Variant::Error(ExcelError::Num));
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     Ok(Variant::Float(value.im.atan2(value.re)))
 }

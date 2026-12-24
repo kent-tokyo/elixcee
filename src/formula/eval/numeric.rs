@@ -582,7 +582,7 @@ pub(super) fn func_percentrank_exc(
     };
     let value = rank / (nums.len() as f64 + 1.0);
     let mult = 10_f64.powi(sig);
-    Ok(Variant::Float((value * mult).round() / mult))
+    Ok(Variant::Float((value * mult).floor() / mult))
 }
 
 pub(super) fn func_quartile(
@@ -600,7 +600,7 @@ pub(super) fn func_quartile(
     // a fractional quart is truncated, as in Excel
     let quart = to_float(&evaluate(&args[1], cells)?)?.trunc();
     if !quart.is_finite() || !(0.0..=4.0).contains(&quart) {
-        return Err("QUARTILE: quart must be an integer from 0 to 4".into());
+        return Ok(Variant::Error(ExcelError::Num));
     }
     percentile_value(nums, quart / 4.0, exclusive)
 }
@@ -700,7 +700,7 @@ pub(super) fn func_skew(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
     let sum_sq = nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
     if sum_sq == 0.0 {
-        return Err("SKEW: standard deviation is zero".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let s = (sum_sq / (nums.len() - 1) as f64).sqrt();
     let sum_cubed = nums.iter().map(|v| ((v - mean) / s).powi(3)).sum::<f64>();
@@ -718,7 +718,7 @@ pub(super) fn func_skew_p(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     let mean = nums.iter().sum::<f64>() / n;
     let second = nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
     if second == 0.0 {
-        return Err("SKEW.P: standard deviation is zero".into());
+        return Ok(Variant::Error(ExcelError::DivZero));
     }
     let third = nums.iter().map(|v| (v - mean).powi(3)).sum::<f64>() / n;
     Ok(Variant::Float(third / second.powf(1.5)))

@@ -267,7 +267,7 @@ pub(super) fn func_proper(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
             } else {
                 c.to_lowercase().next().unwrap_or(c)
             };
-            cap = !c.is_alphanumeric();
+            cap = !c.is_alphabetic();
             out
         })
         .collect();
@@ -279,7 +279,12 @@ pub(super) fn func_trim(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         return Err("TRIM requires 1 argument".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    let result = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Only the ASCII space: a non-breaking space stays.
+    let result = s
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     Ok(Variant::Str(result.into()))
 }
 
@@ -475,7 +480,7 @@ pub(super) fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     if args.len() < 2 || args.len() > 3 {
         return Err("BASE requires 2 or 3 arguments".into());
     }
-    let number = to_float(&evaluate(&args[0], cells)?)?;
+    let number = to_float(&evaluate(&args[0], cells)?)?.trunc();
     let radix = to_float(&evaluate(&args[1], cells)?)?;
     let min_length = if args.len() == 3 {
         to_float(&evaluate(&args[2], cells)?)?
@@ -818,12 +823,9 @@ pub(super) fn func_value(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         _ => {}
     }
     let s = to_str(&value);
-    let ascii = crate::formula::cjk::normalize_fullwidth_number(&s).unwrap_or_else(|| s.clone());
-    let cleaned = ascii.trim().replace(',', "");
-    cleaned
-        .parse::<f64>()
+    super::text_number::text_to_number(&s)
         .map(as_integer_if_whole)
-        .map_err(|_| format!("VALUE: cannot convert '{}' to number", s))
+        .ok_or_else(|| format!("VALUE: cannot convert '{}' to number", s))
 }
 
 pub(super) fn func_rept(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -875,6 +877,9 @@ pub(super) fn func_char(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         return Err("CHAR requires 1 argument".into());
     }
     let n = to_float(&evaluate(&args[0], cells)?)? as u32;
+    if !(1..=255).contains(&n) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     crate::formula::cjk::cp1252_high(n)
         .or_else(|| char::from_u32(n))
         .map(|c| Variant::Str(c.to_string().into()))

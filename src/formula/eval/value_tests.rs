@@ -124,8 +124,6 @@ fn convert_knows_every_unit_and_converts_between_them() {
         "tonne",
         "tonnes",
         "sg",
-        "slug",
-        "slugs",
         "u",
         "amu",
         "s",
@@ -257,7 +255,7 @@ fn convert_knows_every_unit_and_converts_between_them() {
         "watts",
         "kw",
         "mw",
-        "hp",
+        "HP",
         "horsepower",
         "m/s",
         "mps",
@@ -286,7 +284,7 @@ fn convert_knows_every_unit_and_converts_between_them() {
     close("=CONVERT(1,\"kwh\",\"j\")", 3.6e6);
     close("=CONVERT(1,\"ft2\",\"in2\")", 144.0);
     close("=CONVERT(1,\"byte\",\"bit\")", 8.0);
-    error("=CONVERT(1,\"m\",\"kg\")", ExcelError::Num);
+    error("=CONVERT(1,\"m\",\"kg\")", ExcelError::NA);
     error("=CONVERT(1,\"zz\",\"m\")", ExcelError::NA);
     error("=CONVERT(1,\"m\",\"zz\")", ExcelError::NA);
     fails("=CONVERT(1,\"m\")");

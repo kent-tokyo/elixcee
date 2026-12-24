@@ -43,6 +43,7 @@ mod statistics;
 mod text_arrays;
 mod text_fns;
 mod text_number;
+mod units;
 mod volatile;
 use aggregate::*;
 use arrays::*;
@@ -702,7 +703,7 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "SHEETS" => func_sheets(args, cells),
         "ISREF" => func_isref(args, cells),
         "ISERROR" => func_iserror(args, cells),
-        "ISERR" => func_iserror(args, cells),
+        "ISERR" => func_iserr(args, cells),
         "ISNA" => func_isna(args, cells),
         "ISNUMBER" => func_isnumber(args, cells),
         "ISTEXT" => func_istext(args, cells),
@@ -750,13 +751,14 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "Z.TEST" | "ZTEST" => func_z_test(args, cells),
         "CONFIDENCE.NORM" | "CONFIDENCE" => func_confidence_norm(args, cells),
         "CONFIDENCE.T" => func_confidence_t(args, cells),
-        "COVARIANCE.S" | "COVAR" => func_covariance_s(args, cells),
-        "COVARIANCE.P" => func_covariance_p(args, cells),
+        "COVARIANCE.S" => func_covariance_s(args, cells),
+        "COVARIANCE.P" | "COVAR" => func_covariance_p(args, cells),
         "FTEST" | "F.TEST" => func_ftest(args, cells),
         "CHITEST" | "CHISQ.TEST" => func_chitest(args, cells),
         "NORM.DIST" | "NORMDIST" => func_norm_dist(args, cells),
         "NORM.INV" | "NORMINV" => func_norm_inv(args, cells),
-        "NORM.S.DIST" | "NORMSDIST" => func_norm_s_dist(args, cells),
+        "NORM.S.DIST" => func_norm_s_dist(args, cells, false),
+        "NORMSDIST" => func_norm_s_dist(args, cells, true),
         "NORM.S.INV" | "NORMSINV" => func_norm_s_inv(args, cells),
         "BINOM.DIST" | "BINOMDIST" => func_binom_dist(args, cells),
         "BINOM.DIST.RANGE" => func_binom_dist_range(args, cells),
@@ -768,14 +770,15 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "GAMMALN" | "GAMMALN.PRECISE" => func_gammaln(args, cells),
         "GAMMA.DIST" | "GAMMADIST" => func_gamma_dist(args, cells),
         "GAMMA.INV" | "GAMMAINV" => func_gamma_inv(args, cells),
-        "BETA.DIST" | "BETADIST" => func_beta_dist(args, cells),
+        "BETA.DIST" => func_beta_dist(args, cells, false),
+        "BETADIST" => func_beta_dist(args, cells, true),
         "BETA.INV" | "BETAINV" => func_beta_inv(args, cells),
-        "CHISQ.DIST" | "CHIDIST" => func_chisq_dist(args, cells),
-        "CHISQ.DIST.RT" => func_chisq_dist_rt(args, cells),
+        "CHISQ.DIST" => func_chisq_dist(args, cells),
+        "CHISQ.DIST.RT" | "CHIDIST" => func_chisq_dist_rt(args, cells),
         "CHISQ.INV" => func_chisq_inv(args, cells),
         "CHISQ.INV.RT" | "CHIINV" => func_chisq_inv_rt(args, cells),
-        "F.DIST" | "FDIST" => func_f_dist(args, cells),
-        "F.DIST.RT" => func_f_dist_rt(args, cells),
+        "F.DIST" => func_f_dist(args, cells),
+        "F.DIST.RT" | "FDIST" => func_f_dist_rt(args, cells),
         "F.DIST.2T" => func_f_dist_2t(args, cells),
         "F.INV" => func_f_inv(args, cells),
         "F.INV.RT" | "FINV" => func_f_inv_rt(args, cells),

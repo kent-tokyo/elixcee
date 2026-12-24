@@ -425,6 +425,9 @@ pub(super) fn func_rank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     } else {
         false
     };
+    if !vals.contains(&num) {
+        return Ok(Variant::Error(ExcelError::NA));
+    }
     let rank = if asc {
         vals.iter().filter(|&&v| v < num).count() + 1
     } else {

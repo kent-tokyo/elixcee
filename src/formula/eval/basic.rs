@@ -560,10 +560,14 @@ pub(super) fn func_left(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     }
     let s = to_str(&evaluate(&args[0], cells)?);
     let n = if args.len() == 2 {
-        to_float(&evaluate(&args[1], cells)?)? as usize
+        to_float(&evaluate(&args[1], cells)?)?
     } else {
-        1
+        1.0
     };
+    if n < 0.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let n = n as usize;
     Ok(Variant::Str(s.chars().take(n).collect()))
 }
 
@@ -573,10 +577,14 @@ pub(super) fn func_right(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let s = to_str(&evaluate(&args[0], cells)?);
     let n = if args.len() == 2 {
-        to_float(&evaluate(&args[1], cells)?)? as usize
+        to_float(&evaluate(&args[1], cells)?)?
     } else {
-        1
+        1.0
     };
+    if n < 0.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    let n = n as usize;
     let chars: Vec<char> = s.chars().collect();
     Ok(Variant::Str(
         chars[chars.len().saturating_sub(n)..].iter().collect(),
@@ -588,9 +596,17 @@ pub(super) fn func_mid(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         return Err("MID requires 3 arguments".into());
     }
     let s = to_str(&evaluate(&args[0], cells)?);
-    let start = (to_float(&evaluate(&args[1], cells)?)? as usize).saturating_sub(1);
-    let len = to_float(&evaluate(&args[2], cells)?)? as usize;
-    Ok(Variant::Str(s.chars().skip(start).take(len).collect()))
+    let start = to_float(&evaluate(&args[1], cells)?)?;
+    let len = to_float(&evaluate(&args[2], cells)?)?;
+    if start < 1.0 || len < 0.0 {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
+    Ok(Variant::Str(
+        s.chars()
+            .skip(start as usize - 1)
+            .take(len as usize)
+            .collect(),
+    ))
 }
 
 pub(super) fn func_len(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
