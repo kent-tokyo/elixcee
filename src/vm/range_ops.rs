@@ -48,12 +48,20 @@ impl Vm {
             for col in used.start_col..=used.end_col {
                 let mut widest = 0usize;
                 for row in used.start_row..=used.end_row {
-                    let Some(content) = self.cell_content(&range.sheet, row, col) else {
+                    let Some(value) = self
+                        .sheets
+                        .get(&range.sheet)
+                        .and_then(|cells| cells.get(&(row, col)))
+                        .map(|content| &content.value)
+                    else {
                         continue;
                     };
                     let format = self.range_number_format(&range.sheet, row, col);
-                    let text = display_text(&content.value, format.as_deref());
-                    widest = widest.max(display_width(&text));
+                    // Unformatted text shows as it is: no copy needed.
+                    widest = widest.max(match (value, format.as_deref()) {
+                        (Variant::Str(text), None) => display_width(text),
+                        _ => display_width(&display_text(value, format.as_deref())),
+                    });
                 }
                 if widest > 0 {
                     let width = (widest as f64 * 1.1 + 1.0).min(MAX_COLUMN_WIDTH);
@@ -375,6 +383,9 @@ impl Vm {
 /// Display width of `text`: East Asian wide and fullwidth characters count 2
 /// (same ranges as `stream_writer::display_width`, which is feature-gated).
 fn display_width(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
     text.chars()
         .map(|c| {
             let c = c as u32;

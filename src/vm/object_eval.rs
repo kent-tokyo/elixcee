@@ -711,6 +711,40 @@ impl Vm {
             }
         };
         let mut matches = settings.matcher();
+        let single = |(row, col): (u32, u32)| {
+            ObjectRef::Range(RangeRef::single(
+                range.sheet.clone(),
+                Rect {
+                    start_row: row,
+                    start_col: col,
+                    end_row: row,
+                    end_col: col,
+                },
+            ))
+        };
+        // Cells come in row order, so a forward search by rows over one area
+        // is over at the first hit past `after`.
+        if let [area] = range.areas.as_slice()
+            && !settings.by_columns
+            && !previous
+        {
+            let start = after.unwrap_or((area.start_row, area.start_col));
+            let mut first = None;
+            for (&cell, content) in cells.iter_in(
+                (area.start_row, area.start_col),
+                (area.end_row, area.end_col),
+            ) {
+                // Before the start only the first hit is of any use.
+                if (cell <= start && first.is_some()) || !matches(content) {
+                    continue;
+                }
+                if cell > start {
+                    return single(cell);
+                }
+                first = Some(cell);
+            }
+            return first.map_or(ObjectRef::Nothing, single);
+        }
         let mut hits: Vec<(u32, u32)> = Vec::new();
         // Only the rows of each area are visited; overlapping areas list a
         // cell once after the sort and dedup below.
@@ -748,16 +782,7 @@ impl Vm {
                 .find(|&&cell| order_key(cell) > start)
                 .or_else(|| hits.first())
         };
-        let &(row, col) = found.expect("hits is not empty");
-        ObjectRef::Range(RangeRef::single(
-            range.sheet.clone(),
-            Rect {
-                start_row: row,
-                start_col: col,
-                end_row: row,
-                end_col: col,
-            },
-        ))
+        single(*found.expect("hits is not empty"))
     }
 
     /// Implements Excel's `Range.SpecialCells(Type, Value)` selection over
@@ -1075,25 +1100,29 @@ impl Vm {
                 .unwrap_or(Variant::Empty)
         };
         let first = areas[0];
-        let cells: Vec<Vec<Variant>> = if areas.len() == 1 {
-            (first.start_row..=first.end_row)
-                .map(|r| {
-                    (first.start_col..=first.end_col)
-                        .map(|c| get(r, c))
-                        .collect()
-                })
+        let snapshot = |a: &Rect| -> Vec<Vec<Variant>> {
+            // Whole rows or columns are kept only as far as they hold
+            // anything: `rows`/`cols` still say how big the copy is.
+            let (mut end_row, mut end_col) = (a.end_row, a.end_col);
+            if areas.len() == 1 && is_whole_lines(a) {
+                (end_row, end_col) = (a.start_row - 1, a.start_col - 1);
+                for (&(row, col), _) in
+                    sheet_cells.iter_in((a.start_row, a.start_col), (a.end_row, a.end_col))
+                {
+                    end_row = end_row.max(row);
+                    end_col = end_col.max(col);
+                }
+            }
+            (a.start_row..=end_row)
+                .map(|r| (a.start_col..=end_col).map(|c| get(r, c)).collect())
                 .collect()
+        };
+        let area_cells: Vec<Vec<Vec<Variant>>> = areas.iter().map(snapshot).collect();
+        let cells = if areas.len() == 1 {
+            area_cells[0].clone()
         } else {
             Vec::new()
         };
-        let area_cells: Vec<Vec<Vec<Variant>>> = areas
-            .iter()
-            .map(|a| {
-                (a.start_row..=a.end_row)
-                    .map(|r| (a.start_col..=a.end_col).map(|c| get(r, c)).collect())
-                    .collect()
-            })
-            .collect();
         self.clipboard = Some(ClipboardState {
             source_addr,
             src_sheet: sheet,
@@ -1407,6 +1436,15 @@ impl Vm {
         self.check_merge_conflicts(
             &active, dest_addr, anchor_row, anchor_col, fill_rows, fill_cols, &clip, transpose,
         )?;
+        if !single_cell_source && clip.areas.len() == 1 && is_whole_lines(&clip.areas[0]) {
+            self.paste_whole_lines(
+                &clip.cells,
+                (anchor_row, anchor_col),
+                (fill_rows, fill_cols),
+                transpose,
+            );
+            return Ok(());
+        }
         for r in 0..fill_rows {
             for c in 0..fill_cols {
                 let v = if single_cell_source {
@@ -1426,6 +1464,54 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// Pastes whole rows or columns, whose snapshot stops at the last cell
+    /// in use: destination cells the source leaves blank are emptied, and no
+    /// cell is created for a blank.
+    fn paste_whole_lines(
+        &mut self,
+        source: &[Vec<Variant>],
+        (row, col): (u32, u32),
+        (rows, cols): (u32, u32),
+        transpose: bool,
+    ) {
+        let value_at = |r: u32, c: u32| {
+            let (r, c) = if transpose { (c, r) } else { (r, c) };
+            source
+                .get(r as usize)
+                .and_then(|line| line.get(c as usize))
+                .filter(|value| !matches!(value, Variant::Empty))
+        };
+        let end = (row + rows - 1, col + cols - 1);
+        let cells = self.cells_mut();
+        let blanked: Vec<(u32, u32)> = cells
+            .iter_in((row, col), end)
+            .filter(|(at, _)| value_at(at.0 - row, at.1 - col).is_none())
+            .map(|(&at, _)| at)
+            .collect();
+        let width = source.iter().map(Vec::len).max().unwrap_or(0) as u32;
+        let (source_rows, source_cols) = if transpose {
+            (width, source.len() as u32)
+        } else {
+            (source.len() as u32, width)
+        };
+        let filled = (0..source_rows.min(rows))
+            .flat_map(|r| (0..source_cols.min(cols)).map(move |c| (r, c)))
+            .filter_map(|(r, c)| Some(((row + r, col + c), value_at(r, c)?.clone())));
+        for (at, value) in blanked
+            .into_iter()
+            .map(|at| (at, Variant::Empty))
+            .chain(filled)
+        {
+            cells.insert(
+                at,
+                CellContent {
+                    formula: None,
+                    value,
+                },
+            );
+        }
     }
 
     /// Classifies a multi-area Copy/Paste and returns the matching error
@@ -1508,4 +1594,10 @@ impl Vm {
         "Paste error: multi-area paste is not yet supported by elixcee (diagnosed, not executed)"
             .to_string()
     }
+}
+
+/// Whether `area` is whole rows or whole columns (`Rows(2)`, `Columns("A:C")`).
+fn is_whole_lines(area: &Rect) -> bool {
+    (area.start_col == 1 && area.end_col == MAX_WORKSHEET_COLUMN)
+        || (area.start_row == 1 && area.end_row == MAX_WORKSHEET_ROW)
 }

@@ -272,6 +272,21 @@ fn apply_patches(input: &str, mut patches: Vec<(usize, usize, String)>) -> Strin
 /// `=` (see `CellContent::formula`'s doc comment in `src/vm/mod.rs`) must
 /// reapply it itself, same as `xlsx_cell_xml` already does defensively when
 /// writing formulas back out.
+/// Whether some run of digits in `text` is at least `min`.
+fn names_a_number_from(text: &str, min: u32) -> bool {
+    let mut number = 0u32;
+    text.bytes().any(|byte| {
+        number = if byte.is_ascii_digit() {
+            number
+                .saturating_mul(10)
+                .saturating_add(u32::from(byte - b'0'))
+        } else {
+            0
+        };
+        byte.is_ascii_digit() && number >= min
+    })
+}
+
 pub fn shift_references(
     formula: &str,
     host_sheet_key: &str,
@@ -288,6 +303,14 @@ pub fn shift_references(
     }
 
     let input = formula.trim().trim_start_matches('=').to_string();
+    // A row edit only moves references that name row `at` or a later one,
+    // so a formula without such a number needs no parsing.
+    if axis == RefAxis::Row {
+        let (StructuralEdit::Insert { at, .. } | StructuralEdit::Delete { at, .. }) = edit;
+        if !names_a_number_from(&input, at) {
+            return Ok(None);
+        }
+    }
     let (_, refs) = parse_with_refs(&input)?;
     if refs.is_empty() {
         return Ok(None);
