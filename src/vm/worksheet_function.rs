@@ -84,6 +84,9 @@ impl Vm {
                 "Unable to get the {} property of the WorksheetFunction class ({})",
                 func, error
             )),
+            // The numbers VBA code has always got back from these: a whole
+            // result is an integer.
+            Variant::Float(number) if LEGACY_WSF.contains(&func) => Ok(as_int_if_whole(number)),
             other => Ok(other),
         }
     }
@@ -164,6 +167,43 @@ impl Vm {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `func` should be answered by the formula engine from the
+    /// ranges themselves rather than from arrays copied out of them. That
+    /// also gives Excel's rules for a range (blank cells, text and Booleans
+    /// are not numbers) and lets repeated `CountIf`s share an index. Ranges
+    /// on several sheets stay with the array form, which can read them.
+    pub(super) fn reads_one_sheet_ranges(
+        &mut self,
+        func: &str,
+        args: &[Expr],
+    ) -> Result<bool, String> {
+        if !matches!(
+            func,
+            "sum" | "average" | "min" | "max" | "count" | "countif"
+        ) {
+            return Ok(false);
+        }
+        let mut sheet: Option<String> = None;
+        for (index, arg) in args.iter().enumerate() {
+            let Some(range) = self.arg_range(arg)? else {
+                // CountIf's first argument has to be a range for this.
+                if func == "countif" && index == 0 {
+                    return Ok(false);
+                }
+                continue;
+            };
+            // CountIf's criteria may name a cell: it is read as usual.
+            if func == "countif" && index > 0 {
+                continue;
+            }
+            if range.areas.len() != 1 || sheet.as_ref().is_some_and(|s| *s != range.sheet) {
+                return Ok(false);
+            }
+            sheet = Some(range.sheet);
+        }
+        Ok(sheet.is_some())
     }
 
     /// The Range an argument names, if it names one (`Range("A1:B9")`,

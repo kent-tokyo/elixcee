@@ -1796,7 +1796,8 @@ impl FindSettings {
         };
         let mut pattern = Vec::new();
         fold_into(&self.what, &mut pattern, self.match_case);
-        if !self.whole {
+        let literal = !pattern.iter().any(|c| matches!(c, '*' | '?' | '~'));
+        if !self.whole && !literal {
             pattern.insert(0, '*');
             pattern.push('*');
         }
@@ -1815,7 +1816,14 @@ impl FindSettings {
                 },
             };
             fold_into(text, &mut buffer, self.match_case);
-            find_wildcard_match(&buffer, &pattern)
+            match (literal, self.whole, pattern.first()) {
+                (false, ..) => find_wildcard_match(&buffer, &pattern),
+                (true, true, _) => buffer == pattern,
+                (true, false, None) => true,
+                (true, false, Some(&head)) => buffer
+                    .windows(pattern.len())
+                    .any(|window| window[0] == head && window == pattern.as_slice()),
+            }
         }
     }
 }

@@ -62,3 +62,63 @@ fn repeated_lookups_see_writes_made_between_them() {
     assert_eq!(vm.get_cell(311, 1), Variant::Integer(149));
     assert_eq!(vm.get_cell(304, 1), Variant::Integer(150));
 }
+
+/// A range given to `WorksheetFunction` follows Excel: blank cells and text
+/// are not numbers.
+#[test]
+fn worksheet_functions_over_a_range_skip_blanks_and_text() {
+    let code = "Sub Main()\n\
+        Range(\"A1\").Value = 4\n\
+        Range(\"A2\").Value = 8\n\
+        Range(\"A4\").Value = \"x\"\n\
+        Cells(1, 3).Value = Application.WorksheetFunction.Average(Range(\"A1:A10\"))\n\
+        Cells(2, 3).Value = Application.WorksheetFunction.Min(Range(\"A1:A10\"))\n\
+        Cells(3, 3).Value = Application.WorksheetFunction.Sum(Range(\"A1:A10\"), 3)\n\
+        Cells(4, 3).Value = Application.WorksheetFunction.CountIf(Range(\"A1:A10\"), \">5\")\n\
+        Cells(5, 3).Value = Application.WorksheetFunction.CountIf(Range(\"A1:A10\"), \">5\")\n\
+        Cells(5, 1).Value = 9\n\
+        Cells(6, 3).Value = Application.WorksheetFunction.CountIf(Range(\"A1:A10\"), \">5\")\n\
+        End Sub\n";
+    let program = crate::parser::parse(code).unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    let results: Vec<Variant> = (1..=6).map(|row| vm.get_cell(row, 3)).collect();
+    assert_eq!(results, [6, 4, 15, 1, 1, 2].map(Variant::Integer));
+}
+
+#[test]
+fn a_formula_using_a_one_cell_name_yields_a_number() {
+    let code = "Sub Main()\n\
+        ActiveWorkbook.Names.Add Name:=\"Rate\", RefersTo:=\"=Sheet1!$H$1\"\n\
+        Range(\"H1\").Value = 2\n\
+        Range(\"A1\").Value = 5\n\
+        Range(\"D1\").Formula = \"=A1*Rate\"\n\
+        Range(\"E1\").Value = Range(\"D1\").Value + 1\n\
+        End Sub\n";
+    let program = crate::parser::parse(code).unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(vm.get_cell(1, 5), Variant::Integer(11));
+}
+
+/// Copying a whole row keeps only cells that hold something.
+#[test]
+fn copying_whole_rows_makes_no_blank_cells_and_clears_the_destination() {
+    let code = "Sub Main()\n\
+        Range(\"A1\").Value = 1\n\
+        Range(\"C1\").Value = 3\n\
+        Range(\"B5\").Value = \"old\"\n\
+        Range(\"Z5\").Value = \"old\"\n\
+        ActiveSheet.Rows(1).Copy ActiveSheet.Rows(5)\n\
+        ActiveSheet.Columns(1).Copy ActiveSheet.Columns(8)\n\
+        End Sub\n";
+    let program = crate::parser::parse(code).unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(vm.get_cell(5, 1), Variant::Integer(1));
+    assert_eq!(vm.get_cell(5, 2), Variant::Empty);
+    assert_eq!(vm.get_cell(5, 3), Variant::Integer(3));
+    assert_eq!(vm.get_cell(5, 26), Variant::Empty);
+    assert_eq!(vm.get_cell(5, 8), Variant::Integer(1));
+    assert!(vm.cells().len() < 12, "{}", vm.cells().len());
+}

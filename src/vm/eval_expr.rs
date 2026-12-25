@@ -419,7 +419,9 @@ impl Vm {
                     ));
                 }
                 if let Some(func) = name.strip_prefix("wsf_")
-                    && (!LEGACY_WSF.contains(&func) || self.has_whole_line_range_arg(args)?)
+                    && (!LEGACY_WSF.contains(&func)
+                        || self.has_whole_line_range_arg(args)?
+                        || self.reads_one_sheet_ranges(func, args)?)
                 {
                     return self.eval_worksheet_function(func, args, true);
                 }

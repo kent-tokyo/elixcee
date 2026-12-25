@@ -545,6 +545,9 @@ pub(crate) fn evaluate_cell(expr: &FormulaExpr, cells: &CellMap) -> Result<Varia
     match result {
         // A formula never shows a blank: `=A1` on an empty A1 is 0 in Excel.
         Ok(Variant::Empty) => Ok(Variant::Integer(0)),
+        // `=A1*Rate`, where `Rate` names one cell, computes over a range of
+        // one cell: the formula's value is that number, not a list of one.
+        Ok(Variant::Array(items)) if items.len() == 1 => Ok(items[0].clone()),
         Ok(value) => Ok(value),
         Err(message) if message.starts_with("CANCELED") => Err(message),
         Err(_) => Ok(Variant::Error(ExcelError::Value)),
