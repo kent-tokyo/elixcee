@@ -220,6 +220,8 @@ impl Vm {
             let valid_address =
                 if address.contains('!') || crate::types::parse_range_addr(address).is_none() {
                     formula::parse(address)
+                        // Several areas (`Data!A1:A3,Data!C1:C3`) parse as a union.
+                        .or_else(|_| formula::parse(&format!("({address})")))
                         .is_ok_and(|expr| !matches!(expr, crate::formula::ast::FormulaExpr::Str(_)))
                 } else {
                     true

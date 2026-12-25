@@ -832,22 +832,40 @@ pub(super) fn multivariate_regression(
         return Err(format!("{name}: insufficient observations"));
     }
     check_regression_size(x_rows, dimension, name)?;
-    let mut normal = vec![0.0; dimension * dimension];
-    let mut rhs = vec![0.0; dimension];
+    // With a constant the columns are centred first: columns far from zero
+    // would otherwise lose the fit to rounding.
+    let means = (0..x_cols)
+        .map(|column| {
+            if constant {
+                let sum: f64 = (0..x_rows).map(|row| known_x[row * x_cols + column]).sum();
+                sum / x_rows as f64
+            } else {
+                0.0
+            }
+        })
+        .collect::<Vec<_>>();
+    let mean_y = transformed_y.iter().sum::<f64>() / transformed_y.len() as f64;
+    let offset_y = if constant { mean_y } else { 0.0 };
+    let mut normal = vec![0.0; x_cols * x_cols];
+    let mut rhs = vec![0.0; x_cols];
+    let mut design = vec![0.0; x_cols];
     for row in 0..x_rows {
-        let mut design = Vec::with_capacity(dimension);
-        design.extend_from_slice(&known_x[row * x_cols..(row + 1) * x_cols]);
-        if constant {
-            design.push(1.0);
+        for column in 0..x_cols {
+            design[column] = known_x[row * x_cols + column] - means[column];
         }
-        for left in 0..dimension {
-            rhs[left] += design[left] * transformed_y[row];
-            for right in 0..dimension {
-                normal[left * dimension + right] += design[left] * design[right];
+        for left in 0..x_cols {
+            rhs[left] += design[left] * (transformed_y[row] - offset_y);
+            for right in 0..x_cols {
+                normal[left * x_cols + right] += design[left] * design[right];
             }
         }
     }
-    let coefficients = solve_regression_system(normal.clone(), rhs, dimension, name)?;
+    let mut coefficients = solve_regression_system(normal.clone(), rhs, x_cols, name)?;
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    if constant {
+        let intercept = mean_y - dot(&means, &coefficients);
+        coefficients.push(intercept);
+    }
     let predictions = (0..x_rows)
         .map(|row| {
             let mut prediction = (0..x_cols)
@@ -865,7 +883,6 @@ pub(super) fn multivariate_regression(
         .map(|(value, prediction)| value - prediction)
         .collect::<Vec<_>>();
     let ss_resid = residuals.iter().map(|value| value * value).sum::<f64>();
-    let mean_y = transformed_y.iter().sum::<f64>() / transformed_y.len() as f64;
     let ss_total = if constant {
         transformed_y
             .iter()
@@ -899,12 +916,17 @@ pub(super) fn multivariate_regression(
     }
     let variance = ss_resid / degrees as f64;
     let standard_error = variance.sqrt();
-    let mut standard_errors = vec![0.0; dimension];
-    for column in 0..dimension {
-        let mut unit = vec![0.0; dimension];
+    let mut standard_errors = vec![0.0; x_cols];
+    for column in 0..x_cols {
+        let mut unit = vec![0.0; x_cols];
         unit[column] = 1.0;
-        let inverse_column = solve_regression_system(normal.clone(), unit, dimension, name)?;
+        let inverse_column = solve_regression_system(normal.clone(), unit, x_cols, name)?;
         standard_errors[column] = (variance * inverse_column[column]).max(0.0).sqrt();
+    }
+    if constant {
+        let weights = solve_regression_system(normal, means.clone(), x_cols, name)?;
+        let spread = 1.0 / x_rows as f64 + dot(&means, &weights);
+        standard_errors.push((variance * spread).max(0.0).sqrt());
     }
     for column in (0..x_cols).rev() {
         output.push(as_integer_if_whole(standard_errors[column]));

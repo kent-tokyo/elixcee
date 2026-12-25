@@ -307,12 +307,41 @@ fn implicit_intersection() -> bool {
 fn takes_arrays(name: &str) -> bool {
     matches!(
         name,
-        "SUMPRODUCT" | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" | "MMULT" | "MINVERSE" | "MDETERM"
-            | "TRANSPOSE" | "LOOKUP" | "INDEX" | "MATCH" | "FREQUENCY" | "LINEST" | "LOGEST"
-            | "TREND" | "GROWTH" | "CORREL" | "PEARSON" | "COVAR" | "COVARIANCE.P"
-            | "COVARIANCE.S" | "SLOPE" | "INTERCEPT" | "RSQ" | "STEYX" | "FORECAST"
-            | "FORECAST.LINEAR" | "TTEST" | "T.TEST" | "CHITEST" | "CHISQ.TEST" | "FTEST"
-            | "F.TEST" | "PROB" | "AGGREGATE"
+        "SUMPRODUCT"
+            | "SUMX2MY2"
+            | "SUMX2PY2"
+            | "SUMXMY2"
+            | "MMULT"
+            | "MINVERSE"
+            | "MDETERM"
+            | "TRANSPOSE"
+            | "LOOKUP"
+            | "INDEX"
+            | "MATCH"
+            | "FREQUENCY"
+            | "LINEST"
+            | "LOGEST"
+            | "TREND"
+            | "GROWTH"
+            | "CORREL"
+            | "PEARSON"
+            | "COVAR"
+            | "COVARIANCE.P"
+            | "COVARIANCE.S"
+            | "SLOPE"
+            | "INTERCEPT"
+            | "RSQ"
+            | "STEYX"
+            | "FORECAST"
+            | "FORECAST.LINEAR"
+            | "TTEST"
+            | "T.TEST"
+            | "CHITEST"
+            | "CHISQ.TEST"
+            | "FTEST"
+            | "F.TEST"
+            | "PROB"
+            | "AGGREGATE"
     ) || returns_dynamic_array(name)
 }
 
@@ -320,11 +349,37 @@ fn takes_arrays(name: &str) -> bool {
 fn returns_dynamic_array(name: &str) -> bool {
     matches!(
         name,
-        "FILTER" | "SORT" | "SORTBY" | "UNIQUE" | "SEQUENCE" | "RANDARRAY" | "XLOOKUP"
-            | "XMATCH" | "LET" | "LAMBDA" | "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL"
-            | "MAKEARRAY" | "TAKE" | "DROP" | "CHOOSECOLS" | "CHOOSEROWS" | "VSTACK" | "HSTACK"
-            | "TOCOL" | "TOROW" | "WRAPROWS" | "WRAPCOLS" | "EXPAND" | "TEXTSPLIT" | "GROUPBY"
-            | "PIVOTBY" | "ANCHORARRAY"
+        "FILTER"
+            | "SORT"
+            | "SORTBY"
+            | "UNIQUE"
+            | "SEQUENCE"
+            | "RANDARRAY"
+            | "XLOOKUP"
+            | "XMATCH"
+            | "LET"
+            | "LAMBDA"
+            | "MAP"
+            | "REDUCE"
+            | "SCAN"
+            | "BYROW"
+            | "BYCOL"
+            | "MAKEARRAY"
+            | "TAKE"
+            | "DROP"
+            | "CHOOSECOLS"
+            | "CHOOSEROWS"
+            | "VSTACK"
+            | "HSTACK"
+            | "TOCOL"
+            | "TOROW"
+            | "WRAPROWS"
+            | "WRAPCOLS"
+            | "EXPAND"
+            | "TEXTSPLIT"
+            | "GROUPBY"
+            | "PIVOTBY"
+            | "ANCHORARRAY"
     )
 }
 
@@ -333,7 +388,9 @@ fn returns_dynamic_array(name: &str) -> bool {
 fn referenced_area(expr: &FormulaExpr, cells: &CellMap) -> Option<(u32, u32, u32, u32)> {
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => Some((*c1, *r1, *c2, *r2)),
-        FormulaExpr::FuncCall { name, args } if name == "INDEX" && (2..=3).contains(&args.len()) => {
+        FormulaExpr::FuncCall { name, args }
+            if name == "INDEX" && (2..=3).contains(&args.len()) =>
+        {
             let FormulaExpr::Range { c1, r1, c2, r2, .. } = args[0] else {
                 return None;
             };

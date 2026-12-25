@@ -576,6 +576,18 @@ pub(crate) fn array_shape_for_expr(
                 _ => (1, value_len.max(1)),
             }
         }
+        // LINEST and LOGEST give two rows of coefficients, or five with
+        // statistics.
+        FormulaExpr::FuncCall { name, args }
+            if name.eq_ignore_ascii_case("LINEST") || name.eq_ignore_ascii_case("LOGEST") =>
+        {
+            let stats = args
+                .get(3)
+                .and_then(|arg| evaluate(arg, cells).ok())
+                .is_some_and(|value| is_truthy(&value));
+            let rows = if stats { 5 } else { 1 };
+            (rows, (value_len / rows).max(1))
+        }
         FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("BYROW") => {
             (value_len.max(1), 1)
         }

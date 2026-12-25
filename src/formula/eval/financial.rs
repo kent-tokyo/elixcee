@@ -947,10 +947,11 @@ pub(super) fn func_pricemat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
-    let settlement_fraction = match maturity_fraction(settlement, maturity, issue, settlement, basis) {
-        Ok(value) => value,
-        Err(error) => return Ok(error),
-    };
+    let settlement_fraction =
+        match maturity_fraction(settlement, maturity, issue, settlement, basis) {
+            Ok(value) => value,
+            Err(error) => return Ok(error),
+        };
     // Here `issue_fraction` runs from issue and `settlement_fraction` is what
     // is left after settlement.
     let accrued = match bond_day_fraction(issue, settlement, basis) {
@@ -989,10 +990,11 @@ pub(super) fn func_yieldmat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
-    let settlement_fraction = match maturity_fraction(settlement, maturity, issue, settlement, basis) {
-        Ok(value) => value,
-        Err(error) => return Ok(error),
-    };
+    let settlement_fraction =
+        match maturity_fraction(settlement, maturity, issue, settlement, basis) {
+            Ok(value) => value,
+            Err(error) => return Ok(error),
+        };
     if !rate.is_finite()
         || !price.is_finite()
         || !basis.is_finite()
@@ -1792,7 +1794,8 @@ pub(super) fn func_tbilleq(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     // Past half a year the bill is compared with a note paying twice a year.
     let price = 1.0 - discount * days / 360.0;
     let (start, end) = (settlement as i64, maturity as i64);
-    let year = if covers_leap_day(start, end) {
+    // 366 only for a bill of a full leap year, as Excel counts it.
+    let year = if days > 365.0 && covers_leap_day(start, end) {
         366.0
     } else {
         365.0

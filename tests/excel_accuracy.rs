@@ -99,7 +99,7 @@ fn first_probe_does_not_regress() {
         None,
         |row, _, _| SKIP.contains(&row),
     );
-    check("probe 1", &results, 1314);
+    check("probe 1", &results, 1329);
 }
 
 /// The second probe is split: odd rows are for fixing mismatches, even rows
@@ -120,7 +120,7 @@ fn second_probe_does_not_regress() {
         },
     );
     let (fixing, held_out): (Vec<_>, Vec<_>) = results.into_iter().partition(|r| r.0 % 2 == 1);
-    check("probe 2, odd rows", &fixing, 600);
+    check("probe 2, odd rows", &fixing, 612);
     let held = held_out.iter().filter(|r| r.1).count();
     println!(
         "probe 2, even rows: {held} of {} formulas match Excel",
