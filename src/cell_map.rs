@@ -124,6 +124,13 @@ pub struct CellMap {
     log: ChangeLog,
     /// OOXML error text that the public ExcelError enum cannot represent.
     pub(crate) opaque_errors: HashSet<(u32, u32)>,
+    /// Set for a sheet loaded from `.xlsx`/`.xlsm`: there a formula that is
+    /// not an array formula takes one cell of a range where one value is
+    /// wanted, as Excel does with formulas without dynamic arrays.
+    pub(crate) implicit_intersection: bool,
+    /// Formulas that keep array results on such a sheet: array formulas from
+    /// the file and formulas set afterwards.
+    pub(crate) array_formulas: HashSet<(u32, u32)>,
 }
 
 impl std::fmt::Debug for CellMap {
@@ -287,6 +294,11 @@ impl CellMap {
             .iter()
             .rposition(|cell| !matches!(cell.value, Variant::Empty))
             .map(|i| keys[i].1)
+    }
+
+    /// Whether the formula at `key` intersects ranges implicitly.
+    pub(crate) fn intersects_implicitly(&self, key: (u32, u32)) -> bool {
+        self.implicit_intersection && !self.array_formulas.contains(&key)
     }
 
     /// The cell at `key`.

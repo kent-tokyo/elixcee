@@ -116,6 +116,12 @@ impl Vm {
         self.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
         self.set_loaded_opaque_errors(workbook.opaque_errors);
+        for (key, positions) in workbook.array_formulas {
+            if let Some(cells) = self.sheets.get_mut(&key) {
+                cells.implicit_intersection = true;
+                cells.array_formulas = positions;
+            }
+        }
         if reader::is_legacy_path(path) {
             self.queue_loaded_number_formats_for_save();
         }

@@ -106,6 +106,8 @@ pub(crate) struct XlsxSheetData {
     /// Per-cell raw `s="N"` index — see `WorkbookSheet::raw_style_indices`.
     pub(super) raw_style_indices: HashMap<(u32, u32), u32>,
     pub(super) opaque_errors: HashSet<(u32, u32)>,
+    /// Cells holding an array formula (`<f t="array">`).
+    pub(super) array_formulas: HashSet<(u32, u32)>,
 }
 
 #[cfg(any(test, feature = "python", not(target_family = "wasm")))]
@@ -148,6 +150,7 @@ pub(super) fn xlsx_sheet_cells_impl(
     let validate_shared_refs = validation_name.is_some();
     let mut cells: HashMap<(u32, u32), SheetCell> = HashMap::new();
     let mut opaque_errors = HashSet::new();
+    let mut array_formulas = HashSet::new();
     let mut merged_ranges: Vec<MergeRect> = Vec::new();
     let mut hidden_rows: Vec<(u32, u32)> = Vec::new();
     let mut hidden_columns: Vec<(u32, u32)> = Vec::new();
@@ -339,6 +342,9 @@ pub(super) fn xlsx_sheet_cells_impl(
                         }
                     }
                     "f" => {
+                        if attr_get(attrs, "t") == Some("array") {
+                            array_formulas.insert((cur_row, cur_col));
+                        }
                         // A self-closing <f/> (or a shared-formula follower cell,
                         // <f t="shared" si="N"/>, no inline text) never produces a
                         // matching Close("f") event — nothing to capture, leave in_f
@@ -490,6 +496,7 @@ pub(super) fn xlsx_sheet_cells_impl(
         style_ids,
         raw_style_indices,
         opaque_errors,
+        array_formulas,
     })
 }
 

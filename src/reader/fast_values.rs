@@ -1067,6 +1067,7 @@ struct FullState<'a> {
     row_heights: HashMap<u32, f64>,
     row_styles: HashMap<u32, u32>,
     formulas: HashMap<(u32, u32), String>,
+    array_formulas: std::collections::HashSet<(u32, u32)>,
     style_ids: HashMap<(u32, u32), u32>,
     raw_style_indices: HashMap<(u32, u32), u32>,
 }
@@ -1689,9 +1690,16 @@ impl<'a> Scanner<'a> {
                     if !self.name_ends() {
                         return None;
                     }
+                    let attrs_start = self.pos;
                     let (self_close, count) = self.tag_attrs()?;
                     self.elements += 1;
                     self.attributes += count;
+                    let attrs = &self.s[attrs_start..self.pos];
+                    if (attrs.contains("t=\"array\"") || attrs.contains("t='array'"))
+                        && let Some(full) = self.full.as_mut()
+                    {
+                        full.array_formulas.insert((row, col));
+                    }
                     if !self_close {
                         let (start, end) = self.text()?;
                         self.close_tag(b"f")?;
@@ -1872,6 +1880,7 @@ impl<'a> FullState<'a> {
             row_heights: self.row_heights,
             row_styles: self.row_styles,
             formulas: self.formulas,
+            array_formulas: self.array_formulas,
             style_ids: self.style_ids,
             raw_style_indices: self.raw_style_indices,
         }
@@ -1890,6 +1899,7 @@ impl<'a> FullState<'a> {
             row_heights: HashMap::new(),
             row_styles: HashMap::new(),
             formulas: HashMap::new(),
+            array_formulas: Default::default(),
             style_ids: HashMap::new(),
             raw_style_indices: HashMap::new(),
         }
@@ -1903,6 +1913,7 @@ impl<'a> FullState<'a> {
         let Some(next_first_hidden) = next.first_row_hidden else {
             // No rows: the chunk's cells set nothing that carries over.
             self.formulas.extend(next.formulas);
+            self.array_formulas.extend(next.array_formulas);
             self.style_ids.extend(next.style_ids);
             self.raw_style_indices.extend(next.raw_style_indices);
             if next.cur_row != 0 {
@@ -1932,6 +1943,7 @@ impl<'a> FullState<'a> {
         self.row_heights.extend(next.row_heights);
         self.row_styles.extend(next.row_styles);
         self.formulas.extend(next.formulas);
+        self.array_formulas.extend(next.array_formulas);
         self.style_ids.extend(next.style_ids);
         self.raw_style_indices.extend(next.raw_style_indices);
         self.cur_row = next.cur_row;
@@ -2069,6 +2081,7 @@ pub(super) fn sheet_cells_fast(
         style_ids: full.style_ids,
         raw_style_indices: full.raw_style_indices,
         opaque_errors: Default::default(),
+        array_formulas: full.array_formulas,
     };
     Ok(Some(FastSheet {
         data,

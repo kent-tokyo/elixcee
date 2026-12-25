@@ -44,6 +44,21 @@ pub(super) fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Va
     }
 }
 
+/// An operand of an operator: a reference of several cells is cut down to
+/// one in a formula that is not an array formula.
+pub(super) fn operator_operand(
+    expr: &FormulaExpr,
+    cells: &CellMap,
+) -> Result<(Variant, Shape), String> {
+    if implicit_intersection()
+        && let Some(area) = referenced_area(expr, cells)
+    {
+        let value = intersected_cell(area, cells).unwrap_or(Variant::Error(ExcelError::Value));
+        return Ok((value, (1, 1)));
+    }
+    evaluate_operand_with_shape(expr, cells)
+}
+
 /// Unary minus on an evaluated operand, element by element for an array.
 pub(super) fn negate(value: Variant) -> Result<Variant, String> {
     match value {
@@ -98,7 +113,7 @@ pub(super) fn evaluate_operand_with_shape(
             broadcast_binary_with_shape(&args[0], &args[1], cells, &scalar_power)
         }
         FormulaExpr::UnaryMinus(inner) => {
-            let (value, shape) = evaluate_operand_with_shape(inner, cells)?;
+            let (value, shape) = operator_operand(inner, cells)?;
             Ok((negate(value)?, shape))
         }
         _ => {
@@ -132,8 +147,8 @@ pub(super) fn broadcast_binary_with_shape(
     cells: &CellMap,
     f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
 ) -> Result<(Variant, Shape), String> {
-    let (l, l_shape) = evaluate_operand_with_shape(lhs, cells)?;
-    let (r, r_shape) = evaluate_operand_with_shape(rhs, cells)?;
+    let (l, l_shape) = operator_operand(lhs, cells)?;
+    let (r, r_shape) = operator_operand(rhs, cells)?;
     let mismatch = (Variant::Error(ExcelError::Value), (1, 1));
     // Propagate Excel error values through arithmetic
     if let Variant::Error(_) = &l {
