@@ -75,6 +75,32 @@ fn bad_input_inside_nested_calls_returns_quickly() {
     on_big_stack_parse(sub(&format!("{}x = 1", "If 1 Then ".repeat(100_000))));
 }
 
+/// Every one of these is retried with another grammar at each level, which
+/// doubled the time per level before parsing steps were limited.
+#[test]
+fn backtracking_is_bounded() {
+    let cases = [
+        "y(".repeat(60),
+        format!("x = {}", "y(".repeat(60)),
+        format!("x = {}", "(y ".repeat(60)),
+        format!("Dim a{}", "(y".repeat(60)),
+        format!("x = {}", repeated("y(", "1", ").z", 60)),
+        format!("x = {}", "Range(".repeat(60)),
+        format!("x = {}", "ws.Cells(y(".repeat(30)),
+        // Shape of the input the fuzzer found.
+        "dim di(gloi(y (y(y (gl%a (gloi(gloi((y( (gloi(y ".repeat(5),
+        format!("With {}\n.x = 1\nEnd With", "y(".repeat(60)),
+        format!("If {} Then x = 1", "y(".repeat(60)),
+    ];
+    for body in cases {
+        let head: String = body.chars().take(40).collect();
+        let started = std::time::Instant::now();
+        on_big_stack_parse(sub(&body));
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs() < 20, "{head}: {elapsed:?}");
+    }
+}
+
 #[test]
 fn input_at_the_limits_parses_and_runs() {
     let cases = [
