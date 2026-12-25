@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::ast::{FormulaExpr, SheetQualifier};
 use super::{eval, parse};
-use crate::vm::CellContent;
+use crate::vm::{CellContent, reads_only_its_references};
 
 type Position = (u32, u32);
 type SheetCells = CellMap;
@@ -314,6 +314,7 @@ pub(crate) fn formula_dependency_diagnostics(
 /// Recalculate every formula in a workbook containing at least one qualified
 /// reference. Returns `Ok(true)` when this slow path handled the workbook and
 /// `Ok(false)` when the caller should use its existing active-sheet plan.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn recalculate(
     sheets: &mut HashMap<String, SheetCells>,
     named_ranges: &HashMap<String, String>,
@@ -322,7 +323,35 @@ pub(crate) fn recalculate(
     dirty_cells: Option<&HashMap<String, HashSet<Position>>>,
     force_full: bool,
     sheet_order: Option<&[String]>,
+    mut cache: Option<&mut PlanCache>,
 ) -> Result<bool, String> {
+    // A plan kept from the last pass serves again while no formula, name or
+    // sheet has changed: only the changed values need copying into it.
+    if let Some(cache) = cache.as_deref_mut()
+        && let Some(mut plan) = cache.0.take()
+        && let Some(changed) = plan.follow(
+            sheets,
+            named_ranges,
+            scoped_named_ranges,
+            structured_ranges,
+            sheet_order,
+        )
+    {
+        if force_full || dirty_cells.is_none_or(|dirty| !dirty.is_empty()) {
+            // Once every formula has been evaluated, a full recalculation
+            // only has to redo those that a change can reach, and those
+            // whose result does not follow from their references alone.
+            let pass = match (force_full, plan.complete) {
+                (true, false) => Pass::Every,
+                (true, true) => Pass::Reached(&changed, true),
+                (false, _) => Pass::Reached(&changed, false),
+            };
+            plan.evaluate(sheets, dirty_cells, pass, Default::default())?;
+        }
+        plan.watch(sheets);
+        cache.0 = Some(plan);
+        return Ok(true);
+    }
     // Parsing every formula only to learn that the active-sheet plan applies
     // is most of the cost of such a recalculation, so rule it out from the
     // source text first: a sheet-qualified or 3D reference needs a `!`.
@@ -402,16 +431,25 @@ pub(crate) fn recalculate(
         offsets.insert(name.to_lowercase(), offset);
     }
     // Per sheet id: the actual name, the row offset and the SHEET() number.
-    let layout: Vec<(&str, u32, usize)> = sorted_sheets
+    let layout: Vec<SheetLayout> = sorted_sheets
         .iter()
         .map(|(lower, sheet)| {
             let number = names
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(sheet))
                 .map_or(1, |index| index + 1);
-            (sheet.as_str(), offsets[lower], number)
+            SheetLayout {
+                name: sheet.clone(),
+                offset: offsets[lower],
+                number,
+                token: 0,
+            }
         })
         .collect();
+    // The copy of the cells doubles their memory, so a large workbook is
+    // laid out afresh each time instead.
+    let keep =
+        cache.is_some() && sheets.values().map(SheetCells::len).sum::<usize>() <= MAX_PLAN_CELLS;
 
     let mut merged = CellMap::new();
     for name in &names {
@@ -458,13 +496,13 @@ pub(crate) fn recalculate(
             if let Some(&j) = index.get(&reference) {
                 inputs.push(j);
             }
-            if !force_full {
+            if keep || !force_full {
                 readers.entry(reference).or_default().push(i);
             }
         }
         // Ranges stay intervals; only the formula cells inside them matter.
         for (sheet, r1, c1, r2, c2) in ranges.drain(..) {
-            if !force_full {
+            if keep || !force_full {
                 range_readers[sheet as usize].push((r1, c1, r2, c2, i));
             }
             for (_, rows) in columns[sheet as usize].range(c1..=c2) {
@@ -514,6 +552,16 @@ pub(crate) fn recalculate(
     if evaluation.len() != count {
         evaluation.extend((0..count).filter(|&i| indegree[i] != 0));
     }
+    // Formulas a full recalculation must redo even when nothing they refer
+    // to changed: volatile and unlisted functions, whole rows or columns
+    // (whose extent can move) and cycles (which iterate).
+    let always: Vec<usize> = (0..count)
+        .filter(|&i| {
+            indegree[i] != 0
+                || eval::is_whole_line(&exprs[i])
+                || !reads_only_its_references(&exprs[i])
+        })
+        .collect();
     // INDIRECT targets are unknown to the graph: evaluate those formulas
     // after everything else, like Excel's volatile pass.
     let (indirect, mut evaluation): (Vec<_>, Vec<_>) = evaluation
@@ -521,42 +569,12 @@ pub(crate) fn recalculate(
         .partition(|&i| contains_indirect(&exprs[i]));
     evaluation.extend(indirect);
 
-    let selected = if force_full {
-        vec![true; count]
-    } else {
-        let mut selected = vec![false; count];
-        let mut queue = VecDeque::new();
-        if let Some(dirty_cells) = dirty_cells {
-            for (sheet, cells) in dirty_cells {
-                let Some(&sheet) = sheet_ids.get(sheet.to_lowercase().as_str()) else {
-                    continue;
-                };
-                for &(row, col) in cells {
-                    if let Some(formulas) = readers.get(&(sheet, row, col)) {
-                        queue.extend(formulas.iter().copied());
-                    }
-                    for &(r1, c1, r2, c2, formula) in &range_readers[sheet as usize] {
-                        if r1 <= row && row <= r2 && c1 <= col && col <= c2 {
-                            queue.push_back(formula);
-                        }
-                    }
-                }
-            }
-        }
-        while let Some(i) = queue.pop_front() {
-            if !std::mem::replace(&mut selected[i], true) {
-                queue.extend(children[starts[i]..starts[i + 1]].iter().copied());
-            }
-        }
-        selected
-    };
-    let offsets = std::rc::Rc::new(offsets);
     // `A1#` re-evaluates the anchor's formula, so keep every remapped
     // formula by its stacked position (only when a spill reference exists).
     let anchors = if exprs.iter().any(contains_anchor_array) {
         let mut anchors = HashMap::new();
         for (&(sheet, row, col), expr) in keys.iter().zip(&exprs) {
-            let offset = layout[sheet as usize].1;
+            let offset = layout[sheet as usize].offset;
             let mut mapped = expr.clone();
             remap_expr(&mut mapped, offset, &offsets)?;
             anchors.insert((row + offset, col), mapped);
@@ -565,52 +583,278 @@ pub(crate) fn recalculate(
     } else {
         HashMap::new()
     };
-    let anchors = std::rc::Rc::new(anchors);
-    let mut extent: Option<eval::UsedExtent> = None;
-    let _shared = eval::range_cache::Scope::new(&merged);
-    for i in evaluation {
-        if !selected[i] {
-            continue;
-        }
-        let (sheet, row, col) = keys[i];
-        let (actual_sheet, offset, sheet_number) = layout[sheet as usize];
-        // Each formula is evaluated once, so it is remapped where it is.
-        let mapped = &mut exprs[i];
-        remap_expr(mapped, offset, &offsets)?;
-        let value = eval::with_sheet_context(sheet_number, names.len(), || {
-            eval::with_sheet_offsets(offset, &offsets, &anchors, || {
-                eval::with_caller_cell(row, col, || {
-                    if eval::is_whole_line(mapped) {
-                        // Values change during the loop but cell positions don't,
-                        // so the used extent is computed once, on first need.
-                        let extent = extent
-                            .get_or_insert_with(|| eval::UsedExtent::of(&merged, SHEET_ROW_STRIDE));
-                        eval::evaluate_cell(&eval::clamp_whole_lines(mapped, extent), &merged)
-                    } else {
-                        eval::evaluate_cell(mapped, &merged)
-                    }
-                })
-            })
-        })?;
-        let mapped_row = row
-            .checked_add(offset)
-            .ok_or_else(|| "worksheet row overflows formula coordinate remapping".to_string())?;
-        merged.insert(
-            (mapped_row, col),
-            CellContent {
-                formula: Some(String::new()),
-                value: value.clone(),
-            },
-        );
-        eval::range_cache::note_write(mapped_row, col);
-        if let Some(cell) = sheets
-            .get_mut(actual_sheet)
-            .and_then(|cells| cells.get_mut(&(row, col)))
-        {
-            cell.value = value;
-        }
+    // Anchors hold formulas of their own, which a kept plan does not follow.
+    let keep = keep && anchors.is_empty();
+    let mut plan = Box::new(WorkbookPlan {
+        named_ranges: HashMap::new(),
+        scoped_named_ranges: HashMap::new(),
+        structured_ranges: HashMap::new(),
+        order: names,
+        layout,
+        offsets,
+        merged,
+        keys,
+        remapped: vec![false; count],
+        exprs,
+        readers,
+        range_readers,
+        starts,
+        children,
+        evaluation,
+        always,
+        complete: false,
+    });
+    let pass = if force_full {
+        Pass::Every
+    } else {
+        Pass::Reached(&[], false)
+    };
+    plan.evaluate(sheets, dirty_cells, pass, anchors)?;
+    if keep && let Some(cache) = cache {
+        plan.named_ranges = named_ranges.clone();
+        plan.scoped_named_ranges = scoped_named_ranges.clone();
+        plan.structured_ranges = structured_ranges.clone();
+        plan.watch(sheets);
+        cache.0 = Some(plan);
     }
     Ok(true)
+}
+
+/// The most cells a workbook may have for its plan to be kept.
+const MAX_PLAN_CELLS: usize = 500_000;
+
+/// The plan of the last workbook recalculation, if it can be used again. A
+/// cloned interpreter starts without one.
+#[derive(Default)]
+pub(crate) struct PlanCache(Option<Box<WorkbookPlan>>);
+
+impl PlanCache {
+    #[cfg(test)]
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl Clone for PlanCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+struct SheetLayout {
+    name: String,
+    /// Rows added to this sheet's rows in the merged map.
+    offset: u32,
+    /// What `SHEET()` returns.
+    number: usize,
+    /// The sheet's change log ([`SheetCells::start_log`]).
+    token: u64,
+}
+
+/// Which formulas a pass of a [`WorkbookPlan`] evaluates.
+#[derive(Clone, Copy)]
+enum Pass<'a> {
+    Every,
+    /// Those depending on the dirty cells or on these changed ones, by
+    /// `(sheet id, row, column)`; with `true`, also those in `always`.
+    Reached(&'a [(u32, u32, u32)], bool),
+}
+
+/// Everything a workbook recalculation derives from the formulas, names and
+/// sheets, plus the merged copy of the cells it evaluates against.
+struct WorkbookPlan {
+    named_ranges: HashMap<String, String>,
+    scoped_named_ranges: HashMap<String, HashMap<String, String>>,
+    structured_ranges: HashMap<String, String>,
+    /// Sheet names in tab order.
+    order: Vec<String>,
+    /// By sheet id.
+    layout: Vec<SheetLayout>,
+    offsets: HashMap<String, u32>,
+    merged: SheetCells,
+    keys: Vec<(u32, u32, u32)>,
+    exprs: Vec<FormulaExpr>,
+    /// Whether `exprs[i]` already points into the merged map.
+    remapped: Vec<bool>,
+    readers: HashMap<(u32, u32, u32), Vec<usize>>,
+    range_readers: Vec<Vec<RangeReader>>,
+    starts: Vec<usize>,
+    children: Vec<usize>,
+    evaluation: Vec<usize>,
+    /// See where the plan is built.
+    always: Vec<usize>,
+    /// Whether every formula has been evaluated since the plan was built.
+    complete: bool,
+}
+
+impl WorkbookPlan {
+    /// Brings the merged map up to date with the sheets and returns the
+    /// cells that changed. Returns `None`, leaving the plan unusable, when a formula, name or sheet changed or
+    /// the changes are not all known.
+    fn follow(
+        &mut self,
+        sheets: &mut HashMap<String, SheetCells>,
+        named_ranges: &HashMap<String, String>,
+        scoped_named_ranges: &HashMap<String, HashMap<String, String>>,
+        structured_ranges: &HashMap<String, String>,
+        sheet_order: Option<&[String]>,
+    ) -> Option<Vec<(u32, u32, u32)>> {
+        if self.named_ranges != *named_ranges
+            || self.scoped_named_ranges != *scoped_named_ranges
+            || self.structured_ranges != *structured_ranges
+            || sheets.len() != self.layout.len()
+            || tab_order(sheets, sheet_order).names != self.order
+        {
+            return None;
+        }
+        let mut all = Vec::new();
+        for (id, sheet) in self.layout.iter().enumerate() {
+            let cells = sheets.get_mut(&sheet.name)?;
+            let changed = cells.take_log(sheet.token)?;
+            for (row, col) in changed {
+                let mapped_row = row.checked_add(sheet.offset)?;
+                all.push((id as u32, row, col));
+                let key = (mapped_row, col);
+                let cell = cells.get(&(row, col));
+                let formula = |cell: Option<&CellContent>| cell.and_then(|c| c.formula.clone());
+                if formula(self.merged.get(&key)) != formula(cell) {
+                    return None;
+                }
+                match cell {
+                    Some(cell) => {
+                        self.merged.insert(key, cell.clone());
+                    }
+                    None => {
+                        self.merged.remove(&key);
+                    }
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// Starts following the sheets' changes from here, leaving out the
+    /// results an evaluation has just written.
+    fn watch(&mut self, sheets: &mut HashMap<String, SheetCells>) {
+        for sheet in &mut self.layout {
+            sheet.token = sheets.get_mut(&sheet.name).map_or(0, SheetCells::start_log);
+        }
+    }
+
+    /// Evaluates every formula, or those depending on `dirty_cells`, and
+    /// writes the results to the sheets.
+    fn evaluate(
+        &mut self,
+        sheets: &mut HashMap<String, SheetCells>,
+        dirty_cells: Option<&HashMap<String, HashSet<Position>>>,
+        pass: Pass,
+        anchors: HashMap<Position, FormulaExpr>,
+    ) -> Result<(), String> {
+        let count = self.keys.len();
+        let selected = if let Pass::Reached(changed, redo_always) = pass {
+            let mut selected = vec![false; count];
+            let mut queue = VecDeque::new();
+            let read_by = |sheet: u32, row: u32, col: u32, queue: &mut VecDeque<usize>| {
+                if let Some(formulas) = self.readers.get(&(sheet, row, col)) {
+                    queue.extend(formulas.iter().copied());
+                }
+                for &(r1, c1, r2, c2, formula) in &self.range_readers[sheet as usize] {
+                    if r1 <= row && row <= r2 && c1 <= col && col <= c2 {
+                        queue.push_back(formula);
+                    }
+                }
+            };
+            if redo_always {
+                queue.extend(self.always.iter().copied());
+            }
+            for &(sheet, row, col) in changed {
+                // A formula cell whose cached value was overwritten.
+                if let Ok(i) = self.keys.binary_search(&(sheet, row, col)) {
+                    queue.push_back(i);
+                }
+                read_by(sheet, row, col, &mut queue);
+            }
+            if let Some(dirty_cells) = dirty_cells {
+                for (sheet, cells) in dirty_cells {
+                    let Some(sheet) = self
+                        .layout
+                        .iter()
+                        .position(|layout| layout.name.to_lowercase() == sheet.to_lowercase())
+                    else {
+                        continue;
+                    };
+                    for &(row, col) in cells {
+                        read_by(sheet as u32, row, col, &mut queue);
+                    }
+                }
+            }
+            while let Some(i) = queue.pop_front() {
+                if !std::mem::replace(&mut selected[i], true) {
+                    queue.extend(
+                        self.children[self.starts[i]..self.starts[i + 1]]
+                            .iter()
+                            .copied(),
+                    );
+                }
+            }
+            selected
+        } else {
+            self.complete = true;
+            vec![true; count]
+        };
+        let offsets = std::rc::Rc::new(self.offsets.clone());
+        let anchors = std::rc::Rc::new(anchors);
+        let mut extent: Option<eval::UsedExtent> = None;
+        // A few formulas use the indexes the merged map keeps between
+        // passes; many share fresh ones for this pass.
+        let _shared = (selected.iter().filter(|&&s| s).take(33).count() > 32)
+            .then(|| eval::range_cache::Scope::new(&self.merged));
+        let merged = &mut self.merged;
+        for &i in &self.evaluation {
+            if !selected[i] {
+                continue;
+            }
+            let (sheet, row, col) = self.keys[i];
+            let layout = &self.layout[sheet as usize];
+            let offset = layout.offset;
+            // Each formula is remapped where it is, once.
+            let mapped = &mut self.exprs[i];
+            if !std::mem::replace(&mut self.remapped[i], true) {
+                remap_expr(mapped, offset, &offsets)?;
+            }
+            let value = eval::with_sheet_context(layout.number, self.order.len(), || {
+                eval::with_sheet_offsets(offset, &offsets, &anchors, || {
+                    eval::with_caller_cell(row, col, || {
+                        if eval::is_whole_line(mapped) {
+                            // Values change during the loop but cell positions don't,
+                            // so the used extent is computed once, on first need.
+                            let extent = extent.get_or_insert_with(|| {
+                                eval::UsedExtent::of(merged, SHEET_ROW_STRIDE)
+                            });
+                            eval::evaluate_cell(&eval::clamp_whole_lines(mapped, extent), merged)
+                        } else {
+                            eval::evaluate_cell(mapped, merged)
+                        }
+                    })
+                })
+            })?;
+            let mapped_row = row.checked_add(offset).ok_or_else(|| {
+                "worksheet row overflows formula coordinate remapping".to_string()
+            })?;
+            // The formula text stays, for FORMULATEXT on this cell.
+            if let Some(cell) = merged.get_mut(&(mapped_row, col)) {
+                cell.value = value.clone();
+            }
+            eval::range_cache::note_write(mapped_row, col);
+            if let Some(cell) = sheets
+                .get_mut(&layout.name)
+                .and_then(|cells| cells.get_mut(&(row, col)))
+            {
+                cell.value = value;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The cells and ranges `expr`, on sheet `host`, reads. References to sheets
@@ -1315,6 +1559,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1348,6 +1593,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1376,6 +1622,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1409,6 +1656,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1447,6 +1695,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1479,6 +1728,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1514,6 +1764,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1600,6 +1851,7 @@ mod tests {
                 &structured,
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1656,6 +1908,7 @@ mod tests {
                 &structured,
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1711,6 +1964,7 @@ mod tests {
                 &structured,
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1741,6 +1995,7 @@ mod tests {
                 &HashMap::new(),
                 None,
                 true,
+                None,
                 None
             )
             .unwrap()
@@ -1850,6 +2105,7 @@ mod tests {
             None,
             true,
             Some(&["S1".to_string(), "S2".to_string()]),
+            None,
         )
         .unwrap();
         let got: Vec<String> = (2..=6)
@@ -1915,6 +2171,7 @@ mod tests {
                 None,
                 true,
                 order,
+                None,
             )
             .unwrap();
             (1..=4)

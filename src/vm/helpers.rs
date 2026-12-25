@@ -721,7 +721,7 @@ pub(super) fn collect_direct_formula_inputs(
 
 /// Whether every cell `expr` can read appears in it as a reference. INDIRECT,
 /// OFFSET, names, volatile functions and anything not listed here answer no.
-pub(super) fn reads_only_its_references(expr: &formula::FormulaExpr) -> bool {
+pub(crate) fn reads_only_its_references(expr: &formula::FormulaExpr) -> bool {
     use formula::FormulaExpr::*;
     match expr {
         Number(_) | Str(_) | Bool(_) | Omitted | CellRef { .. } | Range { .. } => true,
