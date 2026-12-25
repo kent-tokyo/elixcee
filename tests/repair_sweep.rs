@@ -19,7 +19,8 @@ fn base() -> Vec<(String, String)> {
     let rels = |items: String| format!(r#"{X}<Relationships xmlns="{PR}">{items}</Relationships>"#);
     let part = |name: &str, content: String| (name.to_string(), content);
     let sml = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let over = |p: &str, t: &str| format!(r#"<Override PartName="/{p}" ContentType="{sml}.{t}+xml"/>"#);
+    let over =
+        |p: &str, t: &str| format!(r#"<Override PartName="/{p}" ContentType="{sml}.{t}+xml"/>"#);
     vec![
         part(
             "[Content_Types].xml",
@@ -33,7 +34,10 @@ fn base() -> Vec<(String, String)> {
                 over("xl/tables/table1.xml", "table"),
             ),
         ),
-        part("_rels/.rels", rels(rel("rId1", "officeDocument", "xl/workbook.xml"))),
+        part(
+            "_rels/.rels",
+            rels(rel("rId1", "officeDocument", "xl/workbook.xml")),
+        ),
         part(
             "xl/workbook.xml",
             format!(
@@ -58,7 +62,9 @@ fn base() -> Vec<(String, String)> {
         ),
         part(
             "xl/sharedStrings.xml",
-            format!(r#"{X}<sst xmlns="{MAIN}" count="3" uniqueCount="3"><si><t>Name</t></si><si><t>Qty</t></si><si><r><t>a</t></r></si></sst>"#),
+            format!(
+                r#"{X}<sst xmlns="{MAIN}" count="3" uniqueCount="3"><si><t>Name</t></si><si><t>Qty</t></si><si><r><t>a</t></r></si></sst>"#
+            ),
         ),
         part(
             "xl/worksheets/sheet1.xml",
@@ -71,7 +77,9 @@ fn base() -> Vec<(String, String)> {
             rels(format!(
                 "{}{}",
                 rel("rId1", "table", "../tables/table1.xml"),
-                format!(r#"<Relationship Id="rId2" Type="{R}/hyperlink" Target="http://example.com" TargetMode="External"/>"#),
+                format!(
+                    r#"<Relationship Id="rId2" Type="{R}/hyperlink" Target="http://example.com" TargetMode="External"/>"#
+                ),
             )),
         ),
         part(
@@ -80,7 +88,9 @@ fn base() -> Vec<(String, String)> {
         ),
         part(
             "xl/tables/table1.xml",
-            format!(r#"{X}<table xmlns="{MAIN}" id="1" name="T" displayName="T" ref="A1:B2"><autoFilter ref="A1:B2"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Qty"/></tableColumns></table>"#),
+            format!(
+                r#"{X}<table xmlns="{MAIN}" id="1" name="T" displayName="T" ref="A1:B2"><autoFilter ref="A1:B2"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Qty"/></tableColumns></table>"#
+            ),
         ),
     ]
 }
@@ -155,7 +165,16 @@ fn missing_duplicated_and_renamed_parts() {
 #[test]
 fn bad_values_everywhere() {
     let parts = base();
-    let bad = ["", "-1", "999999999", "x y!", "A0", "XFE1:A1", "&bogus;", "\u{1}"];
+    let bad = [
+        "",
+        "-1",
+        "999999999",
+        "x y!",
+        "A0",
+        "XFE1:A1",
+        "&bogus;",
+        "\u{1}",
+    ];
     for (i, (name, content)) in parts.iter().enumerate() {
         let quotes: Vec<usize> = content.match_indices('"').map(|(at, _)| at).collect();
         for pair in quotes.chunks(2) {
