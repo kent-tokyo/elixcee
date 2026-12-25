@@ -32,6 +32,8 @@ mod sheet_settings;
 pub mod sheet_view;
 pub(crate) use formatting::FORMAT_PROPERTIES;
 #[cfg(test)]
+mod area_sweep_tests;
+#[cfg(test)]
 mod builtin_sweep_tests;
 #[cfg(test)]
 mod bulk_write_tests;

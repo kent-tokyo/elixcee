@@ -1,0 +1,19 @@
+0: OK 1/1 1/2 1/-4138 1/4 -4115/2 -4115/2 -4115/-4138 -4115/-4138 -4118/2 -4118/2 -4118/2 -4118/2 -4119/4 -4119/4 -4119/4 -4119/4 4/2 4/2 4/-4138 4/-4138 5/2 5/2 5/-4138 5/-4138 13/-4138 13/-4138 13/-4138 13/-4138 1/1 1/2 1/-4138 1/4 
+1: OK 1,255 1,255 1,255 1,255 1,255 1,255 
+2: OK Null
+3: ERR Borders(5): only xlEdgeLeft..xlInsideHorizontal (7..12) are supported []
+4: ERR Unable to set the LineStyle property: 99 []
+5: OK 1 | -4105 255 | -4105
+6: OK 11 | -4142 2 0
+7: OK 
+8: ERR Border property 'frob' is not implemented []
+9: ERR Border property 'tintandshade' is not implemented []
+10: OK -4138
+11: OK 
+12: ERR Range.BorderAround: too many arguments []
+13: ERR Range.BorderAround: unknown argument 'bogus' []
+14: OK 1-41380-4105
+15: ERR Borders on more than 1,000,000 cells are not supported []
+16: ERR Cannot edit: sheet 'sheet1' is protected []
+17: ERR Border property 'count' is not implemented []
+18: OK 1
