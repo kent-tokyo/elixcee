@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 struct Client {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
 }
@@ -25,7 +25,7 @@ impl Client {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("start elixcee-mcp");
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut client = Client {
             child,
@@ -48,8 +48,9 @@ impl Client {
     }
 
     fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
     }
 
     fn notify(&mut self, method: &str) {
@@ -90,7 +91,8 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // Closing stdin ends the server normally.
+        drop(self.stdin.take());
         let _ = self.child.wait();
     }
 }
@@ -301,4 +303,68 @@ fn read_only_mode_hides_save() {
         json!({ "name": "save_workbook", "arguments": { "workbook_id": "wb1", "path": "a.xlsx" } }),
     );
     assert_eq!(reply["error"]["code"], -32602);
+}
+
+fn run(args: &[&str], input: &str) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elixcee-mcp"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The server may exit on a bad option before reading anything.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn command_line_options() {
+    let version = run(&["--version"], "");
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("elixcee-mcp "));
+    let help = run(&["-h"], "");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--read-only"));
+    for bad in [
+        &["--nope"][..],
+        &["--root"],
+        &["--max-cells", "0"],
+        &["--timeout-ms", "x"],
+        &["--root", "/no/such/folder/here"],
+    ] {
+        let out = run(bad, "");
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).starts_with("elixcee-mcp: "));
+    }
+    // Defaults to the current directory; blank lines are ignored.
+    let out = run(
+        &[
+            "--max-cells",
+            "5",
+            "--timeout-ms",
+            "120000",
+            "--max-workbooks",
+            "2",
+        ],
+        "\n  \n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+    );
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"id\":1"));
+}
+
+#[test]
+fn unreadable_input_ends_with_an_error() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elixcee-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[0xff, b'\n'])
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }
