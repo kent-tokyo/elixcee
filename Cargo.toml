@@ -17,6 +17,7 @@ exclude = [
     "examples/bench_workbook.rs",
     "examples/realworld_check.rs",
     "compat/realworld/",
+    "formal/",
     "src/bin/measure_formula_dirty.rs",
     "src/bin/measure_reader_inprocess.rs",
     "src/bin/measure_reader_vm_load.rs",

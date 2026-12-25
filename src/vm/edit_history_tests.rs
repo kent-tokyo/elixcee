@@ -157,3 +157,26 @@ fn a_transaction_is_still_one_full_snapshot() {
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(2));
 }
+
+/// Found by formal/tla/EditHistory.tla: an undo inside a transaction used to
+/// survive the abort as a lost history entry.
+#[test]
+fn undo_and_redo_wait_for_the_transaction_to_end() {
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
+    vm.set_cell_value(1, 1, Variant::Integer(2)).unwrap();
+    vm.begin_edit_transaction().unwrap();
+    assert!(!vm.can_undo_edit());
+    assert!(!vm.undo_edit());
+    assert!(!vm.redo_edit());
+    assert!(vm.abort_edit_transaction());
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+    assert!(vm.undo_edit());
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
+    vm.begin_edit_transaction().unwrap();
+    assert!(!vm.can_redo_edit());
+    assert!(!vm.redo_edit());
+    assert!(vm.abort_edit_transaction());
+    assert!(vm.redo_edit());
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(2));
+}

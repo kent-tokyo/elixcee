@@ -421,7 +421,8 @@ class Vm:
         """Restore the most recently undone cell/formula edit."""
         ...
     def begin_transaction(self) -> None:
-        """Start an atomic edit transaction; nested transactions are rejected."""
+        """Start an atomic edit transaction; nested transactions are rejected.
+        undo() and redo() return False until it is committed or aborted."""
         ...
     def commit_transaction(self) -> bool:
         """Commit all edits as one undoable operation."""

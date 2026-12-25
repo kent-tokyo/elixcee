@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Fixed
+- Undo inside an edit transaction followed by an abort no longer loses an
+  undo step. `undo`/`redo` now return `False` while a transaction is active.
+- A failure in a compression thread while saving is reported as an error. It
+  could hang the save, or report success for a damaged file.
+
 ## [1.3.1] - 2026-12-25
 
 ### Security

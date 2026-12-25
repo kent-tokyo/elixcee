@@ -373,7 +373,13 @@ struct Compressed {
     len: u64,
 }
 
+/// A chunk starting with this makes its worker panic.
+#[cfg(test)]
+const PANIC_MARKER: &[u8] = b"\0elixcee-test-panic";
+
 fn compress_chunk(input: &[u8], level: u32, last: bool) -> io::Result<Compressed> {
+    #[cfg(test)]
+    assert!(!input.starts_with(PANIC_MARKER), "test panic");
     let mut deflate = flate2::Compress::new(flate2::Compression::new(level.min(9)), false);
     let mut data = Vec::with_capacity(input.len() / 4 + 1024);
     // A sync flush ends a non-final chunk on a byte boundary with its
@@ -411,7 +417,8 @@ fn compress_chunk(input: &[u8], level: u32, last: bool) -> io::Result<Compressed
 
 type Job = (usize, Vec<u8>, bool);
 type Done = (usize, Vec<u8>, io::Result<Compressed>);
-type Totals = (u32, u64, u64);
+/// CRC-32, compressed and uncompressed size, and the number of chunks.
+type Totals = (u32, u64, u64, usize);
 type WriterThread<W> = std::thread::JoinHandle<io::Result<(ZipOut<W>, Totals)>>;
 
 /// A ZIP entry being compressed in parallel. Bytes written to it are cut
@@ -456,7 +463,14 @@ impl<W: Write + Send + 'static> ParallelEntry<W> {
                         let Some((index, chunk, last)) = job else {
                             return;
                         };
-                        let result = compress_chunk(&chunk, level, last);
+                        // A panic must reach the writer as an error: a worker that
+                        // just died would leave its chunk missing, which hangs
+                        // the producer or, for the last chunk, goes unnoticed.
+                        let result =
+                            std::panic::catch_unwind(|| compress_chunk(&chunk, level, last))
+                                .unwrap_or_else(|_| {
+                                    Err(io::Error::other("a compression thread panicked"))
+                                });
                         if done_tx.send((index, chunk, result)).is_err() {
                             return;
                         }
@@ -554,8 +568,11 @@ impl<W: Write + Send + 'static> ParallelEntry<W> {
     pub(crate) fn finish(mut self) -> io::Result<ZipOut<W>> {
         // The last chunk (possibly empty) ends the Deflate stream.
         let sent = self.send(true);
-        let (mut zip, (crc, compressed, uncompressed)) = self.stop()?;
+        let (mut zip, (crc, compressed, uncompressed, chunks)) = self.stop()?;
         sent?;
+        if chunks != self.next_index {
+            return Err(io::Error::other("a compressed chunk went missing"));
+        }
         let mut entry = self
             .entry
             .take()
@@ -619,7 +636,7 @@ fn write_in_order<W: Write>(
         return Err(io::Error::other("a compressed chunk went missing"));
     }
     let crc = crc.map_or(0, |hasher| hasher.finalize());
-    Ok((zip, (crc, compressed, uncompressed)))
+    Ok((zip, (crc, compressed, uncompressed, next)))
 }
 
 #[cfg(test)]
@@ -729,5 +746,42 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.to_string(), "stop");
+    }
+
+    /// Run `write` on another thread and fail instead of hanging.
+    fn within_a_minute(write: impl FnOnce() -> bool + Send + 'static) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(write()));
+        rx.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the parallel ZIP writer hung")
+    }
+
+    // The two cases formal/tla/ParallelZip.tla found.
+    #[test]
+    fn a_worker_panic_on_an_early_chunk_is_an_error_not_a_hang() {
+        assert!(within_a_minute(|| {
+            let mut data = sample(SHEET_CHUNK_BYTES * 20);
+            data[..PANIC_MARKER.len()].copy_from_slice(PANIC_MARKER);
+            ZipOut::new(Vec::new())
+                .write_parallel("s.xml", 3, 4, |out| {
+                    for piece in data.chunks(SHEET_CHUNK_BYTES) {
+                        out.write_all(piece)?;
+                    }
+                    Ok(())
+                })
+                .is_err()
+        }));
+    }
+
+    #[test]
+    fn a_worker_panic_on_the_last_chunk_is_not_a_success() {
+        assert!(within_a_minute(|| {
+            ZipOut::new(Vec::new())
+                .write_parallel("s.xml", 3, 4, |out| {
+                    out.write_all(&sample(SHEET_CHUNK_BYTES))?;
+                    out.write_all(PANIC_MARKER)
+                })
+                .is_err()
+        }));
     }
 }
