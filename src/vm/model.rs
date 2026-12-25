@@ -1256,7 +1256,7 @@ pub(crate) struct ChartLegendOverlayEdit {
 }
 
 /// A bounded edit to the first chart data-labels `showVal` flag.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ChartDataLabelsEdit {
     pub show_value: Option<bool>,
     pub show_category: Option<bool>,

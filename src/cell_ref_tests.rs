@@ -1,4 +1,4 @@
-use super::{OpaqueWorksheetFragments, Vm, write_xlsx_sheet, xlsx_cell_ref, xlsx_col_letters};
+use super::{OpaqueWorksheetFragments, Vm, column_letters, write_xlsx_sheet, xlsx_cell_ref};
 use crate::{
     types::Variant,
     vm::{Interval, SheetVisibility},
@@ -67,7 +67,7 @@ fn stack_cell_reference_matches_existing_format_across_column_boundaries() {
         for col in (0..=16_384).chain([u32::MAX]) {
             assert_eq!(
                 xlsx_cell_ref(row, col, &mut buffer),
-                format!("{}{row}", xlsx_col_letters(col))
+                format!("{}{row}", column_letters(col))
             );
         }
     }

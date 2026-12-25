@@ -199,7 +199,7 @@ impl Vm {
                     .get(key)
                     .and_then(|origin| origin.original_display_name.as_deref())
                     .unwrap_or(key);
-                let names = reader::xlsx_sheet_names_in_order(&xml);
+                let names = reader::xlsx_workbook_sheet_names(&xml);
                 match names.iter().position(|n| n.eq_ignore_ascii_case(wanted)) {
                     Some(i) => Some(i),
                     None => return Ok(false),

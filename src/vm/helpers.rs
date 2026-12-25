@@ -38,21 +38,6 @@ pub(super) fn xml_attr_value(fragment: &str, wanted: &str) -> Option<String> {
     None
 }
 
-/// Splits `addr` on top-level commas and parses each piece with
-/// `parse_range_addr` (Milestone B7a) — `"A1:A3,C1:C3"` becomes 2 `Rect`s;
-/// a plain `"A1:C10"` (no comma) still returns a 1-element `Vec` so callers
-/// can treat single- and multi-area addresses uniformly. `parse_range_addr`
-/// itself is untouched — every other caller keeps its current signature.
-pub(super) fn column_letters(mut col: u32) -> String {
-    let mut out = String::new();
-    while col > 0 {
-        let digit = ((col - 1) % 26) as u8;
-        out.push((b'A' + digit) as char);
-        col = (col - 1) / 26;
-    }
-    out.chars().rev().collect()
-}
-
 pub(super) fn range_address(range: &RangeRef) -> String {
     range
         .areas

@@ -293,7 +293,7 @@ impl ElixceeError {
     }
 }
 
-fn trace_event_json(event: &TraceEvent) -> String {
+pub(crate) fn trace_event_json(event: &TraceEvent) -> String {
     let span = event
         .span
         .map(|span| format!("{{\"start\":{},\"end\":{}}}", span.start, span.end))

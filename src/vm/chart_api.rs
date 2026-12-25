@@ -3,6 +3,40 @@
 use super::*;
 
 impl Vm {
+    /// Checks that a queued part edit has a source workbook and names a part
+    /// under `dir`.
+    fn require_part(
+        &self,
+        part: &str,
+        dir: &str,
+        no_source: &str,
+        bad_path: &str,
+    ) -> Result<(), String> {
+        if self.loaded_workbook_path.is_none() {
+            return Err(no_source.to_string());
+        }
+        if !(part.starts_with(dir) && part.ends_with(".xml")) {
+            return Err(bad_path.to_string());
+        }
+        Ok(())
+    }
+
+    fn require_drawing_part(&self, part: &str, no_source: &str) -> Result<(), String> {
+        const BAD_PATH: &str = "drawing_part must be an xl/drawings/*.xml path";
+        self.require_part(part, "xl/drawings/", no_source, BAD_PATH)?;
+        if part.contains("/_rels/") {
+            return Err(BAD_PATH.to_string());
+        }
+        Ok(())
+    }
+
+    /// The pending data-labels edit for `chart_part`, created empty.
+    fn data_labels_edit(&mut self, chart_part: &str) -> &mut ChartDataLabelsEdit {
+        self.chart_data_labels_edits
+            .entry(chart_part.to_string())
+            .or_default()
+    }
+
     /// Queue a bounded edit to an existing chart series. This changes only
     /// the category/value formula elements in the named chart part; chart
     /// drawing geometry, caches, and relationships remain untouched.
@@ -13,12 +47,12 @@ impl Vm {
         categories: Option<&str>,
         values: Option<&str>,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if categories.is_none() && values.is_none() {
             return Err("at least one chart series formula is required".to_string());
         }
@@ -71,12 +105,12 @@ impl Vm {
         to_row: u32,
         to_col: u32,
     ) -> Result<String, String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart creation requires a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml")) {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_part(
+            drawing_part,
+            "xl/drawings/",
+            "chart creation requires a loaded XLSX/XLSM workbook",
+            "drawing_part must be an xl/drawings/*.xml path",
+        )?;
         let chart_type = chart_type.to_ascii_lowercase();
         if !matches!(chart_type.as_str(), "line" | "bar" | "area" | "pie") {
             return Err("chart_type must be line, bar, area, or pie".to_string());
@@ -362,12 +396,12 @@ impl Vm {
         series_index: usize,
         name_formula: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if name_formula.is_empty() || name_formula.len() > 16 * 1024 {
             return Err("chart series name formula must be 1..=16384 bytes".to_string());
         }
@@ -493,12 +527,12 @@ impl Vm {
         series_index: usize,
         smooth: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let edit = self
             .chart_series_edits
             .entry(chart_part.to_string())
@@ -527,12 +561,12 @@ impl Vm {
         series_index: usize,
         enabled: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let edit = self
             .chart_series_edits
             .entry(chart_part.to_string())
@@ -561,12 +595,12 @@ impl Vm {
         series_index: usize,
         deleted: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let edit = self
             .chart_series_edits
             .entry(chart_part.to_string())
@@ -599,12 +633,12 @@ impl Vm {
         categories: Option<Vec<String>>,
         values: Option<Vec<String>>,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series cache edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series cache edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if categories.is_none() && values.is_none() {
             return Err("at least one chart series cache is required".to_string());
         }
@@ -661,12 +695,12 @@ impl Vm {
         series_index: usize,
         color: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let color = color.strip_prefix('#').unwrap_or(color);
         if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("chart series line color must be a 6-digit RGB hex string".to_string());
@@ -687,12 +721,12 @@ impl Vm {
         series_index: usize,
         color: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart series edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let color = color.strip_prefix('#').unwrap_or(color);
         if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("chart series fill color must be a 6-digit RGB hex string".to_string());
@@ -708,12 +742,12 @@ impl Vm {
     /// The chart XML outside that title text, including drawing geometry and
     /// relationships, remains opaque and is preserved.
     pub fn set_chart_title(&mut self, chart_part: &str, text: &str) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart title edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart title edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if text.len() > 16 * 1024 {
             return Err("chart title must be at most 16384 bytes".to_string());
         }
@@ -758,12 +792,12 @@ impl Vm {
     /// Queue a bounded edit to an existing chart style. Excel chart styles are
     /// numbered 1 through 48; this does not alter chart series or theme data.
     pub fn set_chart_style(&mut self, chart_part: &str, style: u32) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart style edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart style edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if !(1..=48).contains(&style) {
             return Err("chart style must be in the range 1..=48".to_string());
         }
@@ -780,12 +814,12 @@ impl Vm {
         axis_index: usize,
         text: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart axis title edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart axis title edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if text.len() > 16 * 1024 || text.chars().any(|c| c.is_control()) {
             return Err(
                 "chart axis title must be at most 16KiB and contain no control characters"
@@ -824,27 +858,13 @@ impl Vm {
         chart_part: &str,
         show_value: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_value = Some(show_value))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: Some(show_value),
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_value = Some(show_value);
         Ok(())
     }
 
@@ -854,27 +874,13 @@ impl Vm {
         chart_part: &str,
         show_category: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_category = Some(show_category))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: Some(show_category),
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_category = Some(show_category);
         Ok(())
     }
 
@@ -884,27 +890,13 @@ impl Vm {
         chart_part: &str,
         show_percent: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_percent = Some(show_percent))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: Some(show_percent),
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_percent = Some(show_percent);
         Ok(())
     }
 
@@ -914,27 +906,13 @@ impl Vm {
         chart_part: &str,
         show_series_name: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_series_name = Some(show_series_name))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: Some(show_series_name),
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_series_name = Some(show_series_name);
         Ok(())
     }
 
@@ -944,27 +922,13 @@ impl Vm {
         chart_part: &str,
         show_leader_lines: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_leader_lines = Some(show_leader_lines))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: Some(show_leader_lines),
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_leader_lines = Some(show_leader_lines);
         Ok(())
     }
 
@@ -974,27 +938,13 @@ impl Vm {
         chart_part: &str,
         show_bubble_size: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_bubble_size = Some(show_bubble_size))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: Some(show_bubble_size),
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_bubble_size = Some(show_bubble_size);
         Ok(())
     }
 
@@ -1004,27 +954,13 @@ impl Vm {
         chart_part: &str,
         show_legend_key: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.show_legend_key = Some(show_legend_key))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: Some(show_legend_key),
-                position: None,
-                number_format: None,
-                separator: None,
-            });
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
+        self.data_labels_edit(chart_part).show_legend_key = Some(show_legend_key);
         Ok(())
     }
 
@@ -1035,12 +971,12 @@ impl Vm {
         chart_part: &str,
         position: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let position = position.trim().to_string();
         if !matches!(
             position.as_str(),
@@ -1051,21 +987,7 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.position = Some(position.clone()))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: Some(position),
-                number_format: None,
-                separator: None,
-            });
+        self.data_labels_edit(chart_part).position = Some(position);
         Ok(())
     }
 
@@ -1075,12 +997,12 @@ impl Vm {
         chart_part: &str,
         number_format: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         let number_format = number_format.trim().to_string();
         if number_format.is_empty()
             || number_format.len() > 4096
@@ -1091,21 +1013,7 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.number_format = Some(number_format.clone()))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: Some(number_format),
-                separator: None,
-            });
+        self.data_labels_edit(chart_part).number_format = Some(number_format);
         Ok(())
     }
 
@@ -1115,12 +1023,12 @@ impl Vm {
         chart_part: &str,
         separator: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("chart data-label edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart data-label edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if separator.is_empty()
             || separator.len() > 1024
             || separator.chars().any(|c| c.is_control())
@@ -1131,21 +1039,7 @@ impl Vm {
             );
         }
         let separator = separator.to_string();
-        self.chart_data_labels_edits
-            .entry(chart_part.to_string())
-            .and_modify(|edit| edit.separator = Some(separator.clone()))
-            .or_insert(ChartDataLabelsEdit {
-                show_value: None,
-                show_category: None,
-                show_series_name: None,
-                show_percent: None,
-                show_leader_lines: None,
-                show_bubble_size: None,
-                show_legend_key: None,
-                position: None,
-                number_format: None,
-                separator: Some(separator),
-            });
+        self.data_labels_edit(chart_part).separator = Some(separator);
         Ok(())
     }
 
@@ -1157,12 +1051,12 @@ impl Vm {
         sheet: Option<&str>,
         reference: Option<&str>,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("Pivot source edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(cache_part.starts_with("xl/pivotCache/") && cache_part.ends_with(".xml")) {
-            return Err("cache_part must be an xl/pivotCache/*.xml path".to_string());
-        }
+        self.require_part(
+            cache_part,
+            "xl/pivotCache/",
+            "Pivot source edits require a loaded XLSX/XLSM workbook",
+            "cache_part must be an xl/pivotCache/*.xml path",
+        )?;
         if sheet.is_none() && reference.is_none() {
             return Err("at least one Pivot worksheet source field is required".to_string());
         }
@@ -1208,12 +1102,12 @@ impl Vm {
         cache_part: &str,
         enabled: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("Pivot cache edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(cache_part.starts_with("xl/pivotCache/") && cache_part.ends_with(".xml")) {
-            return Err("cache_part must be an xl/pivotCache/*.xml path".to_string());
-        }
+        self.require_part(
+            cache_part,
+            "xl/pivotCache/",
+            "Pivot cache edits require a loaded XLSX/XLSM workbook",
+            "cache_part must be an xl/pivotCache/*.xml path",
+        )?;
         let edit = self
             .pivot_source_edits
             .entry(cache_part.to_string())
@@ -1235,12 +1129,12 @@ impl Vm {
         field_index: usize,
         caption: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("Pivot cache edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(cache_part.starts_with("xl/pivotCache/") && cache_part.ends_with(".xml")) {
-            return Err("cache_part must be an xl/pivotCache/*.xml path".to_string());
-        }
+        self.require_part(
+            cache_part,
+            "xl/pivotCache/",
+            "Pivot cache edits require a loaded XLSX/XLSM workbook",
+            "cache_part must be an xl/pivotCache/*.xml path",
+        )?;
         if caption.is_empty()
             || caption.len() > 16 * 1024
             || caption.chars().any(|c| c.is_control())
@@ -1276,14 +1170,10 @@ impl Vm {
         to_row: u32,
         to_col: u32,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing anchor edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing anchor edits require a loaded XLSX/XLSM workbook",
+        )?;
         if from_row == 0 || from_col == 0 || to_row == 0 || to_col == 0 {
             return Err("drawing anchor cells must be 1-based and non-zero".to_string());
         }
@@ -1314,14 +1204,10 @@ impl Vm {
         anchor_index: usize,
         name: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if name.is_empty() || name.len() > 16 * 1024 || name.chars().any(|c| c.is_control()) {
             return Err(
                 "drawing shape name must be 1..=16KiB and contain no control characters"
@@ -1344,14 +1230,10 @@ impl Vm {
         anchor_index: usize,
         description: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if description.len() > 16 * 1024 || description.chars().any(|c| c.is_control()) {
             return Err(
                 "drawing shape description must be at most 16KiB and contain no control characters"
@@ -1372,14 +1254,10 @@ impl Vm {
         anchor_index: usize,
         title: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if title.len() > 16 * 1024 || title.chars().any(|c| c.is_control()) {
             return Err(
                 "drawing shape title must be at most 16KiB and contain no control characters"
@@ -1402,14 +1280,10 @@ impl Vm {
         anchor_index: usize,
         text: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if text.len() > 16 * 1024 || text.chars().any(|c| c.is_control()) {
             return Err(
                 "drawing shape text must be at most 16KiB and contain no control characters"
@@ -1433,14 +1307,10 @@ impl Vm {
         run_index: usize,
         text: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if text.len() > 16 * 1024 || text.chars().any(|c| c.is_control()) {
             return Err(
                 "drawing shape text must be at most 16KiB and contain no control characters"
@@ -1461,14 +1331,10 @@ impl Vm {
         anchor_index: usize,
         hidden: bool,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         self.drawing_shape_hidden_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1487,14 +1353,10 @@ impl Vm {
         anchor_index: usize,
         degrees: i32,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if !(0..=359).contains(&degrees) {
             return Err("drawing shape rotation must be an integer in 0..=359 degrees".to_string());
         }
@@ -1514,14 +1376,10 @@ impl Vm {
         flip_horizontal: Option<bool>,
         flip_vertical: Option<bool>,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if flip_horizontal.is_none() && flip_vertical.is_none() {
             return Err("at least one drawing shape flip value is required".to_string());
         }
@@ -1540,14 +1398,10 @@ impl Vm {
         anchor_index: usize,
         color: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         let color = color.strip_prefix('#').unwrap_or(color);
         if !(color.len() == 6 || color.len() == 8)
             || !color.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -1576,14 +1430,10 @@ impl Vm {
         anchor_index: usize,
         color: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         let color = color.strip_prefix('#').unwrap_or(color);
         if !(color.len() == 6 || color.len() == 8)
             || !color.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -1613,14 +1463,10 @@ impl Vm {
         anchor_index: usize,
         width_points: f64,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         if !width_points.is_finite() || !(0.0..=1584.0).contains(&width_points) {
             return Err(
                 "drawing shape line width must be finite and in 0..=1584 points".to_string(),
@@ -1642,14 +1488,10 @@ impl Vm {
         anchor_index: usize,
         dash: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         let dash = dash.trim();
         const ALLOWED: &[&str] = &[
             "solid",
@@ -1685,14 +1527,10 @@ impl Vm {
         anchor_index: usize,
         preset: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err("drawing shape edits require a loaded XLSX/XLSM workbook".to_string());
-        }
-        if !(drawing_part.starts_with("xl/drawings/") && drawing_part.ends_with(".xml"))
-            || drawing_part.contains("/_rels/")
-        {
-            return Err("drawing_part must be an xl/drawings/*.xml path".to_string());
-        }
+        self.require_drawing_part(
+            drawing_part,
+            "drawing shape edits require a loaded XLSX/XLSM workbook",
+        )?;
         let preset = preset.trim();
         const ALLOWED: &[&str] = &[
             "accentBorderCallout1",

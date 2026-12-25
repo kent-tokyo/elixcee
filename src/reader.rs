@@ -2,6 +2,7 @@
 // Supports: .xlsx, .xlsm (Office Open XML ZIP), .ods (OpenDocument ZIP).
 // Row/col indices are 1-based, matching the VM's convention.
 
+use crate::a1::column_letters;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek};

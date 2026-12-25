@@ -864,29 +864,12 @@ pub(super) fn xlsx_cell_ref(mut row: u32, mut col: u32, buffer: &mut [u8; 17]) -
     std::str::from_utf8(&buffer[start..]).expect("A1 addresses contain only ASCII")
 }
 
-pub(super) fn xlsx_col_letters(mut col: u32) -> String {
-    let mut bytes = Vec::new();
-    while col > 0 {
-        col -= 1;
-        bytes.push(b'A' + (col % 26) as u8);
-        col /= 26;
-    }
-    bytes.reverse();
-    String::from_utf8(bytes).unwrap()
-}
-
 /// `((r1,c1),(r2,c2))` -> A1-style range string (e.g. `"B1:D1"`). Factored out
 /// of `save_xlsx_impl`'s `<mergeCell ref="...">` writer since it's now also
 /// used by `PyVm::merged_cells`.
 pub(super) fn merge_rect_to_a1(rect: &((u32, u32), (u32, u32))) -> String {
     let ((r1, c1), (r2, c2)) = *rect;
-    format!(
-        "{}{}:{}{}",
-        xlsx_col_letters(c1),
-        r1,
-        xlsx_col_letters(c2),
-        r2
-    )
+    format!("{}{}:{}{}", column_letters(c1), r1, column_letters(c2), r2)
 }
 
 /// Formats data-validation-style `sqref` areas back to `ST_Sqref` notation (0.16.0-C):
@@ -898,7 +881,7 @@ pub(crate) fn format_sqref(ranges: &[RangeBounds]) -> String {
         .iter()
         .map(|&((r1, c1), (r2, c2))| {
             if (r1, c1) == (r2, c2) {
-                format!("{}{}", xlsx_col_letters(c1), r1)
+                format!("{}{}", column_letters(c1), r1)
             } else {
                 merge_rect_to_a1(&((r1, c1), (r2, c2)))
             }

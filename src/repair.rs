@@ -25,6 +25,7 @@
 //! whose shared string is missing becomes blank, a table that overlaps another
 //! is removed, and so on.
 
+use crate::a1::column_letters;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 
@@ -2433,17 +2434,6 @@ const MERGEABLE: [&str; 6] = [
     "tableParts",
 ];
 
-fn col_letters(mut col: u32) -> String {
-    let mut out = Vec::new();
-    while col > 0 {
-        let rem = ((col - 1) % 26) as u8;
-        out.push(b'A' + rem);
-        col = (col - 1) / 26;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap()
-}
-
 fn fix_worksheet(pkg: &mut Pkg, part: &str, counts: &Counts, log: &mut Log) -> bool {
     let (shared_count, xf_count) = (counts.shared, counts.xfs);
     let sheet_rel_ids: HashSet<String> = read_rels(pkg, part).into_iter().map(|r| r.id).collect();
@@ -2606,7 +2596,7 @@ fn fix_worksheet(pkg: &mut Pkg, part: &str, counts: &Counts, log: &mut Log) -> b
                 Some(r) => match validate::parse_cell(&r) {
                     Some((cr, cc)) if (1..=validate::MAX_COLS).contains(&cc) => {
                         if cr != number {
-                            let fixed = format!("{}{number}", col_letters(cc));
+                            let fixed = format!("{}{number}", column_letters(cc));
                             note(
                                 "cell-moved",
                                 format!("cell {r} was inside row {number}; now {fixed}"),
@@ -2640,7 +2630,7 @@ fn fix_worksheet(pkg: &mut Pkg, part: &str, counts: &Counts, log: &mut Log) -> b
             }
             last_col = col;
             if unsorted || cell.attr("r").is_none() {
-                cell.set_attr("r", &format!("{}{number}", col_letters(col)));
+                cell.set_attr("r", &format!("{}{number}", column_letters(col)));
             }
             changed |= fix_cell(&mut cell, shared_count, xf_count, &mut note);
             cells.push((col, cell));
@@ -2655,7 +2645,7 @@ fn fix_worksheet(pkg: &mut Pkg, part: &str, counts: &Counts, log: &mut Log) -> b
                             "cell-removed",
                             format!(
                                 "two cells at {}{number}; the later one kept",
-                                col_letters(c)
+                                column_letters(c)
                             ),
                         );
                         *slot = cell;

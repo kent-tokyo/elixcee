@@ -494,7 +494,7 @@ fn cell_ref(
     Some(format!(
         "{}{}{}{}",
         if col_rel { "" } else { "$" },
-        super::col_letters(c + 1),
+        super::column_letters(c + 1),
         if row_rel { "" } else { "$" },
         r + 1
     ))
@@ -517,7 +517,7 @@ fn area_ref(
         format!(
             "{}{}",
             if rel { "" } else { "$" },
-            super::col_letters(c + 1)
+            super::column_letters(c + 1)
         )
     };
     let row = |r: u32, rel: bool| format!("{}{}", if rel { "" } else { "$" }, r + 1);

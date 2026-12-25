@@ -9,7 +9,7 @@ use super::*;
 /// column merged across would otherwise write a million `<mergeCell>`s.
 const MAX_MERGES_PER_CALL: usize = 100_000;
 
-fn to_merge_rect(area: Rect) -> MergeRect {
+pub(super) fn to_merge_rect(area: Rect) -> MergeRect {
     (
         (area.start_row, area.start_col),
         (area.end_row, area.end_col),
