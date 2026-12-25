@@ -17,6 +17,7 @@
 //! The methods mirror the `HashMap` ones the crate used (`get`, `insert`,
 //! `iter`, `retain`, `entry`, ...), keyed by `(row, col)`.
 
+use crate::formula::range_cache::MapCache;
 use crate::types::{CellContent, Variant};
 use std::collections::{BTreeMap, HashSet};
 
@@ -79,6 +80,9 @@ pub struct CellMap {
     pages: Vec<Option<Box<Page>>>,
     far: BTreeMap<u32, Row>,
     len: usize,
+    /// Indexes and extents shared between formula evaluations; every
+    /// mutation below drops what it makes stale.
+    pub(crate) cache: MapCache,
     /// OOXML error text that the public ExcelError enum cannot represent.
     pub(crate) opaque_errors: HashSet<(u32, u32)>,
 }
@@ -247,6 +251,7 @@ impl CellMap {
     /// The cell at `key`, mutably.
     pub fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut CellContent> {
         self.forget_error(key);
+        self.cache.touch(key.0, key.1);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i])
     }
@@ -271,12 +276,14 @@ impl CellMap {
     /// Stores `value` at `key`, returning the cell it replaced.
     pub fn insert(&mut self, key: (u32, u32), value: CellContent) -> Option<CellContent> {
         self.forget_error(&key);
+        self.cache.touch(key.0, key.1);
         let row = self.row_or_insert(key.0);
         match row.find(key.1) {
             Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
             Err(i) => {
                 row.insert_at(i, key, value);
                 self.len += 1;
+                self.cache.grow(key.0, key.1);
                 None
             }
         }
@@ -290,6 +297,8 @@ impl CellMap {
     /// Removes and returns the key and cell at `key`.
     pub fn remove_entry(&mut self, key: &(u32, u32)) -> Option<((u32, u32), CellContent)> {
         self.forget_error(key);
+        self.cache.touch(key.0, key.1);
+        self.cache.forget_ends();
         let row = self.row_mut(key.0)?;
         let i = row.find(key.1).ok()?;
         let removed = (row.keys.remove(i), row.cells.remove(i));
@@ -319,12 +328,98 @@ impl CellMap {
     }
 
     fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.cache.clear();
         self.pages
             .iter_mut()
             .flatten()
             .flat_map(|page| page.iter_mut())
             .chain(self.far.values_mut())
             .filter(|row| row.len() > 0)
+    }
+
+    /// The highest row and the highest column that hold a cell, or `None`
+    /// for an empty map. Kept until a removal, so that evaluating one
+    /// whole-column formula after another does not walk every row each time.
+    pub(crate) fn used_ends(&self) -> Option<(u32, u32)> {
+        self.cache.ends(|| {
+            self.row_ends()
+                .reduce(|(r1, c1), (r2, c2)| (r1.max(r2), c1.max(c2)))
+        })
+    }
+
+    /// Every cell that holds a formula, in row then column order.
+    pub(crate) fn formulas(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
+        self.rows().flat_map(|row| {
+            row.keys
+                .iter()
+                .zip(&row.cells)
+                .filter_map(|(&key, cell)| Some((key, cell.formula.as_deref()?)))
+        })
+    }
+
+    fn take_row(&mut self, row: u32) -> Row {
+        self.row_mut(row).map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Stores `cells`, a whole row taken from elsewhere, as row `number`.
+    fn put_row(&mut self, number: u32, mut cells: Row) {
+        if cells.keys.is_empty() {
+            if let Some(row) = self.row_mut(number) {
+                *row = cells;
+            }
+            return;
+        }
+        for key in &mut cells.keys {
+            key.0 = number;
+        }
+        *self.row_or_insert(number) = cells;
+    }
+
+    fn last_used_row(&self) -> u32 {
+        self.last_row_where(|_| true).unwrap_or(0)
+    }
+
+    /// Removes rows `first..first + count` and moves the rows below them up.
+    /// Rows move whole, so the cost does not grow with the number of columns.
+    /// Returns `false`, having changed nothing, for a map with rows beyond
+    /// the paged range.
+    pub(crate) fn delete_row_band(&mut self, first: u32, count: u32) -> bool {
+        if !self.far.is_empty() {
+            return false;
+        }
+        self.cache.clear();
+        let last_used = self.last_used_row();
+        for number in first..=last_used {
+            let moved = match number.checked_add(count) {
+                Some(source) if source <= last_used => self.take_row(source),
+                _ => Row::default(),
+            };
+            // A row below the band was already moved away by an earlier
+            // step, so what is still here belongs to the deleted band.
+            if number < first.saturating_add(count) {
+                self.len -= self.row(number).map_or(0, Row::len);
+            }
+            self.put_row(number, moved);
+        }
+        true
+    }
+
+    /// Moves rows `first..` down by `count`, dropping those pushed past
+    /// `max_row`. Returns `false` like [`CellMap::delete_row_band`].
+    pub(crate) fn insert_row_band(&mut self, first: u32, count: u32, max_row: u32) -> bool {
+        if !self.far.is_empty() {
+            return false;
+        }
+        self.cache.clear();
+        let last_used = self.last_used_row();
+        for number in (first..=last_used).rev() {
+            let row = self.take_row(number);
+            match number.checked_add(count) {
+                Some(target) if target <= max_row => self.put_row(target, row),
+                _ => self.len -= row.len(),
+            }
+        }
+        true
     }
 
     /// The highest row holding a cell `keep` accepts, found by walking back
@@ -464,6 +559,7 @@ impl CellMap {
         let Some(&(row_number, first)) = keys.first() else {
             return;
         };
+        self.cache.clear();
         let row = self.row_or_insert(row_number);
         if row.keys.is_empty() {
             row.keys = keys.drain(..).collect::<Box<[_]>>().into_vec();
@@ -503,12 +599,14 @@ impl<'a> Entry<'a> {
     pub fn or_insert_with(self, make: impl FnOnce() -> CellContent) -> &'a mut CellContent {
         let key = self.key;
         self.map.forget_error(&key);
+        self.map.cache.touch(key.0, key.1);
         let row = self.map.row_or_insert(key.0);
         let i = match row.find(key.1) {
             Ok(i) => i,
             Err(i) => {
                 row.insert_at(i, key, make());
                 self.map.len += 1;
+                self.map.cache.grow(key.0, key.1);
                 i
             }
         };
@@ -737,5 +835,49 @@ mod tests {
         let got: Vec<_> = map.iter().map(|(&k, c)| (k, value(c))).collect();
         assert_eq!(got, [((1, 1), 1), ((1, 2), 2), ((1, 3), 3), ((2, 1), 5)]);
         assert_eq!(map.len(), 4);
+    }
+
+    /// Moving whole rows matches moving the cells one by one.
+    #[test]
+    fn row_bands_move_like_cells() {
+        let rows = [1, 2, 3, 5, 255, 256, 257, 600, 1000];
+        for (first, count) in [(1, 1), (2, 3), (255, 2), (256, 300), (999, 5), (1001, 1)] {
+            for delete in [true, false] {
+                let mut map = CellMap::new();
+                let mut model = BTreeMap::new();
+                for (n, &row) in rows.iter().enumerate() {
+                    for col in 1..=(n as u32 % 3 + 1) {
+                        map.insert((row, col), cell(i64::from(row * 10 + col)));
+                        model.insert((row, col), i64::from(row * 10 + col));
+                    }
+                }
+                let moved: BTreeMap<(u32, u32), i64> = model
+                    .iter()
+                    .filter_map(|(&(row, col), &v)| {
+                        let row = match delete {
+                            _ if row < first => row,
+                            true if row < first + count => return None,
+                            true => row - count,
+                            false if row + count > 1000 => return None,
+                            false => row + count,
+                        };
+                        Some(((row, col), v))
+                    })
+                    .collect();
+                if delete {
+                    assert!(map.delete_row_band(first, count));
+                } else {
+                    assert!(map.insert_row_band(first, count, 1000));
+                }
+                let got: BTreeMap<(u32, u32), i64> =
+                    map.iter().map(|(&key, c)| (key, value(c))).collect();
+                assert_eq!(got, moved, "delete={delete} first={first} count={count}");
+                assert_eq!(map.len(), moved.len());
+                assert_eq!(
+                    map.used_ends().map(|e| e.0),
+                    moved.keys().map(|k| k.0).max()
+                );
+            }
+        }
     }
 }

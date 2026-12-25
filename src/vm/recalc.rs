@@ -14,7 +14,10 @@ impl Vm {
     /// Excel recalculates after every write. Reads of plain values never
     /// trigger a recalculation.
     pub(crate) fn settle_formulas_in(&mut self, sheet: &str, rect: Rect) -> Result<(), String> {
-        if self.recalc_pending.is_empty() || self.calc_mode != CalculationMode::Automatic {
+        if self.recalc_pending.is_empty()
+            || !self.formula_cells_present
+            || self.calc_mode != CalculationMode::Automatic
+        {
             return Ok(());
         }
         let Some(cells) = self.sheets.get(sheet) else {

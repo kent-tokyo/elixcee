@@ -3,11 +3,12 @@
 //!
 //! The recalculation loop opens a [`Scope`] for the cell map it evaluates
 //! against and reports every write with [`note_write`], which drops whatever
-//! covers that cell. Nothing is cached outside a scope, or for any other map.
+//! covers that cell. Outside a scope, or for any other map, indexes are kept
+//! by the map itself ([`MapCache`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
 
@@ -31,8 +32,8 @@ type Key = (Kind, Vec<Area>);
 
 #[derive(Clone)]
 enum Entry {
-    Index(Rc<Index>),
-    Sorted(Rc<Vec<f64>>),
+    Index(Arc<Index>),
+    Sorted(Arc<Vec<f64>>),
     Result(Variant),
 }
 
@@ -83,11 +84,9 @@ pub(crate) fn note_write(row: u32, col: u32) {
         if let Some(state) = s.borrow_mut().as_mut()
             && !state.entries.is_empty()
         {
-            state.entries.retain(|(_, areas), _| {
-                !areas
-                    .iter()
-                    .any(|&(r1, c1, r2, c2)| r1 <= row && row <= r2 && c1 <= col && col <= c2)
-            });
+            state
+                .entries
+                .retain(|(_, areas), _| !covers(areas, row, col));
         }
     });
 }
@@ -104,13 +103,117 @@ fn size((r1, c1, r2, c2): Area) -> u64 {
     u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1)
 }
 
-/// The entry for `key`, building it on the second request. `None` when there
-/// is no scope for `cells`, on a first request, or if `build` declines.
+/// What a [`CellMap`] keeps between evaluations outside a recalculation, for
+/// a macro that looks up the same range again and again. Only indexes and
+/// sorted numbers, which depend on nothing but the cells; the map drops them
+/// as those cells change.
+#[derive(Default)]
+pub(crate) struct MapCache(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    entries: HashMap<Key, Entry>,
+    seen: HashSet<Key>,
+    /// The highest used row and column (`CellMap::used_ends`).
+    ends: Option<(u32, u32)>,
+}
+
+/// A cloned map starts with nothing kept.
+impl Clone for MapCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl MapCache {
+    fn kept(&mut self) -> &mut Kept {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops every entry that covers `(row, col)`.
+    pub(crate) fn touch(&mut self, row: u32, col: u32) {
+        let entries = &mut self.kept().entries;
+        if !entries.is_empty() {
+            entries.retain(|(_, areas), _| !covers(areas, row, col));
+        }
+    }
+
+    /// A cell was added at `(row, col)`.
+    pub(crate) fn grow(&mut self, row: u32, col: u32) {
+        if let Some(ends) = &mut self.kept().ends {
+            *ends = (ends.0.max(row), ends.1.max(col));
+        }
+    }
+
+    /// A cell was removed.
+    pub(crate) fn forget_ends(&mut self) {
+        self.kept().ends = None;
+    }
+
+    /// Any cell may have changed.
+    pub(crate) fn clear(&mut self) {
+        let kept = self.kept();
+        kept.entries.clear();
+        kept.ends = None;
+    }
+
+    pub(crate) fn ends(&self, compute: impl FnOnce() -> Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let mut kept = self.lock();
+        if kept.ends.is_none() {
+            kept.ends = compute();
+        }
+        kept.ends
+    }
+
+    fn entry(&self, key: Key, build: impl FnOnce() -> Option<Entry>) -> Option<Entry> {
+        if matches!(key.0, Kind::Result(_)) {
+            return None;
+        }
+        {
+            let mut kept = self.lock();
+            if let Some(entry) = kept.entries.get(&key) {
+                return Some(entry.clone());
+            }
+            if kept.seen.len() >= MAX_ENTRIES * 4 {
+                kept.seen.clear();
+            }
+            if kept.seen.insert(key.clone()) {
+                return None;
+            }
+        }
+        // Built outside the lock, like a scope's entries.
+        let built = build()?;
+        let mut kept = self.lock();
+        if kept.entries.len() >= MAX_ENTRIES {
+            kept.entries.clear();
+        }
+        kept.entries.insert(key, built.clone());
+        Some(built)
+    }
+}
+
+fn covers(areas: &[Area], row: u32, col: u32) -> bool {
+    areas
+        .iter()
+        .any(|&(r1, c1, r2, c2)| r1 <= row && row <= r2 && c1 <= col && col <= c2)
+}
+
+/// The entry for `key`, building it on the second request. `None` on a first
+/// request or if `build` declines. Without a scope for `cells` the map's own
+/// cache is used.
 fn entry(cells: &CellMap, key: Key, build: impl FnOnce() -> Option<Entry>) -> Option<Entry> {
     let address = cells as *const CellMap as usize;
+    let scoped = STATE.with(|s| s.borrow().as_ref().is_some_and(|s| s.cells == address));
+    if !scoped {
+        return cells.cache.entry(key, build);
+    }
     let build_now = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let state = s.as_mut().filter(|state| state.cells == address)?;
+        let state = s.as_mut()?;
         if let Some(entry) = state.entries.get(&key) {
             return Some(Err(entry.clone()));
         }
@@ -171,7 +274,7 @@ impl Index {
     }
 }
 
-pub(super) fn index(cells: &CellMap, area: Area) -> Option<Rc<Index>> {
+pub(super) fn index(cells: &CellMap, area: Area) -> Option<Arc<Index>> {
     if size(area) < MIN_CELLS {
         return None;
     }
@@ -218,7 +321,7 @@ pub(super) fn index(cells: &CellMap, area: Area) -> Option<Rc<Index>> {
                 offset += 1;
             }
         }
-        Some(Entry::Index(Rc::new(index)))
+        Some(Entry::Index(Arc::new(index)))
     })?;
     match entry {
         Entry::Index(index) => Some(index),
@@ -227,7 +330,7 @@ pub(super) fn index(cells: &CellMap, area: Area) -> Option<Rc<Index>> {
 }
 
 /// The numbers of a range in ascending order.
-pub(super) fn sorted_numbers(cells: &CellMap, expr: &FormulaExpr) -> Option<Rc<Vec<f64>>> {
+pub(super) fn sorted_numbers(cells: &CellMap, expr: &FormulaExpr) -> Option<Arc<Vec<f64>>> {
     let area = area_of(expr)?;
     if size(area) < MIN_CELLS {
         return None;
@@ -246,7 +349,7 @@ pub(super) fn sorted_numbers(cells: &CellMap, expr: &FormulaExpr) -> Option<Rc<V
             }
         }
         numbers.sort_by(f64::total_cmp);
-        Some(Entry::Sorted(Rc::new(numbers)))
+        Some(Entry::Sorted(Arc::new(numbers)))
     })?;
     match entry {
         Entry::Sorted(numbers) => Some(numbers),
@@ -322,9 +425,6 @@ pub(super) fn matching(
     shape: Option<&FormulaExpr>,
     cells: &CellMap,
 ) -> Result<Option<Matches>, String> {
-    if !STATE.with(|s| s.borrow().is_some()) {
-        return Ok(None);
-    }
     let Some(areas) = pairs
         .iter()
         .map(|(range, _)| area_of(range))
