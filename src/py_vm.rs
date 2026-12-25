@@ -77,6 +77,62 @@ impl PyVm {
             }
         }
     }
+
+    fn sheet_key(&self, sheet: Option<&str>) -> PyResult<String> {
+        self.inner
+            .resolve_sheet_key(sheet)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// The body of `run` and `run_with_events`.
+    fn execute(
+        &mut self,
+        vba_code: &str,
+        macro_name: &str,
+        timeout_ms: Option<u64>,
+        with_events: bool,
+    ) -> PyResult<()> {
+        validate_execution_timeout_ms(timeout_ms)?;
+        self.last_termination_class = None;
+        if self
+            .program_cache
+            .as_ref()
+            .is_none_or(|(cached_source, _)| cached_source != vba_code)
+        {
+            let prog = parser::parse(vba_code).map_err(|e| {
+                record_termination(self, "parse_error");
+                PyErr::new::<pyo3::exceptions::PySyntaxError, _>(e.to_string())
+            })?;
+            self.program_cache = Some((vba_code.to_owned(), prog));
+            #[cfg(test)]
+            {
+                self.program_parse_count += 1;
+            }
+        }
+        let prog = &self
+            .program_cache
+            .as_ref()
+            .expect("program cache populated immediately above")
+            .1;
+        let timeout_ms = timeout_ms.or(self.timeout_ms);
+        self.inner.deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+        let result = if with_events {
+            self.inner.run_sub_with_events(prog, macro_name)
+        } else {
+            self.inner.run_sub(prog, macro_name)
+        };
+        self.inner.deadline = None;
+        match result {
+            Ok(()) => {
+                record_termination(self, "success");
+                Ok(())
+            }
+            Err(err) => {
+                record_error_termination(self, &err);
+                Err(exception_for_error(err))
+            }
+        }
+    }
 }
 
 #[cfg(feature = "python")]
@@ -341,42 +397,7 @@ impl PyVm {
         macro_name: &str,
         timeout_ms: Option<u64>,
     ) -> PyResult<()> {
-        validate_execution_timeout_ms(timeout_ms)?;
-        self.last_termination_class = None;
-        if self
-            .program_cache
-            .as_ref()
-            .is_none_or(|(cached_source, _)| cached_source != vba_code)
-        {
-            let prog = parser::parse(vba_code).map_err(|e| {
-                record_termination(self, "parse_error");
-                PyErr::new::<pyo3::exceptions::PySyntaxError, _>(e.to_string())
-            })?;
-            self.program_cache = Some((vba_code.to_owned(), prog));
-            #[cfg(test)]
-            {
-                self.program_parse_count += 1;
-            }
-        }
-        let prog = &self
-            .program_cache
-            .as_ref()
-            .expect("program cache populated immediately above")
-            .1;
-        let timeout_ms = timeout_ms.or(self.timeout_ms);
-        self.inner.deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        let result = self.inner.run_sub(prog, macro_name);
-        self.inner.deadline = None;
-        match result {
-            Ok(()) => {
-                record_termination(self, "success");
-                Ok(())
-            }
-            Err(err) => {
-                record_error_termination(self, &err);
-                Err(exception_for_error(err))
-            }
-        }
+        self.execute(vba_code, macro_name, timeout_ms, false)
     }
 
     /// Execute a VBA macro, recalculate the workbook, and publish it through
@@ -437,42 +458,7 @@ impl PyVm {
         macro_name: &str,
         timeout_ms: Option<u64>,
     ) -> PyResult<()> {
-        validate_execution_timeout_ms(timeout_ms)?;
-        self.last_termination_class = None;
-        if self
-            .program_cache
-            .as_ref()
-            .is_none_or(|(cached_source, _)| cached_source != vba_code)
-        {
-            let prog = parser::parse(vba_code).map_err(|e| {
-                record_termination(self, "parse_error");
-                PyErr::new::<pyo3::exceptions::PySyntaxError, _>(e.to_string())
-            })?;
-            self.program_cache = Some((vba_code.to_owned(), prog));
-            #[cfg(test)]
-            {
-                self.program_parse_count += 1;
-            }
-        }
-        let prog = &self
-            .program_cache
-            .as_ref()
-            .expect("program cache populated immediately above")
-            .1;
-        let timeout_ms = timeout_ms.or(self.timeout_ms);
-        self.inner.deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        let result = self.inner.run_sub_with_events(prog, macro_name);
-        self.inner.deadline = None;
-        match result {
-            Ok(()) => {
-                record_termination(self, "success");
-                Ok(())
-            }
-            Err(err) => {
-                record_error_termination(self, &err);
-                Err(exception_for_error(err))
-            }
-        }
+        self.execute(vba_code, macro_name, timeout_ms, true)
     }
 
     /// Dispatch an explicitly requested zero-argument VBA event procedure.
@@ -1075,7 +1061,7 @@ impl PyVm {
                 "chart width and height must be 0..=100 cm".into(),
             ));
         }
-        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let key = self.sheet_key(sheet)?;
         let series = series
             .iter()
             .map(|item| {
@@ -1842,10 +1828,7 @@ impl PyVm {
     ) -> PyResult<Py<PyAny>> {
         let (start, end) =
             validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let height = (end.0 - start.0 + 1) as usize;
         let width = (end.1 - start.1 + 1) as usize;
         if let Some(cells) = self.inner.get_sheet_cells(&key)
@@ -1893,10 +1876,7 @@ impl PyVm {
     ) -> PyResult<Py<PyAny>> {
         let (start, end) =
             validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let formulas = self
             .inner
             .read_formula_rect(&key, start.0, start.1, end.0, end.1);
@@ -1929,10 +1909,7 @@ impl PyVm {
                 "cell ({row}, {col}) is outside the worksheet"
             )));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let content = self
             .inner
             .get_sheet_cells(&key)
@@ -1954,10 +1931,7 @@ impl PyVm {
         &self,
         sheet: Option<&str>,
     ) -> PyResult<std::collections::HashMap<(u32, u32), String>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self
             .inner
             .sheet_number_formats(&key)
@@ -1972,10 +1946,7 @@ impl PyVm {
         col: u32,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.mark_error_cell(&key, (row, col));
         Ok(())
     }
@@ -1983,10 +1954,7 @@ impl PyVm {
     /// Positions of Excel error cells whose codes are not modeled by the VM.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn _opaque_error_cells(&self, sheet: Option<&str>) -> PyResult<Vec<(u32, u32)>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.opaque_error_cells(&key))
     }
 
@@ -2023,10 +1991,7 @@ impl PyVm {
     ) -> PyResult<()> {
         let (start, end) =
             validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
 
         // The whole grid is converted into a scratch buffer first -- nothing
         // in `self.inner` is touched until every value has converted
@@ -2093,10 +2058,7 @@ impl PyVm {
                 "append_row: values must not be empty",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let written = self.inner.append_row_values(&key, row);
         let date_cells: Vec<(u32, u32, &'static str)> = date_columns
             .into_iter()
@@ -2139,10 +2101,7 @@ impl PyVm {
                 "row/column numbers must be >= 1",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let grid = self
             .inner
             .iter_rows_values(&key, min_row, max_row, min_col, max_col);
@@ -2184,10 +2143,7 @@ impl PyVm {
                 "row/column numbers must be >= 1",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let grid = self
             .inner
             .iter_cols_values(&key, min_row, max_row, min_col, max_col);
@@ -2198,10 +2154,7 @@ impl PyVm {
     /// cells (never ``0``).
     #[pyo3(signature = (sheet = None))]
     pub(super) fn max_row(&self, sheet: Option<&str>) -> PyResult<Option<u32>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.sheet_max_row(&key))
     }
 
@@ -2209,10 +2162,7 @@ impl PyVm {
     /// non-empty cells (never ``0``).
     #[pyo3(signature = (sheet = None))]
     pub(super) fn max_column(&self, sheet: Option<&str>) -> PyResult<Option<u32>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.sheet_used_range(&key).map(|(_, (_, c2))| c2))
     }
 
@@ -2224,10 +2174,7 @@ impl PyVm {
     /// for a single-cell range.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn calculate_dimension(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self
             .inner
             .sheet_used_range(&key)
@@ -2301,10 +2248,7 @@ impl PyVm {
                 "idx and amount must be between 1 and 1_048_576",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .insert_rows_on_sheet(&key, idx, amount)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2351,10 +2295,7 @@ impl PyVm {
                 "idx and amount must be between 1 and 1_048_576",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .delete_rows_on_sheet(&key, idx, amount)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2400,10 +2341,7 @@ impl PyVm {
                 "idx and amount must be between 1 and 16_384",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .insert_cols_on_sheet(&key, idx, amount)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2447,10 +2385,7 @@ impl PyVm {
                 "idx and amount must be between 1 and 16_384",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .delete_cols_on_sheet(&key, idx, amount)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2465,10 +2400,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn merged_cells(&self, sheet: Option<&str>) -> PyResult<Vec<String>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self
             .inner
             .merged_ranges
@@ -2501,10 +2433,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn tables(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let list = PyList::empty(py);
         for t in self.inner.tables.get(&key).into_iter().flatten() {
             let dict = PyDict::new(py);
@@ -2566,10 +2495,7 @@ impl PyVm {
                 "range exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL}), got row {r2}, col {c2}"
             )));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .merge_cells(&key, r1, c1, r2, c2)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2591,10 +2517,7 @@ impl PyVm {
                 "range exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL}), got row {r2}, col {c2}"
             )));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .unmerge_cells(&key, r1, c1, r2, c2)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -2667,10 +2590,7 @@ impl PyVm {
                 "move destination exceeds sheet bounds (max row {MAX_ROW}, max col {MAX_COL})"
             )));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .move_range_on_sheet(
                 &key,
@@ -2724,10 +2644,7 @@ impl PyVm {
     ) -> PyResult<()> {
         let ((r1, c1), (r2, c2)) =
             validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_number_format_on_sheet(&key, r1, c1, r2, c2, format_code);
         Ok(())
@@ -2826,10 +2743,7 @@ impl PyVm {
         }
         let ((r1, c1), (r2, c2)) =
             validate_range_addr(addr).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
 
         let edit = StyleAttrEdit {
             font: font.map(extract_font_edit).transpose()?,
@@ -2862,10 +2776,7 @@ impl PyVm {
                 "get_style takes a single cell",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let format = self.inner.cell_format(&key, row, col);
         let argb = |rgb: Option<u32>| rgb.map(|rgb| format!("FF{rgb:06X}"));
 
@@ -2967,10 +2878,7 @@ impl PyVm {
                 "row must be between 1 and 1_048_576",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let edit = StyleAttrEdit {
             font: font.map(extract_font_edit).transpose()?,
             fill: fill.map(extract_fill_edit).transpose()?,
@@ -3019,10 +2927,7 @@ impl PyVm {
                 "col must be between 1 and 16_384",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let edit = StyleAttrEdit {
             font: font.map(extract_font_edit).transpose()?,
             fill: fill.map(extract_fill_edit).transpose()?,
@@ -3078,10 +2983,7 @@ impl PyVm {
         }
         let ((r1, c1), (r2, c2)) =
             validate_range_addr(dest).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .copy_style_on_sheet(&key, src_start, r1, c1, r2, c2);
         Ok(())
@@ -3147,10 +3049,7 @@ impl PyVm {
         add_columns: Option<Vec<String>>,
         remove_columns: Option<Vec<String>>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let ref_range = r#ref
             .map(validate_range_addr)
             .transpose()
@@ -3215,10 +3114,7 @@ impl PyVm {
     ) -> PyResult<()> {
         let ref_range =
             validate_range_addr(r#ref).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .create_table_on_sheet(&key, ref_range, name, display_name, style_name)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3295,10 +3191,7 @@ impl PyVm {
     ) -> PyResult<usize> {
         let areas =
             parse_sqref_areas(sqref).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let spec = reader::DataValidationSpec {
             validation_type: validation_type.to_string(),
             operator: operator.map(str::to_string),
@@ -3329,10 +3222,7 @@ impl PyVm {
         index: usize,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .remove_data_validation_on_sheet(&key, index)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3357,10 +3247,7 @@ impl PyVm {
         py: Python<'_>,
         sheet: Option<&str>,
     ) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let list = PyList::empty(py);
         for r in self.inner.data_validations.get(&key).into_iter().flatten() {
             let dict = PyDict::new(py);
@@ -3408,10 +3295,7 @@ impl PyVm {
     pub(super) fn add_autofilter(&mut self, r#ref: &str, sheet: Option<&str>) -> PyResult<()> {
         let ref_range =
             validate_range_addr(r#ref).map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.add_autofilter_on_sheet(&key, ref_range);
         Ok(())
     }
@@ -3427,10 +3311,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn remove_autofilter(&mut self, sheet: Option<&str>) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.remove_autofilter_on_sheet(&key);
         Ok(())
     }
@@ -3465,10 +3346,7 @@ impl PyVm {
         values: Vec<String>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_filter_column_on_sheet(&key, col_offset, reader::FilterCriteria::Values(values))
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3522,10 +3400,7 @@ impl PyVm {
         value2: Option<&str>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_filter_column_on_sheet(
                 &key,
@@ -3556,10 +3431,7 @@ impl PyVm {
         col_offset: u32,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_filter_column_on_sheet(&key, col_offset, reader::FilterCriteria::Blank)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3598,10 +3470,7 @@ impl PyVm {
         percent: bool,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_filter_column_on_sheet(
                 &key,
@@ -3668,10 +3537,7 @@ impl PyVm {
                 "set_date_group_filter requires at least one of year/month/day/hour/minute/second",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let item = reader::DateGroupItem {
             year,
             month,
@@ -3702,10 +3568,7 @@ impl PyVm {
         col_offset: u32,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .clear_filter_column_on_sheet(&key, col_offset)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3726,10 +3589,7 @@ impl PyVm {
         values: Vec<String>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_table_filter_column_on_sheet(
                 &key,
@@ -3761,10 +3621,7 @@ impl PyVm {
         value2: Option<&str>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_table_filter_column_on_sheet(
                 &key,
@@ -3792,10 +3649,7 @@ impl PyVm {
         col_offset: u32,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_table_filter_column_on_sheet(
                 &key,
@@ -3821,10 +3675,7 @@ impl PyVm {
         percent: bool,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_table_filter_column_on_sheet(
                 &key,
@@ -3869,10 +3720,7 @@ impl PyVm {
                 "set_table_date_group_filter requires at least one of year/month/day/hour/minute/second",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let item = reader::DateGroupItem {
             year,
             month,
@@ -3903,10 +3751,7 @@ impl PyVm {
         col_offset: u32,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .clear_table_filter_column_on_sheet(&key, table_name, col_offset)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
@@ -3925,10 +3770,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn autofilter(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let Some(af) = self.inner.autofilters.get(&key) else {
             return Ok(py.None());
         };
@@ -3948,20 +3790,14 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn hidden_rows(&self, sheet: Option<&str>) -> PyResult<Vec<u32>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.hidden_rows_on_sheet(&key))
     }
 
     /// Column-axis mirror of :meth:`hidden_rows`.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn hidden_columns(&self, sheet: Option<&str>) -> PyResult<Vec<u32>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.hidden_columns_on_sheet(&key))
     }
 
@@ -3983,10 +3819,7 @@ impl PyVm {
                 "row must be between 1 and 1_048_576",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_row_hidden_on_sheet(&key, row, hidden);
         Ok(())
     }
@@ -4008,10 +3841,7 @@ impl PyVm {
                 "col must be between 1 and 16_384",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_column_hidden_on_sheet(&key, col, hidden);
         Ok(())
     }
@@ -4023,10 +3853,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (row, sheet = None))]
     pub(super) fn row_height(&self, row: u32, sheet: Option<&str>) -> PyResult<Option<f64>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.row_height_on_sheet(&key, row))
     }
 
@@ -4037,10 +3864,7 @@ impl PyVm {
     /// Raises ``ValueError`` if *sheet* is unknown.
     #[pyo3(signature = (col, sheet = None))]
     pub(super) fn column_width(&self, col: u32, sheet: Option<&str>) -> PyResult<Option<f64>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         Ok(self.inner.column_width_on_sheet(&key, col))
     }
 
@@ -4069,10 +3893,7 @@ impl PyVm {
                 "height must be between 0 and 409 points",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_row_height_on_sheet(&key, row, height);
         Ok(())
     }
@@ -4099,10 +3920,7 @@ impl PyVm {
                 "width must be between 0 and 255 characters",
             ));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .set_column_width_on_sheet(&key, first, last, width);
         Ok(())
@@ -4126,10 +3944,7 @@ impl PyVm {
             None => None,
             Some(addr) => Some(single_cell_addr(addr)?),
         };
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_freeze_panes_on_sheet(&key, top_left);
         Ok(())
     }
@@ -4142,10 +3957,7 @@ impl PyVm {
     /// file can no longer be read.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn freeze_panes(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let top_left = self
             .inner
             .freeze_panes_on_sheet(&key)
@@ -4301,10 +4113,7 @@ impl PyVm {
         vertical_centered: Option<bool>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let edits: Vec<(&str, Variant)> = [
             ("printgridlines", grid_lines),
             ("printheadings", headings),
@@ -4334,10 +4143,7 @@ impl PyVm {
         right_footer: Option<&str>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let edits: Vec<(&str, Variant)> = [
             ("leftheader", left_header),
             ("centerheader", center_header),
@@ -4363,10 +4169,7 @@ impl PyVm {
         area: Option<&str>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.apply_page_setup_edits(
             &key,
             vec![("printarea", Variant::Str(area.unwrap_or("").into()))],
@@ -4385,10 +4188,7 @@ impl PyVm {
         cols: Option<&str>,
         sheet: Option<&str>,
     ) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let mut edits: Vec<(&str, Variant)> = Vec::new();
         if let Some(text) = rows {
             let text = text.trim();
@@ -4420,10 +4220,7 @@ impl PyVm {
     /// setup is kept on save but not read back here.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn page_setup(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let get = |p: &str| {
             self.inner
                 .page_setup_property(&key, p)
@@ -4529,10 +4326,7 @@ impl PyVm {
     /// ``rgb`` colour only; theme and indexed tab colours read as ``None``).
     #[pyo3(signature = (sheet = None))]
     pub(super) fn tab_color(&self, sheet: Option<&str>) -> PyResult<Option<String>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .tab_color_on_sheet(&key)
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
@@ -4676,10 +4470,7 @@ impl PyVm {
         py: Python<'_>,
         sheet: Option<&str>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let Some(spec) = self
             .inner
             .sheet_protection(&key)
@@ -4837,10 +4628,7 @@ impl PyVm {
     /// ``ws.row_dimensions[row].outline_level``), including a loaded file's.
     #[pyo3(signature = (row, sheet = None))]
     pub(super) fn row_outline_level(&mut self, row: u32, sheet: Option<&str>) -> PyResult<u8> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .outline_level(&key, false, row)
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
@@ -4854,10 +4642,7 @@ impl PyVm {
         sheet: Option<&str>,
     ) -> PyResult<u8> {
         let (first, _) = parse_column_span(col)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .outline_level(&key, true, first)
             .map_err(PyErr::new::<pyo3::exceptions::PyOSError, _>)
@@ -4992,10 +4777,7 @@ impl PyVm {
     /// :meth:`set_sheet_view`, else the loaded file, else Excel's defaults.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn sheet_view(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let options = self
             .inner
             .sheet_view_options(&key)
@@ -5045,10 +4827,7 @@ impl PyVm {
         py: Python<'_>,
         sheet: Option<&str>,
     ) -> PyResult<Py<PyAny>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let breaks = self
             .inner
             .page_breaks_on_sheet(&key)
@@ -5091,10 +4870,7 @@ impl PyVm {
             }
         };
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_hyperlink_on_sheet(
             &key,
             row,
@@ -5115,10 +4891,7 @@ impl PyVm {
     #[pyo3(signature = (cell, sheet = None))]
     pub(super) fn remove_hyperlink(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_hyperlink_on_sheet(&key, row, col, None);
         Ok(())
     }
@@ -5137,10 +4910,7 @@ impl PyVm {
         sheet: Option<&str>,
     ) -> PyResult<()> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.set_comment_on_sheet(
             &key,
             row,
@@ -5159,10 +4929,7 @@ impl PyVm {
     #[pyo3(signature = (cell, sheet = None))]
     pub(super) fn remove_comment(&mut self, cell: &str, sheet: Option<&str>) -> PyResult<()> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         if self.inner.comment_on_sheet(&key, row, col).is_some() {
             self.inner.set_comment_on_sheet(&key, row, col, None);
         }
@@ -5180,10 +4947,7 @@ impl PyVm {
         sheet: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .comment_on_sheet(&key, row, col)
             .map(|note| comment_dict(py, None, &note))
@@ -5214,10 +4978,7 @@ impl PyVm {
         sheet: Option<&str>,
     ) -> PyResult<()> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let runs = py_text_runs(runs)?;
         self.inner
             .set_rich_text_on_sheet(&key, row, col, runs)
@@ -5237,10 +4998,7 @@ impl PyVm {
         loaded: bool,
     ) -> PyResult<Option<Bound<'py, PyList>>> {
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         let Some(runs) = self
             .inner
             .rich_text_on_sheet(&key, row, col, loaded)
@@ -5417,10 +5175,7 @@ impl PyVm {
                 "kind={kind:?} takes colors, not font/fill styles"
             )));
         }
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.add_conditional_format_on_sheet(
             &key,
             vm::ConditionalFormatRule {
@@ -5476,10 +5231,7 @@ impl PyVm {
             ));
         }
         let (row, col) = single_cell_addr(cell)?;
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.add_image_on_sheet(
             &key,
             vm::ImageSpec {
@@ -5499,10 +5251,7 @@ impl PyVm {
     /// and any added with :meth:`add_conditional_format`) on the next save.
     #[pyo3(signature = (sheet = None))]
     pub(super) fn clear_conditional_formats(&mut self, sheet: Option<&str>) -> PyResult<()> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner.clear_conditional_formats_on_sheet(&key);
         Ok(())
     }
@@ -5515,10 +5264,7 @@ impl PyVm {
         py: Python<'py>,
         sheet: Option<&str>,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let key = self
-            .inner
-            .resolve_sheet_key(sheet)
-            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        let key = self.sheet_key(sheet)?;
         self.inner
             .comments_on_sheet(&key)
             .iter()
@@ -5630,7 +5376,7 @@ impl PyVm {
                 )));
             }
         }
-        let key = self.inner.resolve_sheet_key(sheet).map_err(value_error)?;
+        let key = self.sheet_key(sheet)?;
         let rect = vm::Rect {
             start_row: r1,
             start_col: c1,
