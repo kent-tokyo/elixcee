@@ -120,7 +120,7 @@ fn uses(object: &str, member: &str) -> Vec<String> {
         format!("{m} = 1"),
         format!("{m} = \"a\""),
         format!("{m} = True"),
-        format!("{m}"),
+        m.clone(),
         format!("{m} 1"),
         format!("{m} \"a\", 2"),
         format!("{m} r"),

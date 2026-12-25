@@ -75,11 +75,8 @@ fn base() -> Vec<(String, String)> {
         part(
             "xl/worksheets/_rels/sheet1.xml.rels",
             rels(format!(
-                "{}{}",
+                r#"{}<Relationship Id="rId2" Type="{R}/hyperlink" Target="http://example.com" TargetMode="External"/>"#,
                 rel("rId1", "table", "../tables/table1.xml"),
-                format!(
-                    r#"<Relationship Id="rId2" Type="{R}/hyperlink" Target="http://example.com" TargetMode="External"/>"#
-                ),
             )),
         ),
         part(
