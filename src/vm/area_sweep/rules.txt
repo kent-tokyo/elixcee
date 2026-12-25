@@ -1,0 +1,29 @@
+0: ERR Application-defined or object-defined error (the range has no data validation) [3a,b,c1]
+1: OK 110 | mtFalse
+2: ERR Validation.Add needs Formula1:= []
+3: OK 
+4: OK 
+5: ERR Application-defined or object-defined error (the range has no data validation) []
+6: ERR Application-defined or object-defined error (the range has no data validation) []
+7: ERR Validation has no default value []
+8: ERR Undefined variable: 's' [6]
+9: ERR FormatCondition property 'priority' is not implemented [2=A1>0 | ]
+10: ERR Invalid Rank 0 [5]
+11: OK 5 | 0
+12: OK 9
+13: ERR FormatConditions.Add needs String:= []
+14: ERR FormatConditions.Add needs Formula2:= []
+15: ERR FormatConditions.Add needs Formula2:= []
+16: ERR FormatConditions.Add needs Formula1:= []
+17: ERR FormatConditions.Add Type 99 is not supported (use xlCellValue, xlExpression or xlTextString) []
+18: ERR Subscript out of range []
+19: OK 
+20: ERR FormatConditions property 'frob' is not implemented []
+21: ERR FormatCondition.AboveBelow: not an average rule []
+22: ERR FormatCondition.rank: not a top/bottom rule []
+23: PARSE expected newline, got Dot
+24: PARSE expected newline, got Dot
+25: PARSE expected newline, got LParen
+26: ERR Borders member 'frob' is not implemented []
+27: ERR Subscript out of range []
+28: ERR FormatCondition.Formula1: this rule has no formula []

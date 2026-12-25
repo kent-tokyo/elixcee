@@ -32,4 +32,4 @@ macro_rules! areas {
     )*};
 }
 
-areas!(sort, borders, object, format);
+areas!(sort, borders, object, format, filters, rules, tables);

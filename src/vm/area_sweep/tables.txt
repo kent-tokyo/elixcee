@@ -1,0 +1,26 @@
+0: OK TT23$A$1:$C$3$A$2:$C$3$A$1:$C$1
+1: ERR ListObject property 'showtotals' can't be set [True]
+2: OK $A$2:$C$222Name$B$2:$B$3$B$1:$B$3
+3: ERR Subscript out of range []
+4: ERR Subscript out of range []
+5: ERR Subscript out of range []
+6: ERR ListObject property 'frob' is not implemented []
+7: ERR ListRows property 'frob' is not implemented []
+8: OK 
+9: PARSE expected newline, got Dot
+10: ERR ListRows.Add with a Position inside the table is not supported; add at the end [3]
+11: ERR ListRows.Add with a Position inside the table is not supported; add at the end []
+12: ERR ListObject property 'showtotals' can't be set []
+13: ERR expected a Range [$A$1:$C$5]
+14: OK 1
+15: OK 1Name
+16: ERR Undefined variable: 's' []
+17: ERR 'lo' is not a Collection object variable []
+18: ERR ListObjects.Add needs a Source range []
+19: ERR RangeWrite: invalid address 'T[Qty]' []
+20: ERR Range: invalid address 'T[#TOTALS]' []
+21: ERR Range: invalid address 'T[@QTY]' []
+22: ERR Range: invalid address 'T[ZZ]' []
+23: ERR Subscript out of range []
+24: OK T
+25: ERR ListObject property 'tablestyle' can't be set []
