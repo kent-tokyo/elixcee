@@ -889,7 +889,8 @@ impl PyVm {
     }
 
     /// Undo the most recent explicit cell/range value or formula edit.
-    /// Returns ``True`` when an edit was restored, otherwise ``False``.
+    /// Returns ``True`` when an edit was restored, otherwise ``False``
+    /// (always ``False`` during a transaction).
     pub(super) fn undo(&mut self) -> bool {
         self.inner.undo_edit()
     }

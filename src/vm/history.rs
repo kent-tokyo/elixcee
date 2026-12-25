@@ -4,8 +4,12 @@ use super::*;
 
 impl Vm {
     /// Undo the most recent explicit cell/value or cell/formula edit.
-    /// Returns false when the bounded history is empty.
+    /// Returns false when the bounded history is empty or a transaction is
+    /// active.
     pub fn undo_edit(&mut self) -> bool {
+        if self.edit_transaction.is_some() {
+            return false;
+        }
         let Some(previous) = self.edit_undo.pop() else {
             return false;
         };
@@ -15,8 +19,11 @@ impl Vm {
     }
 
     /// Redo the most recently undone explicit cell edit.
-    /// Returns false when there is no redo entry.
+    /// Returns false when there is no redo entry or a transaction is active.
     pub fn redo_edit(&mut self) -> bool {
+        if self.edit_transaction.is_some() {
+            return false;
+        }
         let Some(next) = self.edit_redo.pop() else {
             return false;
         };
@@ -26,11 +33,11 @@ impl Vm {
     }
 
     pub fn can_undo_edit(&self) -> bool {
-        !self.edit_undo.is_empty()
+        self.edit_transaction.is_none() && !self.edit_undo.is_empty()
     }
 
     pub fn can_redo_edit(&self) -> bool {
-        !self.edit_redo.is_empty()
+        self.edit_transaction.is_none() && !self.edit_redo.is_empty()
     }
 
     /// Start a transaction for explicit cell/formula edits.

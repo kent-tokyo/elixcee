@@ -1,0 +1,33 @@
+name: Formal models
+
+# Only when a model changes, so ordinary PRs do not wait for another runner.
+on:
+  pull_request:
+    paths: ['formal/**', '.github/workflows/formal.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tla:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download TLC
+        run: curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+      - name: Model check
+        working-directory: formal/tla
+        run: |
+          for spec in EditHistory ParallelZip; do
+            java -cp /tmp/tla2tools.jar tlc2.TLC -config "$spec.cfg" "$spec.tla"
+          done
