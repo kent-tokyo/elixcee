@@ -325,7 +325,30 @@ pub(super) fn bessel_y(x: f64, order: usize) -> Result<f64, String> {
     Ok(current)
 }
 
+/// K0 or K1 of an `x` past the reach of the series, from the integral
+/// int_0^inf e^(-x cosh t) cosh(n t) dt by the trapezoidal rule.
+fn bessel_k_integral(x: f64, order: usize) -> f64 {
+    // Past `end` the integrand is below e^-45 of its value at 0.
+    let end = (1.0 + 50.0 / x).acosh();
+    let step = end / 200.0;
+    let at = |i: usize| {
+        let t = i as f64 * step;
+        (-x * t.cosh()).exp() * (order as f64 * t).cosh()
+    };
+    ((1..=200).map(at).sum::<f64>() + at(0) / 2.0) * step
+}
+
 pub(super) fn bessel_k(x: f64, order: usize) -> Result<f64, String> {
+    if x > 2.0 {
+        let (mut previous, mut current) = (bessel_k_integral(x, 0), bessel_k_integral(x, 1));
+        if order == 0 {
+            return Ok(previous);
+        }
+        for n in 1..order {
+            (previous, current) = (current, 2.0 * n as f64 / x * current + previous);
+        }
+        return Ok(current);
+    }
     let i0 = bessel_first_kind(x, 0, true)?;
     let i1 = bessel_first_kind(x, 1, true)?;
     let a = (x / 2.0).ln() + std::f64::consts::EULER_GAMMA;

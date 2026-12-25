@@ -171,6 +171,10 @@ pub(super) fn func_rate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         let delta = f / df;
         r -= delta;
         if delta.abs() < 1e-10 {
+            // A rate of -100% or less per period is no rate.
+            if r <= -1.0 {
+                break;
+            }
             return Ok(Variant::Float(r));
         }
     }
@@ -681,7 +685,9 @@ pub(super) fn year_fraction(first: i64, second: i64, basis: i32) -> f64 {
             if a == 31 || february_end(y1, m1, d1) {
                 a = 30;
             }
-            if b == 31 && a >= 30 {
+            // The end moves back only when the start was a 30th or 31st
+            // itself, not one made so by ending February.
+            if b == 31 && d1 >= 30 {
                 b = 30;
             }
             let months = (y2 - y1) * 12 + m2 as i32 - m1 as i32;
@@ -2049,6 +2055,40 @@ pub(super) fn func_ddb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     Ok(Variant::Float(depreciation))
 }
 
+/// Depreciation between `start` and `end` of an asset declining by
+/// `factor / life` a period, or in a straight line over what is left of
+/// `straight_life` once that is faster.
+fn vdb_span(
+    cost: f64,
+    salvage: f64,
+    (life, straight_life): (f64, f64),
+    (start, end): (f64, f64),
+    factor: f64,
+    no_switch: bool,
+) -> f64 {
+    let mut book = cost;
+    let mut depreciation = 0.0;
+    for period in 0..end.ceil() as usize {
+        let period_start = period as f64;
+        let overlap = (end.min(period_start + 1.0) - start.max(period_start)).max(0.0);
+        let declining = book * factor / life;
+        let straight = if straight_life > period_start {
+            (book - salvage).max(0.0) / (straight_life - period_start)
+        } else {
+            0.0
+        };
+        let full = if overlap == 0.0 || no_switch || declining >= straight {
+            declining
+        } else {
+            straight
+        }
+        .min((book - salvage).max(0.0));
+        depreciation += full * overlap;
+        book -= full;
+    }
+    depreciation
+}
+
 pub(super) fn func_vdb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 5 || args.len() > 7 {
         return Err("VDB requires 5 to 7 arguments".into());
@@ -2092,33 +2132,35 @@ pub(super) fn func_vdb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if end_period > MAX_PERIODS as f64 {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let mut book = cost;
-    let mut depreciation = 0.0;
-    let last_segment = end_period.ceil() as usize;
-    for period in 0..last_segment {
-        let period_start = period as f64;
-        let period_end = period_start + 1.0;
-        let overlap = (end_period.min(period_end) - start_period.max(period_start)).max(0.0);
-        if overlap == 0.0 {
-            let full_declining = (book * factor / life).min((book - salvage).max(0.0));
-            book -= full_declining;
-            continue;
-        }
-        let declining = book * factor / life;
-        let straight = if life > period_start {
-            (book - salvage).max(0.0) / (life - period_start)
-        } else {
-            0.0
-        };
-        let full_depreciation = if no_switch || declining >= straight {
-            declining
-        } else {
-            straight
-        }
-        .min((book - salvage).max(0.0));
-        depreciation += full_depreciation * overlap;
-        book -= full_depreciation;
-    }
+    // Switching to straight line from a fractional start, Excel counts whole
+    // periods from the start, on the value left there.
+    let depreciation = if !no_switch && start_period.fract() != 0.0 {
+        let before = vdb_span(
+            cost,
+            salvage,
+            (life, life),
+            (0.0, start_period),
+            factor,
+            false,
+        );
+        vdb_span(
+            cost - before,
+            salvage,
+            (life, life - start_period),
+            (0.0, end_period - start_period),
+            factor,
+            false,
+        )
+    } else {
+        vdb_span(
+            cost,
+            salvage,
+            (life, life),
+            (start_period, end_period),
+            factor,
+            no_switch,
+        )
+    };
     if depreciation.is_finite() {
         Ok(Variant::Float(depreciation))
     } else {
