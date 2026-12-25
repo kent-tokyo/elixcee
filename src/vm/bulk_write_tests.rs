@@ -153,18 +153,34 @@ fn a_reused_workbook_plan_matches_a_fresh_one() {
         (state % u64::from(limit)) as u32
     };
     let mut reused = 0;
-    for _ in 0..60 {
+    for round in 0..120 {
         let mut vm = Vm::new();
         vm.ensure_sheet("Data");
         vm.ensure_sheet("Out");
-        vm.named_ranges
-            .insert("total".to_string(), "Data!A1:A4".to_string());
+        // Every other round starts with formulas on their own sheet only, so
+        // that no workbook plan is needed until one reaches across.
+        let local = round % 2 == 1;
+        if !local {
+            vm.named_ranges
+                .insert("total".to_string(), "Data!A1:A4".to_string());
+        }
         for _ in 0..80 {
             let sheet = SHEETS[next(3) as usize];
             let (row, col) = (next(8) + 1, next(3) + 1);
             match next(20) {
                 0 | 1 => {
-                    let formula = FORMULAS[next(14) as usize];
+                    // Mostly past the cells other formulas read, where a new
+                    // formula joins the kept plan.
+                    let (row, col) = if next(3) == 0 {
+                        (row, col)
+                    } else {
+                        (next(30) + 1, next(6) + 1)
+                    };
+                    let formula = if local && next(12) != 0 {
+                        ["=A1*2", "=SUM(A1:A8)", "=B2+C3", "=SUM(A:A)"][next(4) as usize]
+                    } else {
+                        FORMULAS[next(14) as usize]
+                    };
                     let previous = std::mem::replace(&mut vm.active_sheet, sheet.to_string());
                     vm.set_cell_formula(row, col, formula).unwrap();
                     vm.active_sheet = previous;
