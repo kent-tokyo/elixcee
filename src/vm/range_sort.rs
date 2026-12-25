@@ -193,7 +193,19 @@ fn is_blank(value: &Variant) -> bool {
 /// lower case first (`a` < `A`), as Excel does.
 fn compare_text(a: &str, b: &str, match_case: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering::*;
-    let folded = a.to_lowercase().cmp(&b.to_lowercase());
+    // A sort does this thousands of times over, so ASCII text is folded as it
+    // is compared; anything else takes the full lower-casing.
+    let folded = if a.is_ascii() && b.is_ascii() {
+        let shared = a.len().min(b.len());
+        a.as_bytes()[..shared]
+            .iter()
+            .zip(&b.as_bytes()[..shared])
+            .map(|(x, y)| x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()))
+            .find(|&order| order != Equal)
+            .unwrap_or_else(|| a.len().cmp(&b.len()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    };
     if folded != Equal || !match_case {
         return folded;
     }
@@ -208,6 +220,14 @@ fn compare_text(a: &str, b: &str, match_case: bool) -> std::cmp::Ordering {
         };
     }
     a.chars().count().cmp(&b.chars().count())
+}
+
+/// The text `value` sorts as, borrowed when it already is text.
+fn sort_text(value: &Variant) -> std::borrow::Cow<'_, str> {
+    match value {
+        Variant::Str(s) => std::borrow::Cow::Borrowed(s),
+        other => vba_to_str(other).into(),
+    }
 }
 
 /// Ascending order of two non-blank values under one key.
@@ -236,7 +256,7 @@ fn compare_values(a: &Variant, b: &Variant, key: &SortKey, match_case: bool) -> 
         _ => match (a, b) {
             (Variant::Boolean(x), Variant::Boolean(y)) => x.cmp(y),
             (Variant::Error(_), Variant::Error(_)) => Equal,
-            _ => compare_text(&vba_to_str(a), &vba_to_str(b), match_case),
+            _ => compare_text(&sort_text(a), &sort_text(b), match_case),
         },
     }
 }
@@ -389,7 +409,7 @@ impl Vm {
         let sheet = key.to_lowercase();
         let grid = self.read_rect(&sheet, r1, c1, r2, c2);
         // Work on lines: rows for top-to-bottom, columns for left-to-right.
-        let lines = if left_to_right { transpose(grid) } else { grid };
+        let mut lines = if left_to_right { transpose(grid) } else { grid };
         let base = if left_to_right { r1 } else { c1 };
         let offsets: Vec<usize> = keys
             .iter()
@@ -437,7 +457,10 @@ impl Vm {
                     .collect()
             })
             .unwrap_or_default();
-        let data: Vec<Vec<Variant>> = order.iter().map(|&i| lines[i].clone()).collect();
+        let data: Vec<Vec<Variant>> = order
+            .iter()
+            .map(|&i| std::mem::take(&mut lines[i]))
+            .collect();
         let start = (if left_to_right { c1 } else { r1 }) + skip as u32;
         if left_to_right {
             self.write_rect(&sheet, (r1, start), &transpose(data));

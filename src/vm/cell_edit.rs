@@ -183,15 +183,19 @@ impl Vm {
         );
         self.record_cell_edit_history(sheet, area);
         let mut spill_changed = Vec::new();
-        for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
-                self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+        if self.spill_rects.get(sheet).is_some_and(|r| !r.is_empty()) {
+            for row in area.start_row..=area.end_row {
+                for col in area.start_col..=area.end_col {
+                    self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+                }
             }
         }
         self.formula_plan.remove(sheet);
         self.recalc_pending.insert(sheet.to_string());
         self.formula_dirty_cells.remove(sheet);
-        self.sheet_cells_mut(sheet)
+        // Each map is looked up once, not once a cell.
+        let cells = self
+            .sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
         let mut array_index = 0;
         for row in area.start_row..=area.end_row {
@@ -203,29 +207,30 @@ impl Vm {
                         value
                     })
                     .unwrap_or_else(|| value.clone());
-                self.sheet_cells_mut(sheet)
-                    .expect("sheet existence checked above")
-                    .insert(
-                        (row, col),
-                        CellContent {
-                            formula: None,
-                            value: cell_value,
-                        },
-                    );
-                self.formula_ast_cache
-                    .entry(sheet.to_string())
-                    .or_default()
-                    .remove(&(row, col));
-                self.workbook_formula_dirty
-                    .entry(sheet.to_string())
-                    .or_default()
-                    .insert((row, col));
+                cells.insert(
+                    (row, col),
+                    CellContent {
+                        formula: None,
+                        value: cell_value,
+                    },
+                );
             }
         }
-        self.workbook_formula_dirty
+        if let Some(asts) = self.formula_ast_cache.get_mut(sheet) {
+            asts.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+        let dirty = self
+            .workbook_formula_dirty
             .entry(sheet.to_string())
-            .or_default()
-            .extend(spill_changed);
+            .or_default();
+        // The structure flag set below makes the next workbook recalculation
+        // a full one, so a large area need not be remembered cell by cell.
+        if u64::from(area.rows()) * u64::from(area.cols()) <= 4096 {
+            for row in area.start_row..=area.end_row {
+                dirty.extend((area.start_col..=area.end_col).map(|col| (row, col)));
+            }
+        }
+        dirty.extend(spill_changed);
         self.workbook_formula_tracking_valid = true;
         self.workbook_formula_structure_dirty = true;
         self.dispatch_worksheet_change_after_range_write(sheet, area)

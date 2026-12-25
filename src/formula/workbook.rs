@@ -20,6 +20,8 @@ type SheetCells = CellMap;
 type NodeKey = (String, u32, u32);
 /// A range `(r1, c1, r2, c2)` and the formula node that reads it.
 type RangeReader = (u32, u32, u32, u32, usize);
+/// One sheet's formula nodes by column, as `(row, node)` in row order.
+type Column = std::collections::BTreeMap<u32, Vec<(u32, usize)>>;
 
 pub(crate) const SHEET_ROW_STRIDE: u32 = 2_000_000;
 
@@ -328,7 +330,7 @@ pub(crate) fn recalculate(
     // A plan kept from the last pass serves again while no formula, name or
     // sheet has changed: only the changed values need copying into it.
     if let Some(cache) = cache.as_deref_mut()
-        && let Some(mut plan) = cache.0.take()
+        && let Some(mut plan) = cache.plan.take()
         && let Some(changed) = plan.follow(
             sheets,
             named_ranges,
@@ -349,7 +351,7 @@ pub(crate) fn recalculate(
             plan.evaluate(sheets, dirty_cells, pass, Default::default())?;
         }
         plan.watch(sheets);
-        cache.0 = Some(plan);
+        cache.plan = Some(plan);
         return Ok(true);
     }
     // Parsing every formula only to learn that the active-sheet plan applies
@@ -358,9 +360,16 @@ pub(crate) fn recalculate(
     if named_ranges.is_empty()
         && structured_ranges.is_empty()
         && scoped_named_ranges.values().all(HashMap::is_empty)
-        && !may_cross_sheets(sheets)
     {
-        return Ok(false);
+        // The verdict is kept, so a macro that writes and reads in a loop
+        // does not look through every cell on each pass.
+        let crosses = match cache.as_deref_mut() {
+            Some(cache) => cache.local.crosses_sheets(sheets),
+            None => may_cross_sheets(sheets),
+        };
+        if !crosses {
+            return Ok(false);
+        }
     }
     let order = tab_order(sheets, sheet_order);
     // Sheets are numbered in lower-case name order, so node keys sort as the
@@ -469,8 +478,7 @@ pub(crate) fn recalculate(
     let index: HashMap<(u32, u32, u32), usize> =
         keys.iter().enumerate().map(|(i, &key)| (key, i)).collect();
     // Formula nodes by sheet and column, each column ordered by row.
-    let mut columns: Vec<std::collections::BTreeMap<u32, Vec<(u32, usize)>>> =
-        vec![Default::default(); sorted_sheets.len()];
+    let mut columns: Vec<Column> = vec![Default::default(); sorted_sheets.len()];
     for (i, &(sheet, row, col)) in keys.iter().enumerate() {
         columns[sheet as usize]
             .entry(col)
@@ -549,7 +557,8 @@ pub(crate) fn recalculate(
     }
     // Preserve the existing best-effort cycle behavior: cyclic formulas are
     // evaluated after acyclic formulas using their previous cached values.
-    if evaluation.len() != count {
+    let has_cycle = evaluation.len() != count;
+    if has_cycle {
         evaluation.extend((0..count).filter(|&i| indegree[i] != 0));
     }
     // Formulas a full recalculation must redo even when nothing they refer
@@ -567,6 +576,7 @@ pub(crate) fn recalculate(
     let (indirect, mut evaluation): (Vec<_>, Vec<_>) = evaluation
         .into_iter()
         .partition(|&i| contains_indirect(&exprs[i]));
+    let indirect_count = indirect.len();
     evaluation.extend(indirect);
 
     // `A1#` re-evaluates the anchor's formula, so keep every remapped
@@ -594,6 +604,11 @@ pub(crate) fn recalculate(
         offsets,
         merged,
         keys,
+        index,
+        columns,
+        added_children: HashMap::new(),
+        indirect_count,
+        has_cycle,
         remapped: vec![false; count],
         exprs,
         readers,
@@ -615,7 +630,7 @@ pub(crate) fn recalculate(
         plan.scoped_named_ranges = scoped_named_ranges.clone();
         plan.structured_ranges = structured_ranges.clone();
         plan.watch(sheets);
-        cache.0 = Some(plan);
+        cache.plan = Some(plan);
     }
     Ok(true)
 }
@@ -626,12 +641,16 @@ const MAX_PLAN_CELLS: usize = 500_000;
 /// The plan of the last workbook recalculation, if it can be used again. A
 /// cloned interpreter starts without one.
 #[derive(Default)]
-pub(crate) struct PlanCache(Option<Box<WorkbookPlan>>);
+pub(crate) struct PlanCache {
+    plan: Option<Box<WorkbookPlan>>,
+    /// Used while the workbook needs no plan.
+    local: LocalVerdict,
+}
 
 impl PlanCache {
     #[cfg(test)]
     pub(crate) fn is_some(&self) -> bool {
-        self.0.is_some()
+        self.plan.is_some()
     }
 }
 
@@ -673,6 +692,16 @@ struct WorkbookPlan {
     offsets: HashMap<String, u32>,
     merged: SheetCells,
     keys: Vec<(u32, u32, u32)>,
+    /// The node of each entry of `keys`.
+    index: HashMap<(u32, u32, u32), usize>,
+    columns: Vec<Column>,
+    /// Dependents of a node that joined after `children` was laid out.
+    added_children: HashMap<usize, Vec<usize>>,
+    /// How many `INDIRECT` formulas end `evaluation`.
+    indirect_count: usize,
+    /// Cyclic formulas are evaluated in key order, which an added one
+    /// would not take its place in.
+    has_cycle: bool,
     exprs: Vec<FormulaExpr>,
     /// Whether `exprs[i]` already points into the merged map.
     remapped: Vec<bool>,
@@ -699,26 +728,37 @@ impl WorkbookPlan {
         structured_ranges: &HashMap<String, String>,
         sheet_order: Option<&[String]>,
     ) -> Option<Vec<(u32, u32, u32)>> {
+        let order = tab_order(sheets, sheet_order);
         if self.named_ranges != *named_ranges
             || self.scoped_named_ranges != *scoped_named_ranges
             || self.structured_ranges != *structured_ranges
             || sheets.len() != self.layout.len()
-            || tab_order(sheets, sheet_order).names != self.order
+            || order.names != self.order
         {
             return None;
         }
         let mut all = Vec::new();
-        for (id, sheet) in self.layout.iter().enumerate() {
+        for id in 0..self.layout.len() {
+            let sheet = &self.layout[id];
+            let offset = sheet.offset;
             let cells = sheets.get_mut(&sheet.name)?;
             let changed = cells.take_log(sheet.token)?;
             for (row, col) in changed {
-                let mapped_row = row.checked_add(sheet.offset)?;
+                let mapped_row = row.checked_add(offset)?;
                 all.push((id as u32, row, col));
                 let key = (mapped_row, col);
                 let cell = cells.get(&(row, col));
                 let formula = |cell: Option<&CellContent>| cell.and_then(|c| c.formula.clone());
-                if formula(self.merged.get(&key)) != formula(cell) {
-                    return None;
+                let new = formula(cell);
+                let old = formula(self.merged.get(&key));
+                if old != new {
+                    // A formula in a cell that had none can join the plan.
+                    let (None, Some(source)) = (old, new) else {
+                        return None;
+                    };
+                    if !self.add_formula(id as u32, row, col, &source, &order) {
+                        return None;
+                    }
                 }
                 match cell {
                     Some(cell) => {
@@ -731,6 +771,102 @@ impl WorkbookPlan {
             }
         }
         Some(all)
+    }
+
+    /// Adds the formula `source`, new at `(row, col)` of sheet `id`, as the
+    /// last to evaluate. Returns `false`, leaving the plan as it was, when
+    /// something already reads that cell, so the order would change.
+    fn add_formula(&mut self, id: u32, row: u32, col: u32, source: &str, order: &TabOrder) -> bool {
+        let sheet = &self.layout[id as usize].name;
+        let covers =
+            |&(r1, c1, r2, c2, _): &RangeReader| r1 <= row && row <= r2 && c1 <= col && col <= c2;
+        if self.has_cycle
+            || self.readers.contains_key(&(id, row, col))
+            || self.range_readers[id as usize].iter().any(covers)
+        {
+            return false;
+        }
+        let normalized;
+        let source = if self.structured_ranges.is_empty() {
+            source
+        } else {
+            normalized = normalize_structured_refs(source, &self.structured_ranges, sheet, row);
+            &normalized
+        };
+        // Text that doesn't parse is kept in the cell and never evaluated.
+        let Ok(mut expr) = parse(source) else {
+            return true;
+        };
+        if contains_3d(&expr) {
+            expr = expand_3d(expr, order);
+        }
+        let local_names = self.scoped_named_ranges.get(&sheet.to_lowercase());
+        let Ok(expr) = expand_named_ranges(expr, &self.named_ranges, local_names) else {
+            return true;
+        };
+        if contains_anchor_array(&expr) {
+            return false;
+        }
+        let sheet_ids: HashMap<String, u32> = (0u32..)
+            .zip(&self.layout)
+            .map(|(id, layout)| (layout.name.to_lowercase(), id))
+            .collect();
+        let sheet_ids: HashMap<&str, u32> = sheet_ids
+            .iter()
+            .map(|(name, &id)| (name.as_str(), id))
+            .collect();
+        let (mut refs, mut ranges) = (Vec::new(), Vec::new());
+        collect_node_inputs(&expr, id, &sheet_ids, &mut refs, &mut ranges);
+        refs.sort_unstable();
+        refs.dedup();
+        // A formula that reads itself starts a cycle.
+        if refs.contains(&(id, row, col))
+            || ranges
+                .iter()
+                .any(|&(sheet, r1, c1, r2, c2)| sheet == id && covers(&(r1, c1, r2, c2, 0)))
+        {
+            return false;
+        }
+        let node = self.keys.len();
+        let mut inputs = Vec::new();
+        for reference in refs {
+            if let Some(&j) = self.index.get(&reference) {
+                inputs.push(j);
+            }
+            self.readers.entry(reference).or_default().push(node);
+        }
+        for (sheet, r1, c1, r2, c2) in ranges {
+            self.range_readers[sheet as usize].push((r1, c1, r2, c2, node));
+            for (_, rows) in self.columns[sheet as usize].range(c1..=c2) {
+                let start = rows.partition_point(|&(row, _)| row < r1);
+                inputs.extend(
+                    rows[start..]
+                        .iter()
+                        .take_while(|&&(row, _)| row <= r2)
+                        .map(|&(_, j)| j),
+                );
+            }
+        }
+        inputs.sort_unstable();
+        inputs.dedup();
+        for j in inputs {
+            self.added_children.entry(j).or_default().push(node);
+        }
+        let column = self.columns[id as usize].entry(col).or_default();
+        column.insert(column.partition_point(|&(r, _)| r < row), (row, node));
+        self.index.insert((id, row, col), node);
+        self.keys.push((id, row, col));
+        self.starts.push(self.children.len());
+        if eval::is_whole_line(&expr) || !reads_only_its_references(&expr) {
+            self.always.push(node);
+        }
+        let indirect = contains_indirect(&expr);
+        let at = self.evaluation.len() - if indirect { 0 } else { self.indirect_count };
+        self.evaluation.insert(at, node);
+        self.indirect_count += usize::from(indirect);
+        self.remapped.push(false);
+        self.exprs.push(expr);
+        true
     }
 
     /// Starts following the sheets' changes from here, leaving out the
@@ -769,7 +905,7 @@ impl WorkbookPlan {
             }
             for &(sheet, row, col) in changed {
                 // A formula cell whose cached value was overwritten.
-                if let Ok(i) = self.keys.binary_search(&(sheet, row, col)) {
+                if let Some(&i) = self.index.get(&(sheet, row, col)) {
                     queue.push_back(i);
                 }
                 read_by(sheet, row, col, &mut queue);
@@ -795,6 +931,9 @@ impl WorkbookPlan {
                             .iter()
                             .copied(),
                     );
+                    if let Some(added) = self.added_children.get(&i) {
+                        queue.extend(added.iter().copied());
+                    }
                 }
             }
             selected
@@ -1068,15 +1207,58 @@ fn may_cross_sheets(sheets: &HashMap<String, SheetCells>) -> bool {
         cells
             .iter()
             .filter_map(|(_, cell)| cell.formula.as_deref())
-            .any(|source| {
-                source.contains('!')
-                    || (several
-                        && source
-                            .as_bytes()
-                            .windows(8)
-                            .any(|word| word.eq_ignore_ascii_case(b"INDIRECT")))
-            })
+            .any(|source| formula_may_cross(source, several))
     })
+}
+
+fn formula_may_cross(source: &str, several: bool) -> bool {
+    source.contains('!')
+        || (several
+            && source
+                .as_bytes()
+                .windows(8)
+                .any(|word| word.eq_ignore_ascii_case(b"INDIRECT")))
+}
+
+/// The sheets last found to have no formula that [`may_cross_sheets`], each
+/// with the change log that says which cells to look at again.
+#[derive(Default)]
+struct LocalVerdict(Vec<(String, u64)>);
+
+impl LocalVerdict {
+    fn crosses_sheets(&mut self, sheets: &mut HashMap<String, SheetCells>) -> bool {
+        if self.still_local(sheets) {
+            return false;
+        }
+        self.0.clear();
+        if may_cross_sheets(sheets) {
+            return true;
+        }
+        self.0 = sheets
+            .iter_mut()
+            .map(|(name, cells)| (name.clone(), cells.start_log()))
+            .collect();
+        false
+    }
+
+    fn still_local(&self, sheets: &mut HashMap<String, SheetCells>) -> bool {
+        let several = sheets.len() > 1;
+        sheets.len() == self.0.len()
+            && self.0.iter().all(|(name, token)| {
+                let Some(cells) = sheets.get_mut(name) else {
+                    return false;
+                };
+                let Some(changed) = cells.take_log(*token) else {
+                    return false;
+                };
+                changed.iter().all(|key| {
+                    cells
+                        .get(key)
+                        .and_then(|cell| cell.formula.as_deref())
+                        .is_none_or(|source| !formula_may_cross(source, several))
+                })
+            })
+    }
 }
 
 pub(crate) fn normalize_structured_refs(
