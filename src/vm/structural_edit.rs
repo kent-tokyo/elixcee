@@ -1605,6 +1605,42 @@ impl Vm {
         Ok(())
     }
 
+    /// Checks that `edit` is allowed on sheet `key`, then moves everything
+    /// that follows the cells: formulas, ranges, per-row or per-column state.
+    fn apply_structural_shifts(
+        &mut self,
+        key: &str,
+        axis: formula::RefAxis,
+        edit: formula::StructuralEdit,
+    ) -> Result<(), String> {
+        self.check_structural_edit(key, axis, edit)?;
+        self.ooxml_structural_edit_dirty = true;
+        self.sheet_rename_only = false;
+        self.rewrite_loaded_named_ranges_for_structural_edit(key, axis, edit);
+        self.rewrite_formulas_for_structural_edit(key, axis, edit);
+        self.shift_merged_ranges_for_structural_edit(key, axis, edit);
+        self.shift_tables_for_structural_edit(key, axis, edit);
+        self.shift_range_objects_for_structural_edit(key, axis, edit);
+        self.shift_data_validations_for_structural_edit(key, axis, edit);
+        self.shift_special_cells_metadata_for_structural_edit(key, axis, edit);
+        self.shift_autofilters_for_structural_edit(key, axis, edit);
+        self.shift_hidden_intervals_for_structural_edit(key, axis, edit);
+        self.shift_outlines_for_structural_edit(key, axis, edit);
+        self.shift_page_breaks_for_structural_edit(key, axis, edit);
+        self.shift_cell_metadata_for_structural_edit(key, axis, edit);
+        match axis {
+            formula::RefAxis::Row => {
+                self.shift_row_heights_for_structural_edit(key, edit);
+                self.shift_row_styles_for_structural_edit(key, edit);
+            }
+            formula::RefAxis::Col => {
+                self.shift_column_widths_for_structural_edit(key, edit);
+                self.shift_column_styles_for_structural_edit(key, edit);
+            }
+        }
+        Ok(())
+    }
+
     /// `insert_rows`'s sheet-parameterized sibling (backs Python's
     /// `insert_rows(..., sheet=None)`). `insert_rows` below just forwards here with
     /// `key = active_sheet` -- VBA's `RowColInsert`/`RangeInsert` call sites don't
@@ -1622,23 +1658,7 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(key, key)?;
         let edit = formula::StructuralEdit::insert(formula::RefAxis::Row, first, count);
-        self.check_structural_edit(key, formula::RefAxis::Row, edit)?;
-        self.ooxml_structural_edit_dirty = true;
-        self.sheet_rename_only = false;
-        self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_tables_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_page_breaks_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_row_heights_for_structural_edit(key, edit);
-        self.shift_row_styles_for_structural_edit(key, edit);
+        self.apply_structural_shifts(key, formula::RefAxis::Row, edit)?;
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
         };
@@ -1685,23 +1705,7 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(key, key)?;
         let edit = formula::StructuralEdit::Delete { at: first, count };
-        self.check_structural_edit(key, formula::RefAxis::Row, edit)?;
-        self.ooxml_structural_edit_dirty = true;
-        self.sheet_rename_only = false;
-        self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_tables_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_page_breaks_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Row, edit);
-        self.shift_row_heights_for_structural_edit(key, edit);
-        self.shift_row_styles_for_structural_edit(key, edit);
+        self.apply_structural_shifts(key, formula::RefAxis::Row, edit)?;
         let last = first + count - 1;
         let Some(cells) = self.sheet_cells_mut(key) else {
             return Ok(());
@@ -1794,23 +1798,7 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(key, key)?;
         let edit = formula::StructuralEdit::Delete { at: first, count };
-        self.check_structural_edit(key, formula::RefAxis::Col, edit)?;
-        self.ooxml_structural_edit_dirty = true;
-        self.sheet_rename_only = false;
-        self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_tables_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_page_breaks_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_column_widths_for_structural_edit(key, edit);
-        self.shift_column_styles_for_structural_edit(key, edit);
+        self.apply_structural_shifts(key, formula::RefAxis::Col, edit)?;
         let last = first + count - 1;
         let to_move: Vec<((u32, u32), CellContent)> = self
             .get_sheet_cells(key)
@@ -1851,23 +1839,7 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_sheet_not_protected(key, key)?;
         let edit = formula::StructuralEdit::insert(formula::RefAxis::Col, first, count);
-        self.check_structural_edit(key, formula::RefAxis::Col, edit)?;
-        self.ooxml_structural_edit_dirty = true;
-        self.sheet_rename_only = false;
-        self.rewrite_loaded_named_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.rewrite_formulas_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_merged_ranges_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_tables_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_range_objects_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_data_validations_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_special_cells_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_autofilters_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_hidden_intervals_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_outlines_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_page_breaks_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_cell_metadata_for_structural_edit(key, formula::RefAxis::Col, edit);
-        self.shift_column_widths_for_structural_edit(key, edit);
-        self.shift_column_styles_for_structural_edit(key, edit);
+        self.apply_structural_shifts(key, formula::RefAxis::Col, edit)?;
         let to_move: Vec<((u32, u32), CellContent)> = self
             .get_sheet_cells(key)
             .into_iter()

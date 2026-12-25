@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// `color` as six upper-case hex digits, with or without a leading `#`.
+fn rgb_hex(color: &str, kind: &str) -> Result<String, String> {
+    let color = color.strip_prefix('#').unwrap_or(color);
+    if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!(
+            "chart series {kind} color must be a 6-digit RGB hex string"
+        ));
+    }
+    Ok(color.to_ascii_uppercase())
+}
+
 impl Vm {
     /// Checks that a queued part edit has a source workbook and names a part
     /// under `dir`.
@@ -37,6 +48,15 @@ impl Vm {
             .or_default()
     }
 
+    /// The pending edit for one series of `chart_part`, created empty.
+    fn series_edit(&mut self, chart_part: &str, series_index: usize) -> &mut ChartSeriesEdit {
+        self.chart_series_edits
+            .entry(chart_part.to_string())
+            .or_default()
+            .entry(series_index)
+            .or_default()
+    }
+
     /// Queue a bounded edit to an existing chart series. This changes only
     /// the category/value formula elements in the named chart part; chart
     /// drawing geometry, caches, and relationships remain untouched.
@@ -66,23 +86,7 @@ impl Vm {
                 }
             }
         }
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.categories = categories.map(ToOwned::to_owned);
         edit.values = values.map(ToOwned::to_owned);
         Ok(())
@@ -408,23 +412,7 @@ impl Vm {
         if name_formula.chars().any(|c| c.is_control()) {
             return Err("chart series name formula contains a control character".to_string());
         }
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.name = Some(name_formula.to_string());
         Ok(())
     }
@@ -436,14 +424,12 @@ impl Vm {
         series_index: usize,
         symbol: &str,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err(
-                "chart series marker edits require a loaded XLSX/XLSM workbook".to_string(),
-            );
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series marker edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if !matches!(
             symbol,
             "circle"
@@ -460,23 +446,7 @@ impl Vm {
         ) {
             return Err("chart marker symbol is not a supported DrawingML value".to_string());
         }
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.marker_symbol = Some(symbol.to_string());
         Ok(())
     }
@@ -488,34 +458,16 @@ impl Vm {
         series_index: usize,
         size: u32,
     ) -> Result<(), String> {
-        if self.loaded_workbook_path.is_none() {
-            return Err(
-                "chart series marker edits require a loaded XLSX/XLSM workbook".to_string(),
-            );
-        }
-        if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
-            return Err("chart_part must be an xl/charts/*.xml path".to_string());
-        }
+        self.require_part(
+            chart_part,
+            "xl/charts/",
+            "chart series marker edits require a loaded XLSX/XLSM workbook",
+            "chart_part must be an xl/charts/*.xml path",
+        )?;
         if !(2..=72).contains(&size) {
             return Err("chart marker size must be in the range 2..=72".to_string());
         }
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.marker_size = Some(size);
         Ok(())
     }
@@ -533,23 +485,7 @@ impl Vm {
             "chart series edits require a loaded XLSX/XLSM workbook",
             "chart_part must be an xl/charts/*.xml path",
         )?;
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.smooth = Some(smooth);
         Ok(())
     }
@@ -567,23 +503,7 @@ impl Vm {
             "chart series edits require a loaded XLSX/XLSM workbook",
             "chart_part must be an xl/charts/*.xml path",
         )?;
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.invert_if_negative = Some(enabled);
         Ok(())
     }
@@ -601,23 +521,7 @@ impl Vm {
             "chart series edits require a loaded XLSX/XLSM workbook",
             "chart_part must be an xl/charts/*.xml path",
         )?;
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.deleted = Some(deleted);
         Ok(())
     }
@@ -664,23 +568,7 @@ impl Vm {
                 }
             }
         }
-        let edit = self
-            .chart_series_edits
-            .entry(chart_part.to_string())
-            .or_default()
-            .entry(series_index)
-            .or_insert_with(|| ChartSeriesEdit {
-                name: None,
-                categories: None,
-                values: None,
-                marker_symbol: None,
-                marker_size: None,
-                smooth: None,
-                invert_if_negative: None,
-                deleted: None,
-                category_cache: None,
-                value_cache: None,
-            });
+        let edit = self.series_edit(chart_part, series_index);
         edit.category_cache = categories;
         edit.value_cache = values;
         Ok(())
@@ -701,14 +589,11 @@ impl Vm {
             "chart series edits require a loaded XLSX/XLSM workbook",
             "chart_part must be an xl/charts/*.xml path",
         )?;
-        let color = color.strip_prefix('#').unwrap_or(color);
-        if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("chart series line color must be a 6-digit RGB hex string".to_string());
-        }
+        let color = rgb_hex(color, "line")?;
         self.chart_series_line_color_edits
             .entry(chart_part.to_string())
             .or_default()
-            .insert(series_index, color.to_ascii_uppercase());
+            .insert(series_index, color);
         Ok(())
     }
 
@@ -727,14 +612,11 @@ impl Vm {
             "chart series edits require a loaded XLSX/XLSM workbook",
             "chart_part must be an xl/charts/*.xml path",
         )?;
-        let color = color.strip_prefix('#').unwrap_or(color);
-        if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("chart series fill color must be a 6-digit RGB hex string".to_string());
-        }
+        let color = rgb_hex(color, "fill")?;
         self.chart_series_fill_color_edits
             .entry(chart_part.to_string())
             .or_default()
-            .insert(series_index, color.to_ascii_uppercase());
+            .insert(series_index, color);
         Ok(())
     }
 

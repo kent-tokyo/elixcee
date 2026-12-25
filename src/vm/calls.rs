@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// Values, ByRef targets and omitted parameters of a value-only call.
+type ScalarArgs = (Vec<Variant>, Vec<Option<String>>, HashSet<String>);
+/// The body's result, then a Function's scalar or object return value.
+type BodyOutcome = (Result<(), String>, Option<Variant>, Option<ObjectRef>);
+
+#[derive(Clone, Copy)]
+enum ProcedureKind<'a> {
+    Sub,
+    Function(Option<&'a str>),
+    ObjectFunction(&'a str),
+}
+
+impl ProcedureKind<'_> {
+    fn label(self) -> &'static str {
+        match self {
+            ProcedureKind::Sub => "Sub",
+            _ => "Function",
+        }
+    }
+
+    fn exits_on(self, flag: &ExitKind) -> bool {
+        match self {
+            ProcedureKind::Sub => matches!(flag, ExitKind::Sub),
+            _ => matches!(flag, ExitKind::Function | ExitKind::Sub),
+        }
+    }
+}
+
 impl Vm {
     pub(super) fn argument_failure(
         &mut self,
@@ -555,6 +583,264 @@ impl Vm {
         )
     }
 
+    /// Evaluates the call-site arguments of a procedure with no object
+    /// parameters and runs it through the value binder.
+    fn bind_scalar_args(
+        &mut self,
+        sig: Signature<'_>,
+        args: &[Expr],
+    ) -> Result<ScalarArgs, String> {
+        let normalized_args = normalize_named_args(sig.params, sig.modes, args)
+            .map_err(|message| self.argument_failure(sig.name, 0, None, message))?;
+        let args = &normalized_args[..];
+        if let Some(required) = sig.arity_mismatch(args.len()) {
+            return Err(self.argument_failure(
+                sig.name,
+                0,
+                None,
+                format!(
+                    "'{}' expects {} argument(s), got {}",
+                    sig.name,
+                    required,
+                    args.len()
+                ),
+            ));
+        }
+        let mut values = Vec::with_capacity(args.len());
+        let mut targets = Vec::with_capacity(args.len());
+        let mut missing = HashSet::new();
+        let mut arg_index = 0;
+        for (index, mode) in sig.modes.iter().enumerate() {
+            if matches!(mode, ParamMode::ParamArray) {
+                let rest = args[arg_index..]
+                    .iter()
+                    .map(|expr| self.eval_expr(expr))
+                    .collect::<Result<Vec<_>, _>>()?;
+                values.push(Variant::Array(rest.into()));
+                targets.push(None);
+                arg_index = args.len();
+                continue;
+            }
+            let param = sig.params.get(index).map(String::as_str);
+            let type_name = sig.types.get(index).and_then(Option::as_deref);
+            let supplied = args.get(arg_index);
+            if supplied.is_some() {
+                arg_index += 1;
+            }
+            let (value, target) = match supplied.filter(|e| !matches!(e, Expr::OmittedArg)) {
+                None => {
+                    let Some(default) = optional_default(mode) else {
+                        return Err(self.missing_argument(sig, index));
+                    };
+                    let value = match default {
+                        Some(default) => self.eval_expr(default)?,
+                        None => Self::default_module_variable(type_name),
+                    };
+                    missing.insert(sig.params[index].clone());
+                    (value, None)
+                }
+                Some(expr) => {
+                    let target = self
+                        .scalar_byref_target(mode, expr, sig.name, index + 1)
+                        .map_err(|message| {
+                            self.argument_failure(sig.name, index + 1, param, message)
+                        })?;
+                    (self.eval_expr(expr)?, target)
+                }
+            };
+            values.push(self.coerce_call_argument(sig.name, index + 1, param, value, type_name)?);
+            targets.push(target);
+        }
+        Ok((values, targets, missing))
+    }
+
+    /// The object-aware counterpart of `bind_scalar_args`.
+    fn bind_module_object_args(
+        &mut self,
+        sig: Signature<'_>,
+        args: &[Expr],
+    ) -> Result<BoundArgs, String> {
+        let normalized_args = normalize_named_args(sig.params, sig.modes, args)
+            .map_err(|message| self.argument_failure(sig.name, 0, None, message))?;
+        let args = &normalized_args[..];
+        if let Some(required) = sig.arity_mismatch(args.len()) {
+            return Err(self.argument_failure(
+                sig.name,
+                0,
+                None,
+                format!(
+                    "'{}' expects at least {} argument(s), got {}",
+                    sig.name,
+                    required,
+                    args.len()
+                ),
+            ));
+        }
+        self.bind_object_args(sig, args, Binder::Module)
+    }
+
+    /// Runs a module procedure whose arguments are already bound in an
+    /// object-aware way, then writes the ByRef arguments back. The outer
+    /// `Err` is a write-back failure; the inner result is the body's.
+    fn run_object_bound(
+        &mut self,
+        sig: Signature<'_>,
+        module_name: &Option<String>,
+        body: &[SpannedStmt],
+        bound: BoundArgs,
+        kind: ProcedureKind<'_>,
+    ) -> Result<BodyOutcome, String> {
+        let BoundArgs {
+            values,
+            scalar_targets,
+            object_targets,
+            missing,
+        } = bound;
+        let entered_frame = self.enter_local_frame();
+        self.bind_runtime_args(sig.params, sig.types, values);
+        let return_name = sig.name.to_string();
+        match kind {
+            ProcedureKind::Sub => {}
+            // the return value starts as its type's default, so the body can
+            // read it before assigning (`F = F + x`) and an unassigned Long is 0
+            ProcedureKind::Function(return_type) => {
+                self.variables.insert(
+                    return_name.clone(),
+                    Self::default_module_variable(return_type),
+                );
+            }
+            ProcedureKind::ObjectFunction(return_type) => {
+                self.object_variable_types
+                    .insert(return_name.clone(), return_type.to_string());
+            }
+        }
+        let previous_scope = self.enter_module_scope(module_name);
+        self.call_stack.push(CallFrame {
+            procedure_name: return_name.clone(),
+            error_mode: ErrorMode::Disabled,
+        });
+        if self.tracing() {
+            self.record_trace("entry", None, format!("{} {}", kind.label(), sig.name));
+        }
+        self.byref_aliases
+            .push(self.shared_byref_targets(sig.params, &scalar_targets));
+        self.object_byref_aliases
+            .push(alias_map(sig.params, &object_targets));
+        self.missing_parameter_frames.push(missing);
+        let result = self.exec_body(body, |flag| kind.exits_on(flag));
+        self.missing_parameter_frames.pop();
+        self.object_byref_aliases.pop();
+        self.byref_aliases.pop();
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("{} {}", kind.label(), sig.name),
+            );
+        }
+        self.call_stack.pop();
+        self.leave_module_scope(previous_scope);
+
+        let mut return_value = None;
+        let mut return_object = None;
+        match kind {
+            ProcedureKind::Sub => {}
+            ProcedureKind::Function(_) => return_value = self.variables.remove(&return_name),
+            ProcedureKind::ObjectFunction(_) => {
+                return_object = self.object_variables.remove(&return_name)
+            }
+        }
+        let updated_scalar = self.param_values(sig.params);
+        let updated_object = self.param_objects(sig.params);
+        self.leave_local_frame(entered_frame);
+        self.write_back_scalars(&scalar_targets, updated_scalar, sig.types)?;
+        self.write_back_objects(&object_targets, updated_object)?;
+        Ok((result, return_value, return_object))
+    }
+
+    /// Runs a module procedure with value arguments; returns a Function's
+    /// result.
+    #[allow(clippy::too_many_arguments)]
+    fn run_value_bound(
+        &mut self,
+        sig: Signature<'_>,
+        module_name: &Option<String>,
+        body: &[SpannedStmt],
+        args: Vec<Variant>,
+        byref_targets: &[Option<String>],
+        missing: &HashSet<String>,
+        kind: ProcedureKind<'_>,
+    ) -> Result<Option<Variant>, String> {
+        self.check_call_depth()?;
+        for value in &args {
+            self.check_variant_budget(value)?;
+        }
+        let entered_frame = self.enter_local_frame();
+        for (p, v) in sig.params.iter().zip(args) {
+            self.variables.insert(p.clone(), v);
+        }
+        if let ProcedureKind::Function(return_type) = kind {
+            self.variables.insert(
+                sig.name.to_string(),
+                Self::default_module_variable(return_type),
+            );
+        }
+        // A fresh frame per call — real VBA's `On Error` scope is the
+        // procedure, not the call site, so this callee starts with no
+        // active handler regardless of what the caller's own frame has set
+        // (see `exec_body`'s doc comment). Popped before propagating any
+        // error, so the caller's own frame is what a failure that escapes
+        // this call is actually checked against.
+        self.call_stack.push(CallFrame {
+            procedure_name: sig.name.to_string(),
+            error_mode: ErrorMode::Disabled,
+        });
+        if self.tracing() {
+            self.record_trace("entry", None, format!("{} {}", kind.label(), sig.name));
+        }
+        let previous_scope = self.enter_module_scope(module_name);
+        self.missing_parameter_frames.push(missing.clone());
+        self.byref_aliases
+            .push(self.shared_byref_targets(sig.params, byref_targets));
+        self.active_static_names.push(Vec::new());
+        let result = self.exec_body(body, |flag| kind.exits_on(flag));
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("{} {}", kind.label(), sig.name),
+            );
+        }
+        let static_names = self.active_static_names.pop().unwrap_or_default();
+        for name in static_names {
+            if let Some(value) = self.variables.get(&name).cloned() {
+                self.static_variables
+                    .insert((sig.name.to_string(), name), value);
+            }
+        }
+        self.missing_parameter_frames.pop();
+        self.byref_aliases.pop();
+        self.leave_module_scope(previous_scope);
+        self.call_stack.pop();
+        let return_value = match kind {
+            ProcedureKind::Function(_) => self.variables.remove(sig.name),
+            _ => None,
+        };
+        // The frame is dropped next, so the values are moved out of it.
+        let updated: Vec<Option<Variant>> = sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                byref_targets.get(index)?.as_ref()?;
+                self.variables.remove(name)
+            })
+            .collect();
+        self.leave_local_frame(entered_frame);
+        self.write_back_scalars(byref_targets, updated, sig.types)?;
+        result.map(|()| return_value)
+    }
+
     /// Calls a user Sub from expression arguments while retaining the
     /// caller's scalar lvalues for the ByRef write-back path. This is kept
     /// separate from the legacy value-only entry used by events and hand-built
@@ -569,144 +855,7 @@ impl Vm {
         {
             return self.call_sub_def_exprs_with_objects(sub, args);
         }
-        let normalized_args = normalize_named_args(&sub.params, &sub.param_modes, args)
-            .map_err(|message| self.argument_failure(&sub.name, 0, None, message))?;
-        let args = &normalized_args[..];
-        let has_param_array = sub
-            .param_modes
-            .iter()
-            .any(|mode| matches!(*mode, ParamMode::ParamArray));
-        let required = sub
-            .param_modes
-            .iter()
-            .filter(|mode| {
-                !matches!(
-                    **mode,
-                    ParamMode::OptionalByRef(_)
-                        | ParamMode::OptionalByVal(_)
-                        | ParamMode::ParamArray
-                )
-            })
-            .count();
-        if args.len() < required || (!has_param_array && args.len() > sub.params.len()) {
-            return Err(self.argument_failure(
-                &sub.name,
-                0,
-                None,
-                format!(
-                    "'{}' expects {} argument(s), got {}",
-                    sub.name,
-                    required,
-                    args.len()
-                ),
-            ));
-        }
-        let mut values = Vec::with_capacity(args.len());
-        let mut targets = Vec::with_capacity(args.len());
-        let mut missing = HashSet::new();
-        let mut arg_index = 0;
-        for (index, mode) in sub.param_modes.iter().enumerate() {
-            if matches!(mode, ParamMode::ParamArray) {
-                let rest = args[arg_index..]
-                    .iter()
-                    .map(|expr| self.eval_expr(expr))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(Variant::Array(rest.into()));
-                targets.push(None);
-                arg_index = args.len();
-                continue;
-            }
-            let Some(expr) = args.get(arg_index) else {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &sub.name,
-                        index + 1,
-                        sub.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, sub.name),
-                    )
-                })?;
-                let value = match default {
-                    Some(default) => self.eval_expr(default)?,
-                    None => Self::default_module_variable(
-                        sub.param_types.get(index).and_then(Option::as_deref),
-                    ),
-                };
-                values.push(self.coerce_call_argument(
-                    &sub.name,
-                    index + 1,
-                    sub.params.get(index).map(String::as_str),
-                    value,
-                    sub.param_types.get(index).and_then(Option::as_deref),
-                )?);
-                targets.push(None);
-                missing.insert(sub.params[index].clone());
-                continue;
-            };
-            if matches!(expr, Expr::OmittedArg) {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &sub.name,
-                        index + 1,
-                        sub.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, sub.name),
-                    )
-                })?;
-                let value = match default {
-                    Some(default) => self.eval_expr(default)?,
-                    None => Self::default_module_variable(
-                        sub.param_types.get(index).and_then(Option::as_deref),
-                    ),
-                };
-                values.push(self.coerce_call_argument(
-                    &sub.name,
-                    index + 1,
-                    sub.params.get(index).map(String::as_str),
-                    value,
-                    sub.param_types.get(index).and_then(Option::as_deref),
-                )?);
-                targets.push(None);
-                missing.insert(sub.params[index].clone());
-                arg_index += 1;
-                continue;
-            }
-            let mode = sub
-                .param_modes
-                .get(index)
-                .cloned()
-                .unwrap_or(ParamMode::DefaultByRef);
-            let target = self
-                .scalar_byref_target(&mode, expr, &sub.name, index + 1)
-                .map_err(|message| {
-                    self.argument_failure(
-                        &sub.name,
-                        index + 1,
-                        sub.params.get(index).map(String::as_str),
-                        message,
-                    )
-                })?;
-            let value = self.eval_expr(expr)?;
-            values.push(self.coerce_call_argument(
-                &sub.name,
-                index + 1,
-                sub.params.get(index).map(String::as_str),
-                value,
-                sub.param_types.get(index).and_then(Option::as_deref),
-            )?);
-            targets.push(target);
-            arg_index += 1;
-        }
+        let (values, targets, missing) = self.bind_scalar_args(sub.into(), args)?;
         self.call_sub_def_with_bindings(sub, values, &targets, &missing)
     }
 
@@ -722,247 +871,14 @@ impl Vm {
         args: &[Expr],
     ) -> Result<(), String> {
         self.check_call_depth()?;
-        let normalized_args = normalize_named_args(&sub.params, &sub.param_modes, args)
-            .map_err(|message| self.argument_failure(&sub.name, 0, None, message))?;
-        let args = &normalized_args[..];
-        let has_param_array = sub
-            .param_modes
-            .iter()
-            .any(|mode| matches!(*mode, ParamMode::ParamArray));
-        let required = sub
-            .param_modes
-            .iter()
-            .filter(|mode| {
-                !matches!(
-                    **mode,
-                    ParamMode::OptionalByRef(_)
-                        | ParamMode::OptionalByVal(_)
-                        | ParamMode::ParamArray
-                )
-            })
-            .count();
-        if args.len() < required || (!has_param_array && args.len() > sub.params.len()) {
-            return Err(self.argument_failure(
-                &sub.name,
-                0,
-                None,
-                format!(
-                    "'{}' expects at least {} argument(s), got {}",
-                    sub.name,
-                    required,
-                    args.len()
-                ),
-            ));
-        }
-
-        let mut values = Vec::with_capacity(sub.params.len());
-        let mut scalar_targets = Vec::with_capacity(sub.params.len());
-        let mut object_targets = Vec::with_capacity(sub.params.len());
-        let mut missing = HashSet::new();
-        let mut arg_index = 0usize;
-        for (index, mode) in sub.param_modes.iter().enumerate() {
-            if matches!(mode, ParamMode::ParamArray) {
-                let rest = args[arg_index..]
-                    .iter()
-                    .map(|expr| self.eval_expr(expr))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
-                scalar_targets.push(None);
-                object_targets.push(None);
-                arg_index = args.len();
-                continue;
-            }
-            let Some(expr) = args.get(arg_index) else {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &sub.name,
-                        index + 1,
-                        sub.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, sub.name),
-                    )
-                })?;
-                let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(sub.params[index].clone());
-                continue;
-            };
-            if matches!(expr, Expr::OmittedArg) {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &sub.name,
-                        index + 1,
-                        sub.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, sub.name),
-                    )
-                })?;
-                let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(sub.params[index].clone());
-                arg_index += 1;
-                continue;
-            }
-
-            let type_name = sub.param_types.get(index).and_then(Option::as_deref);
-            let (scalar_target, object_target) = if self.is_object_type_name(type_name) {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &sub.name,
-                            index + 1,
-                            sub.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef object argument {} of '{}' must be an object variable",
-                                index + 1,
-                                sub.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (None, target)
-            } else {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (
-                        ParamMode::ByRef | ParamMode::OptionalByRef(_),
-                        Expr::FuncCall { name, args },
-                    )
-                    | (ParamMode::DefaultByRef, Expr::FuncCall { name, args })
-                        if self.is_array_variable(name) =>
-                    {
-                        Some(self.array_byref_target(name, args)?)
-                    }
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &sub.name,
-                            index + 1,
-                            sub.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef argument {} of '{}' must be a scalar variable or array element",
-                                index + 1,
-                                sub.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (target, None)
-            };
-            values.push(self.eval_runtime_arg(expr, type_name)?);
-            scalar_targets.push(scalar_target);
-            object_targets.push(object_target);
-            arg_index += 1;
-        }
-
-        let entered_frame = self.enter_local_frame();
-        for (index, (name, value)) in sub.params.iter().zip(values).enumerate() {
-            match value {
-                RuntimeArg::Scalar(value) => {
-                    self.variables.insert(name.clone(), value);
-                }
-                RuntimeArg::Object(value) => {
-                    self.object_variables.insert(name.clone(), value);
-                    if let Some(type_name) = sub.param_types[index].clone() {
-                        self.object_variable_types.insert(name.clone(), type_name);
-                    }
-                }
-            }
-        }
-
-        let previous_module_scope = self.current_module_scope.clone();
-        let previous_option_compare = self.option_compare;
-        self.current_module_scope = sub.module_name.clone();
-        if let Some(module) = sub.module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
-        {
-            self.option_compare = *mode;
-        }
-        self.call_stack.push(CallFrame {
-            procedure_name: sub.name.clone(),
-            error_mode: ErrorMode::Disabled,
-        });
-        if self.tracing() {
-            self.record_trace("entry", None, format!("Sub {}", sub.name));
-        }
-        self.byref_aliases
-            .push(self.shared_byref_targets(&sub.params, &scalar_targets));
-        self.object_byref_aliases.push(
-            object_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (sub.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
-        self.missing_parameter_frames.push(missing);
-        let result = self.exec_body(&sub.body, |flag| matches!(flag, ExitKind::Sub));
-        self.missing_parameter_frames.pop();
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
-        if self.tracing() {
-            self.record_trace(
-                if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
-                format!("Sub {}", sub.name),
-            );
-        }
-        self.call_stack.pop();
-        self.current_module_scope = previous_module_scope;
-        self.option_compare = previous_option_compare;
-
-        let updated_scalar: Vec<Option<Variant>> = sub
-            .params
-            .iter()
-            .map(|name| self.variables.get(name).cloned())
-            .collect();
-        let updated_object: Vec<Option<ObjectRef>> = sub
-            .params
-            .iter()
-            .map(|name| self.object_variables.get(name).cloned())
-            .collect();
-        self.leave_local_frame(entered_frame);
-        for (index, target) in scalar_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
-            {
-                self.assign_declared_byref_target(
-                    target,
-                    value,
-                    sub.param_types.get(index).and_then(Option::as_deref),
-                )?;
-            }
-        }
-        for (index, target) in object_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_object.get(index).and_then(Option::clone)
-            {
-                self.assign_object_variable(target.clone(), value)?;
-            }
-        }
+        let bound = self.bind_module_object_args(sub.into(), args)?;
+        let (result, ..) = self.run_object_bound(
+            sub.into(),
+            &sub.module_name,
+            &sub.body,
+            bound,
+            ProcedureKind::Sub,
+        )?;
         result
     }
 
@@ -973,82 +889,16 @@ impl Vm {
         byref_targets: &[Option<String>],
         missing: &HashSet<String>,
     ) -> Result<(), String> {
-        self.check_call_depth()?;
-        for value in &args {
-            self.check_variant_budget(value)?;
-        }
-        let entered_frame = self.enter_local_frame();
-        for (p, v) in sub.params.iter().zip(args) {
-            self.variables.insert(p.clone(), v);
-        }
-        // A fresh frame per call — real VBA's `On Error` scope is the
-        // procedure, not the call site, so this callee starts with no
-        // active handler regardless of what the caller's own frame has set
-        // (see `exec_body`'s doc comment). Popped before propagating any
-        // error, so the caller's own frame is what a failure that escapes
-        // this call is actually checked against.
-        self.call_stack.push(CallFrame {
-            procedure_name: sub.name.clone(),
-            error_mode: ErrorMode::Disabled,
-        });
-        if self.tracing() {
-            self.record_trace("entry", None, format!("Sub {}", sub.name));
-        }
-        let previous_module_scope = self.current_module_scope.clone();
-        let previous_option_compare = self.option_compare;
-        self.current_module_scope = sub.module_name.clone();
-        if let Some(module) = sub.module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
-        {
-            self.option_compare = *mode;
-        }
-        self.missing_parameter_frames.push(missing.clone());
-        self.byref_aliases
-            .push(self.shared_byref_targets(&sub.params, byref_targets));
-        self.active_static_names.push(Vec::new());
-        let result = self.exec_body(&sub.body, |f| matches!(f, ExitKind::Sub));
-        if self.tracing() {
-            self.record_trace(
-                if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
-                format!("Sub {}", sub.name),
-            );
-        }
-        let static_names = self.active_static_names.pop().unwrap_or_default();
-        for name in static_names {
-            if let Some(value) = self.variables.get(&name).cloned() {
-                self.static_variables
-                    .insert((sub.name.clone(), name), value);
-            }
-        }
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.option_compare = previous_option_compare;
-        self.call_stack.pop();
-        // The frame is dropped next, so the values are moved out of it.
-        let mut updated: Vec<Option<Variant>> = sub
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                byref_targets.get(index)?.as_ref()?;
-                self.variables.remove(name)
-            })
-            .collect();
-        self.leave_local_frame(entered_frame);
-        for (index, target) in byref_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated.get_mut(index).and_then(Option::take)
-            {
-                self.assign_declared_byref_target(
-                    target,
-                    value,
-                    sub.param_types.get(index).and_then(Option::as_deref),
-                )?;
-            }
-        }
-        result
+        self.run_value_bound(
+            sub.into(),
+            &sub.module_name,
+            &sub.body,
+            args,
+            byref_targets,
+            missing,
+            ProcedureKind::Sub,
+        )
+        .map(drop)
     }
 
     pub(super) fn call_func_object_expr(
@@ -1063,254 +913,15 @@ impl Vm {
             .filter(|type_name| self.is_object_type_name(Some(type_name)))
             .ok_or_else(|| format!("Function '{}' does not return an object", func.name))?
             .to_string();
-        let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
-            .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = &normalized_args[..];
-        let has_param_array = func
-            .param_modes
-            .iter()
-            .any(|mode| matches!(*mode, ParamMode::ParamArray));
-        let required = func
-            .param_modes
-            .iter()
-            .filter(|mode| {
-                !matches!(
-                    **mode,
-                    ParamMode::OptionalByRef(_)
-                        | ParamMode::OptionalByVal(_)
-                        | ParamMode::ParamArray
-                )
-            })
-            .count();
-        if args.len() < required || (!has_param_array && args.len() > func.params.len()) {
-            return Err(self.argument_failure(
-                &func.name,
-                0,
-                None,
-                format!(
-                    "'{}' expects at least {} argument(s), got {}",
-                    func.name,
-                    required,
-                    args.len()
-                ),
-            ));
-        }
-        let mut values = Vec::with_capacity(func.params.len());
-        let mut scalar_targets = Vec::with_capacity(func.params.len());
-        let mut object_targets = Vec::with_capacity(func.params.len());
-        let mut missing = HashSet::new();
-        let mut arg_index = 0usize;
-        for (index, mode) in func.param_modes.iter().enumerate() {
-            if matches!(mode, ParamMode::ParamArray) {
-                let rest = args[arg_index..]
-                    .iter()
-                    .map(|expr| self.eval_expr(expr))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
-                scalar_targets.push(None);
-                object_targets.push(None);
-                arg_index = args.len();
-                continue;
-            }
-            let Some(expr) = args.get(arg_index) else {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(func.params[index].clone());
-                continue;
-            };
-            if matches!(expr, Expr::OmittedArg) {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(func.params[index].clone());
-                arg_index += 1;
-                continue;
-            }
-            let type_name = func.param_types.get(index).and_then(Option::as_deref);
-            let (scalar_target, object_target) = if self.is_object_type_name(type_name) {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &func.name,
-                            index + 1,
-                            func.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef object argument {} of '{}' must be an object variable",
-                                index + 1,
-                                func.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (None, target)
-            } else {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (
-                        ParamMode::ByRef | ParamMode::OptionalByRef(_),
-                        Expr::FuncCall { name, args },
-                    )
-                    | (ParamMode::DefaultByRef, Expr::FuncCall { name, args })
-                        if self.is_array_variable(name) =>
-                    {
-                        Some(self.array_byref_target(name, args)?)
-                    }
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &func.name,
-                            index + 1,
-                            func.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef argument {} of '{}' must be a scalar variable or array element",
-                                index + 1,
-                                func.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (target, None)
-            };
-            values.push(self.eval_runtime_arg(expr, type_name)?);
-            scalar_targets.push(scalar_target);
-            object_targets.push(object_target);
-            arg_index += 1;
-        }
-
-        let entered_frame = self.enter_local_frame();
-        for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            match value {
-                RuntimeArg::Scalar(value) => {
-                    self.variables.insert(name.clone(), value);
-                }
-                RuntimeArg::Object(value) => {
-                    self.object_variables.insert(name.clone(), value);
-                    if let Some(type_name) = func.param_types[index].clone() {
-                        self.object_variable_types.insert(name.clone(), type_name);
-                    }
-                }
-            }
-        }
-        let return_name = func.name.clone();
-        self.object_variable_types
-            .insert(return_name.clone(), return_type);
-        let previous_module_scope = self.current_module_scope.clone();
-        let previous_option_compare = self.option_compare;
-        self.current_module_scope = func.module_name.clone();
-        if let Some(module) = func.module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
-        {
-            self.option_compare = *mode;
-        }
-        self.call_stack.push(CallFrame {
-            procedure_name: return_name.clone(),
-            error_mode: ErrorMode::Disabled,
-        });
-        if self.tracing() {
-            self.record_trace("entry", None, format!("Function {}", func.name));
-        }
-        self.byref_aliases
-            .push(self.shared_byref_targets(&func.params, &scalar_targets));
-        self.object_byref_aliases.push(
-            object_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (func.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
-        self.missing_parameter_frames.push(missing);
-        let result = self.exec_body(&func.body, |flag| {
-            matches!(flag, ExitKind::Function | ExitKind::Sub)
-        });
-        self.missing_parameter_frames.pop();
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
-        if self.tracing() {
-            self.record_trace(
-                if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
-                format!("Function {}", func.name),
-            );
-        }
-        self.call_stack.pop();
-        self.current_module_scope = previous_module_scope;
-        self.option_compare = previous_option_compare;
-
-        let return_value = self
-            .object_variables
-            .remove(&return_name)
-            .unwrap_or(ObjectRef::Nothing);
-        let updated_scalar: Vec<Option<Variant>> = func
-            .params
-            .iter()
-            .map(|name| self.variables.get(name).cloned())
-            .collect();
-        let updated_object: Vec<Option<ObjectRef>> = func
-            .params
-            .iter()
-            .map(|name| self.object_variables.get(name).cloned())
-            .collect();
-        self.leave_local_frame(entered_frame);
-        for (index, target) in scalar_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
-            {
-                self.assign_declared_byref_target(
-                    target,
-                    value,
-                    func.param_types.get(index).and_then(Option::as_deref),
-                )?;
-            }
-        }
-        for (index, target) in object_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_object.get(index).and_then(Option::clone)
-            {
-                self.assign_object_variable(target.clone(), value)?;
-            }
-        }
-        result.map(|()| return_value)
+        let bound = self.bind_module_object_args(func.into(), args)?;
+        let (result, _, object) = self.run_object_bound(
+            func.into(),
+            &func.module_name,
+            &func.body,
+            bound,
+            ProcedureKind::ObjectFunction(&return_type),
+        )?;
+        result.map(|()| object.unwrap_or(ObjectRef::Nothing))
     }
 
     pub(super) fn call_func_def_exprs(
@@ -1326,144 +937,7 @@ impl Vm {
         {
             return self.call_func_def_exprs_with_objects(func, args);
         }
-        let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
-            .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = &normalized_args[..];
-        let has_param_array = func
-            .param_modes
-            .iter()
-            .any(|mode| matches!(*mode, ParamMode::ParamArray));
-        let required = func
-            .param_modes
-            .iter()
-            .filter(|mode| {
-                !matches!(
-                    **mode,
-                    ParamMode::OptionalByRef(_)
-                        | ParamMode::OptionalByVal(_)
-                        | ParamMode::ParamArray
-                )
-            })
-            .count();
-        if args.len() < required || (!has_param_array && args.len() > func.params.len()) {
-            return Err(self.argument_failure(
-                &func.name,
-                0,
-                None,
-                format!(
-                    "'{}' expects {} argument(s), got {}",
-                    func.name,
-                    required,
-                    args.len()
-                ),
-            ));
-        }
-        let mut values = Vec::with_capacity(args.len());
-        let mut targets = Vec::with_capacity(args.len());
-        let mut missing = HashSet::new();
-        let mut arg_index = 0;
-        for (index, mode) in func.param_modes.iter().enumerate() {
-            if matches!(mode, ParamMode::ParamArray) {
-                let rest = args[arg_index..]
-                    .iter()
-                    .map(|expr| self.eval_expr(expr))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(Variant::Array(rest.into()));
-                targets.push(None);
-                arg_index = args.len();
-                continue;
-            }
-            let Some(expr) = args.get(arg_index) else {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let value = match default {
-                    Some(default) => self.eval_expr(default)?,
-                    None => Self::default_module_variable(
-                        func.param_types.get(index).and_then(Option::as_deref),
-                    ),
-                };
-                values.push(self.coerce_call_argument(
-                    &func.name,
-                    index + 1,
-                    func.params.get(index).map(String::as_str),
-                    value,
-                    func.param_types.get(index).and_then(Option::as_deref),
-                )?);
-                targets.push(None);
-                missing.insert(func.params[index].clone());
-                continue;
-            };
-            if matches!(expr, Expr::OmittedArg) {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let value = match default {
-                    Some(default) => self.eval_expr(default)?,
-                    None => Self::default_module_variable(
-                        func.param_types.get(index).and_then(Option::as_deref),
-                    ),
-                };
-                values.push(self.coerce_call_argument(
-                    &func.name,
-                    index + 1,
-                    func.params.get(index).map(String::as_str),
-                    value,
-                    func.param_types.get(index).and_then(Option::as_deref),
-                )?);
-                targets.push(None);
-                missing.insert(func.params[index].clone());
-                arg_index += 1;
-                continue;
-            }
-            let mode = func
-                .param_modes
-                .get(index)
-                .cloned()
-                .unwrap_or(ParamMode::DefaultByRef);
-            let target = self
-                .scalar_byref_target(&mode, expr, &func.name, index + 1)
-                .map_err(|message| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        message,
-                    )
-                })?;
-            let value = self.eval_expr(expr)?;
-            values.push(self.coerce_call_argument(
-                &func.name,
-                index + 1,
-                func.params.get(index).map(String::as_str),
-                value,
-                func.param_types.get(index).and_then(Option::as_deref),
-            )?);
-            targets.push(target);
-            arg_index += 1;
-        }
+        let (values, targets, missing) = self.bind_scalar_args(func.into(), args)?;
         self.call_func_def_with_bindings(func, values, &targets, &missing)
     }
 
@@ -1479,260 +953,15 @@ impl Vm {
         args: &[Expr],
     ) -> Result<Variant, String> {
         self.check_call_depth()?;
-        let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
-            .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = &normalized_args[..];
-        let has_param_array = func
-            .param_modes
-            .iter()
-            .any(|mode| matches!(*mode, ParamMode::ParamArray));
-        let required = func
-            .param_modes
-            .iter()
-            .filter(|mode| {
-                !matches!(
-                    **mode,
-                    ParamMode::OptionalByRef(_)
-                        | ParamMode::OptionalByVal(_)
-                        | ParamMode::ParamArray
-                )
-            })
-            .count();
-        if args.len() < required || (!has_param_array && args.len() > func.params.len()) {
-            return Err(self.argument_failure(
-                &func.name,
-                0,
-                None,
-                format!(
-                    "'{}' expects at least {} argument(s), got {}",
-                    func.name,
-                    required,
-                    args.len()
-                ),
-            ));
-        }
-
-        let mut values = Vec::with_capacity(func.params.len());
-        let mut scalar_targets = Vec::with_capacity(func.params.len());
-        let mut object_targets = Vec::with_capacity(func.params.len());
-        let mut missing = HashSet::new();
-        let mut arg_index = 0usize;
-        for (index, mode) in func.param_modes.iter().enumerate() {
-            if matches!(mode, ParamMode::ParamArray) {
-                let rest = args[arg_index..]
-                    .iter()
-                    .map(|expr| self.eval_expr(expr))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(RuntimeArg::Scalar(Variant::Array(rest.into())));
-                scalar_targets.push(None);
-                object_targets.push(None);
-                arg_index = args.len();
-                continue;
-            }
-            let Some(expr) = args.get(arg_index) else {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(func.params[index].clone());
-                continue;
-            };
-            if matches!(expr, Expr::OmittedArg) {
-                let default = match mode {
-                    ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
-                        Some(default.as_ref())
-                    }
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    self.argument_failure(
-                        &func.name,
-                        index + 1,
-                        func.params.get(index).map(String::as_str),
-                        format!("missing required argument {} of '{}'", index + 1, func.name),
-                    )
-                })?;
-                let type_name = func.param_types.get(index).and_then(Option::as_deref);
-                values.push(self.omitted_optional_arg(default, type_name)?);
-                scalar_targets.push(None);
-                object_targets.push(None);
-                missing.insert(func.params[index].clone());
-                arg_index += 1;
-                continue;
-            }
-
-            let type_name = func.param_types.get(index).and_then(Option::as_deref);
-            let (scalar_target, object_target) = if self.is_object_type_name(type_name) {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &func.name,
-                            index + 1,
-                            func.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef object argument {} of '{}' must be an object variable",
-                                index + 1,
-                                func.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (None, target)
-            } else {
-                let target = match (mode, expr) {
-                    (ParamMode::ByRef | ParamMode::OptionalByRef(_), Expr::Var(name))
-                    | (ParamMode::DefaultByRef, Expr::Var(name)) => Some(name.clone()),
-                    (
-                        ParamMode::ByRef | ParamMode::OptionalByRef(_),
-                        Expr::FuncCall { name, args },
-                    )
-                    | (ParamMode::DefaultByRef, Expr::FuncCall { name, args })
-                        if self.is_array_variable(name) =>
-                    {
-                        Some(self.array_byref_target(name, args)?)
-                    }
-                    (ParamMode::OptionalByRef(_), _) => None,
-                    (ParamMode::ByRef, _) => {
-                        return Err(self.argument_failure(
-                            &func.name,
-                            index + 1,
-                            func.params.get(index).map(String::as_str),
-                            format!(
-                                "ByRef argument {} of '{}' must be a scalar variable or array element",
-                                index + 1,
-                                func.name
-                            ),
-                        ));
-                    }
-                    _ => None,
-                };
-                (target, None)
-            };
-            values.push(self.eval_runtime_arg(expr, type_name)?);
-            scalar_targets.push(scalar_target);
-            object_targets.push(object_target);
-            arg_index += 1;
-        }
-
-        let entered_frame = self.enter_local_frame();
-        for (index, (name, value)) in func.params.iter().zip(values).enumerate() {
-            match value {
-                RuntimeArg::Scalar(value) => {
-                    self.variables.insert(name.clone(), value);
-                }
-                RuntimeArg::Object(value) => {
-                    self.object_variables.insert(name.clone(), value);
-                    if let Some(type_name) = func.param_types[index].clone() {
-                        self.object_variable_types.insert(name.clone(), type_name);
-                    }
-                }
-            }
-        }
-        let return_name = func.name.clone();
-        // the return value starts as its type's default, so the body can
-        // read it before assigning (`F = F + x`) and an unassigned Long is 0
-        self.variables.insert(
-            return_name.clone(),
-            Self::default_module_variable(func.return_type.as_deref()),
-        );
-        let previous_module_scope = self.current_module_scope.clone();
-        let previous_option_compare = self.option_compare;
-        self.current_module_scope = func.module_name.clone();
-        if let Some(module) = func.module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
-        {
-            self.option_compare = *mode;
-        }
-        self.call_stack.push(CallFrame {
-            procedure_name: return_name.clone(),
-            error_mode: ErrorMode::Disabled,
-        });
-        if self.tracing() {
-            self.record_trace("entry", None, format!("Function {}", func.name));
-        }
-        self.byref_aliases
-            .push(self.shared_byref_targets(&func.params, &scalar_targets));
-        self.object_byref_aliases.push(
-            object_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (func.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
-        self.missing_parameter_frames.push(missing);
-        let result = self.exec_body(&func.body, |flag| {
-            matches!(flag, ExitKind::Function | ExitKind::Sub)
-        });
-        self.missing_parameter_frames.pop();
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
-        if self.tracing() {
-            self.record_trace(
-                if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
-                format!("Function {}", func.name),
-            );
-        }
-        self.call_stack.pop();
-        self.current_module_scope = previous_module_scope;
-        self.option_compare = previous_option_compare;
-
-        let return_value = self
-            .variables
-            .remove(&return_name)
-            .unwrap_or(Variant::Empty);
-        let updated_scalar: Vec<Option<Variant>> = func
-            .params
-            .iter()
-            .map(|name| self.variables.get(name).cloned())
-            .collect();
-        let updated_object: Vec<Option<ObjectRef>> = func
-            .params
-            .iter()
-            .map(|name| self.object_variables.get(name).cloned())
-            .collect();
-        self.leave_local_frame(entered_frame);
-        for (index, target) in scalar_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_scalar.get(index).and_then(Option::clone)
-            {
-                self.assign_declared_byref_target(
-                    target,
-                    value,
-                    func.param_types.get(index).and_then(Option::as_deref),
-                )?;
-            }
-        }
-        for (index, target) in object_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated_object.get(index).and_then(Option::clone)
-            {
-                self.assign_object_variable(target.clone(), value)?;
-            }
-        }
-        result.map(|()| return_value)
+        let bound = self.bind_module_object_args(func.into(), args)?;
+        let (result, value, _) = self.run_object_bound(
+            func.into(),
+            &func.module_name,
+            &func.body,
+            bound,
+            ProcedureKind::Function(func.return_type.as_deref()),
+        )?;
+        result.map(|()| value.unwrap_or(Variant::Empty))
     }
 
     pub(super) fn call_func_def_with_bindings(
@@ -1742,84 +971,16 @@ impl Vm {
         byref_targets: &[Option<String>],
         missing: &HashSet<String>,
     ) -> Result<Variant, String> {
-        self.check_call_depth()?;
-        for value in &args {
-            self.check_variant_budget(value)?;
-        }
-        let entered_frame = self.enter_local_frame();
-        for (p, v) in func.params.iter().zip(args) {
-            self.variables.insert(p.clone(), v);
-        }
-        let ret_name = func.name.clone();
-        self.variables.insert(
-            ret_name.clone(),
-            Self::default_module_variable(func.return_type.as_deref()),
-        );
-        self.call_stack.push(CallFrame {
-            procedure_name: func.name.clone(),
-            error_mode: ErrorMode::Disabled,
-        });
-        if self.tracing() {
-            self.record_trace("entry", None, format!("Function {}", func.name));
-        }
-        let previous_module_scope = self.current_module_scope.clone();
-        let previous_option_compare = self.option_compare;
-        self.current_module_scope = func.module_name.clone();
-        if let Some(module) = func.module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
-        {
-            self.option_compare = *mode;
-        }
-        self.missing_parameter_frames.push(missing.clone());
-        self.byref_aliases
-            .push(self.shared_byref_targets(&func.params, byref_targets));
-        self.active_static_names.push(Vec::new());
-        let result = self.exec_body(&func.body, |f| {
-            matches!(f, ExitKind::Function | ExitKind::Sub)
-        });
-        if self.tracing() {
-            self.record_trace(
-                if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
-                format!("Function {}", func.name),
-            );
-        }
-        let static_names = self.active_static_names.pop().unwrap_or_default();
-        for name in static_names {
-            if let Some(value) = self.variables.get(&name).cloned() {
-                self.static_variables
-                    .insert((func.name.clone(), name), value);
-            }
-        }
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.option_compare = previous_option_compare;
-        self.call_stack.pop();
-        let ret_val = self.variables.remove(&ret_name).unwrap_or(Variant::Empty);
-        // The frame is dropped next, so the values are moved out of it.
-        let mut updated: Vec<Option<Variant>> = func
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                byref_targets.get(index)?.as_ref()?;
-                self.variables.remove(name)
-            })
-            .collect();
-        self.leave_local_frame(entered_frame);
-        for (index, target) in byref_targets.iter().enumerate() {
-            if let Some(target) = target
-                && let Some(value) = updated.get_mut(index).and_then(Option::take)
-            {
-                self.assign_declared_byref_target(
-                    target,
-                    value,
-                    func.param_types.get(index).and_then(Option::as_deref),
-                )?;
-            }
-        }
-        result.map(|()| ret_val)
+        self.run_value_bound(
+            func.into(),
+            &func.module_name,
+            &func.body,
+            args,
+            byref_targets,
+            missing,
+            ProcedureKind::Function(func.return_type.as_deref()),
+        )
+        .map(|value| value.unwrap_or(Variant::Empty))
     }
 
     /// Execute a body slice with label-jump support (for GoTo and On Error GoTo).

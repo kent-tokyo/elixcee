@@ -1119,7 +1119,7 @@ pub(super) type FormulaAstCache = HashMap<String, HashMap<(u32, u32), CachedForm
 
 /// A bounded, explicit edit to one existing chart series. Formulas use the
 /// chart XML spelling (for example `Sheet1!$A$1:$A$3`, without a leading `=`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ChartSeriesEdit {
     pub name: Option<String>,
     pub categories: Option<String>,

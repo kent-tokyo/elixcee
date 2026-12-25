@@ -877,45 +877,66 @@ fn resolve_relative(base_dir: &std::path::Path, path: &str) -> String {
 /// `elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]`
 /// — Milestone B5a's property-based workbook test runner. See
 /// `elixcee::testworkbook` for the fixture schema and execution model.
-fn run_test_workbook_command(args: &[String]) -> ! {
+/// Arguments of `test-workbook` and `diagnose-workbook`.
+struct FixtureArgs {
+    path: String,
+    json: bool,
+    seed: Option<u64>,
+    case: Option<u64>,
+    cases: Option<u64>,
+}
+
+fn parse_fixture_args(command: &str, args: &[String], allow_cases: bool) -> FixtureArgs {
     let mut path: Option<String> = None;
     let mut json = false;
-    let mut seed_override: Option<u64> = None;
-    let mut case_override: Option<u64> = None;
+    let mut seed: Option<u64> = None;
+    let mut case: Option<u64> = None;
+    let mut cases: Option<u64> = None;
 
     let mut i = 0;
     while i < args.len() {
+        let number = |i: &mut usize| {
+            let flag = &args[*i];
+            *i += 1;
+            let value = args
+                .get(*i)
+                .unwrap_or_else(|| die(&format!("{flag} requires a number")));
+            Some(
+                value
+                    .parse()
+                    .unwrap_or_else(|_| die(&format!("{flag} must be a non-negative integer"))),
+            )
+        };
         match args[i].as_str() {
             "--json" => json = true,
-            "--seed" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .unwrap_or_else(|| die("--seed requires a number"));
-                seed_override = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| die("--seed must be a non-negative integer")),
-                );
-            }
-            "--case" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .unwrap_or_else(|| die("--case requires a number"));
-                case_override = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| die("--case must be a non-negative integer")),
-                );
-            }
+            "--seed" => seed = number(&mut i),
+            "--case" => case = number(&mut i),
+            "--cases" if allow_cases => cases = number(&mut i),
             a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
             _ if path.is_none() => path = Some(args[i].clone()),
-            _ => die("test-workbook takes exactly one fixture file"),
+            _ => die(&format!("{command} takes exactly one fixture file")),
         }
         i += 1;
     }
-    let Some(fixture_path) = path else { usage() };
+    let Some(path) = path else { usage() };
+    FixtureArgs {
+        path,
+        json,
+        seed,
+        case,
+        cases,
+    }
+}
 
-    let text = match fs::read_to_string(&fixture_path) {
+/// A fixture with its modules parsed and its workbook path resolved.
+struct LoadedFixture {
+    fixture: testworkbook::Fixture,
+    programs: Vec<(String, parser::Program)>,
+    workbook_path: String,
+}
+
+fn load_fixture(fixture_path: &str, json: bool) -> LoadedFixture {
+    let text = match fs::read_to_string(fixture_path) {
         Ok(t) => t,
         Err(e) => {
             let msg = format!("cannot read '{}': {}", fixture_path, e);
@@ -938,7 +959,7 @@ fn run_test_workbook_command(args: &[String]) -> ! {
         }
     };
 
-    let base_dir = std::path::Path::new(&fixture_path)
+    let base_dir = std::path::Path::new(fixture_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     let workbook_path = resolve_relative(base_dir, &fixture.workbook);
@@ -965,18 +986,28 @@ fn run_test_workbook_command(args: &[String]) -> ! {
         .map(|m| (m.name.clone(), m.program.clone()))
         .collect();
 
+    LoadedFixture {
+        fixture,
+        programs,
+        workbook_path,
+    }
+}
+
+fn run_test_workbook_command(args: &[String]) -> ! {
+    let args = parse_fixture_args("test-workbook", args, false);
+    let loaded = load_fixture(&args.path, args.json);
     match testworkbook::run_fixture(
-        &fixture,
-        &programs,
-        &workbook_path,
-        seed_override,
-        case_override,
+        &loaded.fixture,
+        &loaded.programs,
+        &loaded.workbook_path,
+        args.seed,
+        args.case,
         None,
         false,
     ) {
         Ok(result) => {
             let ok = matches!(result, testworkbook::FixtureResult::Passed { .. });
-            if json {
+            if args.json {
                 println!("{}", testworkbook::to_json(&result));
             } else {
                 println!("{}", testworkbook::to_plain_text(&result));
@@ -984,7 +1015,7 @@ fn run_test_workbook_command(args: &[String]) -> ! {
             process::exit(if ok { 0 } else { 1 });
         }
         Err(e) => {
-            if json {
+            if args.json {
                 fail_json(ElixceeError::io_error(e), &[])
             } else {
                 die(&e)
@@ -1001,116 +1032,20 @@ fn run_test_workbook_command(args: &[String]) -> ! {
 /// `--cases N` override (scoped to this subcommand only — the fixture's own
 /// `cases` field is still what `test-workbook` itself honors).
 fn run_diagnose_workbook_command(args: &[String]) -> ! {
-    let mut path: Option<String> = None;
-    let mut json = false;
-    let mut seed_override: Option<u64> = None;
-    let mut case_override: Option<u64> = None;
-    let mut cases_override: Option<u64> = None;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => json = true,
-            "--seed" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .unwrap_or_else(|| die("--seed requires a number"));
-                seed_override = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| die("--seed must be a non-negative integer")),
-                );
-            }
-            "--case" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .unwrap_or_else(|| die("--case requires a number"));
-                case_override = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| die("--case must be a non-negative integer")),
-                );
-            }
-            "--cases" => {
-                i += 1;
-                let v = args
-                    .get(i)
-                    .unwrap_or_else(|| die("--cases requires a number"));
-                cases_override = Some(
-                    v.parse()
-                        .unwrap_or_else(|_| die("--cases must be a non-negative integer")),
-                );
-            }
-            a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
-            _ if path.is_none() => path = Some(args[i].clone()),
-            _ => die("diagnose-workbook takes exactly one fixture file"),
-        }
-        i += 1;
-    }
-    let Some(fixture_path) = path else { usage() };
-
-    let text = match fs::read_to_string(&fixture_path) {
-        Ok(t) => t,
-        Err(e) => {
-            let msg = format!("cannot read '{}': {}", fixture_path, e);
-            if json {
-                fail_json(ElixceeError::io_error(msg), &[])
-            } else {
-                die(&msg)
-            }
-        }
-    };
-    let fixture = match testworkbook::parse_fixture(&text) {
-        Ok(f) => f,
-        Err(e) => {
-            let msg = format!("invalid fixture '{}': {}", fixture_path, e);
-            if json {
-                fail_json(ElixceeError::io_error(msg), &[])
-            } else {
-                die(&msg)
-            }
-        }
-    };
-
-    let base_dir = std::path::Path::new(&fixture_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let workbook_path = resolve_relative(base_dir, &fixture.workbook);
-    let vba_paths: Vec<String> = fixture
-        .vba_files
-        .iter()
-        .map(|f| resolve_relative(base_dir, f))
-        .collect();
-    if vba_paths.is_empty() {
-        let msg = format!(
-            "fixture '{}': vba_files must list at least one .bas file",
-            fixture_path
-        );
-        if json {
-            fail_json(ElixceeError::io_error(msg), &[])
-        } else {
-            die(&msg)
-        }
-    }
-
-    let modules = load_modules(&vba_paths, json);
-    let programs: Vec<(String, parser::Program)> = modules
-        .iter()
-        .map(|m| (m.name.clone(), m.program.clone()))
-        .collect();
-
+    let args = parse_fixture_args("diagnose-workbook", args, true);
+    let loaded = load_fixture(&args.path, args.json);
     match testworkbook::run_fixture(
-        &fixture,
-        &programs,
-        &workbook_path,
-        seed_override,
-        case_override,
-        cases_override,
+        &loaded.fixture,
+        &loaded.programs,
+        &loaded.workbook_path,
+        args.seed,
+        args.case,
+        args.cases,
         true,
     ) {
         Ok(result) => {
             let ok = matches!(result, testworkbook::FixtureResult::Passed { .. });
-            if json {
+            if args.json {
                 println!("{}", diagnoseworkbook::to_json(&result));
             } else {
                 println!("{}", diagnoseworkbook::to_plain_text(&result));
@@ -1118,7 +1053,7 @@ fn run_diagnose_workbook_command(args: &[String]) -> ! {
             process::exit(if ok { 0 } else { 1 });
         }
         Err(e) => {
-            if json {
+            if args.json {
                 fail_json(ElixceeError::io_error(e), &[])
             } else {
                 die(&e)

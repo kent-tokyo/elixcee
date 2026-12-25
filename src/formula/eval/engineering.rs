@@ -1113,6 +1113,21 @@ pub(super) fn func_arabic(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     Ok(Variant::Integer(total))
 }
 
+/// A function of one complex number that returns a complex number.
+fn complex_unary(
+    name: &str,
+    args: &[FormulaExpr],
+    cells: &CellMap,
+    apply: impl FnOnce(ComplexValue) -> Result<ComplexValue, String>,
+) -> Result<Variant, String> {
+    if args.len() != 1 {
+        return Err(format!("{name} requires 1 argument"));
+    }
+    let suffix = complex_suffix(&args[0], cells)?;
+    let value = complex_argument(&args[0], cells, name)?;
+    Ok(Variant::Str(complex_text(apply(value)?, suffix).into()))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ComplexValue {
     pub(super) re: f64,
@@ -1354,40 +1369,22 @@ pub(super) fn func_imdiv(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 }
 
 pub(super) fn func_imconjugate(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCONJUGATE requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCONJUGATE")?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: value.re,
-                im: -value.im,
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMCONJUGATE", args, cells, |value| {
+        Ok(ComplexValue {
+            re: value.re,
+            im: -value.im,
+        })
+    })
 }
 
 pub(super) fn func_imexp(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMEXP requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMEXP")?;
-    let scale = value.re.exp();
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: scale * value.im.cos(),
-                im: scale * value.im.sin(),
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMEXP", args, cells, |value| {
+        let scale = value.re.exp();
+        Ok(ComplexValue {
+            re: scale * value.im.cos(),
+            im: scale * value.im.sin(),
+        })
+    })
 }
 
 pub(super) fn func_imln(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1434,40 +1431,26 @@ pub(super) fn func_imlog10(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 }
 
 pub(super) fn func_imlog2(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMLOG2 requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMLOG2")?;
-    let logarithm = complex_ln_value(value).map_err(|error| format!("IMLOG2: {error:?}"))?;
-    let scale = 2.0_f64.ln();
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: logarithm.re / scale,
-                im: logarithm.im / scale,
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMLOG2", args, cells, |value| {
+        let logarithm = complex_ln_value(value).map_err(|error| format!("IMLOG2: {error:?}"))?;
+        let scale = 2.0_f64.ln();
+        Ok(ComplexValue {
+            re: logarithm.re / scale,
+            im: logarithm.im / scale,
+        })
+    })
 }
 
 pub(super) fn func_imsqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMSQRT requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMSQRT")?;
-    let magnitude = value.re.hypot(value.im);
-    // By the polar form, as Excel does: the square root of -1 keeps the
-    // tiny real part of cos(π/2).
-    let half = value.im.atan2(value.re) / 2.0;
-    let re = magnitude.sqrt() * half.cos();
-    let im = magnitude.sqrt() * half.sin();
-    Ok(Variant::Str(
-        complex_text(ComplexValue { re, im }, suffix).into(),
-    ))
+    complex_unary("IMSQRT", args, cells, |value| {
+        let magnitude = value.re.hypot(value.im);
+        // By the polar form, as Excel does: the square root of -1 keeps the
+        // tiny real part of cos(π/2).
+        let half = value.im.atan2(value.re) / 2.0;
+        let re = magnitude.sqrt() * half.cos();
+        let im = magnitude.sqrt() * half.sin();
+        Ok(ComplexValue { re, im })
+    })
 }
 
 pub(super) fn func_impower(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1519,137 +1502,90 @@ pub(super) fn complex_div_values(
 }
 
 pub(super) fn func_imsin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMSIN requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMSIN")?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: value.re.sin() * value.im.cosh(),
-                im: value.re.cos() * value.im.sinh(),
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMSIN", args, cells, |value| {
+        Ok(ComplexValue {
+            re: value.re.sin() * value.im.cosh(),
+            im: value.re.cos() * value.im.sinh(),
+        })
+    })
 }
 
 pub(super) fn func_imcos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCOS requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCOS")?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: value.re.cos() * value.im.cosh(),
-                im: -value.re.sin() * value.im.sinh(),
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMCOS", args, cells, |value| {
+        Ok(ComplexValue {
+            re: value.re.cos() * value.im.cosh(),
+            im: -value.re.sin() * value.im.sinh(),
+        })
+    })
 }
 
 pub(super) fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMTAN requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMTAN")?;
-    let (a, b) = (2.0 * value.re, 2.0 * value.im);
-    let below = a.cos() + b.cosh();
-    let result = ComplexValue {
-        re: a.sin() / below,
-        im: b.sinh() / below,
-    };
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMTAN", args, cells, |value| {
+        let (a, b) = (2.0 * value.re, 2.0 * value.im);
+        let below = a.cos() + b.cosh();
+        let result = ComplexValue {
+            re: a.sin() / below,
+            im: b.sinh() / below,
+        };
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imsinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMSINH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMSINH")?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: value.re.sinh() * value.im.cos(),
-                im: value.re.cosh() * value.im.sin(),
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMSINH", args, cells, |value| {
+        Ok(ComplexValue {
+            re: value.re.sinh() * value.im.cos(),
+            im: value.re.cosh() * value.im.sin(),
+        })
+    })
 }
 
 pub(super) fn func_imcosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCOSH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCOSH")?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: value.re.cosh() * value.im.cos(),
-                im: value.re.sinh() * value.im.sin(),
-            },
-            suffix,
-        )
-        .into(),
-    ))
+    complex_unary("IMCOSH", args, cells, |value| {
+        Ok(ComplexValue {
+            re: value.re.cosh() * value.im.cos(),
+            im: value.re.sinh() * value.im.sin(),
+        })
+    })
 }
 
 pub(super) fn func_imtanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMTANH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMTANH")?;
-    let sinh = ComplexValue {
-        re: value.re.sinh() * value.im.cos(),
-        im: value.re.cosh() * value.im.sin(),
-    };
-    let cosh = ComplexValue {
-        re: value.re.cosh() * value.im.cos(),
-        im: value.re.sinh() * value.im.sin(),
-    };
-    let result = complex_div_values(sinh, cosh).map_err(|error| format!("IMTANH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMTANH", args, cells, |value| {
+        let sinh = ComplexValue {
+            re: value.re.sinh() * value.im.cos(),
+            im: value.re.cosh() * value.im.sin(),
+        };
+        let cosh = ComplexValue {
+            re: value.re.cosh() * value.im.cos(),
+            im: value.re.sinh() * value.im.sin(),
+        };
+        let result =
+            complex_div_values(sinh, cosh).map_err(|error| format!("IMTANH: {error:?}"))?;
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMSEC requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMSEC")?;
-    let below = (2.0 * value.re).cos() + (2.0 * value.im).cosh();
-    let result = ComplexValue {
-        re: 2.0 * value.re.cos() * value.im.cosh() / below,
-        im: 2.0 * value.re.sin() * value.im.sinh() / below,
-    };
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMSEC", args, cells, |value| {
+        let below = (2.0 * value.re).cos() + (2.0 * value.im).cosh();
+        let result = ComplexValue {
+            re: 2.0 * value.re.cos() * value.im.cosh() / below,
+            im: 2.0 * value.re.sin() * value.im.sinh() / below,
+        };
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imcsc(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCSC requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCSC")?;
-    let sin = ComplexValue {
-        re: value.re.sin() * value.im.cosh(),
-        im: value.re.cos() * value.im.sinh(),
-    };
-    let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sin)
-        .map_err(|error| format!("IMCSC: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMCSC", args, cells, |value| {
+        let sin = ComplexValue {
+            re: value.re.sin() * value.im.cosh(),
+            im: value.re.cos() * value.im.sinh(),
+        };
+        let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sin)
+            .map_err(|error| format!("IMCSC: {error:?}"))?;
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -1696,231 +1632,172 @@ pub(super) fn complex_mul_values(left: ComplexValue, right: ComplexValue) -> Com
 }
 
 pub(super) fn func_imasin(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMASIN requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMASIN")?;
-    let square = complex_mul_values(value, value);
-    let root = complex_sqrt_value(ComplexValue {
-        re: 1.0 - square.re,
-        im: -square.im,
-    });
-    let logarithm = complex_ln_value(ComplexValue {
-        re: root.re - value.im,
-        im: root.im + value.re,
+    complex_unary("IMASIN", args, cells, |value| {
+        let square = complex_mul_values(value, value);
+        let root = complex_sqrt_value(ComplexValue {
+            re: 1.0 - square.re,
+            im: -square.im,
+        });
+        let logarithm = complex_ln_value(ComplexValue {
+            re: root.re - value.im,
+            im: root.im + value.re,
+        })
+        .map_err(|error| format!("IMASIN: {error:?}"))?;
+        Ok(ComplexValue {
+            re: logarithm.im,
+            im: -logarithm.re,
+        })
     })
-    .map_err(|error| format!("IMASIN: {error:?}"))?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: logarithm.im,
-                im: -logarithm.re,
-            },
-            suffix,
-        )
-        .into(),
-    ))
 }
 
 pub(super) fn func_imacos(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMACOS requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMACOS")?;
-    let square = complex_mul_values(value, value);
-    let root = complex_sqrt_value(ComplexValue {
-        re: 1.0 - square.re,
-        im: -square.im,
-    });
-    let logarithm = complex_ln_value(ComplexValue {
-        re: root.re - value.im,
-        im: root.im + value.re,
+    complex_unary("IMACOS", args, cells, |value| {
+        let square = complex_mul_values(value, value);
+        let root = complex_sqrt_value(ComplexValue {
+            re: 1.0 - square.re,
+            im: -square.im,
+        });
+        let logarithm = complex_ln_value(ComplexValue {
+            re: root.re - value.im,
+            im: root.im + value.re,
+        })
+        .map_err(|error| format!("IMACOS: {error:?}"))?;
+        Ok(ComplexValue {
+            re: std::f64::consts::FRAC_PI_2 - logarithm.im,
+            im: logarithm.re,
+        })
     })
-    .map_err(|error| format!("IMACOS: {error:?}"))?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: std::f64::consts::FRAC_PI_2 - logarithm.im,
-                im: logarithm.re,
-            },
-            suffix,
-        )
-        .into(),
-    ))
 }
 
 pub(super) fn func_imatan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMATAN requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMATAN")?;
-    let left = complex_ln_value(ComplexValue {
-        re: 1.0 + value.im,
-        im: -value.re,
+    complex_unary("IMATAN", args, cells, |value| {
+        let left = complex_ln_value(ComplexValue {
+            re: 1.0 + value.im,
+            im: -value.re,
+        })
+        .map_err(|error| format!("IMATAN: {error:?}"))?;
+        let right = complex_ln_value(ComplexValue {
+            re: 1.0 - value.im,
+            im: value.re,
+        })
+        .map_err(|error| format!("IMATAN: {error:?}"))?;
+        Ok(ComplexValue {
+            re: -(left.im - right.im) / 2.0,
+            im: (left.re - right.re) / 2.0,
+        })
     })
-    .map_err(|error| format!("IMATAN: {error:?}"))?;
-    let right = complex_ln_value(ComplexValue {
-        re: 1.0 - value.im,
-        im: value.re,
-    })
-    .map_err(|error| format!("IMATAN: {error:?}"))?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: -(left.im - right.im) / 2.0,
-                im: (left.re - right.re) / 2.0,
-            },
-            suffix,
-        )
-        .into(),
-    ))
 }
 
 pub(super) fn func_imacot(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMACOT requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMACOT")?;
-    let left = complex_ln_value(ComplexValue {
-        re: 1.0 + value.im,
-        im: -value.re,
+    complex_unary("IMACOT", args, cells, |value| {
+        let left = complex_ln_value(ComplexValue {
+            re: 1.0 + value.im,
+            im: -value.re,
+        })
+        .map_err(|error| format!("IMACOT: {error:?}"))?;
+        let right = complex_ln_value(ComplexValue {
+            re: 1.0 - value.im,
+            im: value.re,
+        })
+        .map_err(|error| format!("IMACOT: {error:?}"))?;
+        Ok(ComplexValue {
+            re: std::f64::consts::FRAC_PI_2 + (left.im - right.im) / 2.0,
+            im: -(left.re - right.re) / 2.0,
+        })
     })
-    .map_err(|error| format!("IMACOT: {error:?}"))?;
-    let right = complex_ln_value(ComplexValue {
-        re: 1.0 - value.im,
-        im: value.re,
-    })
-    .map_err(|error| format!("IMACOT: {error:?}"))?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: std::f64::consts::FRAC_PI_2 + (left.im - right.im) / 2.0,
-                im: -(left.re - right.re) / 2.0,
-            },
-            suffix,
-        )
-        .into(),
-    ))
 }
 
 pub(super) fn func_imasinh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMASINH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMASINH")?;
-    let square = complex_mul_values(value, value);
-    let root = complex_sqrt_value(ComplexValue {
-        re: square.re + 1.0,
-        im: square.im,
-    });
-    let logarithm = complex_ln_value(ComplexValue {
-        re: value.re + root.re,
-        im: value.im + root.im,
+    complex_unary("IMASINH", args, cells, |value| {
+        let square = complex_mul_values(value, value);
+        let root = complex_sqrt_value(ComplexValue {
+            re: square.re + 1.0,
+            im: square.im,
+        });
+        let logarithm = complex_ln_value(ComplexValue {
+            re: value.re + root.re,
+            im: value.im + root.im,
+        })
+        .map_err(|error| format!("IMASINH: {error:?}"))?;
+        Ok(logarithm)
     })
-    .map_err(|error| format!("IMASINH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(logarithm, suffix).into()))
 }
 
 pub(super) fn func_imacosh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMACOSH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMACOSH")?;
-    let root_plus = complex_sqrt_value(ComplexValue {
-        re: value.re + 1.0,
-        im: value.im,
-    });
-    let root_minus = complex_sqrt_value(ComplexValue {
-        re: value.re - 1.0,
-        im: value.im,
-    });
-    let product = complex_mul_values(root_plus, root_minus);
-    let logarithm = complex_ln_value(ComplexValue {
-        re: value.re + product.re,
-        im: value.im + product.im,
+    complex_unary("IMACOSH", args, cells, |value| {
+        let root_plus = complex_sqrt_value(ComplexValue {
+            re: value.re + 1.0,
+            im: value.im,
+        });
+        let root_minus = complex_sqrt_value(ComplexValue {
+            re: value.re - 1.0,
+            im: value.im,
+        });
+        let product = complex_mul_values(root_plus, root_minus);
+        let logarithm = complex_ln_value(ComplexValue {
+            re: value.re + product.re,
+            im: value.im + product.im,
+        })
+        .map_err(|error| format!("IMACOSH: {error:?}"))?;
+        Ok(logarithm)
     })
-    .map_err(|error| format!("IMACOSH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(logarithm, suffix).into()))
 }
 
 pub(super) fn func_imatanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMATANH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMATANH")?;
-    let left = complex_ln_value(ComplexValue {
-        re: 1.0 + value.re,
-        im: value.im,
+    complex_unary("IMATANH", args, cells, |value| {
+        let left = complex_ln_value(ComplexValue {
+            re: 1.0 + value.re,
+            im: value.im,
+        })
+        .map_err(|error| format!("IMATANH: {error:?}"))?;
+        let right = complex_ln_value(ComplexValue {
+            re: 1.0 - value.re,
+            im: -value.im,
+        })
+        .map_err(|error| format!("IMATANH: {error:?}"))?;
+        Ok(ComplexValue {
+            re: (left.re - right.re) / 2.0,
+            im: (left.im - right.im) / 2.0,
+        })
     })
-    .map_err(|error| format!("IMATANH: {error:?}"))?;
-    let right = complex_ln_value(ComplexValue {
-        re: 1.0 - value.re,
-        im: -value.im,
-    })
-    .map_err(|error| format!("IMATANH: {error:?}"))?;
-    Ok(Variant::Str(
-        complex_text(
-            ComplexValue {
-                re: (left.re - right.re) / 2.0,
-                im: (left.im - right.im) / 2.0,
-            },
-            suffix,
-        )
-        .into(),
-    ))
 }
 
 pub(super) fn func_imsech(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMSECH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMSECH")?;
-    let cosh = ComplexValue {
-        re: value.re.cosh() * value.im.cos(),
-        im: value.re.sinh() * value.im.sin(),
-    };
-    let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cosh)
-        .map_err(|error| format!("IMSECH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMSECH", args, cells, |value| {
+        let cosh = ComplexValue {
+            re: value.re.cosh() * value.im.cos(),
+            im: value.re.sinh() * value.im.sin(),
+        };
+        let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cosh)
+            .map_err(|error| format!("IMSECH: {error:?}"))?;
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imcsch(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCSCH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCSCH")?;
-    let sinh = ComplexValue {
-        re: value.re.sinh() * value.im.cos(),
-        im: value.re.cosh() * value.im.sin(),
-    };
-    let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sinh)
-        .map_err(|error| format!("IMCSCH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMCSCH", args, cells, |value| {
+        let sinh = ComplexValue {
+            re: value.re.sinh() * value.im.cos(),
+            im: value.re.cosh() * value.im.sin(),
+        };
+        let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, sinh)
+            .map_err(|error| format!("IMCSCH: {error:?}"))?;
+        Ok(result)
+    })
 }
 
 pub(super) fn func_imcoth(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() != 1 {
-        return Err("IMCOTH requires 1 argument".into());
-    }
-    let suffix = complex_suffix(&args[0], cells)?;
-    let value = complex_argument(&args[0], cells, "IMCOTH")?;
-    let sinh = ComplexValue {
-        re: value.re.sinh() * value.im.cos(),
-        im: value.re.cosh() * value.im.sin(),
-    };
-    let cosh = ComplexValue {
-        re: value.re.cosh() * value.im.cos(),
-        im: value.re.sinh() * value.im.sin(),
-    };
-    let result = complex_div_values(cosh, sinh).map_err(|error| format!("IMCOTH: {error:?}"))?;
-    Ok(Variant::Str(complex_text(result, suffix).into()))
+    complex_unary("IMCOTH", args, cells, |value| {
+        let sinh = ComplexValue {
+            re: value.re.sinh() * value.im.cos(),
+            im: value.re.cosh() * value.im.sin(),
+        };
+        let cosh = ComplexValue {
+            re: value.re.cosh() * value.im.cos(),
+            im: value.re.sinh() * value.im.sin(),
+        };
+        let result =
+            complex_div_values(cosh, sinh).map_err(|error| format!("IMCOTH: {error:?}"))?;
+        Ok(result)
+    })
 }

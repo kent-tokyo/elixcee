@@ -204,14 +204,20 @@ pub(super) fn func_ispmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     Ok(Variant::Float(pv * rate * (per / nper - 1.0)))
 }
 
-pub(super) fn func_ipmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+/// The level payment of an IPMT/PPMT call and the interest part of it in
+/// period `per`. The inner `Err` is a worksheet error value.
+fn payment_parts(
+    name: &str,
+    args: &[FormulaExpr],
+    cells: &CellMap,
+) -> Result<Result<(f64, f64), ExcelError>, String> {
     if args.len() < 4 || args.len() > 6 {
-        return Err("IPMT requires 4 to 6 arguments".into());
+        return Err(format!("{name} requires 4 to 6 arguments"));
     }
     let rate = to_float(&evaluate(&args[0], cells)?)?;
     let per_f = to_float(&evaluate(&args[1], cells)?)?;
     if per_f.fract() != 0.0 {
-        return Ok(Variant::Error(ExcelError::Value));
+        return Ok(Err(ExcelError::Value));
     }
     let per = per_f as i64;
     let nper = to_float(&evaluate(&args[2], cells)?)?;
@@ -227,56 +233,33 @@ pub(super) fn func_ipmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         0.0
     };
     if per < 1 || per as f64 > nper {
-        return Ok(Variant::Error(ExcelError::Num));
+        return Ok(Err(ExcelError::Num));
     }
-    let pmt_val = compute_pmt(rate, nper, pv, fv, typ);
+    let payment = compute_pmt(rate, nper, pv, fv, typ);
     // Remaining balance after (per-1) periods = annuity_fv(rate, per-1, pmt, pv, typ)
-    let balance = annuity_fv(rate, (per - 1) as f64, pmt_val, pv, typ);
-    let mut ipmt = balance * rate;
+    let balance = annuity_fv(rate, (per - 1) as f64, payment, pv, typ);
+    let mut interest = balance * rate;
     if typ == 1.0 {
         if per == 1 {
-            return Ok(Variant::Float(0.0));
+            return Ok(Ok((payment, 0.0)));
         }
-        ipmt /= 1.0 + rate;
+        interest /= 1.0 + rate;
     }
-    Ok(Variant::Float(ipmt))
+    Ok(Ok((payment, interest)))
+}
+
+pub(super) fn func_ipmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    Ok(match payment_parts("IPMT", args, cells)? {
+        Ok((_, interest)) => Variant::Float(interest),
+        Err(error) => Variant::Error(error),
+    })
 }
 
 pub(super) fn func_ppmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    if args.len() < 4 || args.len() > 6 {
-        return Err("PPMT requires 4 to 6 arguments".into());
-    }
-    let rate = to_float(&evaluate(&args[0], cells)?)?;
-    let per_f = to_float(&evaluate(&args[1], cells)?)?;
-    if per_f.fract() != 0.0 {
-        return Ok(Variant::Error(ExcelError::Value));
-    }
-    let per = per_f as i64;
-    let nper = to_float(&evaluate(&args[2], cells)?)?;
-    let pv = to_float(&evaluate(&args[3], cells)?)?;
-    let fv = if args.len() >= 5 {
-        to_float(&evaluate(&args[4], cells)?)?
-    } else {
-        0.0
-    };
-    let typ = if args.len() >= 6 {
-        to_float(&evaluate(&args[5], cells)?)?
-    } else {
-        0.0
-    };
-    if per < 1 || per as f64 > nper {
-        return Ok(Variant::Error(ExcelError::Num));
-    }
-    let pmt_val = compute_pmt(rate, nper, pv, fv, typ);
-    let balance = annuity_fv(rate, (per - 1) as f64, pmt_val, pv, typ);
-    let mut ipmt = balance * rate;
-    if typ == 1.0 {
-        if per == 1 {
-            return Ok(Variant::Float(pmt_val));
-        }
-        ipmt /= 1.0 + rate;
-    }
-    Ok(Variant::Float(pmt_val - ipmt))
+    Ok(match payment_parts("PPMT", args, cells)? {
+        Ok((payment, interest)) => Variant::Float(payment - interest),
+        Err(error) => Variant::Error(error),
+    })
 }
 
 pub(super) fn cumulative_period_args(

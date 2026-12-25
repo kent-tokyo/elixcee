@@ -14,6 +14,7 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
+mod binding;
 mod borders;
 pub mod doc_props;
 mod filters;
@@ -104,6 +105,7 @@ pub use model::*;
 
 use spill::*;
 
+use binding::*;
 pub use vba_values::*;
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can

@@ -713,22 +713,7 @@ pub(super) fn rewrite_chart_series_formulas(
 
     let mut out = xml.to_string();
     for (&series_index, edit) in edits {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=series_index {
-            let open = next_series_open(&out, cursor)
-                .ok_or_else(|| format!("chart series index {series_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find("</c:ser>")
-                .ok_or_else(|| "chart series element is unterminated".to_string())?;
-            let close = open + close_rel + "</c:ser>".len();
-            if current == series_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("series selection loop always selects its index");
+        let (open, close) = chart_series_span(&out, series_index)?;
         let mut series = out[open..close].to_string();
         if let Some(formula) = edit.name.as_deref() {
             replace_reference(&mut series, "<c:tx>", formula)?;
@@ -784,6 +769,45 @@ pub(super) fn rewrite_chart_series_formulas(
     Ok(out)
 }
 
+/// The byte range of the `<c:ser>` element at `series_index`.
+fn chart_series_span(xml: &str, series_index: usize) -> Result<(usize, usize), String> {
+    let mut cursor = 0;
+    let mut current = 0;
+    loop {
+        let open = next_series_open(xml, cursor)
+            .ok_or_else(|| format!("chart series index {series_index} is out of range"))?;
+        let close_rel = xml[open..]
+            .find("</c:ser>")
+            .ok_or_else(|| "chart series element is unterminated".to_string())?;
+        let close = open + close_rel + "</c:ser>".len();
+        if current == series_index {
+            return Ok((open, close));
+        }
+        current += 1;
+        cursor = close;
+    }
+}
+
+/// Replaces the text inside the quoted attribute value starting at
+/// `value_start`.
+fn replace_quoted_value(
+    out: &mut String,
+    value_start: usize,
+    value: &str,
+    what: &str,
+) -> Result<(), String> {
+    let quote = out.as_bytes()[value_start];
+    if quote != b'"' && quote != b'\'' {
+        return Err(format!("{what} val attribute is malformed"));
+    }
+    let value_end = out[value_start + 1..]
+        .find(quote as char)
+        .map(|rel| value_start + 1 + rel)
+        .ok_or_else(|| format!("{what} val attribute is unterminated"))?;
+    out.replace_range(value_start + 1..value_end, value);
+    Ok(())
+}
+
 /// Rewrite the existing solid RGB line color for selected chart series. The
 /// series and its `<c:spPr>/<a:ln>/<a:solidFill>/<a:srgbClr>` chain must exist;
 /// theme, gradient, and missing style data are rejected to avoid silently
@@ -796,22 +820,7 @@ pub(super) fn rewrite_chart_series_line_colors(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&series_index, color) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=series_index {
-            let open = next_series_open(&out, cursor)
-                .ok_or_else(|| format!("chart series index {series_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find("</c:ser>")
-                .ok_or_else(|| "chart series element is unterminated".to_string())?;
-            let close = open + close_rel + "</c:ser>".len();
-            if current == series_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("series selection loop always selects its index");
+        let (open, close) = chart_series_span(&out, series_index)?;
         let series = &out[open..close];
         let sp_pr = series
             .find("<c:spPr")
@@ -849,15 +858,7 @@ pub(super) fn rewrite_chart_series_line_colors(
             .find("val=")
             .ok_or_else(|| "chart series RGB color is missing val".to_string())?;
         let value_start = open + color_start + attr_rel + "val=".len();
-        let quote = out.as_bytes()[value_start];
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart series RGB color val attribute is malformed".to_string());
-        }
-        let value_end = out[value_start + 1..]
-            .find(quote as char)
-            .map(|rel| value_start + 1 + rel)
-            .ok_or_else(|| "chart series RGB color val attribute is unterminated".to_string())?;
-        out.replace_range(value_start + 1..value_end, color);
+        replace_quoted_value(&mut out, value_start, color, "chart series RGB color")?;
     }
     Ok(out)
 }
@@ -872,22 +873,7 @@ pub(super) fn rewrite_chart_series_fill_colors(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&series_index, color) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=series_index {
-            let open = next_series_open(&out, cursor)
-                .ok_or_else(|| format!("chart series index {series_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find("</c:ser>")
-                .ok_or_else(|| "chart series element is unterminated".to_string())?;
-            let close = open + close_rel + "</c:ser>".len();
-            if current == series_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("series selection loop always selects its index");
+        let (open, close) = chart_series_span(&out, series_index)?;
         let series = &out[open..close];
         let sp_pr = series
             .find("<c:spPr")
@@ -918,17 +904,7 @@ pub(super) fn rewrite_chart_series_fill_colors(
             .find("val=")
             .ok_or_else(|| "chart series fill RGB color is missing val".to_string())?;
         let value_start = open + color_start + attr_rel + "val=".len();
-        let quote = out.as_bytes()[value_start];
-        if quote != b'"' && quote != b'\'' {
-            return Err("chart series fill RGB color val attribute is malformed".to_string());
-        }
-        let value_end = out[value_start + 1..]
-            .find(quote as char)
-            .map(|rel| value_start + 1 + rel)
-            .ok_or_else(|| {
-                "chart series fill RGB color val attribute is unterminated".to_string()
-            })?;
-        out.replace_range(value_start + 1..value_end, color);
+        replace_quoted_value(&mut out, value_start, color, "chart series fill RGB color")?;
     }
     Ok(out)
 }
@@ -1085,28 +1061,11 @@ pub(super) fn rewrite_chart_series_caches(
         Ok(out)
     }
 
-    fn selected_series(xml: &str, series_index: usize) -> Result<(usize, usize), String> {
-        let mut cursor = 0;
-        for current in 0..=series_index {
-            let open = next_series_open(xml, cursor)
-                .ok_or_else(|| format!("chart series index {series_index} is out of range"))?;
-            let close_rel = xml[open..]
-                .find("</c:ser>")
-                .ok_or_else(|| "chart series element is unterminated".to_string())?;
-            let close = open + close_rel + "</c:ser>".len();
-            if current == series_index {
-                return Ok((open, close));
-            }
-            cursor = close;
-        }
-        unreachable!()
-    }
-
     let mut ordered: Vec<_> = edits.iter().collect();
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&series_index, edit) in ordered {
-        let (open, close) = selected_series(&out, series_index)?;
+        let (open, close) = chart_series_span(&out, series_index)?;
         let mut series = out[open..close].to_string();
         if let Some(values) = edit.category_cache.as_ref() {
             series = replace_cache(&series, "<c:cat>", values)?;

@@ -74,6 +74,56 @@ pub(super) fn aggregate_option(expr: &FormulaExpr, cells: &CellMap) -> Result<u3
     Ok(value as u32)
 }
 
+/// Function numbers 1-11 of SUBTOTAL and AGGREGATE over the collected
+/// `values` and the numbers among them.
+fn reduce_values(
+    name: &str,
+    function: u32,
+    values: &[Variant],
+    nums: &[f64],
+) -> Result<Variant, String> {
+    let no_values = || format!("{name}: no values");
+    let at_least = |needed: &str| format!("{name}: at least {needed} required");
+    let sum = || nums.iter().sum::<f64>();
+    // the sum of squared deviations from the mean
+    let squares = || {
+        let mean = sum() / nums.len() as f64;
+        nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
+    };
+    match function {
+        1 if nums.is_empty() => Err(no_values()),
+        1 => Ok(Variant::Float(sum() / nums.len() as f64)),
+        2 => Ok(Variant::Integer(nums.len() as i64)),
+        3 => Ok(Variant::Integer(
+            values
+                .iter()
+                .filter(|value| !matches!(value, Variant::Empty))
+                .count() as i64,
+        )),
+        4 => nums
+            .iter()
+            .copied()
+            .reduce(f64::max)
+            .map(as_integer_if_whole)
+            .ok_or_else(no_values),
+        5 => nums
+            .iter()
+            .copied()
+            .reduce(f64::min)
+            .map(as_integer_if_whole)
+            .ok_or_else(no_values),
+        6 => Ok(as_integer_if_whole(nums.iter().product::<f64>())),
+        7 | 10 if nums.len() < 2 => Err(at_least("2 numeric values")),
+        7 => Ok(Variant::Float((squares() / (nums.len() - 1) as f64).sqrt())),
+        8 | 11 if nums.is_empty() => Err(at_least("1 numeric value")),
+        8 => Ok(Variant::Float((squares() / nums.len() as f64).sqrt())),
+        9 => Ok(as_integer_if_whole(sum())),
+        10 => Ok(Variant::Float(squares() / (nums.len() - 1) as f64)),
+        11 => Ok(Variant::Float(squares() / nums.len() as f64)),
+        n => Err(format!("{name}: unsupported function_num {n}")),
+    }
+}
+
 pub(super) fn func_subtotal(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 2 {
         return Err("SUBTOTAL requires at least 2 arguments".into());
@@ -95,76 +145,7 @@ pub(super) fn func_subtotal(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         return Ok(Variant::Error(error));
     }
     let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
-    match fn_num % 100 {
-        1 => {
-            if nums.is_empty() {
-                return Err("SUBTOTAL: no values".into());
-            }
-            Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
-        }
-        2 => Ok(Variant::Integer(nums.len() as i64)),
-        3 => Ok(Variant::Integer(
-            values
-                .iter()
-                .filter(|value| !matches!(value, Variant::Empty))
-                .count() as i64,
-        )),
-        4 => nums
-            .iter()
-            .copied()
-            .reduce(f64::max)
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "SUBTOTAL: no values".into()),
-        5 => nums
-            .iter()
-            .copied()
-            .reduce(f64::min)
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "SUBTOTAL: no values".into()),
-        6 => Ok(as_integer_if_whole(nums.iter().product::<f64>())),
-        7 => {
-            if nums.len() < 2 {
-                return Err("SUBTOTAL: at least 2 numeric values required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                (nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64)
-                    .sqrt(),
-            ))
-        }
-        8 => {
-            if nums.is_empty() {
-                return Err("SUBTOTAL: at least 1 numeric value required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                (nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / nums.len() as f64)
-                    .sqrt(),
-            ))
-        }
-        9 => Ok(as_integer_if_whole(nums.iter().sum::<f64>())),
-        10 => {
-            if nums.len() < 2 {
-                return Err("SUBTOTAL: at least 2 numeric values required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64,
-            ))
-        }
-        11 => {
-            if nums.is_empty() {
-                return Err("SUBTOTAL: at least 1 numeric value required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / nums.len() as f64,
-            ))
-        }
-        n => Err(format!("SUBTOTAL: unsupported function_num {}", n)),
-    }
+    reduce_values("SUBTOTAL", fn_num % 100, &values, &nums)
 }
 
 // ── Additional Numerical ─────────────────────────────────────────────────────
@@ -890,74 +871,10 @@ pub(super) fn func_aggregate(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
                 .collect(),
         )
     };
+    if let 1..=11 = fn_num % 100 {
+        return reduce_values("AGGREGATE", fn_num % 100, &values, &nums);
+    }
     match fn_num % 100 {
-        1 => {
-            if nums.is_empty() {
-                return Err("AGGREGATE: no values".into());
-            }
-            Ok(Variant::Float(nums.iter().sum::<f64>() / nums.len() as f64))
-        }
-        2 => Ok(Variant::Integer(nums.len() as i64)),
-        3 => Ok(Variant::Integer(
-            values
-                .iter()
-                .filter(|value| !matches!(value, Variant::Empty))
-                .count() as i64,
-        )),
-        4 => nums
-            .iter()
-            .copied()
-            .reduce(f64::max)
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "AGGREGATE: no values".into()),
-        5 => nums
-            .iter()
-            .copied()
-            .reduce(f64::min)
-            .map(as_integer_if_whole)
-            .ok_or_else(|| "AGGREGATE: no values".into()),
-        6 => Ok(as_integer_if_whole(nums.iter().fold(1.0, |a, &x| a * x))),
-        7 => {
-            if nums.len() < 2 {
-                return Err("AGGREGATE: at least 2 numeric values required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                (nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64)
-                    .sqrt(),
-            ))
-        }
-        8 => {
-            if nums.is_empty() {
-                return Err("AGGREGATE: at least 1 numeric value required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                (nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / nums.len() as f64)
-                    .sqrt(),
-            ))
-        }
-        9 => Ok(as_integer_if_whole(nums.iter().sum::<f64>())),
-        10 => {
-            if nums.len() < 2 {
-                return Err("AGGREGATE: at least 2 numeric values required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64,
-            ))
-        }
-        11 => {
-            if nums.is_empty() {
-                return Err("AGGREGATE: at least 1 numeric value required".into());
-            }
-            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-            Ok(Variant::Float(
-                nums.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / nums.len() as f64,
-            ))
-        }
         12 => {
             // MEDIAN
             let mut s = nums.clone();
