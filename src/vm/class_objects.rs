@@ -341,7 +341,7 @@ impl Vm {
         Ok(())
     }
 
-    /// `t = t & a & b` on a local text `t`: appends to the text it already
+    /// `t = t & a & b` on a local or module-level text `t`: appends to the text it already
     /// holds, so a string built in a loop is not copied on every pass.
     /// Returns `false`, having evaluated nothing, for any other statement.
     pub(super) fn append_to_variable(&mut self, var: &str, value: &Expr) -> Result<bool, String> {
@@ -359,7 +359,20 @@ impl Vm {
         if parts == 0 || !matches!(first, Expr::Var(name) if name == var) {
             return Ok(false);
         }
-        let Some(Variant::Str(text)) = self.variables.get(var) else {
+        // The name resolves as it does for any assignment: a local first.
+        // Inside a class instance the general path sorts out fields.
+        let module_key = if self.variables.contains_key(var) {
+            None
+        } else if self.current_class_instance_id().is_none() {
+            self.module_variable_key(var)
+        } else {
+            return Ok(false);
+        };
+        let slot = match &module_key {
+            Some(key) => self.module_variables.get(key),
+            None => self.variables.get(var),
+        };
+        let Some(Variant::Str(text)) = slot else {
             return Ok(false);
         };
         if self.is_module_constant(var) {
@@ -371,7 +384,11 @@ impl Vm {
         let mut tail = String::new();
         self.eval_concat_tail(value, parts, &mut tail)?;
         self.check_string_len(before.len().saturating_add(tail.len()))?;
-        match self.variables.get_mut(var) {
+        let slot = match &module_key {
+            Some(key) => self.module_variables.get_mut(key),
+            None => self.variables.get_mut(var),
+        };
+        match slot {
             Some(Variant::Str(current))
                 if current.as_ptr() == before.as_ptr() && current.len() == before.len() =>
             {

@@ -314,6 +314,7 @@ pub(crate) fn formula_dependency_diagnostics(
 /// Recalculate every formula in a workbook containing at least one qualified
 /// reference. Returns `Ok(true)` when this slow path handled the workbook and
 /// `Ok(false)` when the caller should use its existing active-sheet plan.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn recalculate(
     sheets: &mut HashMap<String, SheetCells>,
     named_ranges: &HashMap<String, String>,
@@ -708,16 +709,10 @@ impl WorkbookPlan {
         }
         let mut all = Vec::new();
         for (id, sheet) in self.layout.iter().enumerate() {
-            let Some(cells) = sheets.get_mut(&sheet.name) else {
-                return None;
-            };
-            let Some(changed) = cells.take_log(sheet.token) else {
-                return None;
-            };
+            let cells = sheets.get_mut(&sheet.name)?;
+            let changed = cells.take_log(sheet.token)?;
             for (row, col) in changed {
-                let Some(mapped_row) = row.checked_add(sheet.offset) else {
-                    return None;
-                };
+                let mapped_row = row.checked_add(sheet.offset)?;
                 all.push((id as u32, row, col));
                 let key = (mapped_row, col);
                 let cell = cells.get(&(row, col));

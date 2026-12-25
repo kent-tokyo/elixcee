@@ -523,6 +523,29 @@ impl Vm {
         self.assign_byref_target(target, value)
     }
 
+    /// The ByRef parameters whose target can change while the callee runs
+    /// without going through the parameter: a module variable, a field or
+    /// element, or one passed twice. Every statement copies those both
+    /// ways. A local of the caller passed once is out of the callee's reach,
+    /// so it is only written back on return.
+    pub(super) fn shared_byref_targets(
+        &self,
+        params: &[String],
+        targets: &[Option<String>],
+    ) -> HashMap<String, String> {
+        let caller = self.suspended_frames.last();
+        params
+            .iter()
+            .zip(targets)
+            .filter_map(|(param, target)| {
+                let target = target.as_ref()?;
+                let private = caller.is_some_and(|frame| frame.variables.contains_key(target))
+                    && targets.iter().flatten().filter(|&t| t == target).count() == 1;
+                (!private).then(|| (param.clone(), target.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
         self.call_sub_def_with_bindings(
             sub,
@@ -880,17 +903,8 @@ impl Vm {
             error_mode: ErrorMode::Disabled,
         });
         self.record_trace("entry", None, format!("Sub {}", sub.name));
-        self.byref_aliases.push(
-            scalar_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (sub.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
+        self.byref_aliases
+            .push(self.shared_byref_targets(&sub.params, &scalar_targets));
         self.object_byref_aliases.push(
             object_targets
                 .iter()
@@ -983,17 +997,8 @@ impl Vm {
             self.option_compare = *mode;
         }
         self.missing_parameter_frames.push(missing.clone());
-        self.byref_aliases.push(
-            byref_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (sub.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
+        self.byref_aliases
+            .push(self.shared_byref_targets(&sub.params, byref_targets));
         self.active_static_names.push(Vec::new());
         let result = self.exec_body(&sub.body, |f| matches!(f, ExitKind::Sub));
         self.record_trace(
@@ -1231,17 +1236,8 @@ impl Vm {
             error_mode: ErrorMode::Disabled,
         });
         self.record_trace("entry", None, format!("Function {}", func.name));
-        self.byref_aliases.push(
-            scalar_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (func.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
+        self.byref_aliases
+            .push(self.shared_byref_targets(&func.params, &scalar_targets));
         self.object_byref_aliases.push(
             object_targets
                 .iter()
@@ -1658,17 +1654,8 @@ impl Vm {
             error_mode: ErrorMode::Disabled,
         });
         self.record_trace("entry", None, format!("Function {}", func.name));
-        self.byref_aliases.push(
-            scalar_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (func.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
+        self.byref_aliases
+            .push(self.shared_byref_targets(&func.params, &scalar_targets));
         self.object_byref_aliases.push(
             object_targets
                 .iter()
@@ -1766,17 +1753,8 @@ impl Vm {
             self.option_compare = *mode;
         }
         self.missing_parameter_frames.push(missing.clone());
-        self.byref_aliases.push(
-            byref_targets
-                .iter()
-                .enumerate()
-                .filter_map(|(index, target)| {
-                    target
-                        .as_ref()
-                        .map(|target| (func.params[index].clone(), target.clone()))
-                })
-                .collect(),
-        );
+        self.byref_aliases
+            .push(self.shared_byref_targets(&func.params, byref_targets));
         self.active_static_names.push(Vec::new());
         let result = self.exec_body(&func.body, |f| {
             matches!(f, ExitKind::Function | ExitKind::Sub)

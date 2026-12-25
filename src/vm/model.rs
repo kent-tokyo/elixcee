@@ -537,37 +537,25 @@ pub(super) fn format_group_ids(
         .collect()
 }
 
-/// Turns a set of cells into deterministic maximal rectangles. Horizontal
-/// runs are formed first, then identical runs on adjacent rows are merged.
-pub(super) fn coalesce_cells_to_rects(cells: BTreeSet<(u32, u32)>) -> Vec<Rect> {
-    let mut rows: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (row, col) in cells {
-        rows.entry(row).or_default().push(col);
-    }
+/// Turns cells, sorted by row and column without repeats, into deterministic
+/// maximal rectangles. Horizontal runs are formed first, then identical runs
+/// on adjacent rows are merged.
+pub(super) fn coalesce_cells_to_rects(cells: &[(u32, u32)]) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
-    let mut previous: HashMap<(u32, u32), usize> = HashMap::new();
-    for (row, cols) in rows {
-        let mut spans = Vec::new();
-        let mut iter = cols.into_iter();
-        if let Some(mut start) = iter.next() {
-            let mut end = start;
-            for col in iter {
-                if col == end.saturating_add(1) {
-                    end = col;
-                } else {
-                    spans.push((start, end));
-                    start = col;
-                    end = col;
-                }
-            }
-            spans.push((start, end));
-        }
-        let mut current = HashMap::new();
-        for (start_col, end_col) in spans {
+    // The rectangles the row above ended in, by their columns.
+    let mut previous: Vec<usize> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    for cells in cells.chunk_by(|a, b| a.0 == b.0) {
+        let row = cells[0].0;
+        for span in cells.chunk_by(|a, b| a.1.checked_add(1) == Some(b.1)) {
+            let (start_col, end_col) = (span[0].1, span[span.len() - 1].1);
             let index = previous
-                .get(&(start_col, end_col))
-                .copied()
-                .filter(|&index| out[index].end_row.saturating_add(1) == row)
+                .binary_search_by_key(&start_col, |&i| out[i].start_col)
+                .ok()
+                .map(|found| previous[found])
+                .filter(|&i| {
+                    out[i].end_col == end_col && out[i].end_row.checked_add(1) == Some(row)
+                })
                 .unwrap_or_else(|| {
                     out.push(Rect {
                         start_row: row,
@@ -578,9 +566,10 @@ pub(super) fn coalesce_cells_to_rects(cells: BTreeSet<(u32, u32)>) -> Vec<Rect> 
                     out.len() - 1
                 });
             out[index].end_row = row;
-            current.insert((start_col, end_col), index);
+            current.push(index);
         }
-        previous = current;
+        std::mem::swap(&mut previous, &mut current);
+        current.clear();
     }
     out
 }

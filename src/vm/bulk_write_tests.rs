@@ -218,3 +218,114 @@ fn a_reused_workbook_plan_matches_a_fresh_one() {
     }
     assert!(reused > 500, "the plan was reused only {reused} times");
 }
+
+fn run_main(code: &str) -> Vm {
+    let program = crate::parser::parse(code).unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    vm
+}
+
+/// A ByRef argument the callee can also reach by another name stays in step
+/// with it during the call; one only it holds is written back on return.
+#[test]
+fn byref_arguments_stay_in_step_with_what_they_name() {
+    let vm = run_main(
+        "Dim m As Long\n\
+         Sub Main()\n\
+         Dim a As Long, v, s As Long\n\
+         m = 1\n\
+         Shared m\n\
+         a = 1\n\
+         Twice a, a\n\
+         Cells(1, 2).Value = a\n\
+         v = Range(\"D1:D2\").Value\n\
+         Fill v\n\
+         Cells(1, 3).Value = v(2, 1)\n\
+         End Sub\n\
+         Sub Shared(x As Long)\n\
+         x = x + 1\n\
+         Cells(1, 1).Value = m * 10 + x\n\
+         End Sub\n\
+         Sub Twice(x As Long, y As Long)\n\
+         x = 5\n\
+         y = y + 1\n\
+         End Sub\n\
+         Sub Fill(x)\n\
+         x(2, 1) = 9\n\
+         End Sub\n",
+    );
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(22));
+    assert_eq!(vm.get_cell(1, 2), Variant::Integer(6));
+    assert_eq!(vm.get_cell(1, 3), Variant::Integer(9));
+}
+
+#[test]
+fn a_module_level_string_grows_in_place_and_reads_back_whole() {
+    let vm = run_main(
+        "Dim s As String\n\
+         Sub Main()\n\
+         Dim i As Long, t As String\n\
+         For i = 1 To 100\n\
+         s = s & \"ab\"\n\
+         t = s\n\
+         s = s & Len(s)\n\
+         Next i\n\
+         Cells(1, 1).Value = Len(s)\n\
+         Cells(1, 2).Value = Len(t)\n\
+         End Sub\n",
+    );
+    // Each pass adds "ab" and then the length up to that point.
+    let (mut s, mut t) = (String::new(), 0);
+    for _ in 0..100 {
+        s.push_str("ab");
+        t = s.len();
+        s.push_str(&t.to_string());
+    }
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(s.len() as i64));
+    assert_eq!(vm.get_cell(1, 2), Variant::Integer(t as i64));
+}
+
+#[test]
+fn a_whole_line_is_a_copy_destination() {
+    let vm = run_main(
+        "Sub Main()\n\
+         Range(\"A1\").Value = 1\n\
+         Range(\"B1\").Value = 2\n\
+         Rows(1).Copy Rows(5)\n\
+         Columns(1).Copy Destination:=Columns(4)\n\
+         End Sub\n",
+    );
+    assert_eq!(vm.get_cell(5, 1), Variant::Integer(1));
+    assert_eq!(vm.get_cell(5, 2), Variant::Integer(2));
+    assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
+    assert_eq!(vm.get_cell(5, 4), Variant::Integer(1));
+}
+
+#[test]
+fn special_cells_groups_scattered_cells_into_areas() {
+    let vm = run_main(
+        "Sub Main()\n\
+         Range(\"A1:B2\").Value = 1\n\
+         Range(\"D2\").Value = 1\n\
+         Range(\"A3\").Formula = \"=A1\"\n\
+         Range(\"F1\").Value = Range(\"A1:D3\").SpecialCells(xlCellTypeConstants).Address\n\
+         Range(\"F2\").Value = Range(\"A1:D3\").SpecialCells(xlCellTypeFormulas).Address\n\
+         Range(\"F3\").Value = Range(\"A1:B2,B1:B3\").SpecialCells(xlCellTypeConstants).Count\n\
+         End Sub\n",
+    );
+    let text = |row| vm.get_cell(row, 6);
+    assert_eq!(text(1), Variant::Str("$A$1:$B$2,$D$2".into()));
+    assert_eq!(text(2), Variant::Str("$A$3".into()));
+    assert_eq!(text(3), Variant::Integer(4));
+}
+
+#[test]
+fn formulatext_reads_a_formula_the_same_pass_evaluated() {
+    let mut vm = Vm::new();
+    vm.ensure_sheet("Data");
+    vm.set_cell_formula(1, 1, "=Data!A1+1").unwrap();
+    vm.set_cell_formula(2, 1, "=FORMULATEXT(A1)").unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(2, 1), Variant::Str("=Data!A1+1".into()));
+}

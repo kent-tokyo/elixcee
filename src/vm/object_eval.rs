@@ -881,20 +881,30 @@ impl Vm {
             .map(|(row, col)| format_group_ids(format_groups, row, col))
             .unwrap_or_default();
         let mask = value_mask.unwrap_or(1 | 2 | 4 | 16);
-        let mut selected = BTreeSet::new();
+        let mut selected = Vec::new();
         for area in &range.areas {
+            // Only stored cells can be constants or formulas.
+            if matches!(cell_type, XL_CELL_TYPE_CONSTANTS | XL_CELL_TYPE_FORMULAS) {
+                let formulas = cell_type == XL_CELL_TYPE_FORMULAS;
+                if let Some(sheet) = cells {
+                    let found = sheet
+                        .iter_in(
+                            (area.start_row, area.start_col),
+                            (area.end_row, area.end_col),
+                        )
+                        .filter(|(_, cell)| {
+                            cell.formula.is_some() == formulas
+                                && (formulas || !matches!(cell.value, Variant::Empty))
+                                && special_value_matches(&cell.value, mask)
+                        });
+                    selected.extend(found.map(|(&key, _)| key));
+                }
+                continue;
+            }
             for row in area.start_row..=area.end_row {
                 for col in area.start_col..=area.end_col {
                     let content = cells.and_then(|sheet| sheet.get(&(row, col)));
                     let matches = match cell_type {
-                        XL_CELL_TYPE_CONSTANTS => content.is_some_and(|cell| {
-                            cell.formula.is_none()
-                                && !matches!(cell.value, Variant::Empty)
-                                && special_value_matches(&cell.value, mask)
-                        }),
-                        XL_CELL_TYPE_FORMULAS => content.is_some_and(|cell| {
-                            cell.formula.is_some() && special_value_matches(&cell.value, mask)
-                        }),
                         XL_CELL_TYPE_BLANKS => content.is_none_or(|cell| {
                             cell.formula.is_none() && matches!(cell.value, Variant::Empty)
                         }),
@@ -926,12 +936,17 @@ impl Vm {
                         _ => unreachable!("validated SpecialCells type"),
                     };
                     if matches {
-                        selected.insert((row, col));
+                        selected.push((row, col));
                     }
                 }
             }
         }
-        Ok(coalesce_cells_to_rects(selected))
+        // One area arrives in order already; several may overlap.
+        if range.areas.len() > 1 {
+            selected.sort_unstable();
+            selected.dedup();
+        }
+        Ok(coalesce_cells_to_rects(&selected))
     }
 
     /// `SpecialCells(xlCellTypeVisible)`'s geometry (Milestone B7c item 4):

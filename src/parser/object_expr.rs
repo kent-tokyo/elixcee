@@ -5,6 +5,29 @@ use super::*;
 impl Parser {
     pub(super) fn parse_rows_cols_count(&mut self, kw: &str, expr: Expr) -> Result<Expr, String> {
         self.expect_ident(kw)?;
+        // `Rows(5)` / `Columns(2)` on its own, as in `.Copy Rows(5)`: the
+        // Range of that line.
+        if *self.peek() == Tok::LParen {
+            let open = self.pos;
+            self.advance();
+            let index = self.parse_expr()?;
+            self.expect_tok(Tok::RParen)?;
+            if matches!(self.peek(), Tok::Comma | Tok::RParen) || self.is_stmt_end() {
+                let helper = if kw == "columns" {
+                    "__columns_address"
+                } else {
+                    "__rows_address"
+                };
+                return Ok(Expr::FuncCall {
+                    name: "range".to_string(),
+                    args: vec![Expr::FuncCall {
+                        name: helper.to_string(),
+                        args: vec![index],
+                    }],
+                });
+            }
+            self.pos = open;
+        }
         self.expect_tok(Tok::Dot)?;
         self.expect_ident("count")?;
         Ok(expr)
