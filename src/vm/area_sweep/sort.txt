@@ -1,0 +1,40 @@
+0: OK Name:Qty:Code d:#DIV/0!: a:True:x c:3.5: b:2:10 A:1:9 :: 
+1: OK Name:Qty:Code a:True:x A:1:9 b:2:10 c:3.5: d:#DIV/0!: :: 
+2: OK Name:Qty:Code A:1:9 b:2:10 c:3.5: a:True:x d:#DIV/0!: :: 
+3: OK Name:Qty:Code a:True:x A:1:9 b:2:10 c:3.5: d:#DIV/0!: :: 
+4: OK Code:Name:Qty 10:b:2 9:A:1 x:a:True :c:3.5 :d:#DIV/0! :: 
+5: OK Name:Qty:Code A:1:9 a:True:x b:2:10 c:3.5: d:#DIV/0!: :: 
+6: ERR Range.Sort: OrderCustom (built-in custom lists) is not supported; use SortFields.Add CustomOrder:= []
+7: ERR Range.Sort: Key1 is required []
+8: ERR Sort: a sort key must be a Range []
+9: ERR Sort: invalid sort key 'nope!!' []
+10: ERR The sort reference is not valid: the sort key must be inside the range being sorted []
+11: ERR Range.Sort: unknown argument 'bogus' []
+12: ERR RangeSort: invalid address 'A2:C3,A5:C6' []
+13: ERR Object variable or With block variable not set []
+14: ERR Sort: a sort key must be a Range []
+15: ERR Range.Sort: too many arguments []
+16: ERR Range.Sort Header: expected a number []
+17: OK 1 1False11 | Name:Qty:Code d:#DIV/0!: a:True:x c:3.5: b:2:10 A:1:9 :: 
+18: PARSE expected newline, got Dot
+19: OK Name:Qty:Code b:2:10 A:1:9 a:True:x c:3.5: d:#DIV/0!: :: 
+20: PARSE expected newline, got LParen
+21: ERR SortField no longer exists []
+22: ERR Sort.Apply: no range to sort (call .SetRange first) []
+23: ERR Sort.Apply: no sort fields (call .SortFields.Add first) []
+24: ERR Sort.Apply: a multi-area range cannot be sorted []
+25: ERR SortFields.Add: Key is required []
+26: ERR SortFields.Add: sorting by cell color, font color or icon is not supported []
+27: ERR SortFields.Add: CustomOrder must be a comma-separated list []
+28: ERR SortFields.Add: SubField (rich data types) is not supported []
+29: ERR SortFields.Add: expected a number []
+30: ERR Sort.SetRange takes one Range []
+31: ERR Object variable or With block variable not set []
+32: ERR Sort.SetRange: expected a Range []
+33: ERR Sort.SetRange: the range must be on the sheet being sorted []
+34: OK Name:Qty:Code b:2:10 A:1:9 a:True:x c:3.5: d:#DIV/0!: :: 
+35: OK Name:Qty:Code b:2:10 A:1:9 a:True:x c:3.5: d:#DIV/0!: :: 
+36: ERR Sort property 'frob' is not implemented []
+37: PARSE expected newline, got Dot
+38: PARSE expected newline, got Ident("is")
+39: OK Name:Qty:Code c:3.5: b:2:10 A:1:9 a:True:x d:#DIV/0!: :: 

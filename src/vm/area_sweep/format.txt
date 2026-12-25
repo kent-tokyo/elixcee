@@ -1,0 +1,25 @@
+0: OK TrueTrue2True14Arial3255 | 1 | 1
+1: ERR Unable to set the ColorIndex property: 99 []
+2: OK 4 65280 | -4142 | 100
+3: ERR Unable to set the ColorIndex property: 99 []
+4: OK 3
+5: ERR Unable to set the IndentLevel property: 300 []
+6: ERR Range property 'shrinktofit' is not implemented []
+7: ERR Undefined variable: 's' []
+8: ERR Unable to set the HorizontalAlignment property: 77 []
+9: ERR Undefined variable: 's' []
+10: ERR Unable to set the VerticalAlignment property: 77 []
+11: OK 0.002.00 | 2020-01-02 | qq
+12: OK True
+13: OK True
+14: ERR Range member 'font' is not implemented []
+15: OK 
+16: ERR Range member 'interior' is not implemented []
+17: OK 
+18: ERR Range member 'interior' is not implemented []
+19: OK 
+20: ERR Range property 'style' is not implemented []
+21: ERR Range property 'orientation' is not implemented []
+22: ERR Range member 'font' is not implemented []
+23: OK 197121-4108
+24: ERR Range method 'characters' is not implemented []

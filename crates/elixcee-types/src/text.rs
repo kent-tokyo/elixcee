@@ -289,4 +289,53 @@ mod tests {
         assert_eq!(String::from(grown), "fifteen bytes!! and more");
         assert!(Text::from("a").as_str() < "b");
     }
+
+    #[test]
+    fn every_conversion_and_comparison() {
+        use std::borrow::{Borrow, Cow};
+        use std::fmt::Write as _;
+        let mut owned = String::from("m");
+        let from: [Text; 8] = [
+            Text::from("m"),
+            Text::from(owned.as_mut_str()),
+            Text::from(&owned),
+            Text::from(&Text::from("m")),
+            Text::from(Box::<str>::from("m")),
+            Text::from(Cow::Borrowed("m")),
+            Text::from('m'),
+            ['m'].iter().collect(),
+        ];
+        for t in &from {
+            assert_eq!(*t, *"m");
+            assert_eq!(*"m", *t);
+            assert_eq!(*t, owned);
+            assert_eq!(owned, *t);
+            assert_eq!(*t, Cow::Borrowed("m"));
+            assert_eq!(Cow::Borrowed("m"), *t);
+            assert_eq!(*t, "m");
+            assert_eq!("m", *t);
+            assert_eq!(*t, t);
+            assert_eq!(t, owned);
+            assert!(t == *"m");
+        }
+        let t = Text::new() + "a";
+        assert_eq!(AsRef::<str>::as_ref(&t), "a");
+        assert_eq!(AsRef::<[u8]>::as_ref(&t), b"a");
+        assert_eq!(AsRef::<std::ffi::OsStr>::as_ref(&t), "a");
+        assert_eq!(
+            AsRef::<std::path::Path>::as_ref(&t),
+            std::path::Path::new("a")
+        );
+        assert_eq!(Borrow::<str>::borrow(&t), "a");
+        let mut w = t.clone();
+        write!(w, "{}", 1).unwrap();
+        w += "b";
+        w.extend(['c']);
+        w.extend(["d"]);
+        assert_eq!(w.into_string(), "a1bcd");
+        assert_eq!(String::from(&t), "a");
+        assert_eq!(&*Box::<str>::from(t), "a");
+        assert_eq!(["a", "b"].into_iter().collect::<Text>(), "ab");
+        assert_eq!(vec![String::from("c")].into_iter().collect::<Text>(), "c");
+    }
 }

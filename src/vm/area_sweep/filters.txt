@@ -1,0 +1,43 @@
+0: OK False True False False 
+1: OK False True False True 
+2: OK False False False True 
+3: OK False False True False 
+4: OK False False False False 
+5: OK False False True True 
+6: ERR AutoFilter method of Range class failed (Error 1004) []
+7: OK False True False False 
+8: OK False False False False 
+9: OK False True True False 
+10: OK False False True True 
+11: OK False False False False 
+12: OK False False False False 
+13: ERR AutoFilter method of Range class failed (Error 1004) []
+14: OK False False False False 
+15: OK False False False False 
+16: OK False True True True 
+17: OK False False False False 
+18: OK False False False False 
+19: OK False True True True 
+20: ERR Object member 'range' requires a class instance []
+21: ERR Object variable or With block variable not set [True]
+22: ERR AutoFilter has no default value []
+23: ERR AutoFilter property 'frob' is not implemented []
+24: OK False False False False 
+25: ERR AutoFilter.showalldata takes no arguments []
+26: ERR ShowAllData method of Worksheet class failed (Error 1004) []
+27: OK False True False False 
+28: OK $A$1:$C$4 | False False False False 
+29: OK False True False False 
+30: OK b25 | False False False False 
+31: OK False False False False 
+32: OK 2024-07-09 | False False False False 
+33: ERR AdvancedFilter method of Range class failed (Error 1004): CopyToRange is required []
+34: ERR AdvancedFilter method of Range class failed (Error 1004) []
+35: ERR Range.AdvancedFilter: unknown argument 'bogus' []
+36: ERR expected a Range []
+37: ERR Range.AdvancedFilter: too many arguments []
+38: OK False False False False 
+39: ERR AdvancedFilter method of Range class failed (Error 1004): the copy-to range has a blank label []
+40: ERR AdvancedFilter method of Range class failed (Error 1004): copy-to label '' is not in the list []
+41: ERR AdvancedFilter method of Range class failed (Error 1004) []
+42: OK False False False False 

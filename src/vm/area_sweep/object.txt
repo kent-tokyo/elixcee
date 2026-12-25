@@ -1,0 +1,80 @@
+0: ERR Worksheet property 'nothing' is not implemented []
+1: ERR Range property 'frob' is not implemented []
+2: ERR Worksheet property 'frob' is not implemented []
+3: OK 
+4: OK 
+5: OK 2
+6: ERR Areas: index 2 out of range (range has 1 area) []
+7: OK $A$1:$C$3
+8: ERR Range.Rows index is out of bounds []
+9: ERR Cannot convert 'B' to number []
+10: ERR Cannot convert '!!' to number []
+11: OK 
+12: OK $B$1:$B$1048576$A$2:$XFD$3$B$1:$C$1048576
+13: ERR Worksheet.columns: invalid index '?:?' []
+14: ERR Cell Rows index must be a positive integer, got 0 []
+15: PARSE expected Range arguments
+16: OK 
+17: OK True
+18: OK $B$2:$C$3
+19: OK 10
+20: ERR expected a Range []
+21: ERR Sheet 'nope' not found []
+22: OK 2
+23: ERR Worksheets.Add: only Count:=1 is supported []
+24: OK 331048576163849
+25: ERR Border property 'count' is not implemented []
+26: ERR 'r' is not an array []
+27: ERR Range.Offset: the result is outside the worksheet []
+28: ERR Range.Resize row size must be at least 1 []
+29: ERR Range.Resize column size must be at least 1 []
+30: ERR Range.End: too many arguments []
+31: OK $A$1:$XFD$3$A$1:$C$1048576$A$1:$C$3$C$3
+32: OK 10a1
+33: ERR Cannot convert 'a' to number []
+34: OK 2
+35: OK 2
+36: ERR expected a Range []
+37: OK 
+38: ERR Range property/method 'cut' is not implemented []
+39: OK True
+40: OK 2
+41: OK 2
+42: OK 
+43: OK 
+44: ERR Range property/method 'frob' is not implemented []
+45: OK 
+46: ERR Range property/method 'filldown' is not implemented []
+47: ERR Range property/method 'clearformats' is not implemented []
+48: OK 3
+49: OK $B$1
+50: OK $TBL$1:$TBL$1048576
+51: OK 
+52: ERR Range.Formula takes no arguments []
+53: ERR Unable to set the Hidden property of the Range class: use EntireRow or EntireColumn []
+54: OK False
+55: OK 20 5
+56: OK $B$2
+57: OK $B$2
+58: OK $A$1
+59: ERR Sheet 'nope' not found []
+60: OK 
+61: OK sheet1
+62: OK 1
+63: ERR Workbook '1' not found []
+64: OK 11A1:C39False2
+65: OK True
+66: OK sheet1sheet1
+67: ERR Worksheet member 'parent' is not implemented []
+68: OK 4
+69: ERR Method 'Delete' of object '_Worksheet' failed: a workbook must contain at least one sheet []
+70: ERR Worksheet method 'frob' is not implemented []
+71: OK 1
+72: ERR Copy: expected a Range object, got a Worksheet reference []
+73: OK 
+74: ERR Workbook must contain at least one visible worksheet [New]
+75: OK 1
+76: OK 1
+77: ERR Range method 'showalldata' is not implemented []
+78: ERR Range method 'applyfilter' is not implemented []
+79: ERR Range method 'move' is not implemented []

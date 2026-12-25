@@ -227,7 +227,7 @@ const SNIPPETS: &[&str] = &[
     "Dim ws As Worksheet\nSet ws = Worksheets(1)\nws.Activate\nws.Select\nws.Calculate\nMsgBox ws.Index & ws.Visible & ws.CodeName",
 ];
 
-fn run_one(body: &str) -> String {
+pub(super) fn run_one(body: &str) -> String {
     // Text before "||" goes at module level (declarations, helper procedures).
     let (module, body) = body.split_once("||").unwrap_or(("", body));
     let main_src = format!("Attribute VB_Name = \"Main\"\n{module}\nSub T()\n{body}\nEnd Sub\n");

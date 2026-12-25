@@ -1039,6 +1039,15 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            // Recalculating the whole workbook covers the range. Without this
+            // arm the literal-address fallback below re-enters here forever.
+            "calculate" => {
+                no_args(args, "Range.Calculate")?;
+                self.recalculate_all()
+            }
+            "printout" | "printpreview" => self.skip_unsupported(&format!(
+                "Range.{method}: nothing is printed when a macro runs headless"
+            )),
             "merge" | "unmerge" => self.range_merge_method(&range, method, args),
             "autofilter" => self.range_autofilter(range, args),
             "advancedfilter" => self.range_advanced_filter(range, args),
@@ -1114,6 +1123,15 @@ impl Vm {
         if let Some(Stmt::Unsupported { reason }) = body.first().map(|s| &s.stmt) {
             return Err(reason.clone());
         }
+        // A method the statement parser hands straight back to
+        // `range_object_method` would recurse until the stack overflows.
+        let running = format!("{TEMP_PREFIX}running {rest}");
+        if self.variables.contains_key(&running) {
+            let method = rest.split(' ').next().unwrap_or(rest);
+            return Err(format!("Range method '{method}' is not implemented"));
+        }
+        let mut bindings = bindings;
+        bindings.push((running, Variant::Empty));
         let names: Vec<String> = bindings.iter().map(|(name, _)| name.clone()).collect();
         let previous: Vec<Option<Variant>> = bindings
             .into_iter()
