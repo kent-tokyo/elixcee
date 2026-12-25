@@ -402,7 +402,12 @@ fn logical_fold(
         let values = if is_reference {
             collect_values(a, cells)?
         } else {
-            variant_values(evaluate(a, cells)?)
+            // Text typed into the argument list may spell a logical value.
+            variant_values(match evaluate(a, cells)? {
+                Variant::Str(s) if s.eq_ignore_ascii_case("true") => Variant::Boolean(true),
+                Variant::Str(s) if s.eq_ignore_ascii_case("false") => Variant::Boolean(false),
+                value => value,
+            })
         };
         for value in values {
             match value {

@@ -220,8 +220,30 @@ pub(super) fn func_lookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     }
     let key = evaluate(&args[0], cells)?;
     let lookup_shape = expression_shape(&args[1], cells)?;
-    if lookup_shape.0 != 1 && lookup_shape.1 != 1 {
-        return Ok(Variant::Error(ExcelError::Value));
+    let (rows, cols) = (lookup_shape.0 as usize, lookup_shape.1 as usize);
+    if rows != 1 && cols != 1 {
+        if args.len() != 2 {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
+        // The array form searches the first column of a tall array (or the
+        // first row of a wide one) and returns from the last.
+        let values = collect_values(&args[1], cells)?;
+        if values.len() != rows * cols {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
+        let (len, step, last) = if cols > rows {
+            (cols, 1, (rows - 1) * cols)
+        } else {
+            (rows, cols, cols - 1)
+        };
+        return Ok(approximate_match(
+            len,
+            |i| values[i * step].clone(),
+            &key,
+            std::cmp::Ordering::Greater,
+        )
+        .map(|i| values[i * step + last].clone())
+        .unwrap_or(Variant::Error(ExcelError::NA)));
     }
     let lookup = collect_values(&args[1], cells)?;
     let result = if args.len() == 3 {

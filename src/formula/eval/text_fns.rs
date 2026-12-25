@@ -347,6 +347,11 @@ pub(super) fn fixed_number(value: f64, decimals: i32, no_commas: bool) -> Result
     } else {
         format!("{rounded:.0}")
     };
+    // A negative number that rounds to zero shows no sign.
+    let text = match text.strip_prefix('-') {
+        Some(rest) if !rest.bytes().any(|b| matches!(b, b'1'..=b'9')) => rest.to_string(),
+        _ => text,
+    };
     Ok(if no_commas {
         text
     } else {

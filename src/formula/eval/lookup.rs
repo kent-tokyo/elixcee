@@ -444,6 +444,11 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         1 => Ordering::Greater,
         _ => Ordering::Less,
     };
+    // Descending search stops at once when the first item is the key, even
+    // if the data turns out to be ascending.
+    if mtype == -1 && vals.first().is_some_and(|v| variant_eq(v, &key)) {
+        return Ok(found(Some(0)));
+    }
     Ok(found(approximate_match(
         vals.len(),
         |i| vals[i].clone(),
