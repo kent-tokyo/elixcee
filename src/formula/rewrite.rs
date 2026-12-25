@@ -2036,6 +2036,37 @@ mod tests {
             );
         }
     }
+
+    /// The arithmetic is modelled and proved in `formal/lean/Shift.lean`, which
+    /// also wrote this table (`lean --run Shift.lean`): a 12-line sheet, every
+    /// edit that can touch it, every line.
+    #[test]
+    fn shifting_matches_the_lean_model() {
+        let mut rows = 0;
+        for line in include_str!("shift_table.tsv").lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [at, count, idx] = [1, 2, 3].map(|i| f[i].parse::<u32>().unwrap());
+            let edit = match f[0] {
+                "insert" => StructuralEdit::Insert {
+                    at,
+                    count,
+                    limit: 12,
+                },
+                "delete" => StructuralEdit::Delete { at, count },
+                kind => panic!("unknown edit {kind}"),
+            };
+            let cell = match shift_cell_coord(idx, edit) {
+                CellShift::Unchanged => idx.to_string(),
+                CellShift::Moved(moved) => moved.to_string(),
+                CellShift::Deleted => "-".to_string(),
+            };
+            assert_eq!(cell, f[4], "{line}");
+            assert_eq!(shift_bound_low(idx, edit).to_string(), f[5], "{line}");
+            assert_eq!(shift_bound_high(idx, edit).to_string(), f[6], "{line}");
+            rows += 1;
+        }
+        assert_eq!(rows, 2 * 13 * 12 * 12);
+    }
 }
 
 #[cfg(test)]

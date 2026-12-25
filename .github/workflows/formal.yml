@@ -3,7 +3,7 @@ name: Formal models
 # Only when a model changes, so ordinary PRs do not wait for another runner.
 on:
   pull_request:
-    paths: ['formal/**', '.github/workflows/formal.yml']
+    paths: ['formal/**', 'src/formula/shift_table.tsv', '.github/workflows/formal.yml']
   workflow_dispatch:
 
 permissions:
@@ -31,3 +31,18 @@ jobs:
           for spec in EditHistory ParallelZip; do
             java -cp /tmp/tla2tools.jar tlc2.TLC -config "$spec.cfg" "$spec.tla"
           done
+
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Check proofs and the expected-value table
+        working-directory: formal/lean
+        run: |
+          lean -DwarningAsError=true Shift.lean
+          lean --run Shift.lean | diff - ../../src/formula/shift_table.tsv
