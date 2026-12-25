@@ -1038,12 +1038,30 @@ pub(super) fn arith_to_f64(v: &Variant) -> Result<f64, String> {
     }
 }
 
+/// The value of an integer or floating-point operand.
+fn plain_number(v: &Variant) -> Option<f64> {
+    match v {
+        Variant::Integer(n) => Some(*n as f64),
+        Variant::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
 pub(super) fn eval_binop_with_compare(
     op: &VbaBinOp,
     l: Variant,
     r: Variant,
     compare: OptionCompare,
 ) -> Result<Variant, String> {
+    // Plain numbers, the common case in loops.
+    if let (Some(a), Some(b)) = (plain_number(&l), plain_number(&r)) {
+        match op {
+            VbaBinOp::Add => return Ok(as_int_if_whole(a + b)),
+            VbaBinOp::Sub => return Ok(as_int_if_whole(a - b)),
+            VbaBinOp::Mul => return Ok(as_int_if_whole(a * b)),
+            _ => {}
+        }
+    }
     if let Some(v) = null_rule(op, &l, &r) {
         return Ok(v);
     }

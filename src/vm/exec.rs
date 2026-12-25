@@ -12,6 +12,14 @@ impl Vm {
         if self.tracing() {
             self.record_trace("statement", Some(spanned.span), "started".to_string());
         }
+        // Most statements run with nothing passed ByRef to a shared name:
+        // then there is nothing to refresh or write back afterwards.
+        if self.byref_aliases.iter().all(HashMap::is_empty)
+            && self.object_byref_aliases.iter().all(HashMap::is_empty)
+        {
+            let result = self.run_stmt(spanned);
+            return self.finish_stmt(spanned, result);
+        }
         self.sync_object_byref_aliases_from_targets();
         self.sync_byref_aliases_from_targets();
         let object_alias_values_before: HashMap<String, ObjectRef> = self
@@ -36,6 +44,22 @@ impl Vm {
                     .map(|value| (parameter.clone(), value))
             })
             .collect();
+        let mut result = self.run_stmt(spanned);
+        if let Err(alias_error) = self.reconcile_byref_aliases(&alias_values_before)
+            && result.is_ok()
+        {
+            result = Err(alias_error);
+        }
+        if let Err(alias_error) = self.reconcile_object_byref_aliases(&object_alias_values_before)
+            && result.is_ok()
+        {
+            result = Err(alias_error);
+        }
+        self.finish_stmt(spanned, result)
+    }
+
+    /// The statement itself, with its budget and collector errors.
+    fn run_stmt(&mut self, spanned: &SpannedStmt) -> Result<(), String> {
         let mut result = if spanned.range_addrs.is_empty() {
             self.exec_stmt_inner(&spanned.stmt)
         } else {
@@ -48,16 +72,15 @@ impl Vm {
         {
             result = Err(error);
         }
-        if let Err(alias_error) = self.reconcile_byref_aliases(&alias_values_before)
-            && result.is_ok()
-        {
-            result = Err(alias_error);
-        }
-        if let Err(alias_error) = self.reconcile_object_byref_aliases(&object_alias_values_before)
-            && result.is_ok()
-        {
-            result = Err(alias_error);
-        }
+        result
+    }
+
+    /// Applies `On Error Resume Next` and traces a failure.
+    fn finish_stmt(
+        &mut self,
+        spanned: &SpannedStmt,
+        result: Result<(), String>,
+    ) -> Result<(), String> {
         match result {
             Ok(()) => Ok(()),
             // `On Error Resume Next` is not honored in strict-resolution
@@ -225,8 +248,8 @@ impl Vm {
             }
             Stmt::Assignment { var, value } => {
                 if !self.append_to_variable(var, value)? {
+                    // The assignment checks the value against the limits.
                     let v = self.eval_expr(value)?;
-                    self.check_variant_budget(&v)?;
                     self.assign_scalar_variable(var, v)?;
                 }
             }

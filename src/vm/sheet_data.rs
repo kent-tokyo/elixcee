@@ -166,6 +166,14 @@ impl Vm {
         }) {
             return Some(key.clone());
         }
+        // Only `SheetN` can be a default code name; say no without a copy.
+        if !name
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case(b"sheet"))
+        {
+            return None;
+        }
         let lower = name.to_ascii_lowercase();
         let is_default_shape = lower
             .strip_prefix("sheet")

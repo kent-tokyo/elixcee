@@ -4,6 +4,32 @@ use super::*;
 
 impl Vm {
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<Variant, String> {
+        // Literals, locals and operators are handled here, in a small stack
+        // frame; everything else is in `eval_other_expr`.
+        match expr {
+            Expr::Integer(n) => Ok(Variant::Integer(*n)),
+            Expr::Float(f) => Ok(Variant::Float(*f)),
+            Expr::Var(name) => match self.variables.get(name) {
+                Some(v) => Ok(v.clone()),
+                None => self.eval_other_expr(expr),
+            },
+            Expr::BinOp { op, lhs, rhs } => {
+                let l = self.eval_expr(lhs)?;
+                let r = self.eval_expr(rhs)?;
+                // `&` (and `+` on two strings) refuses before concatenating.
+                if let (Variant::Str(a), Variant::Str(b)) = (&l, &r)
+                    && matches!(op, VbaBinOp::Concat | VbaBinOp::Add)
+                {
+                    self.check_string_len(a.len().saturating_add(b.len()))?;
+                }
+                eval_binop_with_compare(op, l, r, self.option_compare)
+            }
+            _ => self.eval_other_expr(expr),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_other_expr(&mut self, expr: &Expr) -> Result<Variant, String> {
         match expr {
             Expr::Integer(n) => Ok(Variant::Integer(*n)),
             Expr::Float(f) => Ok(Variant::Float(*f)),
@@ -339,22 +365,16 @@ impl Vm {
                     other => Ok(Variant::Integer(!to_i64_bitwise(&other)?)),
                 }
             }
-            Expr::BinOp { op, lhs, rhs } => {
-                let l = self.eval_expr(lhs)?;
-                let r = self.eval_expr(rhs)?;
-                // `&` (and `+` on two strings) refuses before concatenating.
-                if let (Variant::Str(a), Variant::Str(b)) = (&l, &r)
-                    && matches!(op, VbaBinOp::Concat | VbaBinOp::Add)
-                {
-                    self.check_string_len(a.len().saturating_add(b.len()))?;
-                }
-                eval_binop_with_compare(op, l, r, self.option_compare)
-            }
+            Expr::BinOp { .. } => unreachable!("handled by eval_expr"),
             Expr::CellRead { row, col } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
-                let active = self.active_sheet.clone();
-                self.settle_formulas_in(&active, Rect::cell(r, c))?;
+                // Without formulas there is nothing to settle, and no need to
+                // copy the sheet's name.
+                if self.formula_cells_present && !self.recalc_pending.is_empty() {
+                    let active = self.active_sheet.clone();
+                    self.settle_formulas_in(&active, Rect::cell(r, c))?;
+                }
                 Ok(self.get_cell(r, c))
             }
             Expr::ObjectRead {
@@ -475,14 +495,16 @@ impl Vm {
                         self.loaded_workbook_name.clone().unwrap_or_default().into(),
                     ));
                 }
-                if let Some(ObjectRef::Range(range)) = self.object_variable_ref(name.as_str()) {
-                    let item = self.range_default_item(&range, args)?;
+                // Looked up once: each lookup hashes the name several times.
+                let object = self.object_variable_ref(name.as_str());
+                if let Some(ObjectRef::Range(range)) = &object {
+                    let item = self.range_default_item(range, args)?;
                     return self.read_range_ref_value(&item);
                 }
                 // Collection's default member: `items(1)` is the same as
                 // `items.Item(1)`. Object variables take precedence over a
                 // same-named user Function or scalar array.
-                if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(name.as_str()) {
+                if let Some(ObjectRef::Collection(id)) = object {
                     if args.len() != 1 {
                         return Err(format!(
                             "Collection '{}' Item requires exactly one index or key",
@@ -492,7 +514,7 @@ impl Vm {
                     let index = self.eval_expr(&args[0])?;
                     return self.collection_scalar_value(id, &index);
                 }
-                if let Some(ObjectRef::Dictionary(id)) = self.object_variable_ref(name.as_str()) {
+                if let Some(ObjectRef::Dictionary(id)) = object {
                     if args.len() != 1 {
                         return Err(format!(
                             "Dictionary '{}' Item requires exactly one key",

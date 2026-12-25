@@ -24,7 +24,7 @@ impl Vm {
                 let mut exited = false;
                 'for_loop: while (step_f > 0.0 && i <= to_f) || (step_f < 0.0 && i >= to_f) {
                     self.check_deadline()?;
-                    self.variables.insert(var.clone(), as_int_if_whole(i));
+                    self.set_loop_counter(var, as_int_if_whole(i));
                     for s in body {
                         self.exec_stmt(s)?;
                         if matches!(self.exit_flag, Some(ExitKind::For)) {
@@ -47,7 +47,7 @@ impl Vm {
                 // the end (`For i = 1 To 3` leaves i = 4), or at the start
                 // value when the body never ran.
                 if !exited {
-                    self.variables.insert(var.clone(), as_int_if_whole(i));
+                    self.set_loop_counter(var, as_int_if_whole(i));
                 }
             }
             Stmt::ForEach { var, source, body } => match source {
@@ -372,5 +372,15 @@ impl Vm {
             _ => unreachable!("not a control statement"),
         }
         Ok(())
+    }
+
+    /// Stores a `For` counter, keeping the name already stored.
+    fn set_loop_counter(&mut self, var: &str, value: Variant) {
+        match self.variables.get_mut(var) {
+            Some(slot) => *slot = value,
+            None => {
+                self.variables.insert(var.to_string(), value);
+            }
+        }
     }
 }

@@ -1613,7 +1613,8 @@ pub(super) struct CellEditDelta {
     pub(super) cells: Vec<((u32, u32), Option<CellContent>)>,
     pub(super) opaque_errors: HashSet<(u32, u32)>,
     pub(super) sort_permutation: Option<range_sort::SortPermutation>,
-    pub(super) asts: Vec<((u32, u32), Option<CachedFormulaAst>)>,
+    /// The parsed formulas among `cells`; a cell not listed had none.
+    pub(super) asts: Vec<((u32, u32), CachedFormulaAst)>,
     pub(super) spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
     pub(super) active_sheet: String,
     pub(super) next_append_rows: HashMap<String, u32>,

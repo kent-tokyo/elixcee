@@ -1009,14 +1009,17 @@ impl Vm {
         } else {
             // Only occupied cells are visited; the rest stay Empty.
             let cols = area.cols() as usize;
-            let mut arr = vec![Variant::Empty; area.rows() as usize * cols];
+            let len = area.rows() as usize * cols;
+            let mut arr = Vec::with_capacity(len);
             if let Some(cells) = sheet_cells {
                 let first = (area.start_row, area.start_col);
                 for (&(row, col), cell) in cells.iter_in(first, (area.end_row, area.end_col)) {
                     let index = (row - first.0) as usize * cols + (col - first.1) as usize;
-                    arr[index] = cell.value.clone();
+                    arr.resize(index, Variant::Empty);
+                    arr.push(cell.value.clone());
                 }
             }
+            arr.resize(len, Variant::Empty);
             range_value_array(area.rows(), area.cols(), arr)
         }
     }
