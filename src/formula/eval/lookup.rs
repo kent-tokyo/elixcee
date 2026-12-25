@@ -243,6 +243,24 @@ pub(super) fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if args.len() < 2 || args.len() > 4 {
         return Err("INDEX requires 2 to 4 arguments".into());
     }
+    // `INDEX((A1:B2,D1:E2),r,c,n)` picks from the n-th area of a union.
+    if let FormulaExpr::FuncCall { name, args: areas } = &args[0]
+        && name == super::UNION_FN
+    {
+        let area = match args.get(3) {
+            Some(arg) => to_float(&evaluate(arg, cells)?)?,
+            None => 1.0,
+        };
+        let Some(area) = (area >= 1.0)
+            .then(|| areas.get(area as usize - 1))
+            .flatten()
+        else {
+            return Ok(Variant::Error(ExcelError::Ref));
+        };
+        let mut inner = args[..args.len().min(3)].to_vec();
+        inner[0] = area.clone();
+        return func_index(&inner, cells);
+    }
     let range = require_range(&args[0], "INDEX").ok();
     let array_values = if range.is_none() {
         Some(flatten_array_vals(collect_values(&args[0], cells)?))

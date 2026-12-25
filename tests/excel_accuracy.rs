@@ -1,14 +1,10 @@
-//! Recalculates `compat/oracle-excel-mac/accuracy/accuracy-probe.xlsx` and
+//! Recalculates the probe workbooks in `compat/oracle-excel-mac/accuracy` and
 //! compares column Z with the values real Excel for Mac computed for the same
-//! workbook (`excel-values.json`). The number of matching formulas must not
-//! drop; raise [`FLOOR`] when a change makes more of them match.
+//! workbook. The number of matching formulas must not drop; raise the floor
+//! when a change makes more of them match.
 use elixcee::{reader, types::Variant, vm::Vm};
 
 const DIR: &str = "compat/oracle-excel-mac/accuracy";
-const FLOOR: usize = 1305;
-
-/// Rows Excel for Mac could not evaluate (`#NAME?`), so they are not evidence.
-const SKIP: [u32; 8] = [511, 1206, 1208, 1218, 1258, 1259, 1260, 1261];
 
 fn matches(got: Option<&Variant>, kind: &str, want: &str) -> bool {
     let number = match got {
@@ -32,42 +28,101 @@ fn matches(got: Option<&Variant>, kind: &str, want: &str) -> bool {
     }
 }
 
-#[test]
-fn formulas_matching_excel_do_not_decrease() {
-    let path = format!("{DIR}/accuracy-probe.xlsx");
-    let sheet = reader::read_workbook(&path).unwrap().remove(0).name;
+/// Every formula of a probe that counts as evidence: its row, whether elixcee
+/// agrees with Excel, and a line describing the difference.
+fn compare(
+    workbook: &str,
+    values: &str,
+    sheet: Option<&str>,
+    skip: impl Fn(u32, &str, &str) -> bool,
+) -> Vec<(u32, bool, String)> {
+    let path = format!("{DIR}/{workbook}");
+    let sheet = match sheet {
+        Some(sheet) => sheet.to_string(),
+        None => reader::read_workbook(&path).unwrap().remove(0).name,
+    };
     let mut vm = Vm::new();
     vm.load_workbook_file(&path).unwrap();
     vm.recalculate_all().unwrap();
     let cells = vm.get_sheet_cells(&sheet).unwrap();
 
-    let json = std::fs::read_to_string(format!("{DIR}/excel-values.json")).unwrap();
+    let json = std::fs::read_to_string(format!("{DIR}/{values}")).unwrap();
     let excel: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json).unwrap();
-    let mut total = 0;
-    let mut mismatched = Vec::new();
+    let mut results = Vec::new();
     for (address, expected) in &excel {
         let row: u32 = address[1..].parse().unwrap();
-        if SKIP.contains(&row) {
-            continue;
-        }
-        total += 1;
-        let got = cells.get(&(row, 26)).map(|cell| &cell.value);
-        let (kind, want) = (
+        let (formula, kind, want) = (
+            expected["f"].as_str().unwrap(),
             expected["t"].as_str().unwrap(),
             expected["v"].as_str().unwrap(),
         );
-        if !matches(got, kind, want) {
-            mismatched.push(format!(
-                "{address} ={} => {got:?}, Excel {want}",
-                expected["f"].as_str().unwrap()
-            ));
+        if skip(row, formula, want) {
+            continue;
         }
+        let got = cells.get(&(row, 26)).map(|cell| &cell.value);
+        results.push((
+            row,
+            matches(got, kind, want),
+            format!("{address} ={formula} => {got:?}, Excel {want}"),
+        ));
     }
-    let matched = total - mismatched.len();
-    println!("{matched} of {total} formulas match Excel");
+    results.sort_by_key(|r| r.0);
+    results
+}
+
+/// Asserts that at least `floor` of `results` match, listing the differences.
+fn check(name: &str, results: &[(u32, bool, String)], floor: usize) {
+    let matched = results.iter().filter(|r| r.1).count();
+    println!(
+        "{name}: {matched} of {} formulas match Excel",
+        results.len()
+    );
+    let differences: Vec<&str> = results
+        .iter()
+        .filter(|r| !r.1)
+        .map(|r| r.2.as_str())
+        .collect();
     assert!(
-        matched >= FLOOR,
-        "{matched} of {total} formulas match Excel, was {FLOOR}:\n{}",
-        mismatched.join("\n")
+        matched >= floor,
+        "{name}: {matched} formulas match Excel, was {floor}:\n{}",
+        differences.join("\n")
+    );
+}
+
+#[test]
+fn first_probe_does_not_regress() {
+    // Rows Excel for Mac could not evaluate (`#NAME?`).
+    const SKIP: [u32; 8] = [511, 1206, 1208, 1218, 1258, 1259, 1260, 1261];
+    let results = compare(
+        "accuracy-probe.xlsx",
+        "excel-values.json",
+        None,
+        |row, _, _| SKIP.contains(&row),
+    );
+    check("probe 1", &results, 1309);
+}
+
+/// The second probe is split: odd rows are for fixing mismatches, even rows
+/// are held out (never listed) to show how formulas nobody has looked at do.
+#[test]
+fn second_probe_does_not_regress() {
+    let results = compare(
+        "accuracy-probe2.xlsx",
+        "excel-values2.json",
+        Some("Data"),
+        |_, formula, want| {
+            // The Excel that computed the values does not have the newer
+            // functions; `Stock` alone is not how the file names a table.
+            (want == "#NAME?" && !formula.contains("NoSuchName"))
+                || formula == "ROWS(Stock)"
+                || formula.starts_with("VLOOKUP(\"fig\",Stock,")
+        },
+    );
+    let (fixing, held_out): (Vec<_>, Vec<_>) = results.into_iter().partition(|r| r.0 % 2 == 1);
+    check("probe 2, odd rows", &fixing, 565);
+    let held = held_out.iter().filter(|r| r.1).count();
+    println!(
+        "probe 2, even rows: {held} of {} formulas match Excel",
+        held_out.len()
     );
 }
