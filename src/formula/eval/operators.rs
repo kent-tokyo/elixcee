@@ -44,6 +44,21 @@ pub(super) fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Va
     }
 }
 
+/// An operand of an operator: a reference of several cells is cut down to
+/// one in a formula that is not an array formula.
+pub(super) fn operator_operand(
+    expr: &FormulaExpr,
+    cells: &CellMap,
+) -> Result<(Variant, Shape), String> {
+    if implicit_intersection()
+        && let Some(area) = referenced_area(expr, cells)
+    {
+        let value = intersected_cell(area, cells).unwrap_or(Variant::Error(ExcelError::Value));
+        return Ok((value, (1, 1)));
+    }
+    evaluate_operand_with_shape(expr, cells)
+}
+
 /// Unary minus on an evaluated operand, element by element for an array.
 pub(super) fn negate(value: Variant) -> Result<Variant, String> {
     match value {
@@ -98,7 +113,7 @@ pub(super) fn evaluate_operand_with_shape(
             broadcast_binary_with_shape(&args[0], &args[1], cells, &scalar_power)
         }
         FormulaExpr::UnaryMinus(inner) => {
-            let (value, shape) = evaluate_operand_with_shape(inner, cells)?;
+            let (value, shape) = operator_operand(inner, cells)?;
             Ok((negate(value)?, shape))
         }
         _ => {
@@ -132,8 +147,8 @@ pub(super) fn broadcast_binary_with_shape(
     cells: &CellMap,
     f: &dyn Fn(&Variant, &Variant) -> Result<Variant, String>,
 ) -> Result<(Variant, Shape), String> {
-    let (l, l_shape) = evaluate_operand_with_shape(lhs, cells)?;
-    let (r, r_shape) = evaluate_operand_with_shape(rhs, cells)?;
+    let (l, l_shape) = operator_operand(lhs, cells)?;
+    let (r, r_shape) = operator_operand(rhs, cells)?;
     let mismatch = (Variant::Error(ExcelError::Value), (1, 1));
     // Propagate Excel error values through arithmetic
     if let Variant::Error(_) = &l {
@@ -399,6 +414,10 @@ pub(super) fn to_float(v: &Variant) -> Result<f64, String> {
 pub(super) fn to_str(v: &Variant) -> String {
     match v {
         Variant::Str(s) => s.clone().into(),
+        // Excel holds 15 digits.
+        Variant::Integer(n) if n.unsigned_abs() >= 1_000_000_000_000_000 => {
+            number_to_text(*n as f64)
+        }
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => number_to_text(*f),
         Variant::Boolean(b) => {
@@ -447,6 +466,26 @@ pub(super) fn variant_eq(a: &Variant, b: &Variant) -> bool {
         (Variant::Error(_), _) | (_, Variant::Error(_)) => false,
         _ => false,
     }
+}
+
+/// Equality for an exact-match lookup, which tells numbers apart to the last
+/// bit (`0.1+0.2` is not found as `0.3`), and matches `*`, `?` and `~` in a
+/// text key as wildcards.
+pub(super) fn lookup_eq(value: &Variant, key: &Variant) -> bool {
+    match (value, key) {
+        (Variant::Float(x), Variant::Float(y)) => x == y,
+        (Variant::Integer(x), Variant::Float(y)) => *x as f64 == *y,
+        (Variant::Float(x), Variant::Integer(y)) => *x == *y as f64,
+        (Variant::Str(text), Variant::Str(pattern)) if has_wildcard(pattern) => {
+            wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
+        }
+        _ => variant_eq(value, key),
+    }
+}
+
+/// Whether a lookup key is a wildcard pattern.
+pub(super) fn has_wildcard(key: &str) -> bool {
+    key.contains(['*', '?', '~'])
 }
 
 pub(super) fn variant_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {

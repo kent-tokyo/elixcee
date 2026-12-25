@@ -492,6 +492,12 @@ impl Vm {
             Variant::Empty
         };
         self.check_variant_budget(&value)?;
+        if let Some(cells) = self.sheets.get_mut(&active)
+            && cells.implicit_intersection
+        {
+            // A formula set here is evaluated as a dynamic array formula.
+            cells.array_formulas.insert((row, col));
+        }
         self.record_cell_edit_history(
             &active,
             Rect {

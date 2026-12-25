@@ -171,10 +171,13 @@ impl Vm {
                     continue;
                 }
                 let (row, col, ref expr) = plan.cells[idx];
+                let intersects = self.cells().intersects_implicitly((row, col));
                 let value = formula::with_deadline(self.deadline, || {
                     formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
                         formula::with_caller_cell(row, col, || {
-                            formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                            formula::with_implicit_intersection(intersects, || {
+                                formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                            })
                         })
                     })
                 })?;
@@ -253,10 +256,13 @@ impl Vm {
         for &idx in &order {
             self.check_recalc_interrupted()?;
             let (row, col, ref expr) = formula_cells[idx];
+            let intersects = self.cells().intersects_implicitly((row, col));
             let value = formula::with_deadline(self.deadline, || {
                 formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
                     formula::with_caller_cell(row, col, || {
-                        formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                        formula::with_implicit_intersection(intersects, || {
+                            formula::evaluate_formula_lazy(expr, self.cells(), &extent)
+                        })
                     })
                 })
             })?;

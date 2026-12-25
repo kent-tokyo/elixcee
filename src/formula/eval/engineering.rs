@@ -171,7 +171,27 @@ pub(super) fn func_bessel(
     Ok(as_integer_if_whole(result))
 }
 
+/// J of `x` too large for the power series, whose terms cancel there: the
+/// integral (1/pi) int_0^pi cos(order*t - x sin t) dt by the trapezoidal rule,
+/// which converges once there are more points than `x` and `order`.
+fn bessel_j_integral(x: f64, order: usize) -> Result<f64, String> {
+    if x.abs() > 1e6 {
+        return Err("BESSELJ: argument is too large".to_string());
+    }
+    let points = x.abs() as usize + order + 64;
+    let step = std::f64::consts::PI / points as f64;
+    let at = |i: usize| {
+        let t = i as f64 * step;
+        (order as f64 * t - x * t.sin()).cos()
+    };
+    let inner: f64 = (1..points).map(at).sum();
+    Ok((inner + (at(0) + at(points)) / 2.0) / points as f64)
+}
+
 pub(super) fn bessel_first_kind(x: f64, order: usize, modified: bool) -> Result<f64, String> {
+    if !modified && x.abs() > 17.0 {
+        return bessel_j_integral(x, order);
+    }
     let mut factorial = 1.0;
     for value in 2..=order {
         factorial *= value as f64;
@@ -229,7 +249,46 @@ pub(super) fn func_bessel_second_kind(
     }
 }
 
+/// Y0 or Y1 of a large `x`, from the integral
+/// (1/pi) int_0^pi sin(x sin t - n t) dt
+/// minus (1/pi) int_0^inf (e^(n t) + (-1)^n e^(-n t)) e^(-x sinh t) dt
+/// both by Simpson's rule.
+fn bessel_y_integral(x: f64, order: usize) -> f64 {
+    let n = order as f64;
+    let simpson = |end: f64, steps: usize, f: &dyn Fn(f64) -> f64| {
+        let step = end / steps as f64;
+        let inner: f64 = (1..steps)
+            .map(|i| f(i as f64 * step) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (inner + f(0.0) + f(end)) * step / 3.0
+    };
+    let steps = 4 * (x as usize + 64) * 8;
+    let first = simpson(std::f64::consts::PI, steps, &|t| {
+        (x * t.sin() - n * t).sin()
+    });
+    let sign = if order.is_multiple_of(2) { 1.0 } else { -1.0 };
+    // Past `end` the integrand is below e^-40.
+    let end = (45.0 / x).asinh();
+    let second = simpson(end, 4000, &|t| {
+        ((n * t).exp() + sign * (-n * t).exp()) * (-x * t.sinh()).exp()
+    });
+    (first - second) / std::f64::consts::PI
+}
+
 pub(super) fn bessel_y(x: f64, order: usize) -> Result<f64, String> {
+    if x > 17.0 {
+        if x > 1e5 {
+            return Err("BESSELY: argument is too large".to_string());
+        }
+        let (mut previous, mut current) = (bessel_y_integral(x, 0), bessel_y_integral(x, 1));
+        if order == 0 {
+            return Ok(previous);
+        }
+        for n in 1..order {
+            (previous, current) = (current, 2.0 * n as f64 / x * current - previous);
+        }
+        return Ok(current);
+    }
     let j0 = bessel_first_kind(x, 0, false)?;
     let j1 = bessel_first_kind(x, 1, false)?;
     let a = (x / 2.0).ln() + std::f64::consts::EULER_GAMMA;
@@ -1478,15 +1537,12 @@ pub(super) fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMTAN")?;
-    let sin = ComplexValue {
-        re: value.re.sin() * value.im.cosh(),
-        im: value.re.cos() * value.im.sinh(),
+    let (a, b) = (2.0 * value.re, 2.0 * value.im);
+    let below = a.cos() + b.cosh();
+    let result = ComplexValue {
+        re: a.sin() / below,
+        im: b.sinh() / below,
     };
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
-    };
-    let result = complex_div_values(sin, cos).map_err(|error| format!("IMTAN: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
@@ -1550,12 +1606,11 @@ pub(super) fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMSEC")?;
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
+    let below = (2.0 * value.re).cos() + (2.0 * value.im).cosh();
+    let result = ComplexValue {
+        re: 2.0 * value.re.cos() * value.im.cosh() / below,
+        im: 2.0 * value.re.sin() * value.im.sinh() / below,
     };
-    let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cos)
-        .map_err(|error| format!("IMSEC: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
@@ -1580,15 +1635,15 @@ pub(super) fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMCOT")?;
-    let sin = ComplexValue {
-        re: value.re.sin() * value.im.cosh(),
-        im: value.re.cos() * value.im.sinh(),
+    let (a, b) = (2.0 * value.re, 2.0 * value.im);
+    let below = b.cosh() - a.cos();
+    if below == 0.0 {
+        return Err("IMCOT: division by zero".into());
+    }
+    let result = ComplexValue {
+        re: a.sin() / below,
+        im: -b.sinh() / below,
     };
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
-    };
-    let result = complex_div_values(cos, sin).map_err(|error| format!("IMCOT: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 

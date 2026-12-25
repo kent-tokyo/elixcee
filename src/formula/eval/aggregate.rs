@@ -483,7 +483,7 @@ pub(super) fn func_rank_avg(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     };
     let ties = vals.iter().filter(|&&value| value == num).count();
     if ties == 0 {
-        return Err("RANK.AVG: number is not present in array".into());
+        return Ok(Variant::Error(ExcelError::NA));
     }
     Ok(as_integer_if_whole(
         before as f64 + (ties as f64 + 1.0) / 2.0,

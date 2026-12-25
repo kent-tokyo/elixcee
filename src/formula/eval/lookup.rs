@@ -162,19 +162,20 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
                 key,
                 Variant::Str(_) | Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)
             )
+            && !matches!(&key, Variant::Str(pattern) if has_wildcard(pattern))
             && let Some(index) = range_cache::index(cells, column)
             && let Some(candidates) = index.candidates(&ParsedCriteria::Direct(key.clone()))
         {
             return Ok(candidates
                 .iter()
                 .map(|&offset| r1 + offset)
-                .find(|&row| variant_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key))
+                .find(|&row| lookup_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key))
                 .map_or(Variant::Error(ExcelError::NA), |row| {
                     cell_val(cells, row, ret_col as u32)
                 }));
         }
         for row in r1..=r2 {
-            if variant_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key) {
+            if lookup_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key) {
                 return Ok(cell_val(cells, row, ret_col as u32));
             }
         }
@@ -221,7 +222,7 @@ pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
 
     if exact {
         for col in c1..=c2 {
-            if variant_eq(&cell_val(cells, r1, col), &key) {
+            if lookup_eq(&cell_val(cells, r1, col), &key) {
                 return Ok(cell_val(cells, ret_row, col));
             }
         }
@@ -409,7 +410,7 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         {
             wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
         }
-        _ => variant_eq(v, &key),
+        _ => lookup_eq(v, &key),
     };
     let found = |index: Option<usize>| {
         index

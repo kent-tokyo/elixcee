@@ -961,19 +961,27 @@ impl WorkbookPlan {
             if !std::mem::replace(&mut self.remapped[i], true) {
                 remap_expr(mapped, offset, &offsets)?;
             }
+            let intersects = sheets
+                .get(&layout.name)
+                .is_some_and(|cells| cells.intersects_implicitly((row, col)));
             let value = eval::with_sheet_context(layout.number, self.order.len(), || {
                 eval::with_sheet_offsets(offset, &offsets, &anchors, || {
                     eval::with_caller_cell(row, col, || {
-                        if eval::is_whole_line(mapped) {
-                            // Values change during the loop but cell positions don't,
-                            // so the used extent is computed once, on first need.
-                            let extent = extent.get_or_insert_with(|| {
-                                eval::UsedExtent::of(merged, SHEET_ROW_STRIDE)
-                            });
-                            eval::evaluate_cell(&eval::clamp_whole_lines(mapped, extent), merged)
-                        } else {
-                            eval::evaluate_cell(mapped, merged)
-                        }
+                        eval::with_implicit_intersection(intersects, || {
+                            if eval::is_whole_line(mapped) {
+                                // Values change during the loop but cell positions don't,
+                                // so the used extent is computed once, on first need.
+                                let extent = extent.get_or_insert_with(|| {
+                                    eval::UsedExtent::of(merged, SHEET_ROW_STRIDE)
+                                });
+                                eval::evaluate_cell(
+                                    &eval::clamp_whole_lines(mapped, extent),
+                                    merged,
+                                )
+                            } else {
+                                eval::evaluate_cell(mapped, merged)
+                            }
+                        })
                     })
                 })
             })?;
@@ -1383,7 +1391,11 @@ fn expand_named_ranges(
                 return Ok(FormulaExpr::FuncCall { name, args });
             };
             if address.contains('!') || crate::vm::parse_range_addr(address).is_none() {
-                parse(address).map_err(|_| format!("named range has an invalid address: {name}"))?
+                // A name for several areas is stored without the parentheses
+                // a union needs inside a formula.
+                parse(address)
+                    .or_else(|_| parse(&format!("({address})")))
+                    .map_err(|_| format!("named range has an invalid address: {name}"))?
             } else {
                 let ((r1, c1), (r2, c2)) = crate::vm::parse_range_addr(address)
                     .ok_or_else(|| format!("named range has an invalid address: {name}"))?;

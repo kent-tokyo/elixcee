@@ -20,7 +20,9 @@ pub(crate) use eval::range_cache;
 pub(crate) use eval::references_another_sheet;
 pub(crate) use eval::wildcard_match;
 pub(crate) use eval::{HiddenRows, HiddenRowsGuard, SheetHiddenRows};
-pub(crate) use eval::{with_caller_cell, with_deadline, with_sheet_context};
+pub(crate) use eval::{
+    with_caller_cell, with_deadline, with_implicit_intersection, with_sheet_context,
+};
 pub(crate) use numfmt::{
     format_number as numfmt_format_number, format_text as numfmt_format_text, is_date_format,
 };

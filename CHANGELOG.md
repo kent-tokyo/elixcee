@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Changed
+- In a workbook loaded from `.xlsx`/`.xlsm`, a formula that is not an array
+  formula now takes one cell of a range where one value is wanted (implicit
+  intersection), as Excel does: `=A1:A3*2` in row 2 gives twice `A2`. Formulas
+  set after loading and array formulas keep their array results.
+- Exact-match lookups tell `0.1+0.2` from `0.3`, and `VLOOKUP`/`HLOOKUP` accept
+  wildcards.
+
+### Fixed
+- Closer to Excel: `LINEST` with columns far from zero, `BESSELJ`/`BESSELY` of
+  large arguments (`BESSELJ(100,2)` was wrong by 25 orders of magnitude), names
+  that refer to several areas, `MROUND`, `TBILLEQ`, `PRICEMAT`/`YIELDMAT` on
+  basis 1, `IMTAN`/`IMSEC`/`IMCOT`, `MDETERM`, `FORMULATEXT`, `RANK.AVG` and
+  numbers of 16 or more digits joined to text.
+
 ## [1.3.2] - 2026-12-25
 
 ### Security

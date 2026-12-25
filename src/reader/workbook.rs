@@ -124,6 +124,9 @@ pub(crate) struct VmWorkbook {
     /// writes rich text this way. Sheets without any are left out.
     pub(crate) sheet_inline_rich: Vec<(String, InlineRichStrings)>,
     pub(crate) opaque_errors: SheetErrorCells,
+    /// The array formula cells of every `.xlsx`/`.xlsm` sheet (an entry even
+    /// when it has none): its other formulas intersect implicitly.
+    pub(crate) array_formulas: SheetErrorCells,
 }
 
 /// Cells explicitly marked as errors whose codes are opaque to the VM.
@@ -239,11 +242,12 @@ pub(crate) fn read_workbook_for_vm(
             sheet_outlines: Vec::new(),
             sheet_inline_rich: Vec::new(),
             opaque_errors: Vec::new(),
+            array_formulas: Vec::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich, opaque_errors) =
+    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich, cell_marks) =
         read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
@@ -257,7 +261,8 @@ pub(crate) fn read_workbook_for_vm(
         sheet_shells,
         sheet_outlines,
         sheet_inline_rich,
-        opaque_errors,
+        opaque_errors: cell_marks.0,
+        array_formulas: cell_marks.1,
     })
 }
 
@@ -269,7 +274,7 @@ pub(super) type ArchiveRead = (
     SheetShells,
     Vec<(String, crate::vm::outline::SheetOutline)>,
     Vec<(String, InlineRichStrings)>,
-    SheetErrorCells,
+    (SheetErrorCells, SheetErrorCells),
 );
 
 /// `read_workbook_from_archive`, optionally returning fast-path cells as
@@ -284,6 +289,7 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
     let mut sheet_outlines = Vec::new();
     let mut sheet_inline_rich = Vec::new();
     let mut opaque_errors = Vec::new();
+    let mut array_formulas = Vec::new();
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
     budget.check()?;
@@ -578,6 +584,9 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         if list_cells && !sheet_data.opaque_errors.is_empty() {
             opaque_errors.push((name.to_lowercase(), sheet_data.opaque_errors));
         }
+        if list_cells {
+            array_formulas.push((name.to_lowercase(), sheet_data.array_formulas));
+        }
         sheets.push(BufferSheet {
             sheet: WorkbookSheet {
                 name,
@@ -633,7 +642,7 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         sheet_shells,
         sheet_outlines,
         sheet_inline_rich,
-        opaque_errors,
+        (opaque_errors, array_formulas),
     ))
 }
 

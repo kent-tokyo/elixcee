@@ -116,6 +116,12 @@ impl Vm {
         self.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
         self.set_loaded_opaque_errors(workbook.opaque_errors);
+        for (key, positions) in workbook.array_formulas {
+            if let Some(cells) = self.sheets.get_mut(&key) {
+                cells.implicit_intersection = true;
+                cells.array_formulas = positions;
+            }
+        }
         if reader::is_legacy_path(path) {
             self.queue_loaded_number_formats_for_save();
         }
@@ -214,6 +220,8 @@ impl Vm {
             let valid_address =
                 if address.contains('!') || crate::types::parse_range_addr(address).is_none() {
                     formula::parse(address)
+                        // Several areas (`Data!A1:A3,Data!C1:C3`) parse as a union.
+                        .or_else(|_| formula::parse(&format!("({address})")))
                         .is_ok_and(|expr| !matches!(expr, crate::formula::ast::FormulaExpr::Str(_)))
                 } else {
                     true

@@ -78,6 +78,7 @@ thread_local! {
     /// The (row, col) of the cell whose formula is being evaluated, for
     /// `ROW()`/`COLUMN()` without an argument.
     static CALLER_CELL: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    static IMPLICIT_INTERSECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Workbook recalculation stacks sheets at row offsets; INDIRECT needs
     /// them to resolve a reference built from text (`"Sheet2!A1"`).
     static SHEET_OFFSETS: RefCell<Option<IndirectSheets>> = const { RefCell::new(None) };
@@ -286,6 +287,158 @@ pub(crate) fn with_caller_cell<T>(row: u32, col: u32, f: impl FnOnce() -> T) -> 
     let result = f();
     CALLER_CELL.with(|cell| cell.set(previous));
     result
+}
+
+/// Runs `f` with ranges intersected implicitly (or not) wherever a formula
+/// wants one value, as for a formula that is not an array formula.
+pub(crate) fn with_implicit_intersection<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let previous = IMPLICIT_INTERSECTION.replace(on);
+    let result = f();
+    IMPLICIT_INTERSECTION.set(previous);
+    result
+}
+
+fn implicit_intersection() -> bool {
+    IMPLICIT_INTERSECTION.get()
+}
+
+/// Functions whose arguments stay arrays in a formula that is not an array
+/// formula.
+fn takes_arrays(name: &str) -> bool {
+    matches!(
+        name,
+        "SUMPRODUCT"
+            | "SUMX2MY2"
+            | "SUMX2PY2"
+            | "SUMXMY2"
+            | "MMULT"
+            | "MINVERSE"
+            | "MDETERM"
+            | "TRANSPOSE"
+            | "LOOKUP"
+            | "INDEX"
+            | "MATCH"
+            | "FREQUENCY"
+            | "LINEST"
+            | "LOGEST"
+            | "TREND"
+            | "GROWTH"
+            | "CORREL"
+            | "PEARSON"
+            | "COVAR"
+            | "COVARIANCE.P"
+            | "COVARIANCE.S"
+            | "SLOPE"
+            | "INTERCEPT"
+            | "RSQ"
+            | "STEYX"
+            | "FORECAST"
+            | "FORECAST.LINEAR"
+            | "TTEST"
+            | "T.TEST"
+            | "CHITEST"
+            | "CHISQ.TEST"
+            | "FTEST"
+            | "F.TEST"
+            | "PROB"
+            | "AGGREGATE"
+    ) || returns_dynamic_array(name)
+}
+
+/// Dynamic array functions, whose array results are never cut down.
+fn returns_dynamic_array(name: &str) -> bool {
+    matches!(
+        name,
+        "FILTER"
+            | "SORT"
+            | "SORTBY"
+            | "UNIQUE"
+            | "SEQUENCE"
+            | "RANDARRAY"
+            | "XLOOKUP"
+            | "XMATCH"
+            | "LET"
+            | "LAMBDA"
+            | "MAP"
+            | "REDUCE"
+            | "SCAN"
+            | "BYROW"
+            | "BYCOL"
+            | "MAKEARRAY"
+            | "TAKE"
+            | "DROP"
+            | "CHOOSECOLS"
+            | "CHOOSEROWS"
+            | "VSTACK"
+            | "HSTACK"
+            | "TOCOL"
+            | "TOROW"
+            | "WRAPROWS"
+            | "WRAPCOLS"
+            | "EXPAND"
+            | "TEXTSPLIT"
+            | "GROUPBY"
+            | "PIVOTBY"
+            | "ANCHORARRAY"
+    )
+}
+
+/// The cells `expr` refers to, when it is a reference: a range, or the whole
+/// row or column of a range that `INDEX` picks.
+fn referenced_area(expr: &FormulaExpr, cells: &CellMap) -> Option<(u32, u32, u32, u32)> {
+    match expr {
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => Some((*c1, *r1, *c2, *r2)),
+        FormulaExpr::FuncCall { name, args }
+            if name == "INDEX" && (2..=3).contains(&args.len()) =>
+        {
+            let FormulaExpr::Range { c1, r1, c2, r2, .. } = args[0] else {
+                return None;
+            };
+            let part = |arg: Option<&FormulaExpr>| match arg {
+                None | Some(FormulaExpr::Omitted) => Some(0),
+                Some(arg) => to_float(&evaluate(arg, cells).ok()?)
+                    .ok()
+                    .filter(|n| *n >= 0.0 && *n <= f64::from(u32::MAX))
+                    .map(|n| n as u32),
+            };
+            let (mut row, mut col) = (part(args.get(1))?, part(args.get(2))?);
+            // With one row, the only number picks the column.
+            if args.len() == 2 && r1 == r2 {
+                (row, col) = (0, row);
+            }
+            let (top, left) = (r1.min(r2), c1.min(c2));
+            if (row != 0 && col != 0) || row > r1.abs_diff(r2) + 1 || col > c1.abs_diff(c2) + 1 {
+                return None;
+            }
+            let (r1, r2) = match row {
+                0 => (top, r1.max(r2)),
+                row => (top + row - 1, top + row - 1),
+            };
+            let (c1, c2) = match col {
+                0 => (left, c1.max(c2)),
+                col => (left + col - 1, left + col - 1),
+            };
+            Some((c1, r1, c2, r2))
+        }
+        _ => None,
+    }
+}
+
+/// What a formula that is not an array formula shows for an array result.
+fn intersected_result(expr: &FormulaExpr, value: Variant, cells: &CellMap) -> Variant {
+    if !matches!(value, Variant::Array(_))
+        || matches!(expr, FormulaExpr::FuncCall { name, .. }
+            if name == UNION_FN || returns_dynamic_array(name))
+    {
+        return value;
+    }
+    if let Some(area) = referenced_area(expr, cells) {
+        return intersected_cell(area, cells).unwrap_or(Variant::Error(ExcelError::Value));
+    }
+    match value {
+        Variant::Array(values) => values.into_iter().next().unwrap_or(Variant::Empty),
+        value => value,
+    }
 }
 
 fn caller_cell() -> (u32, u32) {
@@ -532,7 +685,9 @@ fn intersected_cell((c1, r1, c2, r2): (u32, u32, u32, u32), cells: &CellMap) -> 
     let (row, col) = CALLER_CELL.with(|cell| cell.get())?;
     // Sheets of a workbook are stacked `SHEET_ROW_STRIDE` rows apart.
     let row = row + (r1.min(r2) - 1) / SHEET_ROW_STRIDE * SHEET_ROW_STRIDE;
-    let key = if c1 == c2 && (r1.min(r2)..=r1.max(r2)).contains(&row) {
+    let key = if c1 == c2 && r1 == r2 {
+        (r1, c1)
+    } else if c1 == c2 && (r1.min(r2)..=r1.max(r2)).contains(&row) {
         (row, c1)
     } else if r1 == r2 && (c1.min(c2)..=c1.max(c2)).contains(&col) {
         (r1, col)
@@ -564,7 +719,7 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
             .ok_or_else(|| "Range cannot be used as a scalar value".into()),
         // `--(A1:A3)` negates every cell of the range, as in
         // `SUMPRODUCT(--(A1:A3))`.
-        FormulaExpr::UnaryMinus(inner) => negate(evaluate_operand(inner, cells)?),
+        FormulaExpr::UnaryMinus(inner) => negate(operator_operand(inner, cells)?.0),
         FormulaExpr::BinOp { op, lhs, rhs } => eval_binop(op, lhs, rhs, cells),
         FormulaExpr::FuncCall { name, args } => {
             // Parser-internal encodings (see `parser::ARRAY_LITERAL_FN` and
@@ -587,6 +742,9 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
             {
                 return Ok(v);
             }
+            if implicit_intersection() && takes_arrays(name) {
+                return with_implicit_intersection(false, || eval_func(name, args, cells));
+            }
             range_cache::shared_result(name, args, cells, || eval_func(name, args, cells))
         }
         FormulaExpr::Call { callee, args } => evaluate_lambda_call(callee, args, cells),
@@ -608,6 +766,10 @@ pub(crate) fn evaluate_cell(expr: &FormulaExpr, cells: &CellMap) -> Result<Varia
             evaluate(expr, cells).map(|value| snap_final_sum(value, args, cells))
         }
         _ => evaluate(expr, cells),
+    };
+    let result = match result {
+        Ok(value) if implicit_intersection() => Ok(intersected_result(expr, value, cells)),
+        result => result,
     };
     match result {
         // A formula never shows a blank: `=A1` on an empty A1 is 0 in Excel.
