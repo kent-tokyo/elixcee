@@ -454,6 +454,9 @@ pub(super) fn func_wrapcols(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     let n_cols = vals.len().div_ceil(wrap_count);
     // Result is row-major of a (wrap_count × n_cols) 2-D table filled column-by-column:
     //   cell (row, col) = vals[col * wrap_count + row]
+    if array_too_large(wrap_count, n_cols) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = Vec::with_capacity(wrap_count * n_cols);
     for row in 0..wrap_count {
         for col in 0..n_cols {
@@ -484,6 +487,9 @@ pub(super) fn func_wraprows(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     };
     let n_rows = vals.len().div_ceil(wrap_count);
     // Fill row-by-row; pad the last (partial) row if needed.
+    if array_too_large(n_rows, wrap_count) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let total = n_rows * wrap_count;
     let mut result = Vec::with_capacity(total);
     for i in 0..total {

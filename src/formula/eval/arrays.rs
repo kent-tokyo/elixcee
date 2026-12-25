@@ -441,6 +441,7 @@ pub(super) fn func_groupby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let mut groups: Vec<(Vec<Variant>, Vec<Vec<Variant>>)> = Vec::new();
     let mut included_values = vec![Vec::new(); data_cols];
     for index in 0..group_rows {
+        check_formula_deadline()?;
         if filter.as_ref().is_some_and(|flags| !flags[index]) {
             continue;
         }
@@ -553,6 +554,7 @@ pub(super) fn func_groupby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         result.extend(totals.clone().expect("total requested"));
     }
     for index in 0..groups.len() {
+        check_formula_deadline()?;
         let (key, group_data) = &groups[index];
         if total_depth == -2 && group_cols >= 2 {
             let prefix = &key[..group_cols.saturating_sub(1)];
@@ -780,6 +782,7 @@ pub(super) fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
                 .all(|(left, right)| variant_eq(left, right))
     };
     for row in 0..data_rows {
+        check_formula_deadline()?;
         let key = row_values[row * row_cols..(row + 1) * row_cols].to_vec();
         if !row_keys.iter().any(|candidate| key_equal(candidate, &key)) {
             row_keys.push(key);
@@ -913,6 +916,7 @@ pub(super) fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     }
     let mut col_segments: Vec<(Vec<Variant>, bool)> = Vec::new();
     for (index, col_key) in col_keys.iter().enumerate() {
+        check_formula_deadline()?;
         let parent = &col_key[..col_cols.saturating_sub(1)];
         let first_in_parent =
             index == 0 || col_keys[index - 1][..col_cols.saturating_sub(1)] != *parent;
@@ -939,6 +943,9 @@ pub(super) fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         0
     };
     let output_rows = row_keys.len() + row_subtotal_count + 1 + usize::from(col_total_depth != 0);
+    if array_too_large(output_rows, output_cols) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = Vec::with_capacity(output_rows * output_cols);
     if show_field_header_row {
         if col_total_depth < 0 {
@@ -980,6 +987,7 @@ pub(super) fn func_pivotby(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
             .collect::<Vec<_>>()
     };
     let reduce_values = |reducer: &FormulaExpr, subset: &[Variant], total: &[Variant]| {
+        check_formula_deadline()?;
         if matches!(
             reducer,
             FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("LAMBDA")
@@ -1666,6 +1674,9 @@ pub(super) fn func_transpose(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
         FormulaExpr::Range { c1, r1, c2, r2, .. } => {
             let rows = (*r2 - *r1 + 1) as usize;
             let cols = (*c2 - *c1 + 1) as usize;
+            if array_too_large(rows, cols) {
+                return Ok(Variant::Error(ExcelError::Num));
+            }
             let mut result = vec![Variant::Empty; rows * cols];
             for (ri, row) in (*r1..=*r2).enumerate() {
                 for (ci, col) in (*c1..=*c2).enumerate() {
@@ -1731,8 +1742,14 @@ pub(super) fn func_mmult(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if inner != inner_right {
         return Ok(Variant::Error(ExcelError::Value));
     }
+    if array_too_large(rows, cols)
+        || rows.saturating_mul(cols).saturating_mul(inner) > MAX_PAIR_WORK
+    {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = Vec::with_capacity(rows * cols);
     for r in 0..rows {
+        check_formula_deadline()?;
         for c in 0..cols {
             let mut value = 0.0;
             for k in 0..inner {
@@ -1764,8 +1781,12 @@ pub(super) fn func_mdeterm(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         return Err("MDETERM requires 1 argument".into());
     }
     let (mut matrix, n) = matrix_numeric(&args[0], cells, "MDETERM")?;
+    if n.saturating_pow(3) > MAX_PAIR_WORK {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut determinant = 1.0;
     for pivot in 0..n {
+        check_formula_deadline()?;
         let Some(row) = (pivot..n).max_by(|a, b| {
             matrix[*a * n + pivot]
                 .abs()
@@ -1799,6 +1820,9 @@ pub(super) fn func_minverse(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         return Err("MINVERSE requires 1 argument".into());
     }
     let (matrix, n) = matrix_numeric(&args[0], cells, "MINVERSE")?;
+    if n.saturating_pow(3) > MAX_PAIR_WORK {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut augmented = vec![0.0; n * n * 2];
     for r in 0..n {
         for c in 0..n {
@@ -1807,6 +1831,7 @@ pub(super) fn func_minverse(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         }
     }
     for pivot in 0..n {
+        check_formula_deadline()?;
         let Some(row) = (pivot..n).max_by(|a, b| {
             augmented[*a * 2 * n + pivot]
                 .abs()

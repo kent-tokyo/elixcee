@@ -318,6 +318,10 @@ pub(super) fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     if row_off > height || col_off > width {
         return Ok(Variant::Error(ExcelError::Ref));
     }
+    let picked = |offset: i64, size: i64| if offset == 0 { size as usize } else { 1 };
+    if array_too_large(picked(row_off, height), picked(col_off, width)) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     if row_off == 0 || col_off == 0 {
         let row_start = if row_off == 0 {
             0

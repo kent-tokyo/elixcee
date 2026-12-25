@@ -85,6 +85,9 @@ pub(super) fn func_textsplit(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     let mut split_rows: Vec<Vec<String>> =
         rows.iter().map(|row| split(row, &column_delims)).collect();
     let width = split_rows.iter().map(Vec::len).max().unwrap_or(0);
+    if array_too_large(split_rows.len(), width) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = vec![];
     for row in &mut split_rows {
         row.resize(width, to_str(&pad_with));
@@ -486,15 +489,24 @@ pub(super) fn func_vstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.is_empty() {
         return Err("VSTACK requires at least 1 argument".into());
     }
+    let mut gathered = 0_usize;
     let parts: Vec<(Vec<Variant>, usize, usize)> = args
         .iter()
         .map(|arg| {
             let values = flatten_array_vals(collect_values(arg, cells)?);
+            gathered = gathered.saturating_add(values.len());
+            if array_too_large(gathered, 1) {
+                return Err(array_limit_error("VSTACK/HSTACK"));
+            }
             let (rows, cols) = array_shape_for_expr(arg, cells, values.len());
             Ok((values, rows, cols))
         })
         .collect::<Result<_, String>>()?;
     let width = parts.iter().map(|(_, _, cols)| *cols).max().unwrap_or(0);
+    let height = parts.iter().map(|(_, rows, _)| *rows).sum();
+    if array_too_large(height, width) {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
     let mut result = Vec::new();
     for (values, rows, cols) in parts {
         for row in 0..rows {
@@ -694,10 +706,15 @@ pub(super) fn func_hstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if args.is_empty() {
         return Err("HSTACK requires at least 1 argument".into());
     }
+    let mut gathered = 0_usize;
     let parts: Vec<(Vec<Variant>, usize, usize)> = args
         .iter()
         .map(|arg| {
             let values = flatten_array_vals(collect_values(arg, cells)?);
+            gathered = gathered.saturating_add(values.len());
+            if array_too_large(gathered, 1) {
+                return Err(array_limit_error("VSTACK/HSTACK"));
+            }
             let (rows, cols) = array_shape_for_expr(arg, cells, values.len());
             Ok((values, rows, cols))
         })
@@ -706,6 +723,10 @@ pub(super) fn func_hstack(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     let mut result = vec![];
     if two_dimensional {
         let height = parts.iter().map(|(_, rows, _)| *rows).max().unwrap_or(0);
+        let width = parts.iter().map(|(_, _, cols)| *cols).sum();
+        if array_too_large(height, width) {
+            return Ok(Variant::Error(ExcelError::Num));
+        }
         for row in 0..height {
             for (values, _, cols) in &parts {
                 if row < values.len() / (*cols).max(1) {
@@ -763,6 +784,10 @@ pub(super) fn choose_elements(
                 return Ok(Variant::Error(ExcelError::Value));
             }
             indices.push(idx as usize);
+        }
+        let other = if fname == "CHOOSECOLS" { rows } else { cols };
+        if array_too_large(indices.len(), other) {
+            return Ok(Variant::Error(ExcelError::Num));
         }
         let mut result = Vec::new();
         if fname == "CHOOSECOLS" {

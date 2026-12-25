@@ -1621,7 +1621,7 @@ mod limit_tests;
 mod tests;
 
 /// Approximate heap bytes of a value.
-fn retained_size(value: &Variant) -> u64 {
+pub(crate) fn retained_size(value: &Variant) -> u64 {
     let slot = std::mem::size_of::<Variant>() as u64;
     match value {
         Variant::Str(s) => s.len() as u64,

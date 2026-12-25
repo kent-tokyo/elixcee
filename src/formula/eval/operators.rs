@@ -162,7 +162,11 @@ pub(super) fn broadcast_binary_with_shape(
         let (Some(rows), Some(cols)) = (rows, cols) else {
             return Ok(mismatch);
         };
-        let mut result = Vec::with_capacity(rows.saturating_mul(cols));
+        if array_too_large(rows, cols) {
+            return Ok((Variant::Error(ExcelError::Num), (1, 1)));
+        }
+        let mut result = Vec::with_capacity(rows * cols);
+        let mut held = ArrayBytes::default();
         for row in 0..rows {
             for col in 0..cols {
                 let left_row = if l_shape.0 == 1 { 0 } else { row };
@@ -171,7 +175,7 @@ pub(super) fn broadcast_binary_with_shape(
                 let right_col = if r_shape.1 == 1 { 0 } else { col };
                 let left = &l_values[left_row * l_shape.1 + left_col];
                 let right = &r_values[right_row * r_shape.1 + right_col];
-                result.push(f(left, right)?);
+                result.push(held.keep(f(left, right)?)?);
             }
         }
         return Ok((Variant::Array(result.into()), (rows, cols)));
@@ -594,7 +598,11 @@ pub(super) fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec
 pub(super) fn collect_all(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<Variant>, String> {
     let mut out = vec![];
     for a in args {
-        out.extend(collect_values(a, cells)?);
+        let values = collect_values(a, cells)?;
+        if array_too_large(out.len().saturating_add(values.len()), 1) {
+            return Err(array_limit_error("function arguments"));
+        }
+        out.extend(values);
     }
     Ok(out)
 }

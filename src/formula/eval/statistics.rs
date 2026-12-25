@@ -770,6 +770,7 @@ pub(super) fn regression_coefficients(
         known_y.to_vec()
     };
     let dimension = x_cols + usize::from(constant);
+    check_regression_size(x_rows, dimension, name)?;
     let mut normal = vec![0.0; dimension * dimension];
     let mut rhs = vec![0.0; dimension];
     for row in 0..x_rows {
@@ -786,6 +787,15 @@ pub(super) fn regression_coefficients(
         }
     }
     solve_regression_system(normal, rhs, dimension, name)
+}
+
+/// Bounds the normal matrix (`dimension` squared) and the work to fill it.
+fn check_regression_size(rows: usize, dimension: usize, name: &str) -> Result<(), String> {
+    let cells = dimension.saturating_mul(dimension);
+    if dimension > 1024 || rows.saturating_mul(cells) > MAX_PAIR_WORK {
+        return Err(format!("{name}: too many x variables"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -821,6 +831,7 @@ pub(super) fn multivariate_regression(
     if transformed_y.len() < dimension {
         return Err(format!("{name}: insufficient observations"));
     }
+    check_regression_size(x_rows, dimension, name)?;
     let mut normal = vec![0.0; dimension * dimension];
     let mut rhs = vec![0.0; dimension];
     for row in 0..x_rows {

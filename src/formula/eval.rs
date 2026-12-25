@@ -229,6 +229,47 @@ pub(crate) fn with_deadline<T>(deadline: Option<Instant>, f: impl FnOnce() -> T)
     result
 }
 
+/// Comparisons or multiplications one function call may take.
+const MAX_PAIR_WORK: usize = 1_000_000_000;
+
+/// Whether a `rows` x `cols` result is past the array limit. Checked before
+/// the result is allocated: a failed allocation aborts the process.
+fn array_too_large(rows: usize, cols: usize) -> bool {
+    rows.saturating_mul(cols) > MAX_ARRAY_ELEMENTS
+}
+
+/// Bytes the values collected into one result array may hold. The element
+/// limit alone lets each element be a long string or a whole array.
+const MAX_FORMULA_ARRAY_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Running size of an array under construction.
+#[derive(Default)]
+struct ArrayBytes(u64);
+
+impl ArrayBytes {
+    fn add(&mut self, value: &Variant) -> Result<(), String> {
+        let slot = std::mem::size_of::<Variant>() as u64;
+        self.0 = self
+            .0
+            .saturating_add(slot + crate::vm::retained_size(value));
+        if self.0 > MAX_FORMULA_ARRAY_BYTES {
+            return Err(format!(
+                "formula array is larger than {MAX_FORMULA_ARRAY_BYTES} bytes"
+            ));
+        }
+        Ok(())
+    }
+
+    fn keep(&mut self, value: Variant) -> Result<Variant, String> {
+        self.add(&value)?;
+        Ok(value)
+    }
+}
+
+fn array_limit_error(name: &str) -> String {
+    format!("{name}: result is larger than {MAX_ARRAY_ELEMENTS} elements")
+}
+
 fn check_formula_deadline() -> Result<(), String> {
     match DEADLINE.with(std::cell::Cell::get) {
         Some(deadline) if Instant::now() >= deadline => {
