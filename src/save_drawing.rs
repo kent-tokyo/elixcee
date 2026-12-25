@@ -88,6 +88,41 @@ pub(super) fn rewrite_drawing_anchors(
     Ok(out)
 }
 
+/// Byte range of the `anchor_index`th drawing anchor, in document order.
+fn drawing_anchor_span(out: &str, anchor_index: usize) -> Result<(usize, usize), String> {
+    let mut cursor = 0;
+    let mut selected = None;
+    for current in 0..=anchor_index {
+        let candidates = [
+            ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
+            ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
+            ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
+            ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
+            ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
+            ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
+        ];
+        let (open, closing) = candidates
+            .iter()
+            .filter_map(|(opening, closing)| {
+                out[cursor..]
+                    .find(opening)
+                    .map(|offset| (cursor + offset, *closing))
+            })
+            .min_by_key(|(position, _)| *position)
+            .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
+        let close_rel = out[open..]
+            .find(closing)
+            .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
+        let close = open + close_rel + closing.len();
+        if current == anchor_index {
+            selected = Some((open, close));
+            break;
+        }
+        cursor = close;
+    }
+    Ok(selected.expect("anchor selection loop always selects its index"))
+}
+
 /// Rewrites only the selected drawing anchor's non-visual shape name.
 pub(super) fn rewrite_drawing_shape_attribute(
     xml: &str,
@@ -98,37 +133,7 @@ pub(super) fn rewrite_drawing_shape_attribute(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, name) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let c_nv_pr = anchor
             .find("<xdr:cNvPr")
@@ -190,37 +195,7 @@ pub(super) fn rewrite_drawing_shape_text_runs(
     });
     let mut out = xml.to_string();
     for (&(anchor_index, run_index), text) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let mut text_open = None;
         let mut search_from = 0;
@@ -256,37 +231,7 @@ pub(super) fn rewrite_drawing_shape_rotation(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, degrees) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let xfrm = anchor
             .find("<a:xfrm")
@@ -332,37 +277,7 @@ pub(super) fn rewrite_drawing_shape_flip(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, (flip_h, flip_v)) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let xfrm = anchor
             .find("<a:xfrm")
@@ -416,37 +331,7 @@ pub(super) fn rewrite_drawing_shape_fill(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, color) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let sp_pr = anchor
             .find("<xdr:spPr")
@@ -508,37 +393,7 @@ pub(super) fn rewrite_drawing_shape_line_color(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, color) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let line = anchor
             .find("<a:ln")
@@ -584,37 +439,7 @@ pub(super) fn rewrite_drawing_shape_line_width(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, width) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let line = anchor
             .find("<a:ln")
@@ -654,37 +479,7 @@ pub(super) fn rewrite_drawing_shape_line_dash(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, dash) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let line = anchor
             .find("<a:ln")
@@ -732,37 +527,7 @@ pub(super) fn rewrite_drawing_shape_geometry(
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
     for (&anchor_index, preset) in ordered {
-        let mut cursor = 0;
-        let mut selected = None;
-        for current in 0..=anchor_index {
-            let candidates = [
-                ("<xdr:twoCellAnchor>", "</xdr:twoCellAnchor>"),
-                ("<xdr:twoCellAnchor ", "</xdr:twoCellAnchor>"),
-                ("<xdr:oneCellAnchor>", "</xdr:oneCellAnchor>"),
-                ("<xdr:oneCellAnchor ", "</xdr:oneCellAnchor>"),
-                ("<xdr:absoluteAnchor>", "</xdr:absoluteAnchor>"),
-                ("<xdr:absoluteAnchor ", "</xdr:absoluteAnchor>"),
-            ];
-            let (open, closing) = candidates
-                .iter()
-                .filter_map(|(opening, closing)| {
-                    out[cursor..]
-                        .find(opening)
-                        .map(|offset| (cursor + offset, *closing))
-                })
-                .min_by_key(|(position, _)| *position)
-                .ok_or_else(|| format!("drawing anchor index {anchor_index} is out of range"))?;
-            let close_rel = out[open..]
-                .find(closing)
-                .ok_or_else(|| "drawing anchor is unterminated".to_string())?;
-            let close = open + close_rel + closing.len();
-            if current == anchor_index {
-                selected = Some((open, close));
-                break;
-            }
-            cursor = close;
-        }
-        let (open, close) = selected.expect("anchor selection loop always selects its index");
+        let (open, close) = drawing_anchor_span(&out, anchor_index)?;
         let anchor = &out[open..close];
         let geometry = anchor
             .find("<a:prstGeom")

@@ -6,6 +6,7 @@
 //! Criteria are stored in the same `FilterCriteria` model the Python filter
 //! API uses, so a filter set from VBA is saved as a real `<autoFilter>`.
 
+use super::merge::to_merge_rect;
 use super::*;
 use crate::CellMap;
 
@@ -43,13 +44,6 @@ enum ColumnFilter {
 fn rects_intersect(a: MergeRect, b: Rect) -> bool {
     let ((r1, c1), (r2, c2)) = a;
     r1 <= b.end_row && b.start_row <= r2 && c1 <= b.end_col && b.start_col <= c2
-}
-
-fn merge_rect(area: Rect) -> MergeRect {
-    (
-        (area.start_row, area.start_col),
-        (area.end_row, area.end_col),
-    )
 }
 
 /// The items of a criteria argument: an `Array(...)` or a single value.
@@ -322,13 +316,13 @@ impl Vm {
     /// region, one row grows down to the end of the data under it.
     fn autofilter_list(&self, sheet: &str, area: Rect) -> MergeRect {
         if area.rows() > 1 {
-            return merge_rect(area);
+            return to_merge_rect(area);
         }
         let region = self.current_region(sheet, area);
         if area.cols() == 1 {
-            return merge_rect(region);
+            return to_merge_rect(region);
         }
-        merge_rect(Rect {
+        to_merge_rect(Rect {
             end_row: region.end_row.max(area.end_row),
             ..area
         })
@@ -650,7 +644,7 @@ impl Vm {
                     .map(|row| (row, !kept.contains(&row)))
                     .collect();
                 self.set_rows_hidden_on_sheet(&sheet, &changes);
-                self.advanced_filters.insert(sheet, merge_rect(list));
+                self.advanced_filters.insert(sheet, to_merge_rect(list));
                 Ok(())
             }
             XL_FILTER_COPY => {

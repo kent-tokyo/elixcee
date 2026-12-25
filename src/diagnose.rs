@@ -27,6 +27,8 @@
 //! object, because a later milestone's ranked-candidate model reuses this
 //! exact shape.
 
+use crate::a1::column_letters;
+use crate::diagnostics::trace_event_json;
 use crate::diagnostics::{SourceLocation, json_string};
 use crate::parser::{Program, ast::SourceSpan};
 use crate::vm::{
@@ -162,10 +164,10 @@ impl RootCause {
                 } else {
                     (*source_rows, *source_cols)
                 };
-                let anchor = format!("{}{}", col_to_letters(*dest_col1), dest_row1);
+                let anchor = format!("{}{}", column_letters(*dest_col1), dest_row1);
                 let bottom_right = format!(
                     "{}{}",
-                    col_to_letters(dest_col1 + cols - 1),
+                    column_letters(dest_col1 + cols - 1),
                     dest_row1 + rows - 1
                 );
                 vec![
@@ -235,21 +237,6 @@ impl RootCause {
     }
 }
 
-/// Renders a 1-based column number as its Excel letter form (`1` -> `"A"`).
-/// A small private copy of the same tiny helper already independently
-/// duplicated per-module in `snapshot.rs`/`main.rs`/`testworkbook.rs`, not a
-/// shared `utils` module — matches existing project convention.
-fn col_to_letters(mut col: u32) -> String {
-    let mut bytes = Vec::new();
-    while col > 0 {
-        col -= 1;
-        bytes.push(b'A' + (col % 26) as u8);
-        col /= 26;
-    }
-    bytes.reverse();
-    String::from_utf8(bytes).unwrap()
-}
-
 /// A 1-based inclusive `((row1,col1),(row2,col2))` rect (Milestone B6c2) —
 /// a private per-module alias, not a shared type, matching this codebase's
 /// existing per-module `col_to_letters` duplication convention rather than
@@ -261,9 +248,9 @@ type MergeRect = ((u32, u32), (u32, u32));
 fn rect_addr(r: MergeRect) -> String {
     let ((r1, c1), (r2, c2)) = r;
     if (r1, c1) == (r2, c2) {
-        format!("{}{}", col_to_letters(c1), r1)
+        format!("{}{}", column_letters(c1), r1)
     } else {
-        format!("{}{}:{}{}", col_to_letters(c1), r1, col_to_letters(c2), r2)
+        format!("{}{}:{}{}", column_letters(c1), r1, column_letters(c2), r2)
     }
 }
 
@@ -310,7 +297,7 @@ fn row_interval_addr(iv: &Interval) -> String {
 
 /// Renders a hidden-column interval as `"B:B"` (Milestone B7b).
 fn col_interval_addr(iv: &Interval) -> String {
-    format!("{}:{}", col_to_letters(iv.start), col_to_letters(iv.end))
+    format!("{}:{}", column_letters(iv.start), column_letters(iv.end))
 }
 
 fn row_intervals_json(intervals: &[Interval]) -> String {
@@ -727,27 +714,6 @@ pub fn to_json(
         argument_field,
         error_field,
         trace_field,
-    )
-}
-
-fn trace_event_json(event: &TraceEvent) -> String {
-    let span = event
-        .span
-        .map(|span| format!("{{\"start\":{},\"end\":{}}}", span.start, span.end))
-        .unwrap_or_else(|| "null".to_string());
-    format!(
-        "{{\"sequence\":{},\"execution_id\":{},\"source_hash\":{},\"kind\":{},\"procedure\":{},\"span\":{},\"detail\":{}}}",
-        event.sequence,
-        json_string(&event.execution_id),
-        json_string(&event.source_hash),
-        json_string(&event.kind),
-        event
-            .procedure
-            .as_deref()
-            .map(json_string)
-            .unwrap_or_else(|| "null".to_string()),
-        span,
-        json_string(&event.detail),
     )
 }
 

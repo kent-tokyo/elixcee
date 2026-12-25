@@ -32,6 +32,7 @@
 //! Range assertions include `no_excel_errors`, `formula_present`,
 //! `formula_absent`, and `equals:<literal>` for a scalar expected value.
 
+use crate::a1::column_letters;
 use crate::diagnostics::{json_string, variant_to_json};
 use crate::parser::ast::Program;
 use crate::vm::{
@@ -104,7 +105,7 @@ fn evaluate_assertion(vm: &Vm, spec: &AssertionSpec) -> Result<Option<FailureDet
 
     for r in r1..=r2 {
         for c in c1..=c2 {
-            let address = format!("{}!{}{}", sheet, col_to_letters(c), r);
+            let address = format!("{}!{}{}", sheet, column_letters(c), r);
             let content = cells.get(&(r, c));
             let failure = match spec.rule.as_str() {
                 "no_excel_errors" => content.and_then(|cell| match &cell.value {
@@ -479,17 +480,6 @@ fn resolve_strategy(name: &str) -> Result<Vec<Variant>, String> {
     }
 }
 
-fn col_to_letters(mut col: u32) -> String {
-    let mut bytes = Vec::new();
-    while col > 0 {
-        col -= 1;
-        bytes.push(b'A' + (col % 26) as u8);
-        col /= 26;
-    }
-    bytes.reverse();
-    String::from_utf8(bytes).unwrap()
-}
-
 // ── Execution ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -610,7 +600,7 @@ pub fn run_fixture(
             for r in r1..=r2 {
                 for c in c1..=c2 {
                     let value = pool[(rng.next_u64() as usize) % pool.len()].clone();
-                    let address = format!("{}!{}{}", sheet, col_to_letters(c), r);
+                    let address = format!("{}!{}{}", sheet, column_letters(c), r);
                     vm.cells_mut().insert(
                         (r, c),
                         CellContent {

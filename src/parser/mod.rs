@@ -1,4 +1,5 @@
 pub mod ast;
+use crate::a1::column_letters;
 pub use ast::*;
 
 mod call_stmt;
@@ -506,17 +507,6 @@ pub(crate) fn range_addr_part(expr: Expr) -> Expr {
     }
 }
 
-fn col_letters(mut col: u32) -> String {
-    let mut out = Vec::new();
-    while col > 0 {
-        let rem = (col - 1) % 26;
-        out.push(b'A' + rem as u8);
-        col = (col - 1) / 26;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
-}
-
 // ── Public entry point ────────────────────────────────────────────────────────
 
 pub fn parse(input: &str) -> Result<Program, String> {
@@ -745,9 +735,9 @@ pub(crate) fn normalize_range_span(addr: &str) -> String {
             }
             format!(
                 "{}{}:{}{}",
-                col_letters(c1.min(c2)),
+                column_letters(c1.min(c2)),
                 r1.min(r2),
-                col_letters(c1.max(c2)),
+                column_letters(c1.max(c2)),
                 r1.max(r2)
             )
         } else if let (Ok(r1), Ok(r2)) = (sa.parse::<u32>(), sb.parse::<u32>()) {

@@ -82,19 +82,9 @@ pub(crate) enum TableEditOp {
     ClearFilterColumn(u32),
 }
 
-pub(super) fn col_letters(mut col: u32) -> String {
-    let mut s = String::new();
-    while col > 0 {
-        let rem = ((col - 1) % 26) as u8;
-        s.push((b'A' + rem) as char);
-        col = (col - 1) / 26;
-    }
-    s.chars().rev().collect()
-}
-
 pub(super) fn format_merge_ref(rect: &MergeRect) -> String {
     let ((r1, c1), (r2, c2)) = *rect;
-    format!("{}{}:{}{}", col_letters(c1), r1, col_letters(c2), r2)
+    format!("{}{}:{}{}", column_letters(c1), r1, column_letters(c2), r2)
 }
 
 pub(crate) fn span_attr_str(span: &str, attr_name: &str) -> Option<String> {

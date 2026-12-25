@@ -592,7 +592,7 @@ impl PyVm {
             self.apply_date_formats(&key, &[(row, col, code)]);
         }
         if let Some(program) = program {
-            let target_address = format!("{}{}", xlsx_col_letters(col), row);
+            let target_address = format!("{}{}", column_letters(col), row);
             self.inner.deadline = self
                 .timeout_ms
                 .map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -2231,13 +2231,7 @@ impl PyVm {
             .inner
             .sheet_used_range(&key)
             .map(|((r1, c1), (r2, c2))| {
-                format!(
-                    "{}{}:{}{}",
-                    xlsx_col_letters(c1),
-                    r1,
-                    xlsx_col_letters(c2),
-                    r2
-                )
+                format!("{}{}:{}{}", column_letters(c1), r1, column_letters(c2), r2)
             }))
     }
 

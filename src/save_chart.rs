@@ -634,6 +634,17 @@ pub(super) fn render_created_chart_relationships() -> String {
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_string()
 }
 
+/// Start of the next `<c:ser>` element at or after `cursor`.
+fn next_series_open(xml: &str, cursor: usize) -> Option<usize> {
+    let exact = xml[cursor..].find("<c:ser>").map(|offset| cursor + offset);
+    let attributed = xml[cursor..].find("<c:ser ").map(|offset| cursor + offset);
+    match (exact, attributed) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (Some(position), None) | (None, Some(position)) => Some(position),
+        (None, None) => None,
+    }
+}
+
 /// Rewrite one or more existing chart series' category/value formulas without
 /// touching the surrounding chart XML. Series indexes are zero-based and are
 /// counted by `<c:ser>` order. Missing series or missing references are hard
@@ -642,16 +653,6 @@ pub(super) fn rewrite_chart_series_formulas(
     xml: &str,
     edits: &std::collections::HashMap<usize, vm::ChartSeriesEdit>,
 ) -> Result<String, String> {
-    fn next_series_open(xml: &str, cursor: usize) -> Option<usize> {
-        let exact = xml[cursor..].find("<c:ser>").map(|offset| cursor + offset);
-        let attributed = xml[cursor..].find("<c:ser ").map(|offset| cursor + offset);
-        match (exact, attributed) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(position), None) | (None, Some(position)) => Some(position),
-            (None, None) => None,
-        }
-    }
-
     fn replace_reference(
         series: &mut String,
         container: &str,
@@ -791,16 +792,6 @@ pub(super) fn rewrite_chart_series_line_colors(
     xml: &str,
     edits: &std::collections::HashMap<usize, String>,
 ) -> Result<String, String> {
-    fn next_series_open(xml: &str, cursor: usize) -> Option<usize> {
-        let exact = xml[cursor..].find("<c:ser>").map(|offset| cursor + offset);
-        let attributed = xml[cursor..].find("<c:ser ").map(|offset| cursor + offset);
-        match (exact, attributed) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(position), None) | (None, Some(position)) => Some(position),
-            (None, None) => None,
-        }
-    }
-
     let mut ordered: Vec<_> = edits.iter().collect();
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
@@ -877,16 +868,6 @@ pub(super) fn rewrite_chart_series_fill_colors(
     xml: &str,
     edits: &std::collections::HashMap<usize, String>,
 ) -> Result<String, String> {
-    fn next_series_open(xml: &str, cursor: usize) -> Option<usize> {
-        let exact = xml[cursor..].find("<c:ser>").map(|offset| cursor + offset);
-        let attributed = xml[cursor..].find("<c:ser ").map(|offset| cursor + offset);
-        match (exact, attributed) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(position), None) | (None, Some(position)) => Some(position),
-            (None, None) => None,
-        }
-    }
-
     let mut ordered: Vec<_> = edits.iter().collect();
     ordered.sort_by_key(|(index, _)| std::cmp::Reverse(**index));
     let mut out = xml.to_string();
@@ -960,16 +941,6 @@ pub(super) fn rewrite_chart_series_caches(
     xml: &str,
     edits: &std::collections::HashMap<usize, vm::ChartSeriesEdit>,
 ) -> Result<String, String> {
-    fn next_series_open(xml: &str, cursor: usize) -> Option<usize> {
-        let exact = xml[cursor..].find("<c:ser>").map(|offset| cursor + offset);
-        let attributed = xml[cursor..].find("<c:ser ").map(|offset| cursor + offset);
-        match (exact, attributed) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(position), None) | (None, Some(position)) => Some(position),
-            (None, None) => None,
-        }
-    }
-
     fn replace_cache(series: &str, container: &str, values: &[String]) -> Result<String, String> {
         let container_open = series
             .find(container)

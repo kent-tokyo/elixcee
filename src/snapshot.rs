@@ -4,6 +4,7 @@
 //! human display) — the `elixcee snapshot` subcommand's own output shapes,
 //! distinct from run-mode's `cells`/`entrypoint` and `check`'s `diagnostics`.
 
+use crate::a1::column_letters;
 use crate::diagnostics::json_string;
 use crate::reader::{SheetCell, WorkbookSheet};
 
@@ -30,17 +31,6 @@ fn stable_ids(sheets: &[WorkbookSheet]) -> Vec<String> {
             None => format!("sheet{}", i + 1),
         })
         .collect()
-}
-
-fn col_to_letters(mut col: u32) -> String {
-    let mut bytes = Vec::new();
-    while col > 0 {
-        col -= 1;
-        bytes.push(b'A' + (col % 26) as u8);
-        col /= 26;
-    }
-    bytes.reverse();
-    String::from_utf8(bytes).unwrap()
 }
 
 fn sorted_cells(sheet: &WorkbookSheet) -> Vec<(&(u32, u32), &SheetCell)> {
@@ -102,7 +92,7 @@ pub fn to_json(file: &str, sheets: &[WorkbookSheet]) -> String {
                 .map(|&(&(row, col), content)| {
                     format!(
                         "{{\"address\":{},\"value\":{}}}",
-                        json_string(&format!("{}{}", col_to_letters(col), row)),
+                        json_string(&format!("{}{}", column_letters(col), row)),
                         cell_value_json(content),
                     )
                 })
@@ -160,7 +150,7 @@ pub fn to_markdown(file: &str, sheets: &[WorkbookSheet]) -> String {
         for &(&(row, col), content) in &sorted_cells(sheet) {
             out.push_str(&format!(
                 "| {}{} | {} |\n",
-                col_to_letters(col),
+                column_letters(col),
                 row,
                 md_escape(&cell_value_display(content)),
             ));

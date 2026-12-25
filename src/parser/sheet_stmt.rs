@@ -318,7 +318,7 @@ impl Parser {
         };
         let spec = match axis {
             Axis::Row => format!("{}:{}", r1, r2),
-            Axis::Column => format!("{}:{}", col_letters(c1), col_letters(c2)),
+            Axis::Column => format!("{}:{}", column_letters(c1), column_letters(c2)),
         };
         Ok(Stmt::SheetRowColEdit {
             sheet,
