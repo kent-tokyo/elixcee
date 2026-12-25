@@ -1794,7 +1794,8 @@ pub(super) fn func_mdeterm(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         }) else {
             unreachable!()
         };
-        if matrix[row * n + pivot].abs() < 1e-14 {
+        // Like Excel, only an exact zero pivot makes the determinant zero.
+        if matrix[row * n + pivot] == 0.0 {
             return Ok(Variant::Integer(0));
         }
         if row != pivot {

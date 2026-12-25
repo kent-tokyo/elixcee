@@ -1478,15 +1478,12 @@ pub(super) fn func_imtan(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMTAN")?;
-    let sin = ComplexValue {
-        re: value.re.sin() * value.im.cosh(),
-        im: value.re.cos() * value.im.sinh(),
+    let (a, b) = (2.0 * value.re, 2.0 * value.im);
+    let below = a.cos() + b.cosh();
+    let result = ComplexValue {
+        re: a.sin() / below,
+        im: b.sinh() / below,
     };
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
-    };
-    let result = complex_div_values(sin, cos).map_err(|error| format!("IMTAN: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
@@ -1550,12 +1547,11 @@ pub(super) fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMSEC")?;
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
+    let below = (2.0 * value.re).cos() + (2.0 * value.im).cosh();
+    let result = ComplexValue {
+        re: 2.0 * value.re.cos() * value.im.cosh() / below,
+        im: 2.0 * value.re.sin() * value.im.sinh() / below,
     };
-    let result = complex_div_values(ComplexValue { re: 1.0, im: 0.0 }, cos)
-        .map_err(|error| format!("IMSEC: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 
@@ -1580,15 +1576,15 @@ pub(super) fn func_imcot(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     }
     let suffix = complex_suffix(&args[0], cells)?;
     let value = complex_argument(&args[0], cells, "IMCOT")?;
-    let sin = ComplexValue {
-        re: value.re.sin() * value.im.cosh(),
-        im: value.re.cos() * value.im.sinh(),
+    let (a, b) = (2.0 * value.re, 2.0 * value.im);
+    let below = b.cosh() - a.cos();
+    if below == 0.0 {
+        return Err("IMCOT: division by zero".into());
+    }
+    let result = ComplexValue {
+        re: a.sin() / below,
+        im: -b.sinh() / below,
     };
-    let cos = ComplexValue {
-        re: value.re.cos() * value.im.cosh(),
-        im: -value.re.sin() * value.im.sinh(),
-    };
-    let result = complex_div_values(cos, sin).map_err(|error| format!("IMCOT: {error:?}"))?;
     Ok(Variant::Str(complex_text(result, suffix).into()))
 }
 

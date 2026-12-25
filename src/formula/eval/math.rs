@@ -99,7 +99,8 @@ pub(super) fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if (num < 0.0) != (mult < 0.0) {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    Ok(as_integer_if_whole(sig15(num / mult).round() * mult))
+    // Excel rounds the quotient as computed: 6.05/0.1 is just under 60.5.
+    Ok(as_integer_if_whole(sig15((num / mult).round() * mult)))
 }
 
 pub(super) fn func_precise_round(

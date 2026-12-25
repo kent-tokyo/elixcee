@@ -414,6 +414,10 @@ pub(super) fn to_float(v: &Variant) -> Result<f64, String> {
 pub(super) fn to_str(v: &Variant) -> String {
     match v {
         Variant::Str(s) => s.clone().into(),
+        // Excel holds 15 digits.
+        Variant::Integer(n) if n.unsigned_abs() >= 1_000_000_000_000_000 => {
+            number_to_text(*n as f64)
+        }
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => number_to_text(*f),
         Variant::Boolean(b) => {
@@ -462,6 +466,26 @@ pub(super) fn variant_eq(a: &Variant, b: &Variant) -> bool {
         (Variant::Error(_), _) | (_, Variant::Error(_)) => false,
         _ => false,
     }
+}
+
+/// Equality for an exact-match lookup, which tells numbers apart to the last
+/// bit (`0.1+0.2` is not found as `0.3`), and matches `*`, `?` and `~` in a
+/// text key as wildcards.
+pub(super) fn lookup_eq(value: &Variant, key: &Variant) -> bool {
+    match (value, key) {
+        (Variant::Float(x), Variant::Float(y)) => x == y,
+        (Variant::Integer(x), Variant::Float(y)) => *x as f64 == *y,
+        (Variant::Float(x), Variant::Integer(y)) => *x == *y as f64,
+        (Variant::Str(text), Variant::Str(pattern)) if has_wildcard(pattern) => {
+            wildcard_match(&text.to_uppercase(), &pattern.to_uppercase())
+        }
+        _ => variant_eq(value, key),
+    }
+}
+
+/// Whether a lookup key is a wildcard pattern.
+pub(super) fn has_wildcard(key: &str) -> bool {
+    key.contains(['*', '?', '~'])
 }
 
 pub(super) fn variant_cmp(a: &Variant, b: &Variant) -> Result<Ordering, String> {

@@ -513,6 +513,24 @@ pub(super) fn bond_day_fraction(
     Ok(fraction)
 }
 
+/// `bond_day_fraction` for a security paying at maturity: on basis 1 every
+/// span is measured in the year of `issue`..`settlement`.
+fn maturity_fraction(
+    from: f64,
+    to: f64,
+    issue: f64,
+    settlement: f64,
+    basis: f64,
+) -> Result<f64, Variant> {
+    let fraction = bond_day_fraction(from, to, basis)?;
+    if basis != 1.0 || issue >= settlement {
+        return Ok(fraction);
+    }
+    let held = bond_day_fraction(issue, settlement, basis)?;
+    let year = (settlement.trunc() - issue.trunc()) / held;
+    Ok((to.trunc() - from.trunc()) / year)
+}
+
 pub(super) fn coupon_month_shift(serial: i64, months: i32) -> i64 {
     let (year, month, day) = serial_to_ymd(serial);
     let total = year * 12 + month as i32 - 1 + months;
@@ -925,11 +943,11 @@ pub(super) fn func_pricemat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     } else {
         0.0
     };
-    let issue_fraction = match bond_day_fraction(issue, maturity, basis) {
+    let issue_fraction = match maturity_fraction(issue, maturity, issue, settlement, basis) {
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
-    let settlement_fraction = match bond_day_fraction(settlement, maturity, basis) {
+    let settlement_fraction = match maturity_fraction(settlement, maturity, issue, settlement, basis) {
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
@@ -967,11 +985,11 @@ pub(super) fn func_yieldmat(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     } else {
         0.0
     };
-    let issue_fraction = match bond_day_fraction(issue, maturity, basis) {
+    let issue_fraction = match maturity_fraction(issue, maturity, issue, settlement, basis) {
         Ok(value) => value,
         Err(error) => return Ok(error),
     };
-    let settlement_fraction = match bond_day_fraction(settlement, maturity, basis) {
+    let settlement_fraction = match maturity_fraction(settlement, maturity, issue, settlement, basis) {
         Ok(value) => value,
         Err(error) => return Ok(error),
     };

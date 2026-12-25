@@ -651,7 +651,9 @@ pub(super) fn func_formulatext(args: &[FormulaExpr], cells: &CellMap) -> Result<
         _ => return Ok(Variant::Error(ExcelError::Value)),
     };
     match cells.get(&(row, col)).and_then(|c| c.formula.as_ref()) {
-        Some(f) => Ok(Variant::Str(f.clone().into())),
+        Some(f) => Ok(Variant::Str(
+            format!("={}", f.strip_prefix('=').unwrap_or(f)).into(),
+        )),
         None => Ok(Variant::Error(ExcelError::NA)),
     }
 }
