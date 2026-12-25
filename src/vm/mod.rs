@@ -96,6 +96,7 @@ mod vba_values;
 mod with_blocks;
 mod workbook_load;
 
+pub(crate) use helpers::reads_only_its_references;
 pub use helpers::*;
 
 pub use model::*;
@@ -526,6 +527,9 @@ pub struct Vm {
     /// workbook rebuild after that escape hatch is used.
     workbook_formula_tracking_valid: bool,
     workbook_formula_structure_dirty: bool,
+    /// The last workbook recalculation's dependency order, reused while the
+    /// formulas, names and sheets stay the same.
+    workbook_plan: formula::WorkbookPlanCache,
     /// True after a sheet/name/row/column structural edit whose chart/pivot
     /// references are not yet rewritten by the OOXML writer.
     pub(crate) ooxml_structural_edit_dirty: bool,
@@ -1214,6 +1218,7 @@ impl Vm {
             workbook_formula_dirty: HashMap::new(),
             workbook_formula_tracking_valid: false,
             workbook_formula_structure_dirty: true,
+            workbook_plan: Default::default(),
             ooxml_structural_edit_dirty: false,
             sheet_rename_only: false,
             chart_series_edits: HashMap::new(),

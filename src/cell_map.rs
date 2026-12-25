@@ -20,6 +20,7 @@
 use crate::formula::range_cache::MapCache;
 use crate::types::{CellContent, Variant};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Rows per page of the row table.
 const PAGE_BITS: u32 = 8;
@@ -73,6 +74,43 @@ fn empty_page() -> Box<Page> {
     Box::new(std::array::from_fn(|_| Row::default()))
 }
 
+/// Changes recorded before a log gives up: past this a reader is better off
+/// starting over than replaying them one by one.
+const LOG_LIMIT: usize = 4096;
+
+/// The positions of cells that may have changed since [`CellMap::start_log`],
+/// for a reader that keeps its own copy of the cells.
+#[derive(Default)]
+struct ChangeLog {
+    /// Which `start_log` call is running; 0 when nothing is being recorded.
+    token: u64,
+    cells: Vec<(u32, u32)>,
+}
+
+impl ChangeLog {
+    fn note(&mut self, key: (u32, u32)) {
+        if self.token == 0 {
+            return;
+        }
+        if self.cells.len() < LOG_LIMIT {
+            self.cells.push(key);
+        } else {
+            self.stop();
+        }
+    }
+
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A cloned map is not the one being followed.
+impl Clone for ChangeLog {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// A worksheet's cells by `(row, col)`, kept in row then column order. See
 /// the module documentation.
 #[derive(Clone, Default)]
@@ -83,6 +121,7 @@ pub struct CellMap {
     /// Indexes and extents shared between formula evaluations; every
     /// mutation below drops what it makes stale.
     pub(crate) cache: MapCache,
+    log: ChangeLog,
     /// OOXML error text that the public ExcelError enum cannot represent.
     pub(crate) opaque_errors: HashSet<(u32, u32)>,
 }
@@ -118,6 +157,22 @@ impl CellMap {
     /// Removes every cell.
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Starts recording which cells change. Returns the token that
+    /// [`CellMap::take_log`] wants back.
+    pub(crate) fn start_log(&mut self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.log.stop();
+        self.log.token = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.log.token
+    }
+
+    /// The positions that may have changed since the log of `token` started
+    /// or was last taken. `None` when that is no longer known: the map was
+    /// replaced or cloned, changed in bulk, or changed too many times.
+    pub(crate) fn take_log(&mut self, token: u64) -> Option<Vec<(u32, u32)>> {
+        (token != 0 && self.log.token == token).then(|| std::mem::take(&mut self.log.cells))
     }
 
     /// Kept for `HashMap` compatibility; does nothing.
@@ -252,12 +307,14 @@ impl CellMap {
     pub fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut CellContent> {
         self.forget_error(key);
         self.cache.touch(key.0, key.1);
+        self.log.note(*key);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i])
     }
 
     /// Mutates only the formula, leaving the cached value and its type intact.
     pub(crate) fn formula_mut(&mut self, key: &(u32, u32)) -> Option<&mut Option<String>> {
+        self.log.note(*key);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i].formula)
     }
@@ -277,6 +334,7 @@ impl CellMap {
     pub fn insert(&mut self, key: (u32, u32), value: CellContent) -> Option<CellContent> {
         self.forget_error(&key);
         self.cache.touch(key.0, key.1);
+        self.log.note(key);
         let row = self.row_or_insert(key.0);
         match row.find(key.1) {
             Ok(i) => Some(std::mem::replace(&mut row.cells[i], value)),
@@ -299,6 +357,7 @@ impl CellMap {
         self.forget_error(key);
         self.cache.touch(key.0, key.1);
         self.cache.forget_ends();
+        self.log.note(*key);
         let row = self.row_mut(key.0)?;
         let i = row.find(key.1).ok()?;
         let removed = (row.keys.remove(i), row.cells.remove(i));
@@ -329,6 +388,7 @@ impl CellMap {
 
     fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
         self.cache.clear();
+        self.log.stop();
         self.pages
             .iter_mut()
             .flatten()
@@ -388,6 +448,7 @@ impl CellMap {
             return false;
         }
         self.cache.clear();
+        self.log.stop();
         let last_used = self.last_used_row();
         for number in first..=last_used {
             let moved = match number.checked_add(count) {
@@ -411,6 +472,7 @@ impl CellMap {
             return false;
         }
         self.cache.clear();
+        self.log.stop();
         let last_used = self.last_used_row();
         for number in (first..=last_used).rev() {
             let row = self.take_row(number);
@@ -560,6 +622,7 @@ impl CellMap {
             return;
         };
         self.cache.clear();
+        self.log.stop();
         let row = self.row_or_insert(row_number);
         if row.keys.is_empty() {
             row.keys = keys.drain(..).collect::<Box<[_]>>().into_vec();
@@ -600,6 +663,7 @@ impl<'a> Entry<'a> {
         let key = self.key;
         self.map.forget_error(&key);
         self.map.cache.touch(key.0, key.1);
+        self.map.log.note(key);
         let row = self.map.row_or_insert(key.0);
         let i = match row.find(key.1) {
             Ok(i) => i,

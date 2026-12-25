@@ -122,3 +122,99 @@ fn copying_whole_rows_makes_no_blank_cells_and_clears_the_destination() {
     assert_eq!(vm.get_cell(5, 8), Variant::Integer(1));
     assert!(vm.cells().len() < 12, "{}", vm.cells().len());
 }
+
+/// A recalculation that reuses the kept workbook plan must give what one
+/// that lays the workbook out afresh gives (a cloned `Vm` has no plan),
+/// whatever was written in between.
+#[test]
+fn a_reused_workbook_plan_matches_a_fresh_one() {
+    const SHEETS: [&str; 3] = ["sheet1", "data", "out"];
+    const FORMULAS: [&str; 14] = [
+        "=Data!A1*2",
+        "=SUM(Data!A1:A8)",
+        "=SUMIF(Data!A1:A8,\">3\",Data!B1:B8)",
+        "=SUM(Data!A:A)+Sheet1!A2",
+        "=Total+1",
+        "=Out!C1+Data!C1",
+        "=VLOOKUP(3,Data!A1:B8,2,FALSE)",
+        "=FORMULATEXT(Data!C1)",
+        "=ISFORMULA(Data!C2)&Data!C2",
+        "=INDIRECT(\"Data!A\"&Sheet1!A1)",
+        "=COUNTIF(Data!B:B,Sheet1!B1)",
+        "=SUM(Data!C1:C8,Out!A1)",
+        "=Out!A1+1",
+        "=IF(Data!A1>2,SUM(Out!A1:C8),RAND()*0)",
+    ];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |limit: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % u64::from(limit)) as u32
+    };
+    let mut reused = 0;
+    for _ in 0..60 {
+        let mut vm = Vm::new();
+        vm.ensure_sheet("Data");
+        vm.ensure_sheet("Out");
+        vm.named_ranges
+            .insert("total".to_string(), "Data!A1:A4".to_string());
+        for _ in 0..80 {
+            let sheet = SHEETS[next(3) as usize];
+            let (row, col) = (next(8) + 1, next(3) + 1);
+            match next(20) {
+                0 | 1 => {
+                    let formula = FORMULAS[next(14) as usize];
+                    let previous = std::mem::replace(&mut vm.active_sheet, sheet.to_string());
+                    vm.set_cell_formula(row, col, formula).unwrap();
+                    vm.active_sheet = previous;
+                }
+                2 => {
+                    if let Some(cells) = vm.sheets.get_mut(sheet) {
+                        cells.remove(&(row, col));
+                    }
+                    vm.workbook_formula_tracking_valid = false;
+                }
+                3 if next(4) == 0 => {
+                    let target = ["Data!A1:A4", "Data!B2:B6", "Out!A1"][next(3) as usize];
+                    vm.named_ranges
+                        .insert("total".to_string(), target.to_string());
+                    vm.workbook_formula_structure_dirty = true;
+                }
+                4 => {
+                    if let Some(cell) = vm
+                        .sheets
+                        .get_mut(sheet)
+                        .and_then(|cells| cells.get_mut(&(row, col)))
+                    {
+                        cell.value = Variant::Integer(99);
+                        vm.workbook_formula_tracking_valid = false;
+                    }
+                }
+                _ => {
+                    let value = Variant::Integer(i64::from(next(9)));
+                    vm.set_cell_value_on_sheet(sheet, row, col, value).unwrap();
+                }
+            }
+            if next(3) == 0 {
+                continue;
+            }
+            let mut fresh = vm.clone();
+            let expected = fresh.recalculate_all();
+            reused += u32::from(vm.workbook_plan.is_some());
+            assert_eq!(vm.recalculate_all(), expected);
+            for sheet in SHEETS {
+                let values = |vm: &Vm| {
+                    vm.sheets.get(sheet).map(|cells| {
+                        cells
+                            .iter()
+                            .map(|(&key, cell)| (key, cell.value.clone(), cell.formula.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                };
+                assert_eq!(values(&vm), values(&fresh), "{sheet}");
+            }
+        }
+    }
+    assert!(reused > 500, "the plan was reused only {reused} times");
+}

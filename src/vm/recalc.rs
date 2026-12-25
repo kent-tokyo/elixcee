@@ -90,6 +90,7 @@ impl Vm {
             Some(&self.workbook_formula_dirty),
             force_workbook_rebuild,
             Some(&self.sheet_order),
+            Some(&mut self.workbook_plan),
         )? {
             self.formula_plan.clear();
             self.formula_dirty_cells.clear();
