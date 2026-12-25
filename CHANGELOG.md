@@ -18,6 +18,12 @@ All notable changes to this project are documented in this file, following the [
   that refer to several areas, `MROUND`, `TBILLEQ`, `PRICEMAT`/`YIELDMAT` on
   basis 1, `IMTAN`/`IMSEC`/`IMCOT`, `MDETERM`, `FORMULATEXT`, `RANK.AVG` and
   numbers of 16 or more digits joined to text.
+- `COUNTIF` and friends with a wildcard count text only (`"*"` also counted
+  numbers and blanks). `BESSELK` of large arguments returned garbage.
+  `TREND` honours a FALSE constant, approximate lookups stop at an exact hit,
+  `MATCH` of a key above a descending list is `#N/A`, and `VDB` from a
+  fractional period, `YEARFRAC` basis 0, `FACTDOUBLE`, `GAMMALN` and `RATE`
+  follow Excel.
 
 ## [1.3.2] - 2026-12-25
 

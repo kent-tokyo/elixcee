@@ -118,6 +118,17 @@ pub(crate) fn approximate_match(
         let mid = lo + (hi - lo - 1) / 2;
         let comparable = (mid..hi).find(|&i| class(&value(i)) == class(key));
         match comparable {
+            // A probe that hits the key ends the search, on the last of the
+            // equal cells that follow it.
+            Some(mut i) if operator_cmp(&value(i), key) == Ordering::Equal => {
+                while i + 1 < len
+                    && class(&value(i + 1)) == class(key)
+                    && operator_cmp(&value(i + 1), key) == Ordering::Equal
+                {
+                    i += 1;
+                }
+                return Some(i);
+            }
             Some(i) if operator_cmp(&value(i), key) != past => {
                 best = Some(i);
                 lo = i + 1;
@@ -453,6 +464,21 @@ pub(super) fn func_match_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     // if the data turns out to be ascending.
     if mtype == -1 && vals.first().is_some_and(|v| variant_eq(v, &key)) {
         return Ok(found(Some(0)));
+    }
+    // A descending list that starts below the key holds no value at least
+    // as large.
+    if mtype == -1
+        && vals.first().is_some_and(|first| {
+            matches!(
+                (first, &key),
+                (
+                    Variant::Integer(_) | Variant::Float(_),
+                    Variant::Integer(_) | Variant::Float(_)
+                )
+            ) && operator_cmp(first, &key) == Ordering::Less
+        })
+    {
+        return Ok(found(None));
     }
     Ok(found(approximate_match(
         vals.len(),
@@ -890,7 +916,10 @@ pub(super) fn matches_parsed(val: &Variant, crit: &ParsedCriteria) -> bool {
             Variant::Empty => !s.is_empty(),
             _ => !to_str(val).eq_ignore_ascii_case(s),
         },
-        ParsedCriteria::Wildcard(p) => wildcard_match(&to_str(val).to_uppercase(), p),
+        // Only text matches a pattern: `*` counts neither numbers nor blanks.
+        ParsedCriteria::Wildcard(p) => {
+            matches!(val, Variant::Str(_)) && wildcard_match(&to_str(val).to_uppercase(), p)
+        }
         ParsedCriteria::CompNum(op, n) => {
             let number = match val {
                 Variant::Date(d) => Some(*d as f64),

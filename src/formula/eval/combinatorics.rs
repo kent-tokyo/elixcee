@@ -88,7 +88,8 @@ pub(super) fn func_factdouble(args: &[FormulaExpr], cells: &CellMap) -> Result<V
         return Err("FACTDOUBLE requires 1 argument".into());
     }
     let value = to_float(&evaluate(&args[0], cells)?)?;
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > 300.0 {
+    // A fraction is dropped, as `FACT` does.
+    if !value.is_finite() || value < 0.0 || value > 300.0 {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let mut result = 1.0;

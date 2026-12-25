@@ -127,3 +127,21 @@ fn second_probe_does_not_regress() {
         held_out.len()
     );
 }
+
+#[test]
+fn third_probe_does_not_regress() {
+    let results = compare(
+        "accuracy-probe3.xlsx",
+        "excel-values3.json",
+        Some("Data"),
+        // Excel reads this literal as ...490; TEXTJOIN is missing there.
+        |_, formula, want| want == "#NAME?" || formula.contains("4503599627370496"),
+    );
+    let (fixing, held_out): (Vec<_>, Vec<_>) = results.into_iter().partition(|r| r.0 % 2 == 1);
+    check("probe 3, odd rows", &fixing, 1384);
+    let held = held_out.iter().filter(|r| r.1).count();
+    println!(
+        "probe 3, even rows: {held} of {} formulas match Excel",
+        held_out.len()
+    );
+}

@@ -617,13 +617,20 @@ pub(super) fn func_trend(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
                 .collect(),
         ));
     }
-    let slope = regression_slope(&inputs.known_y, &inputs.known_x)?;
-    let intercept = if inputs.constant {
+    let (slope, intercept) = if inputs.constant {
+        let slope = regression_slope(&inputs.known_y, &inputs.known_x)?;
         let mean_y = inputs.known_y.iter().sum::<f64>() / inputs.known_y.len() as f64;
         let mean_x = inputs.known_x.iter().sum::<f64>() / inputs.known_x.len() as f64;
-        mean_y - slope * mean_x
+        (slope, mean_y - slope * mean_x)
     } else {
-        0.0
+        // A line through the origin.
+        let pairs = inputs.known_x.iter().zip(&inputs.known_y);
+        let xy: f64 = pairs.map(|(x, y)| x * y).sum();
+        let xx: f64 = inputs.known_x.iter().map(|x| x * x).sum();
+        if xx == 0.0 {
+            return Err("TREND: known_x values are all zero".into());
+        }
+        (xy / xx, 0.0)
     };
     Ok(Variant::Array(
         inputs
@@ -1836,6 +1843,10 @@ pub(super) fn func_gammaln(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     let x = to_float(&evaluate(&args[0], cells)?)?;
     if x <= 0.0 || !x.is_finite() {
         return Ok(Variant::Error(ExcelError::Num));
+    }
+    // Gamma is exactly 1 at 1 and 2.
+    if x == 1.0 || x == 2.0 {
+        return Ok(Variant::Integer(0));
     }
     Ok(Variant::Float(lgamma(x)))
 }
