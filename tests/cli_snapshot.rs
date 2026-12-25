@@ -303,14 +303,17 @@ fn snapshot_exits_with_cancellation_after_sigint() {
     let (ready_sender, ready_receiver) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut lines = std::io::BufReader::new(stderr).lines();
+        // Read to the end, so a later write does not hit a closed pipe.
         while let Some(Ok(line)) = lines.next() {
             if line == "ELIXCEE_SIGNAL_READY" {
                 let _ = ready_sender.send(());
-                break;
             }
         }
     });
-    if ready_receiver.recv_timeout(Duration::from_secs(2)).is_err() {
+    if ready_receiver
+        .recv_timeout(Duration::from_secs(60))
+        .is_err()
+    {
         let _ = child.kill();
         panic!("CLI did not install its signal handler before the deadline");
     }

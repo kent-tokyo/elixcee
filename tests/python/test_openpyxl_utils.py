@@ -38,6 +38,12 @@ def check_utils() -> None:
 def check_translator() -> None:
     """Tokens and translation must match openpyxl's when it is installed."""
     assert Translator("=SUM(A1:$B$2)", origin="C1").translate_formula("D2") == "=SUM(B2:$B$2)"
+    for text, moved in [
+        ("=A1#", "=C5#"), ("=@A1", "=@C5"), ("=SUM(@A1:B2,$A$1#)", "=SUM(@C5:D6,$A$1#)"),
+        ("='My Sheet'!A1#+@Sheet2!B2", "='My Sheet'!C5#+@Sheet2!D6"),
+        ("=#REF!+Sheet1!#REF!", "=#REF!+Sheet1!#REF!"),
+    ]:
+        assert Translator(text, "C3").translate_formula("E7") == moved, text
     try:
         from openpyxl.formula import Tokenizer as Theirs
         from openpyxl.formula.translate import Translator as TheirTranslator

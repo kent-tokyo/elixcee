@@ -381,7 +381,19 @@ def _json_float(value):
             raise ValueError(f"invalid number: {value}") from error
         if nonzero:
             raise ValueError(f"number underflows to zero: {value}")
+    elif not _holds(result, value):
+        raise ValueError(f"number exceeds exact Excel precision: {value}")
     return result
+
+
+def _holds(result, text):
+    """Whether the float says what ``text`` says: as its shortest form, or
+    rounded to as many digits as were written ("0.10000000000000001")."""
+    written = decimal.Decimal(text)
+    if decimal.Decimal(repr(result)) == written:
+        return True
+    digits = len("".join(map(str, written.as_tuple().digits)).rstrip("0"))
+    return decimal.Decimal(format(result, f".{digits}g")) == written
 
 
 def jsonl_to_xlsx(source, dest, *, columns, sheet_name=None, date_columns=(), cancellation=None):

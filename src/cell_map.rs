@@ -423,20 +423,24 @@ impl CellMap {
 
     /// Stores `cells`, a whole row taken from elsewhere, as row `number`.
     fn put_row(&mut self, number: u32, mut cells: Row) {
-        if cells.keys.is_empty() {
-            if let Some(row) = self.row_mut(number) {
-                *row = cells;
-            }
-            return;
-        }
         for key in &mut cells.keys {
             key.0 = number;
         }
         *self.row_or_insert(number) = cells;
     }
 
-    fn last_used_row(&self) -> u32 {
-        self.last_row_where(|_| true).unwrap_or(0)
+    /// The numbers of the rows from `first` on that hold a cell, ascending.
+    /// Pages with nothing in them are skipped whole, so a sheet with long
+    /// blank stretches costs no more than its used rows.
+    fn used_rows_from(&self, first: u32) -> Vec<u32> {
+        self.pages
+            .iter()
+            .skip((first >> PAGE_BITS) as usize)
+            .flatten()
+            .flat_map(|page| page.iter())
+            .filter_map(|row| row.keys.first().map(|&(number, _)| number))
+            .filter(|&number| number >= first)
+            .collect()
     }
 
     /// Removes rows `first..first + count` and moves the rows below them up.
@@ -449,18 +453,15 @@ impl CellMap {
         }
         self.cache.clear();
         self.log.stop();
-        let last_used = self.last_used_row();
-        for number in first..=last_used {
-            let moved = match number.checked_add(count) {
-                Some(source) if source <= last_used => self.take_row(source),
-                _ => Row::default(),
-            };
-            // A row below the band was already moved away by an earlier
-            // step, so what is still here belongs to the deleted band.
-            if number < first.saturating_add(count) {
-                self.len -= self.row(number).map_or(0, Row::len);
+        // Ascending: each target was vacated by an earlier step.
+        let band_end = first.saturating_add(count);
+        for number in self.used_rows_from(first) {
+            let row = self.take_row(number);
+            if number < band_end {
+                self.len -= row.len();
+            } else {
+                self.put_row(number - count, row);
             }
-            self.put_row(number, moved);
         }
         true
     }
@@ -473,8 +474,7 @@ impl CellMap {
         }
         self.cache.clear();
         self.log.stop();
-        let last_used = self.last_used_row();
-        for number in (first..=last_used).rev() {
+        for number in self.used_rows_from(first).into_iter().rev() {
             let row = self.take_row(number);
             match number.checked_add(count) {
                 Some(target) if target <= max_row => self.put_row(target, row),
@@ -901,11 +901,72 @@ mod tests {
         assert_eq!(map.len(), 4);
     }
 
+    /// Whatever the map keeps between evaluations (lookup indexes, sorted
+    /// numbers, used ends) must answer like a map that kept nothing.
+    #[test]
+    fn cached_answers_match_a_fresh_map_after_edits() {
+        let formulas: Vec<_> = [
+            "=MATCH(5,A1:A100,0)",
+            "=VLOOKUP(5,A1:B100,2,FALSE)",
+            "=MATCH(5,A1:A100,1)",
+            "=COUNTIF(A1:A100,5)",
+            "=SUMIF(A1:A100,5,B1:B100)",
+            "=LARGE(B1:B100,3)",
+            "=SUM(A:A)",
+            "=MAX(B:B)",
+        ]
+        .iter()
+        .map(|text| crate::formula::parse(text).unwrap())
+        .collect();
+        let mut map = CellMap::new();
+        let mut state = 7u64;
+        let mut random = |below: u64| {
+            // A small xorshift: the run is the same every time.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        for step in 0..600 {
+            let key = (random(110) as u32 + 1, random(2) as u32 + 1);
+            match random(10) {
+                0 => drop(map.remove(&key)),
+                1 => {
+                    if let Some(found) = map.get_mut(&key) {
+                        *found = cell(random(12) as i64);
+                    }
+                }
+                2 => assert!(map.insert_row_band(key.0, random(3) as u32 + 1, 1000)),
+                3 => assert!(map.delete_row_band(key.0, random(3) as u32 + 1)),
+                4 => map.retain(|&(row, _), _| row != key.0),
+                _ => drop(map.insert(key, cell(random(12) as i64))),
+            }
+            let mut fresh = CellMap::new();
+            fresh.extend_sorted(map.iter().map(|(&key, cell)| (key, cell.clone())));
+            for (number, formula) in formulas.iter().enumerate() {
+                // Twice: an index is only built on the second request.
+                for _ in 0..2 {
+                    let kept = crate::formula::evaluate_formula(formula, &map);
+                    let new = crate::formula::evaluate_formula(formula, &fresh.clone());
+                    assert_eq!(kept, new, "step {step}, formula {number}");
+                }
+            }
+        }
+    }
+
     /// Moving whole rows matches moving the cells one by one.
     #[test]
     fn row_bands_move_like_cells() {
-        let rows = [1, 2, 3, 5, 255, 256, 257, 600, 1000];
-        for (first, count) in [(1, 1), (2, 3), (255, 2), (256, 300), (999, 5), (1001, 1)] {
+        let rows = [1, 2, 3, 5, 255, 256, 257, 600, 1000, 5000, 70_000];
+        for (first, count) in [
+            (1, 1),
+            (2, 3),
+            (255, 2),
+            (256, 300),
+            (999, 5),
+            (1001, 1),
+            (4000, 10_000),
+        ] {
             for delete in [true, false] {
                 let mut map = CellMap::new();
                 let mut model = BTreeMap::new();
@@ -922,7 +983,7 @@ mod tests {
                             _ if row < first => row,
                             true if row < first + count => return None,
                             true => row - count,
-                            false if row + count > 1000 => return None,
+                            false if row + count > 80_000 => return None,
                             false => row + count,
                         };
                         Some(((row, col), v))
@@ -931,7 +992,7 @@ mod tests {
                 if delete {
                     assert!(map.delete_row_band(first, count));
                 } else {
-                    assert!(map.insert_row_band(first, count, 1000));
+                    assert!(map.insert_row_band(first, count, 80_000));
                 }
                 let got: BTreeMap<(u32, u32), i64> =
                     map.iter().map(|(&key, c)| (key, value(c))).collect();

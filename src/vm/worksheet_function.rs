@@ -32,53 +32,81 @@ impl Vm {
             };
             return Ok(Variant::Float(points));
         }
-        let mut sheet: Option<String> = None;
-        let mut rendered = Vec::with_capacity(args.len());
+        // Each argument is a Range, or else already text for the formula.
+        let mut parts = Vec::with_capacity(args.len());
         for arg in args {
             if matches!(arg, Expr::OmittedArg) {
-                rendered.push(String::new());
+                parts.push(Err(String::new()));
                 continue;
             }
             if let Some(range) = self.arg_range(arg)? {
                 self.settle_formulas_in_range(&range)?;
-                // A single cell on another sheet (a SUMIFS criterion read
-                // from a master sheet) is passed as its value.
-                if sheet
-                    .as_ref()
-                    .is_some_and(|current| *current != range.sheet)
-                    && let Some(area) = range.single_rect()
-                    && area.rows() == 1
-                    && area.cols() == 1
-                {
-                    let value = self.read_range_ref_value(&range)?;
-                    rendered.push(formula_literal(&value)?);
-                    continue;
-                }
-                match &sheet {
-                    Some(current) if *current != range.sheet => {
-                        return Err(format!(
-                            "WorksheetFunction.{}: ranges on different worksheets are not supported",
-                            func
-                        ));
-                    }
-                    _ => sheet = Some(range.sheet.clone()),
-                }
-                rendered.push(
-                    range
-                        .areas
-                        .iter()
-                        .map(|area| area_reference(*area))
-                        .collect::<Vec<_>>()
-                        .join(","),
-                );
+                parts.push(Ok(range));
                 continue;
             }
             let value = self.eval_expr(arg)?;
-            rendered.push(formula_literal(&value)?);
+            parts.push(Err(formula_literal(&value)?));
+        }
+        let mut sheets = parts.iter().filter_map(|part| part.as_ref().ok());
+        let sheet = sheets
+            .next()
+            .map_or_else(|| self.active_sheet.clone(), |range| range.sheet.clone());
+        // Ranges on several sheets are copied side by side into a scratch
+        // sheet, so the engine still sees them as ranges.
+        let mut scratch = sheets.any(|range| range.sheet != sheet).then(CellMap::new);
+        let mut next_col = 1;
+        let mut rendered = Vec::with_capacity(parts.len());
+        for part in parts {
+            let range = match part {
+                Ok(range) => range,
+                Err(text) => {
+                    rendered.push(text);
+                    continue;
+                }
+            };
+            let mut areas = Vec::with_capacity(range.areas.len());
+            for mut area in range.areas.iter().copied() {
+                if let Some(scratch) = scratch.as_mut() {
+                    let source = self.sheets.get(&range.sheet);
+                    if area.start_col == 1 && area.end_col == MAX_WORKSHEET_COLUMN {
+                        let used = source.and_then(CellMap::used_ends).map_or(1, |e| e.1);
+                        area.end_col = used.max(1);
+                    }
+                    let width = area.end_col - area.start_col + 1;
+                    if next_col + width - 1 > MAX_WORKSHEET_COLUMN {
+                        return Err(format!(
+                            "WorksheetFunction.{func}: the ranges on different worksheets are too wide"
+                        ));
+                    }
+                    if let Some(source) = source {
+                        let cells = source.iter_in(
+                            (area.start_row, area.start_col),
+                            (area.end_row, area.end_col),
+                        );
+                        for (&(row, col), cell) in cells {
+                            let value = CellContent {
+                                value: cell.value.clone(),
+                                formula: None,
+                            };
+                            scratch.insert((row, col - area.start_col + next_col), value);
+                        }
+                    }
+                    area.start_col = next_col;
+                    area.end_col = next_col + width - 1;
+                    next_col += width;
+                }
+                areas.push(area_reference(area));
+            }
+            rendered.push(match areas.as_slice() {
+                [area] => area.clone(),
+                _ => format!("({})", areas.join(",")),
+            });
         }
         let text = format!("={}({})", func.to_uppercase(), rendered.join(","));
-        let sheet = sheet.unwrap_or_else(|| self.active_sheet.clone());
-        let result = self.eval_formula_text_on(&sheet, &text)?;
+        let result = match scratch {
+            Some(cells) => formula::evaluate_formula(&formula::parse(&text)?, &cells)?,
+            None => self.eval_formula_text_on(&sheet, &text)?,
+        };
         match result {
             Variant::Error(error) if raise => Err(format!(
                 "Unable to get the {} property of the WorksheetFunction class ({})",
@@ -172,38 +200,22 @@ impl Vm {
     /// Whether `func` should be answered by the formula engine from the
     /// ranges themselves rather than from arrays copied out of them. That
     /// also gives Excel's rules for a range (blank cells, text and Booleans
-    /// are not numbers) and lets repeated `CountIf`s share an index. Ranges
-    /// on several sheets stay with the array form, which can read them.
-    pub(super) fn reads_one_sheet_ranges(
-        &mut self,
-        func: &str,
-        args: &[Expr],
-    ) -> Result<bool, String> {
+    /// are not numbers) and lets repeated `CountIf`s share an index.
+    pub(super) fn reads_ranges(&mut self, func: &str, args: &[Expr]) -> Result<bool, String> {
         if !matches!(
             func,
-            "sum" | "average" | "min" | "max" | "count" | "countif"
+            "sum" | "average" | "min" | "max" | "count" | "counta" | "countif"
         ) {
             return Ok(false);
         }
-        let mut sheet: Option<String> = None;
-        for (index, arg) in args.iter().enumerate() {
-            let Some(range) = self.arg_range(arg)? else {
-                // CountIf's first argument has to be a range for this.
-                if func == "countif" && index == 0 {
-                    return Ok(false);
-                }
-                continue;
-            };
-            // CountIf's criteria may name a cell: it is read as usual.
-            if func == "countif" && index > 0 {
-                continue;
+        // CountIf's first argument has to be a range for this.
+        let ranges = if func == "countif" { 1 } else { args.len() };
+        for arg in args.iter().take(ranges) {
+            if self.arg_range(arg)?.is_some() {
+                return Ok(true);
             }
-            if range.areas.len() != 1 || sheet.as_ref().is_some_and(|s| *s != range.sheet) {
-                return Ok(false);
-            }
-            sheet = Some(range.sheet);
         }
-        Ok(sheet.is_some())
+        Ok(false)
     }
 
     /// The Range an argument names, if it names one (`Range("A1:B9")`,
@@ -347,6 +359,32 @@ mod tests {
             Variant::Float(f) => f,
             other => panic!("not a number: {other:?}"),
         }
+    }
+
+    /// Ranges with several areas or on several sheets follow Excel's rules:
+    /// blank cells, text and Booleans in them are not numbers.
+    #[test]
+    fn ranges_of_several_areas_and_sheets_are_read_as_ranges() {
+        let run = |call: &str| {
+            num(b1(&format!(
+                "Set one = ActiveSheet\nWorksheets.Add\nSet two = ActiveSheet\n\
+                 two.Range(\"A1\").Value = 10\ntwo.Range(\"A2\").Value = True\n\
+                 one.Activate\nRange(\"B1\").Value = WorksheetFunction.{call}"
+            ))
+            .unwrap())
+        };
+        // Sheet one has 1, 2, 3 in A1:A3; sheet two has 10 and TRUE.
+        let both = "one.Range(\"A1:A9\"), two.Range(\"A1:A9\")";
+        assert_eq!(run(&format!("Sum({both})")), 16.0);
+        assert_eq!(run(&format!("Average({both})")), 4.0);
+        assert_eq!(run(&format!("Min({both})")), 1.0);
+        assert_eq!(run(&format!("Median({both})")), 2.5);
+        assert_eq!(run("Average(one.Range(\"A1:A2,A3:A9\"))"), 2.0);
+        assert_eq!(run("Large(one.Range(\"A1:A2,A3\"), 2)"), 2.0);
+        assert_eq!(
+            run("SumProduct(one.Range(\"A1:A2\"), two.Range(\"A1:A2\"))"),
+            10.0
+        );
     }
 
     #[test]
