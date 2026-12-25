@@ -558,6 +558,14 @@ impl FormulaParser {
                     name: "#NULL!".into(),
                     args: Vec::new(),
                 }
+            } else if (c1, r1) == (c2, r2) {
+                FormulaExpr::CellRef {
+                    col: c1,
+                    row: r1,
+                    abs_col: false,
+                    abs_row: false,
+                    sheet: left.4.cloned(),
+                }
             } else {
                 FormulaExpr::Range {
                     c1,
