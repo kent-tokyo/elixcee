@@ -302,7 +302,9 @@ impl Vm {
                         let value = variant_literal_expr(&v)?;
                         self.table_property_set(table, &path, &value)?;
                     }
-                    _ => unreachable!("only tables and rules are With objects"),
+                    _ => {
+                        return Err(format!("Object property '{path}' can't be set here"));
+                    }
                 }
             }
             WithValue::Collection(_) | WithValue::Dictionary(_) | WithValue::Unmodeled => {}

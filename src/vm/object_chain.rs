@@ -1048,11 +1048,6 @@ impl Vm {
             "printout" | "printpreview" => self.skip_unsupported(&format!(
                 "Range.{method}: nothing is printed when a macro runs headless"
             )),
-            // Methods of other objects that the parser also accepts on a
-            // Range; they would recurse through the fallback the same way.
-            "showalldata" | "applyfilter" | "add2" | "setrange" | "apply" | "move" => {
-                Err(format!("Range method '{method}' is not implemented"))
-            }
             "merge" | "unmerge" => self.range_merge_method(&range, method, args),
             "autofilter" => self.range_autofilter(range, args),
             "advancedfilter" => self.range_advanced_filter(range, args),
@@ -1128,6 +1123,15 @@ impl Vm {
         if let Some(Stmt::Unsupported { reason }) = body.first().map(|s| &s.stmt) {
             return Err(reason.clone());
         }
+        // A method the statement parser hands straight back to
+        // `range_object_method` would recurse until the stack overflows.
+        let running = format!("{TEMP_PREFIX}running {rest}");
+        if self.variables.contains_key(&running) {
+            let method = rest.split(' ').next().unwrap_or(rest);
+            return Err(format!("Range method '{method}' is not implemented"));
+        }
+        let mut bindings = bindings;
+        bindings.push((running, Variant::Empty));
         let names: Vec<String> = bindings.iter().map(|(name, _)| name.clone()).collect();
         let previous: Vec<Option<Variant>> = bindings
             .into_iter()
