@@ -994,15 +994,18 @@ impl Vm {
         })?;
         self.check_array_area(area.rows(), area.cols())?;
         self.settle_formulas_in(&r.sheet, area)?;
-        let sheet_cells = self.sheets.get(&r.sheet);
-        let get = |row: u32, col: u32| {
+        Ok(self.area_value(&r.sheet, area))
+    }
+
+    /// The values of `area` on `sheet` as `.Value` returns them: the value
+    /// itself for one cell, otherwise a two-dimensional array.
+    pub(super) fn area_value(&self, sheet: &str, area: Rect) -> Variant {
+        let sheet_cells = self.sheets.get(sheet);
+        if area.start_row == area.end_row && area.start_col == area.end_col {
             sheet_cells
-                .and_then(|s| s.get(&(row, col)))
+                .and_then(|s| s.get(&(area.start_row, area.start_col)))
                 .map(|c| c.value.clone())
                 .unwrap_or(Variant::Empty)
-        };
-        if area.start_row == area.end_row && area.start_col == area.end_col {
-            Ok(get(area.start_row, area.start_col))
         } else {
             // Only occupied cells are visited; the rest stay Empty.
             let cols = area.cols() as usize;
@@ -1014,7 +1017,7 @@ impl Vm {
                     arr[index] = cell.value.clone();
                 }
             }
-            Ok(range_value_array(area.rows(), area.cols(), arr))
+            range_value_array(area.rows(), area.cols(), arr)
         }
     }
 

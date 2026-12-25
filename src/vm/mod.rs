@@ -1534,6 +1534,10 @@ impl Vm {
     }
 
     pub(crate) fn check_variant_budget(&self, value: &Variant) -> Result<(), String> {
+        // Without a limit there is nothing to find: do not walk the array.
+        if self.max_string_bytes.is_none() && self.max_array_elements.is_none() {
+            return Ok(());
+        }
         match value {
             Variant::Str(s) => {
                 if let Some(limit) = self.max_string_bytes

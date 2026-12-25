@@ -597,11 +597,15 @@ impl Vm {
                     Ok(self.get_cell(r1, c1))
                 } else {
                     self.check_array_area(r2 - r1 + 1, c2 - c1 + 1)?;
-                    let arr = (r1..=r2)
-                        .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
-                        .map(|(r, c)| self.get_cell(r, c))
-                        .collect();
-                    Ok(range_value_array(r2 - r1 + 1, c2 - c1 + 1, arr))
+                    Ok(self.area_value(
+                        &active,
+                        Rect {
+                            start_row: r1,
+                            start_col: c1,
+                            end_row: r2,
+                            end_col: c2,
+                        },
+                    ))
                 }
             }
             Expr::RangeOffsetRead {
@@ -965,11 +969,15 @@ impl Vm {
                 // variable (Milestone B7c) — see `Stmt::RecordSet`'s
                 // matching write-side comment for why this is safe to
                 // disambiguate purely by which namespace holds `var`.
-                self.require_live_object(var)?;
+                // Looked up once: each lookup hashes the name several times.
+                let object = self.object_variable_ref(var);
+                if matches!(object, Some(ObjectRef::Nothing)) {
+                    return Err(OBJECT_NOT_SET.to_string());
+                }
                 let class_id = if var == "me" {
                     self.current_class_instance_id()
                 } else {
-                    match self.object_variable_ref(var).as_ref() {
+                    match object.as_ref() {
                         Some(ObjectRef::Class(id)) => Some(*id),
                         _ => None,
                     }
@@ -1003,10 +1011,10 @@ impl Vm {
                         .class_field(id, field)
                         .ok_or_else(|| format!("Class member '{}' not found", field));
                 }
-                if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Worksheet(key)) = object.clone() {
                     return self.eval_worksheet_property(&Vm::sheet_key_expr(&key), field);
                 }
-                if let Some(ObjectRef::HostWorkbook(index)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::HostWorkbook(index)) = object.clone() {
                     return self.host_workbook_property(index, field);
                 }
                 if var == "activeworkbook"
@@ -1014,12 +1022,12 @@ impl Vm {
                 {
                     return self.host_workbook_property(index, field);
                 }
-                if matches!(self.object_variable_ref(var), Some(ObjectRef::Workbook))
+                if matches!(object, Some(ObjectRef::Workbook))
                     || matches!(var.as_str(), "thisworkbook" | "activeworkbook")
                 {
                     return self.workbook_property(field);
                 }
-                if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Range(r)) = object.clone() {
                     return match field.as_str() {
                         "value" | "value2" => self.read_range_ref_value(&r),
                         "address" => Ok(Variant::Str(range_address(&r).into())),
@@ -1034,11 +1042,11 @@ impl Vm {
                 }
                 if let Some(
                     reference @ (ObjectRef::Table(_) | ObjectRef::Rule(_) | ObjectRef::Sort(_)),
-                ) = self.object_variable_ref(var)
+                ) = object.clone()
                 {
                     return self.object_member_value(reference, field, &[]);
                 }
-                if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Collection(id)) = object.clone() {
                     return if field == "count" {
                         let len = self
                             .collections
@@ -1051,7 +1059,7 @@ impl Vm {
                         Ok(Variant::Empty)
                     };
                 }
-                if let Some(ObjectRef::Dictionary(id)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     return match field.as_str() {
                         "count" => Ok(Variant::Integer(
                             self.dictionaries

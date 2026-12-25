@@ -571,7 +571,7 @@ impl Vm {
         }
         let normalized_args = normalize_named_args(&sub.params, &sub.param_modes, args)
             .map_err(|message| self.argument_failure(&sub.name, 0, None, message))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = sub
             .param_modes
             .iter()
@@ -724,7 +724,7 @@ impl Vm {
         self.check_call_depth()?;
         let normalized_args = normalize_named_args(&sub.params, &sub.param_modes, args)
             .map_err(|message| self.argument_failure(&sub.name, 0, None, message))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = sub
             .param_modes
             .iter()
@@ -902,7 +902,9 @@ impl Vm {
             procedure_name: sub.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.record_trace("entry", None, format!("Sub {}", sub.name));
+        if self.tracing() {
+            self.record_trace("entry", None, format!("Sub {}", sub.name));
+        }
         self.byref_aliases
             .push(self.shared_byref_targets(&sub.params, &scalar_targets));
         self.object_byref_aliases.push(
@@ -921,11 +923,13 @@ impl Vm {
         self.missing_parameter_frames.pop();
         self.object_byref_aliases.pop();
         self.byref_aliases.pop();
-        self.record_trace(
-            if result.is_ok() { "exit" } else { "failure" },
-            self.current_span,
-            format!("Sub {}", sub.name),
-        );
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("Sub {}", sub.name),
+            );
+        }
         self.call_stack.pop();
         self.current_module_scope = previous_module_scope;
         self.option_compare = previous_option_compare;
@@ -987,7 +991,9 @@ impl Vm {
             procedure_name: sub.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.record_trace("entry", None, format!("Sub {}", sub.name));
+        if self.tracing() {
+            self.record_trace("entry", None, format!("Sub {}", sub.name));
+        }
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = sub.module_name.clone();
@@ -1001,11 +1007,13 @@ impl Vm {
             .push(self.shared_byref_targets(&sub.params, byref_targets));
         self.active_static_names.push(Vec::new());
         let result = self.exec_body(&sub.body, |f| matches!(f, ExitKind::Sub));
-        self.record_trace(
-            if result.is_ok() { "exit" } else { "failure" },
-            self.current_span,
-            format!("Sub {}", sub.name),
-        );
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("Sub {}", sub.name),
+            );
+        }
         let static_names = self.active_static_names.pop().unwrap_or_default();
         for name in static_names {
             if let Some(value) = self.variables.get(&name).cloned() {
@@ -1057,7 +1065,7 @@ impl Vm {
             .to_string();
         let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
             .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = func
             .param_modes
             .iter()
@@ -1235,7 +1243,9 @@ impl Vm {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.record_trace("entry", None, format!("Function {}", func.name));
+        if self.tracing() {
+            self.record_trace("entry", None, format!("Function {}", func.name));
+        }
         self.byref_aliases
             .push(self.shared_byref_targets(&func.params, &scalar_targets));
         self.object_byref_aliases.push(
@@ -1256,11 +1266,13 @@ impl Vm {
         self.missing_parameter_frames.pop();
         self.object_byref_aliases.pop();
         self.byref_aliases.pop();
-        self.record_trace(
-            if result.is_ok() { "exit" } else { "failure" },
-            self.current_span,
-            format!("Function {}", func.name),
-        );
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("Function {}", func.name),
+            );
+        }
         self.call_stack.pop();
         self.current_module_scope = previous_module_scope;
         self.option_compare = previous_option_compare;
@@ -1316,7 +1328,7 @@ impl Vm {
         }
         let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
             .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = func
             .param_modes
             .iter()
@@ -1469,7 +1481,7 @@ impl Vm {
         self.check_call_depth()?;
         let normalized_args = normalize_named_args(&func.params, &func.param_modes, args)
             .map_err(|message| self.argument_failure(&func.name, 0, None, message))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = func
             .param_modes
             .iter()
@@ -1653,7 +1665,9 @@ impl Vm {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.record_trace("entry", None, format!("Function {}", func.name));
+        if self.tracing() {
+            self.record_trace("entry", None, format!("Function {}", func.name));
+        }
         self.byref_aliases
             .push(self.shared_byref_targets(&func.params, &scalar_targets));
         self.object_byref_aliases.push(
@@ -1674,11 +1688,13 @@ impl Vm {
         self.missing_parameter_frames.pop();
         self.object_byref_aliases.pop();
         self.byref_aliases.pop();
-        self.record_trace(
-            if result.is_ok() { "exit" } else { "failure" },
-            self.current_span,
-            format!("Function {}", func.name),
-        );
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("Function {}", func.name),
+            );
+        }
         self.call_stack.pop();
         self.current_module_scope = previous_module_scope;
         self.option_compare = previous_option_compare;
@@ -1743,7 +1759,9 @@ impl Vm {
             procedure_name: func.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.record_trace("entry", None, format!("Function {}", func.name));
+        if self.tracing() {
+            self.record_trace("entry", None, format!("Function {}", func.name));
+        }
         let previous_module_scope = self.current_module_scope.clone();
         let previous_option_compare = self.option_compare;
         self.current_module_scope = func.module_name.clone();
@@ -1759,11 +1777,13 @@ impl Vm {
         let result = self.exec_body(&func.body, |f| {
             matches!(f, ExitKind::Function | ExitKind::Sub)
         });
-        self.record_trace(
-            if result.is_ok() { "exit" } else { "failure" },
-            self.current_span,
-            format!("Function {}", func.name),
-        );
+        if self.tracing() {
+            self.record_trace(
+                if result.is_ok() { "exit" } else { "failure" },
+                self.current_span,
+                format!("Function {}", func.name),
+            );
+        }
         let static_names = self.active_static_names.pop().unwrap_or_default();
         for name in static_names {
             if let Some(value) = self.variables.get(&name).cloned() {

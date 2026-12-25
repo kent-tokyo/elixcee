@@ -116,7 +116,11 @@ struct Kept {
     seen: HashSet<Key>,
     /// The highest used row and column (`CellMap::used_ends`).
     ends: Option<(u32, u32)>,
+    /// The bounds of the cells that hold a value (`CellMap::value_bounds`).
+    bounds: Option<Option<Bounds>>,
 }
+
+pub(crate) type Bounds = ((u32, u32), (u32, u32));
 
 /// A cloned map starts with nothing kept.
 impl Clone for MapCache {
@@ -136,7 +140,9 @@ impl MapCache {
 
     /// Drops every entry that covers `(row, col)`.
     pub(crate) fn touch(&mut self, row: u32, col: u32) {
-        let entries = &mut self.kept().entries;
+        let kept = self.kept();
+        kept.bounds = None;
+        let entries = &mut kept.entries;
         if !entries.is_empty() {
             entries.retain(|(_, areas), _| !covers(areas, row, col));
         }
@@ -159,6 +165,11 @@ impl MapCache {
         let kept = self.kept();
         kept.entries.clear();
         kept.ends = None;
+        kept.bounds = None;
+    }
+
+    pub(crate) fn bounds(&self, compute: impl FnOnce() -> Option<Bounds>) -> Option<Bounds> {
+        *self.lock().bounds.get_or_insert_with(compute)
     }
 
     pub(crate) fn ends(&self, compute: impl FnOnce() -> Option<(u32, u32)>) -> Option<(u32, u32)> {

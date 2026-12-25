@@ -463,12 +463,11 @@ impl Vm {
     ) {
         let ((r1, c1), (r2, _)) = ref_range;
         // The filtered sheet's own cells, not the active sheet's.
-        let cell = |vm: &Vm, row: u32, col: u32| {
-            vm.sheets
-                .get(key)
+        let cells = self.sheets.get(key);
+        let cell = |row: u32, col: u32| {
+            cells
                 .and_then(|cells| cells.get(&(row, col)))
-                .map(|c| c.value.clone())
-                .unwrap_or(Variant::Empty)
+                .map_or(&Variant::Empty, |c| &c.value)
         };
         let thresholds: HashMap<u32, f64> = columns
             .iter()
@@ -477,9 +476,9 @@ impl Vm {
                     return None;
                 };
                 let mut values: Vec<f64> = ((r1 + 1)..=r2)
-                    .filter_map(|row| match cell(self, row, c1 + col.col_offset) {
+                    .filter_map(|row| match cell(row, c1 + col.col_offset) {
                         value @ (Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)) => {
-                            to_f64(&value).ok()
+                            to_f64(value).ok()
                         }
                         _ => None,
                     })
@@ -507,11 +506,11 @@ impl Vm {
         let mut changes = Vec::with_capacity((r2.saturating_sub(r1)) as usize);
         for row in (r1 + 1)..=r2 {
             let passes = columns.iter().all(|col| {
-                let value = cell(self, row, c1 + col.col_offset);
+                let value = cell(row, c1 + col.col_offset);
                 if let FilterCriteria::Top10 { top, .. } = &col.criteria {
-                    let number = match &value {
+                    let number = match value {
                         Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => {
-                            to_f64(&value).ok()
+                            to_f64(value).ok()
                         }
                         _ => None,
                     };
@@ -526,7 +525,7 @@ impl Vm {
                         _ => false,
                     };
                 }
-                filter_column_matches(&col.criteria, &value)
+                filter_column_matches(&col.criteria, value)
             });
             changes.push((row, !passes));
         }
@@ -539,8 +538,7 @@ impl Vm {
         let current = self
             .sheet_visibility
             .get(key)
-            .map(|vis| vis.hidden_rows.clone())
-            .unwrap_or_default();
+            .map_or(&[][..], |vis| vis.hidden_rows.as_slice());
         // Merged and sorted, for lookups only.
         let mut merged: Vec<(u32, u32)> = current.iter().map(|iv| (iv.start, iv.end)).collect();
         merged.sort_unstable();

@@ -166,7 +166,7 @@ impl Vm {
         }
         let normalized_args = normalize_named_args(&function.params, &function.param_modes, args)
             .map_err(|message| format!("Function '{}': {message}", method))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = function
             .param_modes
             .iter()
@@ -362,7 +362,7 @@ impl Vm {
             .to_string();
         let normalized_args = normalize_named_args(&function.params, &function.param_modes, args)
             .map_err(|message| format!("Function '{}': {message}", method))?;
-        let args = normalized_args.as_slice();
+        let args = &normalized_args[..];
         let has_param_array = function
             .param_modes
             .iter()

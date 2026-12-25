@@ -877,13 +877,14 @@ pub(super) enum RuntimeArg {
     Object(ObjectRef),
 }
 
-pub(super) fn normalize_named_args(
+pub(super) fn normalize_named_args<'a>(
     params: &[String],
     modes: &[ParamMode],
-    args: &[Expr],
-) -> Result<Vec<Expr>, String> {
+    args: &'a [Expr],
+) -> Result<std::borrow::Cow<'a, [Expr]>, String> {
+    // Nearly every call is positional: the arguments are used where they are.
     if !args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. })) {
-        return Ok(args.to_vec());
+        return Ok(args.into());
     }
     if modes
         .iter()
@@ -948,7 +949,7 @@ pub(super) fn normalize_optional_args(
     modes: &[ParamMode],
     args: &[Expr],
 ) -> Result<Vec<Expr>, String> {
-    let mut normalized = normalize_named_args(params, modes, args)?;
+    let mut normalized = normalize_named_args(params, modes, args)?.into_owned();
     if normalized.len() > params.len() {
         return Err(format!(
             "too many arguments: expected at most {}, got {}",
@@ -973,14 +974,20 @@ pub(super) fn coerce_declared_argument(
     value: Variant,
     type_name: Option<&str>,
 ) -> Result<Variant, String> {
-    let Some(type_name) = type_name.map(str::to_ascii_lowercase) else {
+    let Some(type_name) = type_name else {
         return Ok(value);
     };
-    match type_name.as_str() {
+    // The parser lowercases type names, so this rarely allocates.
+    let type_name: std::borrow::Cow<str> = if type_name.bytes().any(|b| b.is_ascii_uppercase()) {
+        type_name.to_ascii_lowercase().into()
+    } else {
+        type_name.into()
+    };
+    match &*type_name {
         "variant" | "object" => Ok(value),
         "byte" | "integer" | "long" | "longlong" => {
             let integer = to_i64_rounded(&value)?;
-            let (lower, upper) = match type_name.as_str() {
+            let (lower, upper) = match &*type_name {
                 "byte" => (0, 255),
                 "integer" => (i16::MIN as i64, i16::MAX as i64),
                 "long" => (i32::MIN as i64, i32::MAX as i64),
@@ -1791,6 +1798,10 @@ impl FindSettings {
             pattern.push('*');
         }
         let mut buffer = Vec::new();
+        // A whole-cell search for plain ASCII text compares the text in
+        // place, and numbers are formatted into one reused string.
+        let plain = literal && self.whole && self.what.is_ascii();
+        let mut number = String::new();
         move |content| {
             let owned;
             let text: &str = match (&content.formula, self.formulas) {
@@ -1798,12 +1809,24 @@ impl FindSettings {
                 _ => match &content.value {
                     Variant::Empty => return false,
                     Variant::Str(text) => text,
+                    Variant::Integer(n) => {
+                        number.clear();
+                        let _ = std::fmt::Write::write_fmt(&mut number, format_args!("{n}"));
+                        &number
+                    }
                     value => {
                         owned = vba_to_str(value);
                         &owned
                     }
                 },
             };
+            if plain && text.is_ascii() {
+                return if self.match_case {
+                    text == self.what
+                } else {
+                    text.eq_ignore_ascii_case(&self.what)
+                };
+            }
             fold_into(text, &mut buffer, self.match_case);
             match (literal, self.whole, pattern.first()) {
                 (false, ..) => find_wildcard_match(&buffer, &pattern),
