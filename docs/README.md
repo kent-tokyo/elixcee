@@ -1,11 +1,14 @@
 # Documentation map
 
-Documentation version: **1.3.1**. API/coverage pages describe this version;
+Documentation version: **1.3.2**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.3.1
-contract ends at the `[1.3.1]` section of the changelog.
+The current branch may contain unreleased changes; the published 1.3.2
+contract ends at the `[1.3.2]` section of the changelog.
+1.3.2 closes crashes from single formulas, speeds up recalculation in macros,
+and fixes reference unions and intersections, `WorksheetFunction` over several
+areas or sheets, and lossy decimals in `jsonl_to_xlsx`.
 1.3.1 stops VBA with unbalanced nested parentheses from hanging the parser,
 speeds up lookups, row copies and row insert/delete in macros, and fixes
 `WorksheetFunction.Average`/`Min` counting blank cells as 0.
