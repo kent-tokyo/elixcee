@@ -30,7 +30,7 @@ not a claim of Excel-equivalent results.
 
 This section answers "will my macro run?" before the detailed tables below.
 It was checked on 2026-12-11 by running one-line macros through the CLI built
-from `main` (1.3.0). "Runs" means the macro finished
+from `main` (1.3.1). "Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before

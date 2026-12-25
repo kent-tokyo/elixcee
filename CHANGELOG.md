@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-25
+
+### Security
+- VBA source with unbalanced nested parentheses no longer hangs the parser.
+  Parse time doubled with every open parenthesis, so a macro of about 200 bytes
+  could run practically forever. Parsing steps are now limited and such source
+  gets a parse error. Earlier versions are affected too.
+
+### Changed
+- Repeated `WorksheetFunction` lookups and formulas set one at a time over large
+  or whole-column ranges are much faster.
+- Copying whole rows or columns, `CountIf`/`Sum`, `Range.Find`, `AutoFit`, and
+  inserting and deleting rows are faster.
+
+### Fixed
+- `WorksheetFunction.Average`/`Min`/`Max`/`Sum`/`Count` over a range ignore blank
+  cells, text and Booleans, as Excel does. Blank cells used to count as 0 in
+  `Average` and `Min`.
+- Copying many whole rows no longer exceeds the cell limit.
+- Formulas using a one-cell defined name evaluate to a value, so a macro can
+  read them.
+
 ## [1.3.0] - 2026-12-25
 
 ### Changed

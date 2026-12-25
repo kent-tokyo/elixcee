@@ -28,6 +28,11 @@ const MAX_VBA_NESTING: usize = 64;
 const MAX_VBA_OPERATORS: usize = 512;
 /// Longest `ElseIf` ladder: each rung is one level of the AST.
 const MAX_VBA_ELSEIFS: usize = 512;
+/// Recursive parsing steps allowed per source, plus `MAX_VBA_STEPS_PER_TOKEN`
+/// for each token. A failed parse is retried with another grammar, so a
+/// syntax error inside nested parentheses costs twice as much per level.
+const MAX_VBA_BASE_STEPS: usize = 200_000;
+const MAX_VBA_STEPS_PER_TOKEN: usize = 64;
 
 // ── Tokenizer ─────────────────────────────────────────────────────────────────
 
@@ -62,6 +67,8 @@ struct Parser {
     depth: usize,
     /// Operators seen in the current statement (see `MAX_VBA_OPERATORS`).
     operators: usize,
+    /// Recursive steps left (see `MAX_VBA_BASE_STEPS`).
+    steps_left: usize,
     /// `ElseIf` rungs open in the current ladder.
     elseifs: usize,
     /// Set once a limit is hit. Every later step fails at once, so that
@@ -76,6 +83,7 @@ struct Parser {
 
 impl Parser {
     fn new(tokens: Vec<Tok>, spans: Vec<(u32, u32)>) -> Self {
+        let steps_left = MAX_VBA_BASE_STEPS + tokens.len().saturating_mul(MAX_VBA_STEPS_PER_TOKEN);
         Parser {
             tokens,
             spans,
@@ -84,6 +92,7 @@ impl Parser {
             pending_workbook: None,
             depth: 0,
             operators: 0,
+            steps_left,
             elseifs: 0,
             too_complex: None,
         }
@@ -102,6 +111,13 @@ impl Parser {
                 "VBA code is nested more than {MAX_VBA_NESTING} levels deep"
             )));
         }
+        if self.steps_left == 0 {
+            return Err(self.fail_too_complex(
+                "VBA code takes too many steps to parse; check for unbalanced parentheses"
+                    .to_string(),
+            ));
+        }
+        self.steps_left -= 1;
         self.depth += 1;
         let result = step(self);
         self.depth -= 1;
