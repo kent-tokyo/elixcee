@@ -65,14 +65,14 @@ Python API还支持范围、样式、表格、验证、撤销/重做、事件和
 
 ## 基准测试
 
-ElixCee 1.2.2 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
+ElixCee 1.3.2 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
 
 | API | 读取值（中位数） | 流式写入（中位数） |
 |---|---:|---:|
-| Rust | 0.043 秒 | 0.057 秒 |
-| Python | 0.045 秒 | 0.213 秒 |
+| Rust | 0.025 秒 | 0.043 秒 |
+| Python | 0.043 秒 | 0.187 秒 |
 
-[1.2.2 测试报告](docs/benchmarks/release-1.2.2-2026-12-21.md)包含各库的对比、无界面 VBA 的执行时间、Parquet 导出的内存峰值和复现命令。
+[1.3.2 测试报告](docs/benchmarks/release-1.3.2-2026-12-26.md)包含各库的对比、无界面 VBA 的执行时间、Parquet 导出的内存峰值和复现命令。
 [基准测试索引](docs/benchmarks/README.md)收录了涵盖 Java、.NET 和 JavaScript 的早期测试。
 
 ## CLI

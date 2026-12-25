@@ -52,10 +52,9 @@ replacement.
 
 - [Workbook benchmarks](benchmarks/README.md): fixed-library comparisons and
   incremental speedups, including withdrawn comparisons and unmet targets.
-  [ElixCee 1.2.2 on Apple M4](benchmarks/release-1.2.2-2026-12-21.md) covers
-  Rust and Python XLSX, VBA, and Parquet. The [December 9 comparison](benchmarks/fastest-2026-12-09.md)
-  also covers Java, .NET, and JavaScript libraries. Performance changes that are
-  not released yet are in [1.2.2 → `main`](measurements/unreleased-1.2.2-to-main-2026-12-22.md).
+  [ElixCee 1.3.2 on Apple M4](benchmarks/release-1.3.2-2026-12-26.md) covers
+  Rust and Python XLSX, VBA, and Parquet, and compares 1.2.2, 1.3.2 and `main`. The [December 9 comparison](benchmarks/fastest-2026-12-09.md)
+  also covers Java, .NET, and JavaScript libraries.
 - [Reader/VM measurements](measurements/README.md): dated calibration, raw samples,
   platform limits, and unfinished validation.
 - [Compatibility harnesses](../compat/README.md): oracle, differential, and fixture tests.

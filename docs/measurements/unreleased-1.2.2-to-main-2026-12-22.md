@@ -1,5 +1,8 @@
 # elixcee 1.2.2 → unreleased `main`, 2026-12-22
 
+> **Later:** this change shipped in 1.3.0. Current results are in the
+> [1.3.2 report](../benchmarks/release-1.3.2-2026-12-26.md).
+
 This run measures the performance change merged after 1.2.2
 ([#185](https://github.com/kent-tokyo/elixcee/pull/185), listed under
 `[Unreleased]` in the [changelog](../../CHANGELOG.md)). **No published elixcee

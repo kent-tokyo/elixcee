@@ -5,6 +5,13 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 [roadmap](../../ROADMAP.md); cross-library comparisons are in
 [workbook benchmarks](../benchmarks/README.md).
 
+## ElixCee 1.3.2 on Apple M4
+
+- [Headless VBA workflow timings](../benchmarks/release-1.3.2-2026-12-26.md#headless-vba)
+  for 1.2.2, 1.3.2 and `main`.
+- [XLSX-to-Parquet measurements](../benchmarks/release-1.3.2-2026-12-26.md#xlsx-to-parquet).
+- [Same-run comparison of 1.2.2, 1.3.2 and `main`](../benchmarks/release-1.3.2-2026-12-26.md#122-132-and-main-in-one-run).
+
 ## ElixCee 1.2.2 on Apple M4
 
 - [Headless VBA workflow timings](../benchmarks/release-1.2.2-2026-12-21.md#headless-vba)
@@ -13,7 +20,7 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
   cover batch and full-list export at 10,000 and 100,000 rows.
   [Development measurements](tabular-parquet-2026-12-20.md) record earlier runs.
 
-## Unreleased `main`
+## Before 1.3.0
 
 - [1.2.2 → `main`, 2026-12-22](unreleased-1.2.2-to-main-2026-12-22.md): the same
   1M-cell workload with 1.2.2, `main`, and `main` with full LTO.

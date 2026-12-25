@@ -26,8 +26,8 @@ What you gain over openpyxl:
   headlessly against the same workbook.
 - **Speed.** Load-edit-save ran 2.5–12× faster than openpyxl with elixcee
   1.0.10 ([report](benchmarks/workbook-closedxml-2026-09-11.md)). For separate
-  read and write times with 1.2.2, see the
-  [1.2.2 report](benchmarks/release-1.2.2-2026-12-21.md#python-xlsx). These use
+  read and write times with 1.3.2, see the
+  [1.3.2 report](benchmarks/release-1.3.2-2026-12-26.md#python-xlsx). These use
   elixcee's own API, not the `elixcee.openpyxl` layer.
 
 ## Supported surface
