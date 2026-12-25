@@ -7,7 +7,8 @@ use std::time::Instant;
 use regex::Regex;
 
 use super::ast::{BinOpKind, FormulaExpr};
-use super::parser::ARRAY_LITERAL_FN;
+use super::parser::{ARRAY_LITERAL_FN, UNION_FN};
+use super::workbook::SHEET_ROW_STRIDE;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
 use crate::vm::ThinVec;
 use crate::vm::{CellContent, ExcelError, Variant};
@@ -484,6 +485,27 @@ pub(crate) fn evaluate_formula_lazy(
     evaluate_cell(&clamp_whole_lines(expr, extent), cells)
 }
 
+/// Implicit intersection: a one-column or one-row range used as a single
+/// value stands for its cell in the formula's own row or column.
+fn intersected_cell((c1, r1, c2, r2): (u32, u32, u32, u32), cells: &CellMap) -> Option<Variant> {
+    let (row, col) = CALLER_CELL.with(|cell| cell.get())?;
+    // Sheets of a workbook are stacked `SHEET_ROW_STRIDE` rows apart.
+    let row = row + (r1.min(r2) - 1) / SHEET_ROW_STRIDE * SHEET_ROW_STRIDE;
+    let key = if c1 == c2 && (r1.min(r2)..=r1.max(r2)).contains(&row) {
+        (row, c1)
+    } else if r1 == r2 && (c1.min(c2)..=c1.max(c2)).contains(&col) {
+        (r1, col)
+    } else {
+        return None;
+    };
+    Some(
+        cells
+            .get(&key)
+            .map(|c| c.value.clone())
+            .unwrap_or(Variant::Empty),
+    )
+}
+
 pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     if references_another_sheet(expr) {
         return Err("cross-sheet formula evaluation requires a workbook context".into());
@@ -497,7 +519,8 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
             .get(&(*row, *col))
             .map(|c| c.value.clone())
             .unwrap_or(Variant::Empty)),
-        FormulaExpr::Range { .. } => Err("Range cannot be used as a scalar value".into()),
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => intersected_cell((*c1, *r1, *c2, *r2), cells)
+            .ok_or_else(|| "Range cannot be used as a scalar value".into()),
         // `--(A1:A3)` negates every cell of the range, as in
         // `SUMPRODUCT(--(A1:A3))`.
         FormulaExpr::UnaryMinus(inner) => negate(evaluate_operand(inner, cells)?),
@@ -510,6 +533,9 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
                     Ok(error) => Variant::Error(error),
                     Err(_) => Variant::Error(ExcelError::Name),
                 });
+            }
+            if name == UNION_FN {
+                return Ok(Variant::Array(collect_all(args, cells)?.into()));
             }
             if name == ARRAY_LITERAL_FN {
                 return eval_array_literal(args, cells);

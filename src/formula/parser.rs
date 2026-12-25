@@ -431,14 +431,10 @@ impl FormulaParser {
         match self.peek() {
             Some('(') => {
                 self.advance();
-                let expr = self.parse_nested_expr()?;
-                self.skip_ws();
-                if !self.consume(')') {
-                    return Err("Expected ')'".into());
-                }
-                Ok(expr)
+                let expr = self.parse_nested_expr();
+                self.finish_group(expr)
             }
-            Some(_) => self.parse_atom(),
+            Some(_) => self.parse_atom_with_operators(),
             None => Err("Unexpected end of formula".into()),
         }
     }
@@ -474,6 +470,117 @@ impl FormulaParser {
             Some(c) => Err(format!("Unexpected character: '{}'", c)),
             None => Err("Unexpected end of formula".into()),
         }
+    }
+
+    /// Closes a parenthesised group, which may be a reference union. Kept
+    /// out of `parse_primary` for the same reason as `parse_atom`.
+    #[inline(never)]
+    fn finish_group(&mut self, inner: Result<FormulaExpr, String>) -> Result<FormulaExpr, String> {
+        let mut expr = inner?;
+        self.skip_ws();
+        if self.peek() == Some(',') && is_reference(&expr) {
+            expr = self.parse_union(expr)?;
+        }
+        if !self.consume(')') {
+            return Err("Expected ')'".into());
+        }
+        self.parse_reference_operators(expr)
+    }
+
+    #[inline(never)]
+    fn parse_atom_with_operators(&mut self) -> Result<FormulaExpr, String> {
+        let atom = self.parse_atom()?;
+        self.parse_reference_operators(atom)
+    }
+
+    /// The rest of a reference union, `(A1:A3,B1:B3)`, after its first area.
+    #[inline(never)]
+    fn parse_union(&mut self, first: FormulaExpr) -> Result<FormulaExpr, String> {
+        let mut args = vec![first];
+        while self.consume(',') {
+            args.push(self.parse_nested_expr()?);
+            self.skip_ws();
+        }
+        Ok(FormulaExpr::FuncCall {
+            name: UNION_FN.into(),
+            args,
+        })
+    }
+
+    /// The reference operators that may follow a reference: a space
+    /// (intersection, `A1:B5 B3:C10`) and a further `:` (the range spanning
+    /// both sides, `A1:A3:B5`). Both are resolved here.
+    #[inline(never)]
+    fn parse_reference_operators(&mut self, mut expr: FormulaExpr) -> Result<FormulaExpr, String> {
+        while let Some(left) = area(&expr) {
+            let (start, refs) = (self.pos, self.refs.len());
+            self.skip_ws();
+            let spanning = self.consume(':');
+            self.skip_ws();
+            let spaced = self.pos > start;
+            let reference_follows = matches!(
+                self.peek(),
+                Some(c) if c.is_ascii_alphabetic() || c == '$' || c == '('
+            );
+            if !(spanning || spaced && reference_follows) {
+                self.pos = start;
+                break;
+            }
+            let next = self.parse_primary();
+            let Some(right) = next.as_ref().ok().and_then(area) else {
+                self.pos = start;
+                self.refs.truncate(refs);
+                if spanning {
+                    return Err("Expected a reference after ':'".into());
+                }
+                break;
+            };
+            if right.4.is_some() && right.4 != left.4 {
+                return Err("References on different sheets cannot be combined".into());
+            }
+            let (c1, r1, c2, r2) = if spanning {
+                (
+                    left.0.min(right.0),
+                    left.1.min(right.1),
+                    left.2.max(right.2),
+                    left.3.max(right.3),
+                )
+            } else {
+                (
+                    left.0.max(right.0),
+                    left.1.max(right.1),
+                    left.2.min(right.2),
+                    left.3.min(right.3),
+                )
+            };
+            expr = if c1 > c2 || r1 > r2 {
+                FormulaExpr::FuncCall {
+                    name: "#NULL!".into(),
+                    args: Vec::new(),
+                }
+            } else if (c1, r1) == (c2, r2) {
+                FormulaExpr::CellRef {
+                    col: c1,
+                    row: r1,
+                    abs_col: false,
+                    abs_row: false,
+                    sheet: left.4.cloned(),
+                }
+            } else {
+                FormulaExpr::Range {
+                    c1,
+                    r1,
+                    c2,
+                    r2,
+                    abs_c1: false,
+                    abs_r1: false,
+                    abs_c2: false,
+                    abs_r2: false,
+                    sheet: left.4.cloned(),
+                }
+            };
+        }
+        Ok(expr)
     }
 
     /// `@expr` (implicit intersection) is Excel's `SINGLE(expr)`.
@@ -1083,6 +1190,10 @@ impl FormulaParser {
     }
 }
 
+/// The internal name of a reference union, `(A1,B1)`: no identifier starts
+/// with `{`.
+pub const UNION_FN: &str = "{UNION";
+
 /// Name of the zero-row-call wrapper an array constant parses into; see
 /// `FormulaParser::parse_array_constant`.
 pub(crate) const ARRAY_LITERAL_FN: &str = "{ARRAY}";
@@ -1213,6 +1324,34 @@ fn keep_15_digits(text: &str) -> std::borrow::Cow<'_, str> {
         })
         .collect::<String>()
         .into()
+}
+
+/// The cells a plain reference covers, as `(c1, r1, c2, r2, sheet)`.
+fn area(expr: &FormulaExpr) -> Option<(u32, u32, u32, u32, Option<&SheetQualifier>)> {
+    match expr {
+        FormulaExpr::CellRef {
+            col, row, sheet, ..
+        } => Some((*col, *row, *col, *row, sheet.as_ref())),
+        FormulaExpr::Range {
+            c1,
+            r1,
+            c2,
+            r2,
+            sheet,
+            ..
+        } => Some((
+            *c1.min(c2),
+            *r1.min(r2),
+            *c1.max(c2),
+            *r1.max(r2),
+            sheet.as_ref(),
+        )),
+        _ => None,
+    }
+}
+
+fn is_reference(expr: &FormulaExpr) -> bool {
+    area(expr).is_some()
 }
 
 #[cfg(test)]

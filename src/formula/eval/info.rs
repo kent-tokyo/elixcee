@@ -442,6 +442,11 @@ pub(super) fn func_areas(args: &[FormulaExpr], _cells: &CellMap) -> Result<Varia
     if args.len() != 1 {
         return Err("AREAS requires 1 argument".into());
     }
+    if let FormulaExpr::FuncCall { name, args } = &args[0]
+        && name == super::UNION_FN
+    {
+        return Ok(Variant::Integer(args.len() as i64));
+    }
     let is_reference = match &args[0] {
         FormulaExpr::CellRef { .. } | FormulaExpr::Range { .. } => true,
         FormulaExpr::FuncCall { name, .. } => {
