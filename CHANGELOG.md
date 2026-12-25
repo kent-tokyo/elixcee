@@ -4,7 +4,40 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-25
+
+### Security
+- A single formula can no longer crash the process with a long reference chain
+  or an oversized array. The new limits are listed in `docs/limits.md`.
+
+### Changed
+- Recalculating a workbook with cross-sheet or defined-name formulas reuses the
+  parsed formulas and dependency order, so a macro that writes a cell and reads
+  a result is many times faster.
+- Faster loops that write a formula and read its result, `Range.Value = array`
+  writes, sorting, `SpecialCells`, ByRef array arguments and module-level string
+  appends.
+
 ### Fixed
+- Reference unions `(A1:A3,B1:B3)` work in `SUM`, `LARGE`, `RANK`, `AREAS`,
+  `INDEX` and other functions, as do intersections `A1:B5 B3:C10` and ranges
+  such as `A1:A3:B5`. A one-row or one-column range used as a single value takes
+  the cell in the formula's row or column.
+- Coupon functions (`COUPDAYBS`, `COUPDAYSNC`, `PRICE`, `YIELD`, `DURATION`)
+  count end-of-February and 31st days as Excel does.
+- `LOOKUP` accepts a two-dimensional array, `MATCH` with `-1` stops at a first
+  item equal to the key, `DOLLARDE`/`DOLLARFR`, `AND`/`OR`, `FIXED` and `VALUE`
+  follow Excel more closely.
+- `Rows(n).Copy Rows(m)` and `Columns(n).Copy Columns(m)` now copy.
+- `FORMULATEXT` no longer returns an empty string for a formula recalculated in
+  the same pass.
+- Inserting or deleting rows in a sheet with long blank stretches visits only
+  the used rows.
+- `jsonl_to_xlsx` refuses decimals a float cannot hold, such as
+  `9007199254740993.0`, instead of rounding them silently.
+- `openpyxl.formula.translate.Translator` moves `A1#` and `@A1` like `A1`.
+- `WorksheetFunction` calls over ranges with several areas or on several sheets
+  follow Excel's rules for blanks, text and Booleans.
 - Undo inside an edit transaction followed by an abort no longer loses an
   undo step. `undo`/`redo` now return `False` while a transaction is active.
 - A failure in a compression thread while saving is reported as an error. It
