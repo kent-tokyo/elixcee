@@ -1210,7 +1210,10 @@ class Translator:
     @classmethod
     def _shift_range(cls, text: str, rows: int, cols: int) -> str:
         sheet, bang, ref = text.rpartition("!")
-        parts = ref.split(":")
+        # "@A1" (implicit intersection) and "A1#" (spill) move like "A1".
+        at = "@" if ref.startswith("@") else ""
+        spill = "#" if ref.endswith("#") else ""
+        parts = ref[len(at) : len(ref) - len(spill)].split(":")
         out = []
         for part in parts:
             cell = _A1_PART_RE.match(part)
@@ -1225,7 +1228,7 @@ class Translator:
                 out.append(cls._shift_row(part, rows))
             else:
                 out.append(part)  # a defined name or a structured reference
-        return sheet + bang + ":".join(out)
+        return sheet + bang + at + ":".join(out) + spill
 
     def translate_formula(self, dest: str | None = None, row_delta: int = 0, col_delta: int = 0) -> str:
         items = self.tokenizer.items

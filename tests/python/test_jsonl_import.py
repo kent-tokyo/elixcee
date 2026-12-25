@@ -109,6 +109,21 @@ class JsonlImport(unittest.TestCase):
             jsonl_to_xlsx(source, output, columns=["value"])
             self.assertEqual(elixcee.load_workbook(str(output)).get_cell(2, 1), 0)
 
+    def test_decimals_a_float_cannot_hold_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.jsonl"
+            output = Path(directory) / "output.xlsx"
+            for token in ("9007199254740993.0", "9.007199254740993e15", "1234567890.1234567891"):
+                with self.subTest(token=token):
+                    source.write_text('{"value":' + token + '}\n', encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "line 1.*precision"):
+                        jsonl_to_xlsx(source, output, columns=["value"])
+            for token in ("0.1", "0.10000000000000001", "1e23", "100.0", "9007199254740992.0", "-1.50"):
+                with self.subTest(token=token):
+                    source.write_text('{"value":' + token + '}\n', encoding="utf-8")
+                    jsonl_to_xlsx(source, output, columns=["value"])
+                    self.assertEqual(elixcee.load_workbook(str(output)).get_cell(2, 1), float(token))
+
     def test_import_replaces_source_only_after_read_completes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "table.xlsx"
