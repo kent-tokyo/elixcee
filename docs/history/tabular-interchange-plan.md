@@ -2,7 +2,7 @@
 
 2026-12-20 作成。設計の基準は ElixCee v1.2.1（`042ac4d`）。T0〜T3を実装・検証済み。
 
-XLSXとParquet／JSONLの双方向API、型スタブ、Rustの行単位セル情報、失敗時の出力保護を実装している。Linux・macOS・Windows の Python 3.9・3.14 で wheel の導入、追加依存の案内と導入、対象テストを確認した。性能は macOS の数式を含まないデータで測定しており、数式を多く含むデータの性能は未検証。[計測記録](measurements/tabular-parquet-2026-12-20.md)
+XLSXとParquet／JSONLの双方向API、型スタブ、Rustの行単位セル情報、失敗時の出力保護を実装している。Linux・macOS・Windows の Python 3.9・3.14 で wheel の導入、追加依存の案内と導入、対象テストを確認した。性能は macOS の数式を含まないデータで測定しており、数式を多く含むデータの性能は未検証。[計測記録](../measurements/tabular-parquet-2026-12-20.md)
 
 ## 対象と最初のリリース
 

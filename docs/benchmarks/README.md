@@ -8,9 +8,9 @@ validation, raw samples, and limitations. The current source may be newer.
 
 | Question | Report | elixcee version |
 |---|---|---|
-| How fast is the published version? | [1.2.2 on Apple M4](release-1.2.2-2026-12-21.md) | 1.2.2 |
+| How fast is the published version? | [1.3.2 on Apple M4](release-1.3.2-2026-12-26.md) | 1.3.2 |
 | How does it compare with Java, .NET and JavaScript libraries? | [December 9 comparison](fastest-2026-12-09.md) | `main` after 1.0.18 |
-| What changes in the next release? | [1.2.2 → unreleased `main`](../measurements/unreleased-1.2.2-to-main-2026-12-22.md) | `21ed694`, unreleased |
+| How do 1.2.2, 1.3.2 and unreleased `main` compare? | [Same-run comparison](release-1.3.2-2026-12-26.md#122-132-and-main-in-one-run) | `main` at `8d0b76b` |
 | How does open-edit-save compare with ClosedXML? | [September 11 comparison](workbook-closedxml-2026-09-11.md) | 1.0.10 |
 
 The other reports below are kept as history. Large-workbook reads, writes and
@@ -40,6 +40,10 @@ that cannot be imported. Check the JSON `results` for the libraries and operatio
 that actually ran before interpreting a comparison.
 
 ## Dated benchmark reports
+
+| Report (2026-12-26) | Measured workloads |
+|---|---|
+| [ElixCee 1.3.2 on Apple M4](release-1.3.2-2026-12-26.md) | The 1.2.2 workloads again, plus 1.2.2 / 1.3.2 / `main` in one run |
 
 | Report (2026-12-21) | Measured workloads |
 |---|---|

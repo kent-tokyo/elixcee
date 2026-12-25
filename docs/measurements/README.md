@@ -5,6 +5,13 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 [roadmap](../../ROADMAP.md); cross-library comparisons are in
 [workbook benchmarks](../benchmarks/README.md).
 
+## ElixCee 1.3.2 on Apple M4
+
+- [Headless VBA workflow timings](../benchmarks/release-1.3.2-2026-12-26.md#headless-vba)
+  for 1.2.2, 1.3.2 and `main`.
+- [XLSX-to-Parquet measurements](../benchmarks/release-1.3.2-2026-12-26.md#xlsx-to-parquet).
+- [Same-run comparison of 1.2.2, 1.3.2 and `main`](../benchmarks/release-1.3.2-2026-12-26.md#122-132-and-main-in-one-run).
+
 ## ElixCee 1.2.2 on Apple M4
 
 - [Headless VBA workflow timings](../benchmarks/release-1.2.2-2026-12-21.md#headless-vba)
@@ -13,7 +20,7 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
   cover batch and full-list export at 10,000 and 100,000 rows.
   [Development measurements](tabular-parquet-2026-12-20.md) record earlier runs.
 
-## Unreleased `main`
+## Before 1.3.0
 
 - [1.2.2 → `main`, 2026-12-22](unreleased-1.2.2-to-main-2026-12-22.md): the same
   1M-cell workload with 1.2.2, `main`, and `main` with full LTO.
@@ -46,6 +53,10 @@ fixture, host, and scope limit its conclusions. Open work belongs in the
 - [Microsoft Excel formula oracle, 2026-09-11](formula-excel-oracle-2026-09-11.md): 39 real Excel formula probes compared with the current source/evaluator regressions, including coercion, Empty/Error, mixed-type aggregates, dynamic-array, and array-Error boundaries.
 - [HyperFormula dynamic-array oracle, 2026-09-11](formula-hyperformula-dynamic-2026-09-11.json): fixed HyperFormula 3.4.0 probes for VSTACK/HSTACK/UNIQUE/SORT/XIRR; separate from Excel and LibreOffice evidence.
 - [G6 readiness, 2026-09-11](g6-readiness-2026-09-11.md): current evidence audit and explicit remaining gates; not a completion sign-off.
+- [V8 VM baseline, 2026-09-12](v8-vm-2026-09-12.md): 10,000-row `For`/cell-write execution on v1.0.12.
+- [V8 cancellation hot path, 2026-09-12](v8-hotpath-regression-2026-09-12.md): regression check of the writer's cancellation flag against v1.0.12.
+- [V8 old-version regression, 2026-09-12](v8-old-version-regression-2026-09-12.md): v1.0.11 and v1.0.12 load→edit→save→reload.
+- [V6 Python workflow self-check, 2026-09-12](v6-python-workflow-2026-09-12.md): the workflow manifest run through the Python binding.
 - [Excel for Mac oracle, 2026-11-28](excel-mac-oracle-2026-11-28.md): first valid runner results; 30/30 comparable formula probes match, 10/10 edited fixtures reopen without repair, including created charts.
 - [Excel for Mac VBA oracle, 2026-11-28](excel-mac-vba-oracle-2026-11-28.md): first VBA run inside Excel; 345 of 386 semantics cases match elixcee, with the elixcee bugs and missing built-ins found.
 - [Release speed v1.0.12–v1.0.15, 2026-11-28](release-speed-1.0.12-1.0.15-2026-11-28.md): four release binaries in one equal-workbook run on a noisy Linux container; no consistent regression, v1.0.15 1.2–1.8 MiB lower peak RSS at 10000×10.

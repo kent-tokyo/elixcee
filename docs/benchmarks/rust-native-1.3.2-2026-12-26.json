@@ -1,0 +1,293 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "processor": "arm",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "versions": {
+    "calamine": "0.40.0",
+    "rust_xlsxwriter": "0.105.0",
+    "umya-spreadsheet": "4.0.0-beta.1",
+    "zip": "9.9.0",
+    "zlib-rs": "0.6.9"
+  },
+  "rows": 100000,
+  "rounds": 3,
+  "repeat": 3,
+  "results": [
+    {
+      "op": "read",
+      "library": "elixcee-read_values",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.026412,
+        0.024429,
+        0.024452,
+        0.025986,
+        0.024956,
+        0.02496,
+        0.026248,
+        0.024812,
+        0.024834
+      ],
+      "peak_rss_kib": 76352,
+      "output_bytes": 0,
+      "median_s": 0.024956,
+      "best_s": 0.024429
+    },
+    {
+      "op": "read",
+      "library": "calamine",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.159951,
+        0.157172,
+        0.15884,
+        0.164665,
+        0.160226,
+        0.160103,
+        0.164355,
+        0.160903,
+        0.161382
+      ],
+      "peak_rss_kib": 161968,
+      "output_bytes": 0,
+      "median_s": 0.160226,
+      "best_s": 0.157172
+    },
+    {
+      "op": "read",
+      "library": "elixcee-read_workbook",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.057717,
+        0.052781,
+        0.053476,
+        0.058248,
+        0.053977,
+        0.054681,
+        0.058605,
+        0.054803,
+        0.054532
+      ],
+      "peak_rss_kib": 144352,
+      "output_bytes": 0,
+      "median_s": 0.054681,
+      "best_s": 0.052781
+    },
+    {
+      "op": "read",
+      "library": "elixcee-load_workbook",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.052156,
+        0.05125,
+        0.049138,
+        0.051985,
+        0.050858,
+        0.049277,
+        0.052706,
+        0.05122,
+        0.050327
+      ],
+      "peak_rss_kib": 187392,
+      "output_bytes": 0,
+      "median_s": 0.05122,
+      "best_s": 0.049138
+    },
+    {
+      "op": "read",
+      "library": "umya-spreadsheet",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        1.32702,
+        1.313434,
+        1.313014,
+        1.345714,
+        1.341578,
+        1.338319,
+        1.340203,
+        1.32373,
+        1.321538
+      ],
+      "peak_rss_kib": 351136,
+      "output_bytes": 0,
+      "median_s": 1.32702,
+      "best_s": 1.313014
+    },
+    {
+      "op": "write",
+      "library": "elixcee-stream",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.044764,
+        0.042172,
+        0.042269,
+        0.043024,
+        0.042495,
+        0.044002,
+        0.043047,
+        0.043421,
+        0.045136
+      ],
+      "peak_rss_kib": 10832,
+      "output_bytes": 4976454,
+      "median_s": 0.043047,
+      "best_s": 0.042172
+    },
+    {
+      "op": "write",
+      "library": "elixcee",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.097724,
+        0.095982,
+        0.096823,
+        0.101063,
+        0.092984,
+        0.092371,
+        0.098757,
+        0.096091,
+        0.093624
+      ],
+      "peak_rss_kib": 151152,
+      "output_bytes": 5102047,
+      "median_s": 0.096091,
+      "best_s": 0.092371
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.355708,
+        0.345848,
+        0.346583,
+        0.35433,
+        0.349535,
+        0.351176,
+        0.35966,
+        0.354024,
+        0.353699
+      ],
+      "peak_rss_kib": 138480,
+      "output_bytes": 4381435,
+      "median_s": 0.353699,
+      "best_s": 0.345848
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter-constant_memory",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.375883,
+        0.387716,
+        0.366376,
+        0.375127,
+        0.364714,
+        0.369766,
+        0.390767,
+        0.385264,
+        0.373861
+      ],
+      "peak_rss_kib": 8128,
+      "output_bytes": 4258683,
+      "median_s": 0.375127,
+      "best_s": 0.364714
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter-low_memory",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.37034,
+        0.357431,
+        0.364345,
+        0.359063,
+        0.36888,
+        0.384241,
+        0.373314,
+        0.372526,
+        0.364922
+      ],
+      "peak_rss_kib": 8640,
+      "output_bytes": 4300043,
+      "median_s": 0.36888,
+      "best_s": 0.357431
+    },
+    {
+      "op": "write",
+      "library": "umya-spreadsheet",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        1.191997,
+        1.19026,
+        1.190085,
+        1.20528,
+        1.201222,
+        1.195516,
+        1.225339,
+        1.213507,
+        1.202575
+      ],
+      "peak_rss_kib": 332528,
+      "output_bytes": 4427238,
+      "median_s": 1.201222,
+      "best_s": 1.190085
+    },
+    {
+      "op": "edit",
+      "library": "elixcee",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        0.081935,
+        0.079548,
+        0.074913,
+        0.081436,
+        0.078531,
+        0.075278,
+        0.080868,
+        0.077822,
+        0.074119
+      ],
+      "peak_rss_kib": 158816,
+      "output_bytes": 5105130,
+      "median_s": 0.078531,
+      "best_s": 0.074119
+    },
+    {
+      "op": "edit",
+      "library": "umya-spreadsheet",
+      "rows": 100000,
+      "cells": 1000010,
+      "samples_s": [
+        1.852743,
+        1.867704,
+        1.854153,
+        1.872111,
+        1.856462,
+        1.854769,
+        1.863313,
+        1.853791,
+        1.850412
+      ],
+      "peak_rss_kib": 386976,
+      "output_bytes": 4427367,
+      "median_s": 1.854769,
+      "best_s": 1.850412
+    }
+  ],
+  "jvm": null,
+  "dotnet": null,
+  "node": null
+}
