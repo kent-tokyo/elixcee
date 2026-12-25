@@ -161,6 +161,7 @@ impl Vm {
             |start: u32, end: u32| u64::from(end.saturating_sub(start)) + u64::from(end >= start);
         let area_cells = span(area.start_row, area.end_row) * span(area.start_col, area.end_col);
         if area_cells <= cells.len() as u64 {
+            positions.reserve_exact(area_cells as usize);
             for row in area.start_row..=area.end_row {
                 for col in area.start_col..=area.end_col {
                     positions.push((row, col));
@@ -192,19 +193,29 @@ impl Vm {
         let asts = self.formula_ast_cache.get(sheet);
         CellEditDelta {
             sheet: sheet.to_string(),
-            opaque_errors: positions
+            opaque_errors: if cells.opaque_errors.is_empty() {
+                HashSet::new()
+            } else {
+                positions
+                    .iter()
+                    .copied()
+                    .filter(|pos| cells.opaque_errors.contains(pos))
+                    .collect()
+            },
+            sort_permutation: None,
+            asts: asts
+                .filter(|map| !map.is_empty())
+                .map(|map| {
+                    positions
+                        .iter()
+                        .filter_map(|position| Some((*position, map.get(position)?.clone())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cells: positions
                 .iter()
                 .copied()
-                .filter(|pos| cells.opaque_errors.contains(pos))
-                .collect(),
-            sort_permutation: None,
-            asts: positions
-                .iter()
-                .map(|position| (*position, asts.and_then(|map| map.get(position)).cloned()))
-                .collect(),
-            cells: positions
-                .into_iter()
-                .map(|position| (position, cells.get(&position).cloned()))
+                .zip(cells.get_in_order(&positions).map(|cell| cell.cloned()))
                 .collect(),
             spill_rects,
             active_sheet: self.active_sheet.clone(),
@@ -245,6 +256,7 @@ impl Vm {
             self.permute_sort_styles(&sheet, &order);
             order.inverse()
         });
+        let positions: Vec<(u32, u32)> = cells.iter().map(|(position, _)| *position).collect();
         let cells = match self.sheets.get_mut(&sheet) {
             Some(map) => cells
                 .into_iter()
@@ -267,16 +279,17 @@ impl Vm {
             None => Vec::new(),
         };
         let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
-        let asts = asts
-            .into_iter()
-            .map(|(position, old)| {
-                let current = match old {
-                    Some(ast) => ast_map.insert(position, ast),
-                    None => ast_map.remove(&position),
-                };
-                (position, current)
-            })
-            .collect();
+        let mut restored: HashMap<_, _> = asts.into_iter().collect();
+        let mut asts = Vec::new();
+        for position in positions {
+            let current = match restored.remove(&position) {
+                Some(ast) => ast_map.insert(position, ast),
+                None => ast_map.remove(&position),
+            };
+            if let Some(ast) = current {
+                asts.push((position, ast));
+            }
+        }
         let spill_rects = match spill_rects {
             Some(rects) => self.spill_rects.insert(sheet.clone(), rects),
             None => self.spill_rects.remove(&sheet),

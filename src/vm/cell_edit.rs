@@ -166,9 +166,6 @@ impl Vm {
                         area.cols()
                     ));
                 }
-                for element in values {
-                    self.check_variant_budget(element)?;
-                }
                 Some(values.as_slice())
             }
             _ => None,
@@ -198,22 +195,22 @@ impl Vm {
             .sheet_cells_mut(sheet)
             .ok_or_else(|| format!("sheet '{}' not found", sheet))?;
         let mut array_index = 0;
+        let mut next = || CellContent {
+            formula: None,
+            value: match incoming {
+                Some(values) => {
+                    array_index += 1;
+                    values[array_index - 1].clone()
+                }
+                None => value.clone(),
+            },
+        };
         for row in area.start_row..=area.end_row {
-            for col in area.start_col..=area.end_col {
-                let cell_value = incoming
-                    .map(|values| {
-                        let value = values[array_index].clone();
-                        array_index += 1;
-                        value
-                    })
-                    .unwrap_or_else(|| value.clone());
-                cells.insert(
-                    (row, col),
-                    CellContent {
-                        formula: None,
-                        value: cell_value,
-                    },
-                );
+            // A row written before is overwritten in place.
+            if !cells.replace_run(row, area.start_col, area.cols(), &mut next) {
+                for col in area.start_col..=area.end_col {
+                    cells.insert((row, col), next());
+                }
             }
         }
         if let Some(asts) = self.formula_ast_cache.get_mut(sheet) {

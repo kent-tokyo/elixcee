@@ -1561,7 +1561,7 @@ impl Vm {
                     ));
                 }
                 for value in values {
-                    self.check_variant_budget(value)?;
+                    self.check_element_budget(value)?;
                 }
             }
             Variant::VbaArray(array) => {
@@ -1575,7 +1575,7 @@ impl Vm {
                     ));
                 }
                 for value in &array.elements {
-                    self.check_variant_budget(value)?;
+                    self.check_element_budget(value)?;
                 }
             }
             Variant::Record(fields) => {
@@ -1586,6 +1586,18 @@ impl Vm {
             _ => {}
         }
         Ok(())
+    }
+
+    /// `check_variant_budget` for one of many elements: most hold nothing
+    /// that has a size, and are passed over without a call.
+    #[inline]
+    fn check_element_budget(&self, value: &Variant) -> Result<(), String> {
+        match value {
+            Variant::Str(_) | Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
+                self.check_variant_budget(value)
+            }
+            _ => Ok(()),
+        }
     }
 
     fn check_variable_budget(&self) -> Result<(), String> {

@@ -359,6 +359,68 @@ impl CellMap {
         }
     }
 
+    /// Replaces the `width` cells of `row` from column `first` with what
+    /// `next` returns, when all of them are stored already: the row is found
+    /// once instead of once a cell. Returns `false`, having called nothing,
+    /// when any is missing.
+    pub(crate) fn replace_run(
+        &mut self,
+        row: u32,
+        first: u32,
+        width: u32,
+        mut next: impl FnMut() -> CellContent,
+    ) -> bool {
+        if !self.opaque_errors.is_empty() || width == 0 {
+            return false;
+        }
+        let width = width as usize;
+        let Some(start) = self.row(row).and_then(|cells| {
+            let start = cells.find(first).ok()?;
+            let &(_, last) = cells.keys.get(start + width - 1)?;
+            (last == first + (width as u32 - 1)).then_some(start)
+        }) else {
+            return false;
+        };
+        for col in first..first + width as u32 {
+            self.cache.touch(row, col);
+            self.log.note((row, col));
+        }
+        let Some(cells) = self.row_mut(row) else {
+            return false;
+        };
+        for cell in &mut cells.cells[start..start + width] {
+            *cell = next();
+        }
+        true
+    }
+
+    /// `get` for many keys in row then column order, finding each row once
+    /// and each following column next to the one before.
+    pub(crate) fn get_in_order<'a>(
+        &'a self,
+        keys: &'a [(u32, u32)],
+    ) -> impl Iterator<Item = Option<&'a CellContent>> + 'a {
+        let mut current: Option<(u32, Option<&'a Row>)> = None;
+        let mut next = 0usize;
+        keys.iter().map(move |&(row, col)| {
+            let cells = match current {
+                Some((number, cells)) if number == row => cells,
+                _ => {
+                    let cells = self.row(row);
+                    current = Some((row, cells));
+                    next = 0;
+                    cells
+                }
+            }?;
+            let index = match cells.keys.get(next) {
+                Some(&(_, c)) if c == col => next,
+                _ => cells.find(col).ok()?,
+            };
+            next = index + 1;
+            Some(&cells.cells[index])
+        })
+    }
+
     /// Removes and returns the cell at `key`.
     pub fn remove(&mut self, key: &(u32, u32)) -> Option<CellContent> {
         self.remove_entry(key).map(|(_, cell)| cell)
@@ -1044,5 +1106,27 @@ mod tests {
         assert_eq!(map.value_bounds(), Some(((9, 7), (9, 7))));
         map.remove(&(9, 7));
         assert_eq!(map.value_bounds(), None);
+    }
+
+    #[test]
+    fn runs_and_ordered_reads_match_cell_by_cell_access() {
+        let mut map = CellMap::new();
+        for col in [1, 2, 3, 5] {
+            map.insert((2, col), cell(i64::from(col)));
+        }
+        let mut n = 10;
+        let mut next = || {
+            n += 1;
+            cell(n)
+        };
+        assert!(!map.replace_run(2, 2, 3, &mut next), "column 4 is missing");
+        assert!(!map.replace_run(3, 1, 1, &mut next), "no such row");
+        assert!(map.replace_run(2, 1, 3, &mut next));
+        let keys = [(1, 1), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (3, 1)];
+        let got: Vec<_> = map.get_in_order(&keys).map(|c| c.map(value)).collect();
+        let want: Vec<_> = keys.iter().map(|k| map.get(k).map(value)).collect();
+        assert_eq!(got, want);
+        assert_eq!(map.get(&(2, 3)).map(value), Some(13));
+        assert_eq!(map.len(), 4);
     }
 }

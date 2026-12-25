@@ -236,9 +236,9 @@ impl Vm {
                 }))
             }
             "left" => {
-                let s = vba_to_str(vals.first().ok_or("Left requires 2 arguments")?);
+                let s = value_text(vals.first().ok_or("Left requires 2 arguments")?);
                 let n = vba_length_arg(vals.get(1).ok_or("Left requires 2 arguments")?)?;
-                Ok(Variant::Str(s.chars().take(n).collect()))
+                Ok(Variant::Str(char_slice(&s, 0, n).into()))
             }
             "right" => {
                 let s = vba_to_str(vals.first().ok_or("Right requires 2 arguments")?);
@@ -252,7 +252,7 @@ impl Vm {
                 if vals.len() < 2 {
                     return Err("Mid requires at least 2 arguments".into());
                 }
-                let s = vba_to_str(&vals[0]);
+                let s = value_text(&vals[0]);
                 // Excel: a start below 1 or a negative length is error 5
                 let start = vba_start_arg(&vals[1])? - 1;
                 let len = if vals.len() >= 3 {
@@ -260,7 +260,7 @@ impl Vm {
                 } else {
                     usize::MAX
                 };
-                Ok(Variant::Str(s.chars().skip(start).take(len).collect()))
+                Ok(Variant::Str(char_slice(&s, start, len).into()))
             }
             "ucase" => Ok(Variant::Str(
                 crate::formula::cjk::excel_upper(&vba_to_str(
@@ -465,9 +465,9 @@ impl Vm {
                 // Replace(expression, find, replace [, start [, count [, compare]]]).
                 // VBA returns the string from `start` on, with at most `count`
                 // replacements (-1 = all).
-                let s = vba_to_str(&vals[0]);
-                let old = vba_to_str(&vals[1]);
-                let new = vba_to_str(&vals[2]);
+                let s = value_text(&vals[0]);
+                let old = value_text(&vals[1]);
+                let new = value_text(&vals[2]);
                 let start = match vals.get(3) {
                     Some(v) => vba_start_arg(v)?,
                     None => 1,
@@ -486,6 +486,15 @@ impl Vm {
                     Some(v) => compare_mode_arg(v)?,
                     None => self.option_compare,
                 };
+                // Replacing everything, matching case: the standard search does it.
+                if start == 1
+                    && count == -1
+                    && !old.is_empty()
+                    && matches!(compare, OptionCompare::Binary)
+                    && self.max_string_bytes.is_none()
+                {
+                    return Ok(Variant::Str(s.replace(&*old, &new).into()));
+                }
                 let chars: Vec<char> = s.chars().collect();
                 if start > chars.len() {
                     return Ok(Variant::Str(String::new().into()));
@@ -1137,4 +1146,15 @@ impl Vm {
             _ => Err(format!("Unknown VBA function: '{}'", name)),
         }
     }
+}
+
+/// The `len` characters of `text` after the first `start`.
+fn char_slice(text: &str, start: usize, len: usize) -> &str {
+    let at = |text: &str, n: usize| {
+        text.char_indices()
+            .nth(n)
+            .map_or(text.len(), |(index, _)| index)
+    };
+    let rest = &text[at(text, start)..];
+    &rest[..at(rest, len)]
 }
