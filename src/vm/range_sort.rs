@@ -407,7 +407,14 @@ impl Vm {
             end_col: c2,
         } = rect;
         let sheet = key.to_lowercase();
-        let grid = self.read_rect(&sheet, r1, c1, r2, c2);
+        // Straight from the cells: one pass over the rows, with no tile cache.
+        let width = (c2 - c1 + 1) as usize;
+        let mut grid = vec![vec![Variant::Empty; width]; (r2 - r1 + 1) as usize];
+        if let Some(cells) = self.sheets.get(&sheet) {
+            for (&(row, col), cell) in cells.iter_in((r1, c1), (r2, c2)) {
+                grid[(row - r1) as usize][(col - c1) as usize] = cell.value.clone();
+            }
+        }
         // Work on lines: rows for top-to-bottom, columns for left-to-right.
         let mut lines = if left_to_right { transpose(grid) } else { grid };
         let base = if left_to_right { r1 } else { c1 };
@@ -451,8 +458,7 @@ impl Vm {
             .get(&sheet)
             .map(|cells| {
                 cells
-                    .iter()
-                    .filter(|((row, col), _)| (r1..=r2).contains(row) && (c1..=c2).contains(col))
+                    .iter_in((r1, c1), (r2, c2))
                     .filter_map(|(pos, cell)| cell.formula.clone().map(|f| (*pos, f)))
                     .collect()
             })

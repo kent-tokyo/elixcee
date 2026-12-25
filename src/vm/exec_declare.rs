@@ -426,11 +426,15 @@ impl Vm {
                 // only ever populated by `Set`, so this can't misfire
                 // against a genuine `Type`-based record that happens to
                 // have a field literally named "value"/"formula".
-                self.require_live_object(var)?;
+                // Looked up once: each lookup hashes the name several times.
+                let object = self.object_variable_ref(var);
+                if matches!(object, Some(ObjectRef::Nothing)) {
+                    return Err(OBJECT_NOT_SET.to_string());
+                }
                 let class_id = if var == "me" {
                     self.current_class_instance_id()
                 } else {
-                    match self.object_variable_ref(var).as_ref() {
+                    match object.as_ref() {
                         Some(ObjectRef::Class(id)) => Some(*id),
                         _ => None,
                     }
@@ -456,22 +460,22 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Worksheet(key)) = object.clone() {
                     self.set_worksheet_property(&Vm::sheet_key_expr(&key), field, value)?;
                     return Ok(());
                 }
-                if let Some(ObjectRef::Table(table)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Table(table)) = object.clone() {
                     return self.table_property_set(table, field, value);
                 }
-                if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Rule(rule)) = object.clone() {
                     let value = self.eval_expr(value)?;
                     return self.rule_property_set(rule, field, &value);
                 }
-                if let Some(ObjectRef::Sort(sort)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Sort(sort)) = object.clone() {
                     let value = self.eval_expr(value)?;
                     return self.sort_property_set(sort, field, &value);
                 }
-                if let Some(ObjectRef::Range(r)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Range(r)) = object.clone() {
                     if matches!(field.as_str(), "value" | "value2" | "formula") {
                         let v = self.eval_expr(value)?;
                         self.write_range_ref_value(&r, field == "formula", &v)?;
@@ -505,7 +509,7 @@ impl Vm {
                         field
                     ));
                 }
-                if let Some(ObjectRef::Dictionary(id)) = self.object_variable_ref(var) {
+                if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     if field != "comparemode" {
                         return Ok(());
                     }
@@ -532,6 +536,13 @@ impl Vm {
                     && let Variant::Record(fields) = target
                 {
                     fields.insert(field.clone(), v);
+                    return Ok(());
+                }
+                // Writing a field that is already there allocates nothing.
+                if let Some(Variant::Record(fields)) = self.variables.get_mut(var)
+                    && let Some(slot) = fields.get_mut(field)
+                {
+                    *slot = v;
                     return Ok(());
                 }
                 let entry = self

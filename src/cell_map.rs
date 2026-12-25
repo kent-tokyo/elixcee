@@ -518,6 +518,10 @@ impl CellMap {
     /// The smallest and largest row and column among cells with a value,
     /// looking only at the two ends of each row.
     pub(crate) fn value_bounds(&self) -> Option<((u32, u32), (u32, u32))> {
+        self.cache.bounds(|| self.scan_value_bounds())
+    }
+
+    fn scan_value_bounds(&self) -> Option<((u32, u32), (u32, u32))> {
         let has_value = |cell: &CellContent| !matches!(cell.value, Variant::Empty);
         self.rows().fold(None, |bounds, row| {
             let Some(first) = row.cells.iter().position(has_value) else {
@@ -1016,5 +1020,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn value_bounds_follow_every_kind_of_change() {
+        let empty = || CellContent {
+            formula: None,
+            value: Variant::Empty,
+        };
+        let mut map = CellMap::new();
+        assert_eq!(map.value_bounds(), None);
+        map.insert((3, 4), cell(1));
+        assert_eq!(map.value_bounds(), Some(((3, 4), (3, 4))));
+        map.insert((5, 2), cell(2));
+        assert_eq!(map.value_bounds(), Some(((3, 2), (5, 4))));
+        map.get_mut(&(5, 2)).unwrap().value = Variant::Empty;
+        assert_eq!(map.value_bounds(), Some(((3, 4), (3, 4))));
+        map.insert((3, 4), empty());
+        assert_eq!(map.value_bounds(), None);
+        map.entry((7, 7)).or_insert_with(|| cell(3));
+        assert_eq!(map.value_bounds(), Some(((7, 7), (7, 7))));
+        assert!(map.insert_row_band(1, 2, 80_000));
+        assert_eq!(map.value_bounds(), Some(((9, 7), (9, 7))));
+        map.remove(&(9, 7));
+        assert_eq!(map.value_bounds(), None);
     }
 }

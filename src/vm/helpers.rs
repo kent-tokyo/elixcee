@@ -183,14 +183,34 @@ pub(super) fn shift_table_rect(
 /// `Top10` is handled by the caller (`reapply_autofilter_hide_state`), which needs the
 /// FULL column's values to compute a threshold before any single row can be judged --
 /// unreachable here, every other variant is evaluable from one cell alone.
+/// The text of `value`, borrowed when it already is text.
+pub(super) fn value_text(value: &Variant) -> std::borrow::Cow<'_, str> {
+    match value {
+        Variant::Str(s) => std::borrow::Cow::Borrowed(s),
+        other => vba_to_str(other).into(),
+    }
+}
+
+/// `text.to_lowercase()`, without a copy when it is already lower case.
+fn lowercased(text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        text
+    } else {
+        text.to_lowercase().into()
+    }
+}
+
 pub(super) fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) -> bool {
     match criteria {
         // Excel compares filter values without regard to case.
         FilterCriteria::Values(vals) => {
-            let text = vba_to_str(value).to_lowercase();
-            vals.iter().any(|v| v.to_lowercase() == text)
+            let text = lowercased(value_text(value));
+            vals.iter().any(|v| lowercased(v.as_str().into()) == text)
         }
-        FilterCriteria::Blank => matches!(value, Variant::Empty) || vba_to_str(value).is_empty(),
+        FilterCriteria::Blank => matches!(value, Variant::Empty) || value_text(value).is_empty(),
         FilterCriteria::Custom {
             op1,
             val1,
@@ -221,7 +241,7 @@ pub(super) fn filter_column_matches(criteria: &FilterCriteria, value: &Variant) 
 /// Excel writes for `"<>"`) means blank. A number criterion never matches a
 /// text or blank cell with `<`/`>`, and a blank cell only equals a blank.
 pub(super) fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool {
-    let cell_blank = matches!(cell, Variant::Empty) || vba_to_str(cell).is_empty();
+    let cell_blank = matches!(cell, Variant::Empty) || value_text(cell).is_empty();
     if val == " " || val.is_empty() {
         let blank = cell_blank;
         return match op {
@@ -250,8 +270,8 @@ pub(super) fn apply_filter_operator(op: &str, val: &str, cell: &Variant) -> bool
     if cell_blank {
         return op == "notEqual";
     }
-    let cell_s = vba_to_str(cell).to_lowercase();
-    let val_s = val.to_lowercase();
+    let cell_s = lowercased(value_text(cell));
+    let val_s = lowercased(val.into());
     if matches!(op, "equal" | "notEqual") {
         let equal = if val_s.contains(['*', '?', '~']) {
             formula::wildcard_match(&cell_s, &val_s)
