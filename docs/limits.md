@@ -179,6 +179,9 @@ VBA parsing applies these input limits before constructing a program AST:
 | Terms of a cumulative distribution | 100,000 (else `#NUM!`) | `MAX_SUM_TERMS` |
 | Periods of a depreciation or cumulative-payment function | 1,000,000 (else `#NUM!`) | `MAX_PERIODS` |
 | Days a `WORKDAY` / `NETWORKDAYS` function walks | 3,000,000 (else `#NUM!`) | `MAX_DAY_SPAN` |
+| Elements of one formula array, including gathered arguments | 10,000,000 | `MAX_ARRAY_ELEMENTS` |
+| Bytes collected into one formula array (`MAP`, `SCAN`, `LET`, operators) | 512 MiB | `MAX_FORMULA_ARRAY_BYTES` |
+| Comparisons or multiplications of one matrix or lookup function | 1,000,000,000 (else `#NUM!`) | `MAX_PAIR_WORK` |
 
 A host's VBA deadline also stops workbook recalculation and LAMBDA calls.
 The MCP server gives every write and recalculation its default time limit.

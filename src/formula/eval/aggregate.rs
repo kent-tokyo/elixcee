@@ -18,7 +18,17 @@ pub(super) fn func_countif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     };
     // `COUNTIF(A:A, {"x","y"})` gives one count per criterion, as in Excel.
     match evaluate(&args[1], cells)? {
-        Variant::Array(items) => Ok(Variant::Array(items.iter().map(count).collect())),
+        Variant::Array(items) => {
+            if items.len().saturating_mul(vals.len()) > MAX_PAIR_WORK {
+                return Ok(Variant::Error(ExcelError::Num));
+            }
+            let mut counts = Vec::with_capacity(items.len());
+            for item in &items {
+                check_formula_deadline()?;
+                counts.push(count(item));
+            }
+            Ok(Variant::Array(counts.into()))
+        }
         crit => Ok(count(&crit)),
     }
 }
@@ -296,11 +306,15 @@ pub(super) fn func_mode_mult(
     // counts in order of first appearance: Excel returns the tied modes in
     // the order they first occur
     let mut counts: Vec<(f64, usize)> = Vec::new();
+    let mut index = std::collections::HashMap::new();
     for &v in &vals {
-        match counts.iter_mut().find(|(seen, _)| *seen == v) {
-            Some((_, count)) => *count += 1,
-            None => counts.push((v, 1)),
-        }
+        // -0.0 and 0.0 are the same number; NaN equals nothing.
+        let key = if v == 0.0 { 0 } else { v.to_bits() };
+        let at = *index.entry(key).or_insert_with(|| {
+            counts.push((v, 0));
+            counts.len() - 1
+        });
+        counts[at].1 += 1;
     }
     let max_freq = counts.iter().map(|(_, count)| *count).max().unwrap_or(0);
     if max_freq < 2 {
@@ -335,7 +349,13 @@ pub(super) fn func_frequency(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
         ));
     }
     let mut counts = vec![0_i64; bins.len() + 1];
-    for value in data {
+    if data.len().saturating_mul(bins.len()) > MAX_PAIR_WORK {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    for (i, value) in data.into_iter().enumerate() {
+        if i % 1024 == 0 {
+            check_formula_deadline()?;
+        }
         let bucket = bins
             .iter()
             .position(|bin| value <= *bin)

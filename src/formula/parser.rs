@@ -526,7 +526,13 @@ impl FormulaParser {
                 self.pos = start;
                 break;
             }
-            let next = self.parse_primary();
+            // An atom, not `parse_primary`, which would come back here and
+            // recurse once per operator in `A1:A1:A1:...`.
+            let next = if self.peek() == Some('(') {
+                self.parse_primary()
+            } else {
+                self.parse_atom()
+            };
             let Some(right) = next.as_ref().ok().and_then(area) else {
                 self.pos = start;
                 self.refs.truncate(refs);

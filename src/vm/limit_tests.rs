@@ -148,3 +148,46 @@ fn recalculation_stops_at_the_deadline() {
     let error = vm.recalculate_all().unwrap_err();
     assert!(error.contains("TIMEOUT"), "{error}");
 }
+
+fn formula(source: &str) -> Result<Variant, String> {
+    let cells = CellMap::new();
+    crate::formula::evaluate(&crate::formula::parse(source)?, &cells)
+}
+
+#[test]
+fn long_reference_chains_do_not_overflow_the_stack() {
+    let chain = format!("SUM(A1{})", ":A1".repeat(100_000));
+    assert_eq!(formula(&chain), Ok(Variant::Integer(0)));
+}
+
+#[test]
+fn oversized_formula_arrays_are_refused_before_they_are_built() {
+    for source in [
+        "MMULT(SEQUENCE(10000,1),SEQUENCE(1,10000))",
+        "SEQUENCE(10000,1)*SEQUENCE(1,10000)",
+        "WRAPROWS(SEQUENCE(3),1E15)",
+        "WRAPCOLS(SEQUENCE(3),1E15)",
+        "INDEX(A1:XFD1048576,0,0)",
+        "TRANSPOSE(A1:XFD1048576)",
+        "CHOOSECOLS(SEQUENCE(100000,2),SEQUENCE(1000))",
+        "TEXTSPLIT(REPT(\"a,\",10000)&REPT(\"b;\",10000),\",\",\";\")",
+    ] {
+        let result = formula(source);
+        assert!(matches!(result, Ok(Variant::Error(_)) | Err(_)), "{source}");
+    }
+    for source in [
+        "MAP(SEQUENCE(100000),LAMBDA(a,SEQUENCE(100000)))",
+        "SCAN(0,SEQUENCE(100000),LAMBDA(a,b,SEQUENCE(100000)))",
+    ] {
+        let error = formula(source).unwrap_err();
+        assert!(error.contains("larger than"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn many_array_arguments_are_refused() {
+    let columns = ["A1:A1000000"; 11].join(",");
+    for name in ["VSTACK", "HSTACK", "MODE.MULT"] {
+        assert!(formula(&format!("{name}({columns})")).is_err(), "{name}");
+    }
+}

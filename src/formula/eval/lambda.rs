@@ -181,6 +181,7 @@ pub(super) fn func_let(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     let mut args = args.to_vec();
     let mut frame: HashMap<String, BindingValue> = HashMap::new();
     let mut i = 0;
+    let mut held = ArrayBytes::default();
     while i < args.len() - 1 {
         let name = match &args[i] {
             FormulaExpr::FuncCall { name, args } if args.is_empty() => name.clone(),
@@ -198,7 +199,7 @@ pub(super) fn func_let(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
             push_bindings(frame.clone());
             let val = evaluate(&args[i + 1], cells); // evaluated with current scope
             pop_bindings();
-            frame.insert(name, BindingValue::Value(val?));
+            frame.insert(name, BindingValue::Value(held.keep(val?)?));
         }
         i += 2;
     }
@@ -432,13 +433,14 @@ pub(super) fn func_makearray(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     }
     let lambda = &args[2];
     let mut result = Vec::with_capacity(element_count);
+    let mut held = ArrayBytes::default();
     for row in 1..=rows {
         for col in 1..=cols {
-            result.push(call_lambda(
+            result.push(held.keep(call_lambda(
                 lambda,
                 vec![Variant::Integer(row as i64), Variant::Integer(col as i64)],
                 cells,
-            )?);
+            )?)?);
         }
     }
     Ok(wrap_array(result))
@@ -460,10 +462,11 @@ pub(super) fn func_map(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if arrays.iter().any(|a| a.len() != len) {
         return Err("MAP: all array arguments must have equal length".into());
     }
+    let mut held = ArrayBytes::default();
     let result: Result<Vec<Variant>, String> = (0..len)
         .map(|i| {
             let vals: Vec<Variant> = arrays.iter().map(|a| a[i].clone()).collect();
-            call_lambda(lambda_expr, vals, cells)
+            held.keep(call_lambda(lambda_expr, vals, cells)?)
         })
         .collect();
     Ok(wrap_array(result?))
@@ -496,8 +499,10 @@ pub(super) fn func_scan(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let data = collect_values(&args[1], cells)?;
     let lambda = &args[2];
     let mut result = vec![];
+    let mut held = ArrayBytes::default();
     for val in data {
         acc = call_lambda(lambda, vec![acc.clone(), val], cells)?;
+        held.add(&acc)?;
         result.push(acc.clone());
     }
     Ok(wrap_array(result))
@@ -512,11 +517,12 @@ pub(super) fn func_byrow(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     let lambda = &args[1];
     match &args[0] {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => {
+            let mut held = ArrayBytes::default();
             let result: Result<Vec<Variant>, String> = (*r1..=*r2)
                 .map(|row| {
                     let row_vals: Vec<Variant> =
                         (*c1..=*c2).map(|col| cell_val(cells, row, col)).collect();
-                    call_lambda(lambda, vec![line_arg(row_vals)], cells)
+                    held.keep(call_lambda(lambda, vec![line_arg(row_vals)], cells)?)
                 })
                 .collect();
             Ok(wrap_array(result?))
@@ -532,11 +538,12 @@ pub(super) fn func_bycol(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     let lambda = &args[1];
     match &args[0] {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => {
+            let mut held = ArrayBytes::default();
             let result: Result<Vec<Variant>, String> = (*c1..=*c2)
                 .map(|col| {
                     let col_vals: Vec<Variant> =
                         (*r1..=*r2).map(|row| cell_val(cells, row, col)).collect();
-                    call_lambda(lambda, vec![line_arg(col_vals)], cells)
+                    held.keep(call_lambda(lambda, vec![line_arg(col_vals)], cells)?)
                 })
                 .collect();
             Ok(wrap_array(result?))
@@ -562,6 +569,7 @@ pub(super) fn by_line_of_array(
         return call_lambda(lambda, vec![Variant::Array(items)], cells);
     }
     let lines = if by_row { rows } else { cols };
+    let mut held = ArrayBytes::default();
     let results: Result<Vec<Variant>, String> = (0..lines)
         .map(|line| {
             let values = if by_row {
@@ -569,7 +577,7 @@ pub(super) fn by_line_of_array(
             } else {
                 (0..rows).map(|r| items[r * cols + line].clone()).collect()
             };
-            call_lambda(lambda, vec![line_arg(values)], cells)
+            held.keep(call_lambda(lambda, vec![line_arg(values)], cells)?)
         })
         .collect();
     Ok(wrap_array(results?))
