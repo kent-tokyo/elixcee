@@ -1039,6 +1039,20 @@ impl Vm {
                 self.with_active_sheet(&range.sheet, |vm| vm.exec_stmt_inner(&stmt))
             }
             "select" | "activate" => self.select_range(range),
+            // Recalculating the whole workbook covers the range. Without this
+            // arm the literal-address fallback below re-enters here forever.
+            "calculate" => {
+                no_args(args, "Range.Calculate")?;
+                self.recalculate_all()
+            }
+            "printout" | "printpreview" => self.skip_unsupported(&format!(
+                "Range.{method}: nothing is printed when a macro runs headless"
+            )),
+            // Methods of other objects that the parser also accepts on a
+            // Range; they would recurse through the fallback the same way.
+            "showalldata" | "applyfilter" | "add2" | "setrange" | "apply" | "move" => {
+                Err(format!("Range method '{method}' is not implemented"))
+            }
             "merge" | "unmerge" => self.range_merge_method(&range, method, args),
             "autofilter" => self.range_autofilter(range, args),
             "advancedfilter" => self.range_advanced_filter(range, args),
