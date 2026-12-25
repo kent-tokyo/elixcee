@@ -53,7 +53,16 @@ fn plain_number(s: &str) -> Option<f64> {
         }
         s = rest.trim_start();
     }
-    s = s.strip_prefix(['$', '¥', '￥']).unwrap_or(s);
+    if let Some(rest) = s.strip_prefix(['$', '¥', '￥']) {
+        // `$-3`: the sign may also follow the currency symbol.
+        s = match rest.strip_prefix('-') {
+            Some(rest) => {
+                sign = -sign;
+                rest
+            }
+            None => rest,
+        };
+    }
     if !s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
         return None;
     }
@@ -118,7 +127,12 @@ pub(super) fn clock(s: &str) -> Option<f64> {
     };
     let mut parts = body.split(':');
     let hour: u32 = parts.next()?.trim().parse().ok()?;
-    let minute: u32 = parts.next()?.trim().parse().ok()?;
+    let minute: u32 = match parts.next() {
+        Some(part) => part.trim().parse().ok()?,
+        // `5 PM` needs no minutes, but a bare number is not a time.
+        None if pm.is_some() => 0,
+        None => return None,
+    };
     let second: f64 = match parts.next() {
         Some(part) => part.trim().parse().ok()?,
         None => 0.0,
