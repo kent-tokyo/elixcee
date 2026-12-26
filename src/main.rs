@@ -94,7 +94,7 @@ fn usage() -> ! {
          \x20              bare or Module.Sub-qualified)\n\
          \n\
          Options:\n\
-           --file <path>    Load cell data from spreadsheet (.xlsx / .xlsm / .ods)\n\
+           --file <path>    Load cell data from spreadsheet (.xlsx, .xls, .ods, .csv, ...)\n\
            --sheet <name>   Active sheet name (default: first sheet in --file)\n\
            --external-links <preserve|reject>  External-link policy (default: preserve; never fetches URLs)\n\
            --output <path>  Save result cells to spreadsheet (.xlsx / .xlsm / .ods)\n\

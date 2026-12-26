@@ -2104,7 +2104,7 @@ def load_workbook(
     cancellation: Optional[ReadCancellation] = None,
     external_links: str = "preserve",
 ) -> Vm:
-    """Load an ``.xlsx``, ``.xlsm``, or ``.ods`` file into a new :class:`Vm`.
+    """Load a workbook (``.xlsx``, ``.xls``, ``.ods``, ``.csv``, ...) into a new :class:`Vm`.
 
     The VBA source is **not** extracted from the file — pass it separately to
     :meth:`Vm.run`.
@@ -2149,7 +2149,7 @@ def read_values(
     Parameters
     ----------
     path:
-        Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+        Path to a workbook (``.xlsx``, ``.xlsm``, ``.xls``, ``.ods``, ``.csv``, ...).
     sheet:
         Sheet name (case-insensitive). Defaults to the first sheet. An unknown
         name raises :exc:`ValueError`.

@@ -122,10 +122,10 @@ impl Vm {
                 cells.array_formulas = positions;
             }
         }
-        if reader::is_legacy_path(path) {
+        if reader::lacks_ooxml_parts(path) {
             self.queue_loaded_number_formats_for_save();
         }
-        if reader::is_legacy_path(path) {
+        if reader::lacks_ooxml_parts(path) {
             self.binary_source_defined_names = defined_names.clone();
             self.binary_source_sheet_order = self.sheet_order.clone();
         }
@@ -176,7 +176,7 @@ impl Vm {
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
         self.loaded_named_ranges.clear();
         self.scoped_named_ranges.clear();
-        if reader::is_legacy_path(path) {
+        if reader::lacks_ooxml_parts(path) {
             let declarations = reader::binary_defined_names(path)?;
             self.binary_source_defined_names = declarations.clone();
             self.binary_source_sheet_order = self.sheet_order.clone();

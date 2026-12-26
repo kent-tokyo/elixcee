@@ -17,7 +17,8 @@ elixcee diagnose-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>] [--c
 
 Run-mode's last positional argument is the macro name. Source is UTF-8 text;
 exported `.cls` files are class modules, alongside standard `.bas` sources
-(and plain `.vbs`/`.txt`). Workbook input is `.xlsx`, `.xlsm`, or `.ods`.
+(and plain `.vbs`/`.txt`). Workbook input is any readable format (see the
+README, "Input formats").
 Loading a workbook does not extract and execute its embedded VBA automatically.
 
 `--input <text>` answers the next `InputBox`/`Application.InputBox` call; repeat

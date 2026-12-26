@@ -380,15 +380,7 @@ fn read_values_impl(
 ) -> Result<SheetValues, String> {
     let mut budget = ReadBudget::new(options)?;
     budget.check()?;
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|value| value.to_str());
-    if !extension.is_some_and(|value| {
-        ["xlsx", "xlsm", "xltx", "xltm"]
-            .iter()
-            .any(|known| value.eq_ignore_ascii_case(known))
-    }) || !super::foreign::starts_like_zip(path)?
-    {
+    if !super::has_ooxml_extension(path) || !super::foreign::starts_like_zip(path)? {
         // .ods, .xls/.xlsb, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
         let mut sheets = super::read_workbook_with_options(path, options)?;

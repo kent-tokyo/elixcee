@@ -91,7 +91,7 @@ These are registered security divergences whether content came from a file or a 
 
 ## Safe input paths
 
-The native path reader accepts .xlsx, .xlsm, and .ods, case-insensitively.
+The native path reader accepts `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`, `.xls`, `.xlsb`, `.xlt`, `.xla`, `.ods`, `.ots`, `.fods`, `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm` and SpreadsheetML 2003 `.xml`, case-insensitively.
 Unsupported/missing extensions are rejected before opening the file.
 The extension-independent buffer API reads an in-memory OOXML ZIP.
 The VM preserves the reader's path-minimizing unsupported-extension error;

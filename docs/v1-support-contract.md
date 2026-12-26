@@ -13,8 +13,9 @@ Use [CHANGELOG](../CHANGELOG.md) to identify changes by version.
   versioned public `@elixcee/xlsx` package uses the WASM reader but has its own workbook
   facade and writer; native preservation and VBA APIs do not automatically apply.
 - Workbook coordinates are 1-based in the VBA and Python-facing APIs.
-- The supported input formats are `.xlsx`, `.xlsm`, and `.ods`, subject to the
-  reader and model limits in [docs/limits.md](limits.md).
+- The covered input formats are `.xlsx`, `.xlsm`, and `.ods`, subject to the
+  reader and model limits in [docs/limits.md](limits.md). Other readable formats (see the README) are outside this
+  contract.
 - Data-processing VBA constructs, formulas, ranges, multiple worksheets,
   the documented built-in `Collection` and class-module subsets, structured
   diagnostics, and documented workbook editing operations are

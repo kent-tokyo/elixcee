@@ -169,7 +169,7 @@ fn ods_parse_reads_date_and_time_cells_as_serials() {
 </table:table-row>
 </table:table>
 </office:spreadsheet>"#;
-    let sheets = ods_parse(xml);
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
     let cells = &sheets[0].cells;
     assert_eq!(cells.get(&(1, 1)), Some(&SheetCell::Integer(46327)));
     assert_eq!(cells.get(&(1, 2)), Some(&SheetCell::Float(46327.75)));
@@ -259,7 +259,7 @@ fn ods_parse_reads_column_and_row_span_into_a_merged_range() {
 </table:table-row>
 </table:table>
 </office:spreadsheet>"#;
-    let sheets = ods_parse(xml);
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
     assert_eq!(sheets[0].merged_ranges, vec![((1, 1), (1, 3))]);
 }
 
@@ -272,7 +272,7 @@ fn ods_parse_ordinary_cells_have_no_merged_ranges() {
 </table:table-row>
 </table:table>
 </office:spreadsheet>"#;
-    let sheets = ods_parse(xml);
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
     assert!(sheets[0].merged_ranges.is_empty());
 }
 
@@ -289,7 +289,7 @@ fn ods_parse_skips_column_position_past_a_repeated_empty_cell_run() {
 </table:table-row>
 </table:table>
 </office:spreadsheet>"#;
-    let sheets = ods_parse(xml);
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
     assert!(!sheets[0].cells.contains_key(&(1, 2)));
     match sheets[0].cells.get(&(1, 6)) {
         Some(SheetCell::Integer(v)) => assert_eq!(*v, 42),
@@ -298,7 +298,7 @@ fn ods_parse_skips_column_position_past_a_repeated_empty_cell_run() {
 }
 
 #[test]
-fn ods_parse_skips_row_position_past_a_repeated_empty_row_run() {
+fn ods_parse_fills_every_repeated_row_and_continues_after_them() {
     let xml = r#"<office:spreadsheet>
 <table:table table:name="Sheet1">
 <table:table-row table:number-rows-repeated="4">
@@ -309,8 +309,11 @@ fn ods_parse_skips_row_position_past_a_repeated_empty_row_run() {
 </table:table-row>
 </table:table>
 </office:spreadsheet>"#;
-    let sheets = ods_parse(xml);
-    assert!(!sheets[0].cells.contains_key(&(2, 1)));
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
+    // All four repeated rows hold the value, and the next row follows them.
+    for row in 1..=4 {
+        assert!(sheets[0].cells.contains_key(&(row, 1)), "row {row}");
+    }
     match sheets[0].cells.get(&(5, 1)) {
         Some(SheetCell::Integer(v)) => assert_eq!(*v, 7),
         other => panic!("expected Integer(7) at (5,1), got {:?}", other.is_some()),

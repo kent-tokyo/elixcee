@@ -95,7 +95,7 @@ pub(super) fn run_macro(
 /// Parameters
 /// ----------
 /// path : str
-///     Path to an ``.xlsx``, ``.xlsm`` or ``.ods`` file.
+///     Path to a workbook (``.xlsx``, ``.xlsm``, ``.xls``, ``.ods``, ``.csv``, ...).
 /// sheet : str, optional
 ///     Sheet name (case-insensitive). Defaults to the first sheet.
 /// max_work_units : int, optional
@@ -241,7 +241,7 @@ pub(super) fn values_to_py(
 /// Parameters
 /// ----------
 /// path : str
-///     Path to the spreadsheet file (.xlsx, .xlsm, or .ods).
+///     Path to the spreadsheet file (.xlsx, .xls, .ods, .csv, ...).
 /// sheet : str, optional
 ///     Sheet name to read. Defaults to the first sheet.
 /// on_msgbox : str, optional
@@ -299,6 +299,15 @@ pub(super) fn load_workbook(
             ));
         }
 
+        // The core reads text or HTML saved under an OOXML name; Python
+        // callers keep getting an error for it (openpyxl raises
+        // InvalidFileException).
+        if reader::has_ooxml_extension(path) && reader::lacks_ooxml_parts(path) {
+            return Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(format!(
+                "{path} is not an Office Open XML package"
+            )));
+        }
+
         let mut vm = Vm::new();
         vm.error_on_msgbox = on_msgbox == "error";
         vm.external_links_policy = external_links;
@@ -308,7 +317,7 @@ pub(super) fn load_workbook(
         );
         vm.populate_from_loaded(sheets);
         vm.set_loaded_opaque_errors(workbook.opaque_errors);
-        if reader::is_legacy_path(path) {
+        if reader::lacks_ooxml_parts(path) {
             vm.queue_loaded_number_formats_for_save();
         }
         vm.loaded_workbook_path = Some(path.to_string());

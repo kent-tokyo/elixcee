@@ -21,6 +21,8 @@ pub(crate) enum SourceFormat {
     Xlsx,
     /// An OpenDocument spreadsheet (`content.xml`).
     Ods,
+    /// A flat (single XML file) OpenDocument spreadsheet.
+    FlatOds,
     /// A binary Office Open XML package (`xl/workbook.bin`).
     Xlsb,
     /// An Excel 97–2003 OLE compound file with a `Workbook`/`Book` stream.
@@ -71,6 +73,7 @@ fn describe(format: SourceFormat) -> &'static str {
     match format {
         SourceFormat::Xlsx => "an .xlsx workbook",
         SourceFormat::Ods => "an OpenDocument (.ods) spreadsheet",
+        SourceFormat::FlatOds => "a flat OpenDocument (.fods) spreadsheet",
         SourceFormat::Xlsb => "a binary (.xlsb) workbook",
         SourceFormat::Xls => "an Excel 97-2003 (.xls) workbook",
         SourceFormat::Html => "an HTML table",
@@ -125,6 +128,11 @@ pub(crate) fn detect(path: &str) -> Result<SourceFormat, String> {
     let text = decode_head(&head);
     let lower = text.trim_start().to_ascii_lowercase();
     if lower.starts_with("<?xml") || lower.starts_with("<workbook") {
+        if lower.contains("<office:document")
+            && lower.contains("application/vnd.oasis.opendocument.spreadsheet")
+        {
+            return Ok(SourceFormat::FlatOds);
+        }
         if lower.contains("urn:schemas-microsoft-com:office:spreadsheet") {
             return Ok(SourceFormat::SpreadsheetMl);
         }
@@ -393,23 +401,68 @@ fn check_cells(
 
 // ── CSV / TSV ────────────────────────────────────────────────────────────────
 
+/// A CSV/TSV/TXT file opened under its own name: `.tsv`/`.tab` are
+/// tab-separated, and values are typed as `elixcee convert` types them.
+pub(crate) fn read_delimited(
+    path: &str,
+    options: &ReadOptions,
+) -> Result<Vec<WorkbookSheet>, String> {
+    let tab = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tsv") || e.eq_ignore_ascii_case("tab"));
+    read_text_with(path, options, tab.then_some('\t'), file_field_cell)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn file_field_cell(text: &str) -> Option<SheetCell> {
+    use crate::types::Variant;
+    match crate::delimited::convert_field(text, true) {
+        Variant::Empty | Variant::Null => None,
+        Variant::Integer(n) => Some(SheetCell::Integer(n)),
+        Variant::Float(f) => Some(SheetCell::Float(f)),
+        Variant::Boolean(b) => Some(SheetCell::Bool(b)),
+        Variant::Str(s) => (!s.is_empty()).then_some(SheetCell::Str(s)),
+        _ => Some(SheetCell::Str(text.to_string().into())),
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn file_field_cell(text: &str) -> Option<SheetCell> {
+    typed_text_cell(text)
+}
+
+/// Delimited text saved under another format's name (`.xls` and the like).
 pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    read_text_with(path, options, None, typed_text_cell)
+}
+
+fn read_text_with(
+    path: &str,
+    options: &ReadOptions,
+    delimiter: Option<char>,
+    typed: fn(&str) -> Option<SheetCell>,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut budget = ReadBudget::new(options)?;
     let bytes = read_all(path, &mut budget)?;
     let text = decode_text(path, &bytes, None)?;
-    let delimiter = guess_delimiter(&text);
+    let delimiter = delimiter.unwrap_or_else(|| guess_delimiter(&text));
     let mut cells = HashMap::new();
     let (mut row, mut col) = (1u32, 1u32);
     let mut field = String::new();
     let mut chars = text.chars().peekable();
     let mut quoted = false;
     let mut at_field_start = true;
-    let mut push = |row: u32, col: u32, field: &mut String, quoted_field: bool| {
+    let push = |cells: &mut HashMap<(u32, u32), SheetCell>,
+                row: u32,
+                col: u32,
+                field: &mut String,
+                quoted_field: bool| {
         let value = std::mem::take(field);
         let cell = if quoted_field {
             (!value.is_empty()).then_some(SheetCell::Str(value.into()))
         } else {
-            typed_text_cell(&value)
+            typed(&value)
         };
         if let Some(cell) = cell {
             cells.insert((row, col), cell);
@@ -437,7 +490,7 @@ pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
                 at_field_start = false;
             }
             c if c == delimiter => {
-                push(row, col, &mut field, field_was_quoted);
+                push(&mut cells, row, col, &mut field, field_was_quoted);
                 col += 1;
                 at_field_start = true;
                 field_was_quoted = false;
@@ -446,13 +499,16 @@ pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                push(row, col, &mut field, field_was_quoted);
+                push(&mut cells, row, col, &mut field, field_was_quoted);
                 row += 1;
                 col = 1;
                 at_field_start = true;
                 field_was_quoted = false;
                 if row.is_multiple_of(4096) {
                     budget.check()?;
+                }
+                if row.is_multiple_of(1024) {
+                    validate_sheet_model_within(path, cells.len(), 0, &budget.limits)?;
                 }
             }
             c => {
@@ -461,7 +517,7 @@ pub(crate) fn read_text(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
             }
         }
     }
-    push(row, col, &mut field, field_was_quoted);
+    push(&mut cells, row, col, &mut field, field_was_quoted);
     let name = sheet_name_from_path(path);
     check_cells(&name, &cells, &budget)?;
     Ok(vec![plain_sheet(name, cells, Vec::new(), HashMap::new())])

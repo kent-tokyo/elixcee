@@ -184,7 +184,7 @@ fn ods_sheets_always_have_no_sheet_id() {
 <table:table table:name="Sheet1"></table:table>
 <table:table table:name="Sheet2"></table:table>
 </office:spreadsheet></office:body>"#;
-    let sheets = ods_parse(xml);
+    let sheets = ods_parse(xml, 5_000_000).unwrap();
     assert_eq!(sheets.len(), 2);
     assert!(sheets.iter().all(|s| s.sheet_id.is_none()));
 }

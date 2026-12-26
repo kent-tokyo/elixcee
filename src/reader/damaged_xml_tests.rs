@@ -107,7 +107,7 @@ fn part_parsers_never_panic_on_damaged_xml() {
         runs += 1;
     }
     for broken in damaged(ODS) {
-        black_box(ods_parse(&broken).len());
+        black_box(ods_parse(&broken, 5_000_000).map(|s| s.len()).ok());
         runs += 1;
     }
     for duration in [
