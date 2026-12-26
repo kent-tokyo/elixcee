@@ -299,6 +299,15 @@ pub(super) fn load_workbook(
             ));
         }
 
+        // The core reads text or HTML saved under an OOXML name; Python
+        // callers keep getting an error for it (openpyxl raises
+        // InvalidFileException).
+        if reader::has_ooxml_extension(path) && reader::lacks_ooxml_parts(path) {
+            return Err(PyErr::new::<pyo3::exceptions::PyIOError, _>(format!(
+                "{path} is not an Office Open XML package"
+            )));
+        }
+
         let mut vm = Vm::new();
         vm.error_on_msgbox = on_msgbox == "error";
         vm.external_links_policy = external_links;
