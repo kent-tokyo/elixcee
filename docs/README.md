@@ -1,11 +1,11 @@
 # Documentation map
 
-Documentation version: **1.3.2**. API/coverage pages describe this version;
+Documentation version: **1.4.0**. API/coverage pages describe this version;
 dated benchmark records retain their original baseline and source hashes.
 The JavaScript browser/Node package is versioned independently and published as
 `@elixcee/xlsx`.
-The current branch may contain unreleased changes; the published 1.3.2
-contract ends at the `[1.3.2]` section of the changelog.
+The current branch may contain unreleased changes; the published 1.4.0
+contract ends at the `[1.4.0]` section of the changelog.
 For what changed in each release, see the [changelog](../CHANGELOG.md).
 
 elixcee is a headless Excel workbook automation runtime. Its native contract

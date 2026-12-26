@@ -85,7 +85,7 @@ checksum = "78e4f79b296fbaab6ce2e22d52cb4c7f010fe0ebe7a32e34fa25885fd797bd02"
 
 [[package]]
 name = "elixcee"
-version = "1.3.2"
+version = "1.4.0"
 dependencies = [
  "crc32fast",
  "elixcee-types",

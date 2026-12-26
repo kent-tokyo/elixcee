@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
 ### Changed
 - In a workbook loaded from `.xlsx`/`.xlsm`, a formula that is not an array
   formula now takes one cell of a range where one value is wanted (implicit
@@ -11,8 +13,16 @@ All notable changes to this project are documented in this file, following the [
   set after loading and array formulas keep their array results.
 - Exact-match lookups tell `0.1+0.2` from `0.3`, and `VLOOKUP`/`HLOOKUP` accept
   wildcards.
+- Faster: loops, arithmetic and `If`, string functions, function calls, array
+  elements, user-defined type fields, `UsedRange`, AutoFilter, Find, Sort, and
+  reading and writing ranges.
 
 ### Fixed
+- `Range(...).Calculate` recalculates. It and other methods a range does not
+  support, such as `Range(...).Add` or `.Move`, used to overflow the stack and
+  crash the process; the unsupported ones now report "not implemented", and
+  `Range(...).PrintOut` is skipped as on a worksheet. A `With` block on an
+  AutoFilter object no longer crashes.
 - `repair` and CSV/TSV export replace an existing output file only after the new
   file is complete. A failure part way used to leave the old file damaged.
 - Closer to Excel: `LINEST` with columns far from zero, `BESSELJ`/`BESSELY` of
