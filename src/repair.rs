@@ -94,8 +94,7 @@ pub fn repair_path(input: &str, output: &str, overwrite: bool) -> Result<RepairO
     }
     let bytes = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
     let outcome = repair_bytes(&bytes)?;
-    crate::save::reject_symlink_output(output)?;
-    std::fs::write(output, &outcome.bytes).map_err(|e| format!("{output}: {e}"))?;
+    crate::save::replace_output(output, &outcome.bytes).map_err(|e| format!("{output}: {e}"))?;
     Ok(outcome)
 }
 

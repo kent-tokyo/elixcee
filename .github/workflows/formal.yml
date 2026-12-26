@@ -28,7 +28,7 @@ jobs:
       - name: Model check
         working-directory: formal/tla
         run: |
-          for spec in EditHistory ParallelZip; do
+          for spec in EditHistory ParallelZip SafeSave ChangeLog; do
             java -cp /tmp/tla2tools.jar tlc2.TLC -config "$spec.cfg" "$spec.tla"
           done
 
