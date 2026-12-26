@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Changed
+- `RowReader` (and Python's `open_stream`) reads large sheets faster: cells are
+  scanned on a second thread between decompression and the caller, and the
+  usual `r`, `s` and `t` cell attributes take a shortcut, which other `.xlsx`
+  reads use too. A 200,000 × 8 sheet takes 0.24 s
+  instead of 0.35 s on four cores, 0.44 s instead of 0.58 s on one (#221).
+
 ## [1.4.0] - 2026-12-26
 
 ### Changed

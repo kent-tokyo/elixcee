@@ -1043,9 +1043,9 @@ struct Scanner<'a> {
     /// Typed reads: `date_xfs[s]` marks a cell style that shows dates, so
     /// its numbers become `FastCell::Date`. Empty otherwise.
     date_xfs: &'a [bool],
-    /// Streaming rows ([`scan_row`]): each pushed cell's `(style, iso_date,
+    /// Streaming rows ([`scan_rows`]): each pushed cell's `(style, iso_date,
     /// error)`, parallel to `cells`; `t="d"` cells are then kept as text.
-    row_meta: Option<Vec<(u32, bool, bool)>>,
+    row_meta: Option<Vec<RowCellMeta>>,
 }
 
 /// What the full reader records from `<sheetData>` besides values, with the
@@ -1070,6 +1070,17 @@ struct FullState<'a> {
     array_formulas: std::collections::HashSet<(u32, u32)>,
     style_ids: HashMap<(u32, u32), u32>,
     raw_style_indices: HashMap<(u32, u32), u32>,
+}
+
+/// A `<c>` start tag: its position, style and type attributes.
+#[derive(Default)]
+struct CellStart<'a> {
+    self_close: bool,
+    r: Option<&'a str>,
+    s: Option<&'a str>,
+    t: Option<&'a str>,
+    /// Number of attributes, for the read budget.
+    count: usize,
 }
 
 /// The attributes of a `<c>` (or `<v>`/`<t>`) start tag this reader cares
@@ -1322,6 +1333,83 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
+    }
+
+    /// The attributes of a `<c` start tag: [`Self::cell_attrs`] with a
+    /// shortcut for the form nearly every writer produces.
+    #[inline(always)]
+    fn cell_start(&mut self) -> Option<CellStart<'a>> {
+        if let Some(start) = self.plain_cell_start() {
+            return Some(start);
+        }
+        let (self_close, attrs, count) = self.cell_attrs()?;
+        Some(CellStart {
+            self_close,
+            r: attrs.r,
+            s: attrs.s,
+            t: attrs.t,
+            count,
+        })
+    }
+
+    /// Only `r`, `s` and `t`, each at most once, written ` name="value"` with
+    /// a short value free of entities. Anything else is `None` with nothing
+    /// consumed, for `cell_attrs` to judge.
+    #[inline(always)]
+    fn plain_cell_start(&mut self) -> Option<CellStart<'a>> {
+        const MAX_VALUE: usize = 24;
+        let b = self.b;
+        let mut i = self.pos;
+        let mut start = CellStart::default();
+        loop {
+            match b.get(i..)? {
+                [b'>', ..] => {
+                    self.pos = i + 1;
+                    return Some(start);
+                }
+                [b'/', b'>', ..] => {
+                    self.pos = i + 2;
+                    start.self_close = true;
+                    return Some(start);
+                }
+                [b' ', name, b'=', b'"', value @ ..] => {
+                    let slot = match name {
+                        b'r' => &mut start.r,
+                        b's' => &mut start.s,
+                        b't' => &mut start.t,
+                        _ => return None,
+                    };
+                    let len = value
+                        .iter()
+                        .take(MAX_VALUE)
+                        .position(|&c| matches!(c, b'"' | b'&' | b'<'))?;
+                    if value[len] != b'"' || slot.is_some() {
+                        return None;
+                    }
+                    let from = i + 4;
+                    *slot = Some(&self.s[from..from + len]);
+                    start.count += 1;
+                    i = from + len + 1;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The rest of a start tag that usually has no attributes (`<v>`, `<is>`,
+    /// `<t>`): `(self_closing, has_r_or_t, preserve_space)`.
+    #[inline(always)]
+    fn value_start(&mut self) -> Option<(bool, bool, bool)> {
+        if self.eat(b">") {
+            return Some((false, false, false));
+        }
+        let (self_close, attrs, count) = self.cell_attrs()?;
+        self.attributes += count;
+        Some((
+            self_close,
+            attrs.r.is_some() || attrs.t.is_some(),
+            attrs.space == Some("preserve"),
+        ))
     }
 
     /// Text up to the next `<`, as a byte range.
@@ -1637,9 +1725,9 @@ impl<'a> Scanner<'a> {
 
     /// One `<c ...>...</c>`, the `<c` already consumed.
     fn cell(&mut self) -> Option<()> {
-        let (self_close, attrs, count) = self.cell_attrs()?;
+        let attrs = self.cell_start()?;
         self.elements += 1;
-        self.attributes += count;
+        self.attributes += attrs.count;
         let (row, col) = parse_cell_ref(attrs.r?)?;
         if row == 0 || col == 0 {
             return None;
@@ -1656,7 +1744,7 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
-        if self_close {
+        if attrs.self_close {
             return Some(());
         }
         let mut value: Option<(usize, usize, bool)> = None; // <v> text range, preserve
@@ -1675,15 +1763,14 @@ impl<'a> Scanner<'a> {
                     if value.is_some() || inline.is_some() || !self.name_ends() {
                         return None;
                     }
-                    let (self_close, v_attrs, count) = self.cell_attrs()?;
+                    let (self_close, typed, preserve) = self.value_start()?;
                     self.elements += 1;
-                    self.attributes += count;
-                    if self_close || v_attrs.r.is_some() || v_attrs.t.is_some() {
+                    if self_close || typed {
                         return None;
                     }
                     let (start, end) = self.text()?;
                     self.close_tag(b"v")?;
-                    value = Some((start, end, v_attrs.space == Some("preserve")));
+                    value = Some((start, end, preserve));
                 }
                 b'f' => {
                     self.pos += 1;
@@ -1718,9 +1805,8 @@ impl<'a> Scanner<'a> {
                     if kind != "inlineStr" || value.is_some() || inline.is_some() {
                         return None;
                     }
-                    let (self_close, count) = self.tag_attrs()?;
+                    let (self_close, ..) = self.value_start()?;
                     self.elements += 1;
-                    self.attributes += count;
                     if self_close {
                         return None;
                     }
@@ -1728,10 +1814,9 @@ impl<'a> Scanner<'a> {
                     if !self.eat(b"<t") || !self.name_ends() {
                         return None;
                     }
-                    let (t_close, t_attrs, count) = self.cell_attrs()?;
+                    let (t_close, typed, _) = self.value_start()?;
                     self.elements += 1;
-                    self.attributes += count;
-                    if t_close || t_attrs.r.is_some() || t_attrs.t.is_some() {
+                    if t_close || typed {
                         return None;
                     }
                     inline = Some(self.text()?);
@@ -2152,51 +2237,54 @@ impl CellList {
     }
 }
 
-/// One cell of a row from [`scan_row`].
+/// What a cell carries besides its value: its `s` (0 when absent), whether
+/// it is a `t="d"` cell (its ISO 8601 text kept as a string), and whether it
+/// is a `t="e"` one (an error code, classic or not).
+type RowCellMeta = (u32, bool, bool);
+
+/// A row from [`scan_rows`].
 #[cfg(not(target_family = "wasm"))]
-pub(super) struct ScannedCell {
-    pub(super) col: u32,
-    pub(super) cell: FastCell,
-    /// The cell's `s` (0 when absent).
-    pub(super) style: u32,
-    /// A `t="d"` cell, its ISO 8601 text kept as a string.
-    pub(super) iso_date: bool,
-    /// A `t="e"` cell (an error code, classic or not).
-    pub(super) error: bool,
+pub(super) struct ScannedRow {
+    pub(super) number: u32,
+    /// Its widest column, 0 without cells.
+    pub(super) max_col: u32,
+    /// Its cells in [`ScannedRows::cells`], in document order.
+    pub(super) cells: std::ops::Range<usize>,
 }
 
-/// A row from [`scan_row`]: its number, its cells in document order, and the
-/// decoded strings `FastCell::Owned` points into.
+/// The rows of one batch, decoded by the byte scanner. Values point into the
+/// scanned text, `owned` or the shared strings, so nothing is allocated per
+/// cell except for text with entities or escapes.
 #[cfg(not(target_family = "wasm"))]
-pub(super) type ScannedRow = (u32, Vec<ScannedCell>, Vec<String>);
+#[derive(Default)]
+pub(super) struct ScannedRows {
+    /// One per row given to [`scan_rows`]; `None` for a row that needs the
+    /// full reader.
+    pub(super) rows: Vec<Option<ScannedRow>>,
+    /// `(row, column, value)` of every cell.
+    pub(super) cells: Vec<(u32, u32, FastCell)>,
+    /// Parallel to `cells`.
+    pub(super) meta: Vec<RowCellMeta>,
+    /// Decoded strings `FastCell::Owned` points into.
+    pub(super) owned: Vec<String>,
+}
 
-/// Fast path of the streaming row reader ([`super::rows::RowReader`]): one
-/// `<row r="N">…</row>` element, decoded by the byte scanner into
-/// `(column, value)` pairs in document order.
+/// Fast path of the streaming row reader ([`super::rows::RowReader`]): the
+/// `<row r="N">…</row>` elements at `ranges` of `xml`, decoded by the byte
+/// scanner.
 ///
-/// Returns `None` whenever the row is anything but the plain shape the
+/// A row comes back as `None` whenever it is anything but the plain shape the
 /// scanner handles: no or non-numeric `r`, a cell of another row, any
 /// unusual markup, control characters or `<!`, a shared-string index out of
 /// range. The caller then parses the row with the full reader, which gives
 /// the same values for every row accepted here and its own errors for the
 /// rest.
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
-    // No `!` here, unlike `check_preamble`: error codes such as `#SPILL!`
-    // contain one, and the scanner itself gives up at any `<!` (comments,
-    // CDATA).
-    fn suspicious(b: u8) -> bool {
-        (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r') | (b == 0x7F) | (b == 0xC2)
-    }
-    let bytes = xml.as_bytes();
-    let (blocks, remainder) = bytes.as_chunks::<64>();
-    if blocks
-        .iter()
-        .any(|block| block.iter().fold(false, |acc, &b| acc | suspicious(b)))
-        || remainder.iter().any(|&b| suspicious(b))
-    {
-        return None;
-    }
+pub(super) fn scan_rows(
+    xml: &str,
+    ranges: impl ExactSizeIterator<Item = (usize, usize)>,
+    shared_len: usize,
+) -> ScannedRows {
     let budget = ReadBudget {
         max_work_units: None,
         deadline: None,
@@ -2204,61 +2292,103 @@ pub(super) fn scan_row(xml: &str, shared_len: usize) -> Option<ScannedRow> {
         consumed: 0,
         limits: super::ReadLimits::default(),
     };
-    let mut sc = Scanner::with_capacity(xml, 0, shared_len, &budget, 16);
-    sc.row_meta = Some(Vec::with_capacity(16));
-    sc.skip_ws();
-    if !sc.eat(b"<row") || !sc.name_ends() {
-        return None;
-    }
-    let (self_close, attrs, _) = sc.cell_attrs()?;
-    let r = attrs.r?;
-    if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let number: u32 = r.parse().ok()?;
-    if number == 0 {
-        return None;
-    }
-    if !self_close {
-        loop {
-            sc.skip_to_tag()?;
-            sc.pos += 1;
-            match sc.b.get(sc.pos) {
-                Some(b'c') => {
-                    sc.pos += 1;
-                    if !sc.name_ends() {
-                        return None;
-                    }
-                    sc.cell()?;
-                }
-                Some(b'/') => {
-                    sc.pos -= 1;
-                    sc.close_tag(b"row")?;
-                    break;
-                }
-                _ => return None,
+    let mut rows = Vec::with_capacity(ranges.len());
+    let mut sc = Scanner::with_capacity(xml, 0, shared_len, &budget, 0);
+    sc.row_meta = Some(Vec::new());
+    for (start, end) in ranges {
+        let (cells, owned) = (sc.cells.len(), sc.owned.len());
+        // Offsets stay relative to `xml`; the row's end is the scanner's.
+        sc.s = &xml[..end];
+        sc.b = sc.s.as_bytes();
+        sc.pos = start;
+        let row = sc.stream_row(cells);
+        if row.is_none() {
+            sc.cells.truncate(cells);
+            sc.owned.truncate(owned);
+            if let Some(meta) = sc.row_meta.as_mut() {
+                meta.truncate(cells);
             }
         }
+        rows.push(row);
     }
-    sc.skip_ws();
-    if sc.pos != bytes.len() {
-        return None;
+    ScannedRows {
+        rows,
+        cells: sc.cells,
+        meta: sc.row_meta.unwrap_or_default(),
+        owned: sc.owned,
     }
-    let meta = sc.row_meta.take().unwrap_or_default();
-    let mut cells = Vec::with_capacity(sc.cells.len());
-    for ((row, col, cell), (style, iso_date, error)) in sc.cells.into_iter().zip(meta) {
-        if row != number {
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Scanner<'_> {
+    /// The `<row>` element from `pos` to the end of the text, for
+    /// [`scan_rows`]; its cells are pushed from index `first_cell` on.
+    fn stream_row(&mut self, first_cell: usize) -> Option<ScannedRow> {
+        // No `!` here, unlike `check_preamble`: error codes such as `#SPILL!`
+        // contain one, and the scanner itself gives up at any `<!` (comments,
+        // CDATA).
+        fn suspicious(b: u8) -> bool {
+            (b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r') | (b == 0x7F) | (b == 0xC2)
+        }
+        let (blocks, remainder) = self.b[self.pos..].as_chunks::<64>();
+        if blocks
+            .iter()
+            .any(|block| block.iter().fold(false, |acc, &b| acc | suspicious(b)))
+            || remainder.iter().any(|&b| suspicious(b))
+        {
             return None;
         }
-        cells.push(ScannedCell {
-            col,
-            cell,
-            style,
-            iso_date,
-            error,
-        });
+        self.skip_ws();
+        if !self.eat(b"<row") || !self.name_ends() {
+            return None;
+        }
+        let (self_close, attrs, _) = self.cell_attrs()?;
+        let r = attrs.r?;
+        if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number: u32 = r.parse().ok()?;
+        if number == 0 {
+            return None;
+        }
+        if !self_close {
+            loop {
+                self.skip_to_tag()?;
+                self.pos += 1;
+                match self.b.get(self.pos) {
+                    Some(b'c') => {
+                        self.pos += 1;
+                        if !self.name_ends() {
+                            return None;
+                        }
+                        self.cell()?;
+                    }
+                    Some(b'/') => {
+                        self.pos -= 1;
+                        self.close_tag(b"row")?;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        self.skip_ws();
+        if self.pos != self.b.len() {
+            return None;
+        }
+        let mut max_col = 0;
+        for &(row, col, _) in &self.cells[first_cell..] {
+            if row != number {
+                return None;
+            }
+            max_col = max_col.max(col);
+        }
+        Some(ScannedRow {
+            number,
+            max_col,
+            cells: first_cell..self.cells.len(),
+        })
     }
-    Some((number, cells, sc.owned))
 }
 
 #[cfg(test)]
@@ -2332,6 +2462,52 @@ mod tests {
         let fast = scan(&xml, shared).unwrap_or_else(|| panic!("fell back for {body}"));
         let full = full_map(xlsx_sheet_cells(&xml, shared, &[]).cells);
         assert_eq!(as_map(&fast), full, "{body}");
+    }
+
+    /// The `<c` shortcut agrees with the general attribute parser wherever
+    /// it applies, and leaves everything unusual to it.
+    #[test]
+    fn plain_cell_starts_match_the_general_parser() {
+        let budget = ReadBudget::new(&ReadOptions::default()).unwrap();
+        let cases = [
+            (r#" r="A1">"#, true),
+            (r#" r="A1" s="12" t="inlineStr"/>"#, true),
+            (r#" t="s" r="A1">"#, true),
+            (">", true),
+            (r#" r="" s="">"#, true),
+            (r#" r="A1"  s="1">"#, false),
+            (r#" r='A1'>"#, false),
+            (r#" r = "A1">"#, false),
+            (r#" r="A1" cm="1">"#, false),
+            (r#" r="A1" r="A2">"#, false),
+            (r#" r="&#65;1">"#, false),
+            (r#" r="A<1">"#, false),
+            (r#" r="A1" />"#, false),
+            (r#" s="1234567890123456789012345">"#, false),
+            (r#" r="A1"#, false),
+            (r#" r="A1" /x>"#, false),
+            (r#" x:r="A1">"#, false),
+        ];
+        for (tag, plain) in cases {
+            let scanner = || Scanner::with_capacity(tag, 0, 0, &budget, 0);
+            let mut fast = scanner();
+            let start = fast.plain_cell_start();
+            assert_eq!(start.is_some(), plain, "{tag}");
+            let mut general = scanner();
+            let attrs = general.cell_attrs();
+            match start {
+                Some(start) => {
+                    let (self_close, attrs, count) = attrs.unwrap();
+                    assert_eq!(
+                        (start.self_close, start.r, start.s, start.t, start.count),
+                        (self_close, attrs.r, attrs.s, attrs.t, count),
+                        "{tag}"
+                    );
+                    assert_eq!(fast.pos, general.pos, "{tag}");
+                }
+                None => assert_eq!(fast.pos, 0, "{tag}"),
+            }
+        }
     }
 
     #[test]
