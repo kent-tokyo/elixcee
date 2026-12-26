@@ -26,6 +26,8 @@ needs no Lean.
 |---|---|---|
 | `EditHistory.tla` | `src/vm/history.rs` | Abort restores the workbook and both history stacks; redo reverses undo. |
 | `ParallelZip.tla` | `src/zip_out.rs` | A save reported as written has every chunk; a save never hangs, even if a compression thread panics. |
+| `SafeSave.tla` | `src/save.rs` | A failure or power loss leaves the destination as it was or complete. |
+| `ChangeLog.tla` | `src/cell_map.rs`, `WorkbookPlan::follow` | A change log that can be replayed names every changed cell. The Rust test `a_change_log_that_answers_has_every_changed_cell` checks the same on the real map. |
 
 Run with [TLC](https://github.com/tlaplus/tlaplus/releases) (`tla2tools.jar`):
 
@@ -33,9 +35,12 @@ Run with [TLC](https://github.com/tlaplus/tlaplus/releases) (`tla2tools.jar`):
 cd formal/tla
 java -cp tla2tools.jar tlc2.TLC -config EditHistory.cfg EditHistory.tla
 java -cp tla2tools.jar tlc2.TLC -config ParallelZip.cfg ParallelZip.tla
+java -cp tla2tools.jar tlc2.TLC -config SafeSave.cfg SafeSave.tla
+java -cp tla2tools.jar tlc2.TLC -config ChangeLog.cfg ChangeLog.tla
 ```
 
 Each spec keeps a switch for the behaviour before its fix, to show that the
-check can fail: set `UndoInTxn = TRUE` or `CatchPanic = FALSE` in the `.cfg`.
+check can fail: set `UndoInTxn = TRUE` (EditHistory), or `CatchPanic`,
+`Atomic`, `SyncFirst`, `StopOnBulk` or `StopWhenFull = FALSE` in the `.cfg`.
 
 A model is not the code. When the modelled code changes, update the spec.

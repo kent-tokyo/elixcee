@@ -1129,4 +1129,90 @@ mod tests {
         assert_eq!(map.get(&(2, 3)).map(value), Some(13));
         assert_eq!(map.len(), 4);
     }
+
+    /// The invariant of formal/tla/ChangeLog.tla on the real map, over every
+    /// way of changing it: while `take_log` answers, the noted cells are all
+    /// that changed.
+    #[test]
+    fn a_change_log_that_answers_has_every_changed_cell() {
+        type Copy = BTreeMap<(u32, u32), (i64, Option<String>)>;
+        let snapshot = |map: &CellMap| -> Copy {
+            map.iter()
+                .map(|(&key, c)| (key, (value(c), c.formula.clone())))
+                .collect()
+        };
+        let mut state = 11u64;
+        let mut random = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let mut map = CellMap::new();
+        let mut copy = Copy::new();
+        let mut token = map.start_log();
+        let (mut followed, mut restarted) = (0, 0);
+        for step in 0..20_000 {
+            let key = (random(30) as u32 + 1, random(5) as u32 + 1);
+            let next = cell(random(1000) as i64);
+            match random(18) {
+                0 => drop(map.remove(&key)),
+                1 => {
+                    if let Some(found) = map.get_mut(&key) {
+                        *found = next;
+                    }
+                }
+                2 => {
+                    if let Some(formula) = map.formula_mut(&key) {
+                        *formula = Some(format!("=A{step}"));
+                    }
+                }
+                3 => *map.entry(key).or_insert_with(|| next.clone()) = next.clone(),
+                4 => drop(map.entry(key).or_insert(next.clone())),
+                5 => *map.entry(key).or_default() = next.clone(),
+                6 => drop(map.entry(key).and_modify(|c| *c = next.clone())),
+                7 => {
+                    map.replace_run(key.0, key.1, 2, || next.clone());
+                }
+                8 => map.extend_sorted([(key, next)]),
+                // The bulk changes are rarer, so logs get to fill.
+                9 if step % 7 == 0 => assert!(map.insert_row_band(key.0, 2, 100)),
+                10 if step % 7 == 0 => assert!(map.delete_row_band(key.0, 2)),
+                11 if step % 7 == 0 => map.retain(|&(row, _), _| row != key.0),
+                12 if step % 7 == 0 => map.values_mut().for_each(|c| *c = next.clone()),
+                13 if step % 11 == 0 => map.clear(),
+                14 if step % 11 == 0 => map = map.clone(),
+                15 if step % 11 == 0 => drop(map.drain()),
+                // Enough writes to run past the log's limit.
+                16 if step % 101 == 0 => {
+                    for _ in 0..=super::LOG_LIMIT {
+                        map.insert(key, next.clone());
+                    }
+                }
+                _ => drop(map.insert(key, next)),
+            }
+            if random(4) != 0 {
+                continue;
+            }
+            match map.take_log(token) {
+                Some(changed) => {
+                    followed += 1;
+                    for key in changed {
+                        match map.get(&key) {
+                            Some(c) => copy.insert(key, (value(c), c.formula.clone())),
+                            None => copy.remove(&key),
+                        };
+                    }
+                    assert_eq!(copy, snapshot(&map), "step {step}");
+                }
+                None => {
+                    restarted += 1;
+                    token = map.start_log();
+                    copy = snapshot(&map);
+                }
+            }
+        }
+        // Both answers must have been exercised.
+        assert!(followed > 1000 && restarted > 100, "{followed} {restarted}");
+    }
 }

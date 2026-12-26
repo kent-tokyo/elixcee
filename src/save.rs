@@ -109,16 +109,24 @@ pub(super) fn reject_symlink_output(path: &str) -> Result<(), String> {
 /// Keeping the temporary file in the same directory preserves rename's
 /// atomicity on platforms that support replacing an existing file atomically.
 pub(super) fn write_output_atomically(path: &str, data: &[u8]) -> Result<(), String> {
+    let (temporary, file) = create_atomic_output_temp(path)?;
+    write_and_publish(path, temporary, file, data)
+}
+
+fn write_and_publish(
+    path: &str,
+    temporary: std::path::PathBuf,
+    mut file: std::fs::File,
+    data: &[u8],
+) -> Result<(), String> {
     use std::io::Write;
 
-    let (temporary, write_result) = {
-        let (temporary, mut file) = create_atomic_output_temp(path)?;
-        let write_result = file
-            .write_all(data)
-            .and_then(|_| file.flush())
-            .and_then(|_| file.sync_all());
-        (temporary, write_result)
-    }; // Close the file before cleanup or rename on native platforms.
+    let write_result = file
+        .write_all(data)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all());
+    // Close the file before cleanup or rename on native platforms.
+    drop(file);
     if let Err(error) = write_result {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("cannot write temporary output: {error}"));
@@ -128,6 +136,27 @@ pub(super) fn write_output_atomically(path: &str, data: &[u8]) -> Result<(), Str
 
 pub(super) fn create_atomic_output_temp(
     path: &str,
+) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    create_output_temp(path, 0o600)
+}
+
+/// Like [`write_output_atomically`], for plain exports (`repair`, CSV/TSV): a
+/// new file gets the usual permissions, and a destination that is not a
+/// regular file (a pipe, a device) is written to directly.
+pub(crate) fn replace_output(path: &str, data: &[u8]) -> Result<(), String> {
+    reject_symlink_output(path)?;
+    if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return std::fs::write(path, data).map_err(|error| error.to_string());
+    }
+    let (temporary, file) = create_output_temp(path, 0o666)?;
+    write_and_publish(path, temporary, file, data)
+}
+
+/// `new_mode` (Unix, before the umask) applies when `path` does not exist; an
+/// existing file's permissions are kept.
+fn create_output_temp(
+    path: &str,
+    #[cfg_attr(not(unix), allow(unused_variables))] new_mode: u32,
 ) -> Result<(std::path::PathBuf, std::fs::File), String> {
     use std::fs::OpenOptions;
 
@@ -161,7 +190,13 @@ pub(super) fn create_atomic_output_temp(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            // Not wider than the file it replaces, even before
+            // `set_permissions` below.
+            options.mode(if existing_permissions.is_some() {
+                0o600
+            } else {
+                new_mode
+            });
         }
         let file = match options.open(&temporary) {
             Ok(file) => file,

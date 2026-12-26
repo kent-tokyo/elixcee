@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file, following the [
   wildcards.
 
 ### Fixed
+- `repair` and CSV/TSV export replace an existing output file only after the new
+  file is complete. A failure part way used to leave the old file damaged.
 - Closer to Excel: `LINEST` with columns far from zero, `BESSELJ`/`BESSELY` of
   large arguments (`BESSELJ(100,2)` was wrong by 25 orders of magnitude), names
   that refer to several areas, `MROUND`, `TBILLEQ`, `PRICEMAT`/`YIELDMAT` on

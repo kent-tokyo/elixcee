@@ -3703,3 +3703,45 @@ fn merge_rect_to_a1_formats_a_multi_cell_range() {
 fn merge_rect_to_a1_formats_a_single_cell_range() {
     assert_eq!(merge_rect_to_a1(&((3, 3), (3, 3))), "C3:C3");
 }
+
+/// The case formal/tla/SafeSave.tla rules out: writing into an existing
+/// destination leaves it damaged if the write fails part way. A hard link to
+/// the old file keeps its content only when the destination is replaced.
+#[cfg(unix)]
+#[test]
+fn delimited_export_and_repair_replace_an_existing_output() {
+    let dir = std::env::temp_dir().join(format!("elixcee-replace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let source = path("in.xlsx");
+    let mut vm = Vm::new();
+    vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
+    save_xlsx_impl(&vm, &source, true, true).unwrap();
+
+    let check = |output: &str, write: &dyn Fn()| {
+        let kept = format!("{output}.old");
+        std::fs::write(output, b"old content").unwrap();
+        std::fs::hard_link(output, &kept).unwrap();
+        write();
+        assert_ne!(std::fs::read(output).unwrap(), b"old content");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old content", "{output}");
+    };
+    let csv = path("out.csv");
+    check(&csv, &|| {
+        delimited::xlsx_to_delimited(&source, &csv, None, &Default::default()).unwrap();
+    });
+    let repaired = path("out.xlsx");
+    check(&repaired, &|| {
+        repair::repair_path(&source, &repaired, true).unwrap();
+    });
+
+    // A new file gets the same permissions as any other new file.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &str| std::fs::metadata(p).unwrap().permissions().mode();
+    let plain = path("plain");
+    std::fs::write(&plain, b"x").unwrap();
+    let fresh = path("fresh.csv");
+    delimited::xlsx_to_delimited(&source, &fresh, None, &Default::default()).unwrap();
+    assert_eq!(mode(&fresh), mode(&plain));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
