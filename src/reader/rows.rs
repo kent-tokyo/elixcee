@@ -2,26 +2,26 @@
 //! time, in memory bounded by the longest row rather than by the sheet.
 //!
 //! A worker thread owns the ZIP entry, inflates it and cuts it into `<row>`
-//! elements, which reach the caller in batches (at most two batches of up to
-//! 128 rows in flight); each row is decoded on the caller's thread as the
-//! iterator advances. A sheet of any length streams in constant memory (the shared
+//! elements, which reach the caller in batches of up to 128 rows, a few
+//! batches in flight. From the second batch on, another thread scans the
+//! cells of each batch on the way; the caller's thread then only builds the
+//! values of each row as the iterator advances. A sheet of any length streams in constant memory (the shared
 //! strings table is still read whole, as every row may refer to any entry).
 //! Python's `elixcee.open_stream` is built on this reader.
 
 use elixcee_types::Text;
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, RecvTimeoutError},
+    mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
 };
 use std::time::Duration;
 
-use super::fast_values::{FastCell, format_id_is_date, scan_row};
+use super::fast_values::{FastCell, ScannedRows, format_id_is_date, scan_rows};
 use super::{
     Ev, ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, XmlIter, attr_get,
     parse_cell_ref, resolve_xlsx_target, validate_shared_string_refs,
@@ -99,14 +99,143 @@ pub struct SheetRow {
 }
 
 /// A batch of `<row>` elements cut from the worksheet by the worker thread.
-/// They are decoded on the caller's thread, so the cell strings are
-/// allocated and freed on one thread (cross-thread frees contend on the
-/// allocator's locks).
+/// Their markup may be scanned on a helper thread, but the values are built on
+/// the caller's thread, so the cell strings are allocated and freed on one
+/// thread (cross-thread frees contend on the allocator's locks).
 #[derive(Default)]
 pub(crate) struct RawRows {
     xml: Vec<u8>,
     /// `(start, end, wrap_in_sheet_data)` of each row in `xml`.
-    rows: VecDeque<(usize, usize, bool)>,
+    rows: Vec<(usize, usize, bool)>,
+    /// Rows already handed out.
+    next: usize,
+    /// `xml` as text (moved out of it) and its scanned rows, once
+    /// [`RawRows::scan`] ran on valid UTF-8.
+    scanned: Option<(String, ScannedRows)>,
+}
+
+impl RawRows {
+    /// Run the byte scanner over the rows. A batch that is not UTF-8 stays as
+    /// it is: the row to blame reports the error when its turn comes.
+    fn scan(&mut self, shared_len: usize) {
+        match String::from_utf8(std::mem::take(&mut self.xml)) {
+            Ok(text) => {
+                let ranges = self.rows.iter().map(|&(start, end, _)| (start, end));
+                let scanned = scan_rows(&text, ranges, shared_len);
+                self.scanned = Some((text, scanned));
+            }
+            Err(error) => self.xml = error.into_bytes(),
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.scanned
+            .as_ref()
+            .map_or(&self.xml, |(text, _)| text.as_bytes())
+    }
+
+    /// Decode row `index`. A row without an `r` attribute is the one after
+    /// `previous_row`. `meta` receives each cell's [`CellMeta`].
+    fn decode(
+        &self,
+        index: usize,
+        shared: &SharedStrings,
+        max_columns: usize,
+        previous_row: u32,
+        meta: &mut Vec<CellMeta>,
+    ) -> Result<SheetRow, String> {
+        meta.clear();
+        if let Some((text, scanned)) = &self.scanned
+            && let Some(row) = &scanned.rows[index]
+        {
+            check_columns(row.max_col, max_columns)?;
+            let mut cells = vec![None; row.max_col as usize];
+            meta.resize(row.max_col as usize, CellMeta::default());
+            let values = &scanned.cells[row.cells.clone()];
+            let details = &scanned.meta[row.cells.clone()];
+            for ((_, col, value), &(style, iso_date, error)) in values.iter().zip(details) {
+                let slot = (col - 1) as usize;
+                cells[slot] = Some(match *value {
+                    FastCell::Int(n) => SheetCell::Integer(n),
+                    FastCell::Float(f) | FastCell::Date(f) => SheetCell::Float(f),
+                    FastCell::Shared(index) => {
+                        SheetCell::Str(Text::from(shared.get(index as usize)))
+                    }
+                    FastCell::Slice { start, end } => {
+                        SheetCell::Str(Text::from(&text[start as usize..end as usize]))
+                    }
+                    FastCell::Owned(index) => {
+                        SheetCell::Str(Text::from(scanned.owned[index as usize].as_str()))
+                    }
+                    FastCell::Bool(b) => SheetCell::Bool(b),
+                    FastCell::Error(ref e) => SheetCell::Error(e.clone()),
+                });
+                meta[slot] = CellMeta {
+                    style,
+                    iso_date,
+                    error,
+                    ..CellMeta::default()
+                };
+            }
+            return Ok(SheetRow {
+                row: row.number,
+                cells,
+            });
+        }
+        let (start, end, wrap_in_sheet_data) = self.rows[index];
+        let xml = std::str::from_utf8(&self.bytes()[start..end])
+            .map_err(|_| "worksheet row is not valid UTF-8".to_string())?;
+        parse_row_full(
+            xml,
+            shared.list(),
+            max_columns,
+            wrap_in_sheet_data,
+            previous_row,
+            meta,
+        )
+    }
+}
+
+/// Start the thread that scans batches between the worker and the caller.
+/// Everything sent to the returned channel goes on to `out` in order. `None`
+/// (one core, or no thread to be had) leaves the scanning to the caller.
+fn spawn_scanner(out: &SyncSender<RowEvent>, shared_len: usize) -> Option<SyncSender<RowEvent>> {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return None;
+    }
+    let (tx, rx) = mpsc::sync_channel::<RowEvent>(1);
+    let out = out.clone();
+    std::thread::Builder::new()
+        .name("elixcee-row-scan".into())
+        .spawn(move || {
+            for event in rx {
+                let event = match event {
+                    RowEvent::Rows(mut rows) => {
+                        match std::panic::catch_unwind(move || {
+                            rows.scan(shared_len);
+                            rows
+                        }) {
+                            Ok(rows) => RowEvent::Rows(rows),
+                            Err(payload) => internal_error(payload.as_ref()),
+                        }
+                    }
+                    other => other,
+                };
+                let more = matches!(event, RowEvent::Rows(_));
+                if out.send(event).is_err() || !more {
+                    return;
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+fn internal_error(payload: &(dyn std::any::Any + Send)) -> RowEvent {
+    RowEvent::Internal(format!(
+        "elixcee internal error while streaming worksheet rows: {}",
+        crate::panic_payload_message(payload)
+    ))
 }
 
 /// What the most recently returned row's cells carry besides their values:
@@ -287,7 +416,7 @@ pub fn sheet_names_from_reader<R: Read + Seek>(reader: R) -> Result<Vec<String>,
 
 pub(crate) enum RowEvent {
     Row(SheetRow),
-    /// Undecoded rows in order, as the worker sends them;
+    /// Undecoded rows in order, as the threads send them;
     /// [`RowReader::next_event`] decodes and hands them out one
     /// [`RowEvent::Row`] at a time.
     Rows(RawRows),
@@ -430,9 +559,23 @@ impl RowReader {
         let cancellation = options.cancellation.clone();
         let (max_row_bytes, max_columns) = (options.max_row_bytes, options.max_columns);
         let max_entry_bytes = read_options.limits.max_zip_entry_bytes;
+        let shared_len = shared.len();
         let (tx, rx) = mpsc::sync_channel(2);
         std::thread::spawn(move || {
-            let worker_tx = tx.clone();
+            // Where events go: the caller, or from the second batch on the
+            // scanning thread, which passes them on. A sheet of one batch
+            // is not worth another thread.
+            let mut out = tx;
+            let mut batches = 0usize;
+            let mut send = |rows: RawRows| {
+                batches += 1;
+                if batches == 2
+                    && let Some(scanner) = spawn_scanner(&out, shared_len)
+                {
+                    out = scanner;
+                }
+                out.send(RowEvent::Rows(rows)).is_ok()
+            };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let stopped = || {
                     worker_stop.load(Ordering::Relaxed)
@@ -475,22 +618,21 @@ impl RowReader {
                         Err(error) => {
                             // Rows before the error still reach the caller.
                             if !batch.rows.is_empty() {
-                                let _ = worker_tx.send(RowEvent::Rows(batch));
+                                send(batch);
                             }
                             return Err(error);
                         }
                     };
                     let Some(wrap) = row else {
-                        if !batch.rows.is_empty() && worker_tx.send(RowEvent::Rows(batch)).is_err()
-                        {
+                        if !batch.rows.is_empty() && !send(batch) {
                             return Ok(false);
                         }
                         return Ok(true);
                     };
-                    batch.rows.push_back((start, batch.xml.len(), wrap));
+                    batch.rows.push((start, batch.xml.len(), wrap));
                     if batch.rows.len() >= BATCH_ROWS || batch.xml.len() >= BATCH_BYTES {
                         let full = std::mem::take(&mut batch);
-                        if worker_tx.send(RowEvent::Rows(full)).is_err() {
+                        if !send(full) {
                             return Ok(false);
                         }
                     }
@@ -503,12 +645,9 @@ impl RowReader {
                 Ok(Ok(true)) => RowEvent::Done,
                 Ok(Ok(false)) => return,
                 Ok(Err(error)) => RowEvent::Error(error),
-                Err(payload) => RowEvent::Internal(format!(
-                    "elixcee internal error while streaming worksheet rows: {}",
-                    crate::panic_payload_message(payload.as_ref())
-                )),
+                Err(payload) => internal_error(payload.as_ref()),
             };
-            let _ = tx.send(event);
+            let _ = out.send(event);
         });
         Ok(Self {
             receiver: Some(rx),
@@ -593,7 +732,7 @@ impl RowReader {
         &mut self,
         timeout: Option<Duration>,
     ) -> Result<Option<RowEvent>, RecvTimeoutError> {
-        if self.pending.rows.is_empty() {
+        if self.pending.next == self.pending.rows.len() {
             let Some(receiver) = &self.receiver else {
                 return Ok(None);
             };
@@ -604,34 +743,38 @@ impl RowReader {
                     .map_err(|_| RecvTimeoutError::Disconnected)?,
             };
             match event {
-                RowEvent::Rows(rows) => self.pending = rows,
+                RowEvent::Rows(mut rows) => {
+                    if rows.scanned.is_none() {
+                        rows.scan(self.shared.len());
+                    }
+                    self.pending = rows;
+                }
                 other => {
                     self.close();
                     return Ok(Some(other));
                 }
             }
         }
-        let Some((start, end, wrap)) = self.pending.rows.pop_front() else {
-            // The worker never sends an empty batch.
-            return self.next_event(timeout);
-        };
+        // The worker never sends an empty batch.
+        let index = self.pending.next;
+        self.pending.next += 1;
         if self.max_rows.is_some_and(|max| self.rows_read >= max) {
             self.limit_reached = true;
             self.close();
             return Ok(None);
         }
-        match parse_row(
-            &self.pending.xml[start..end],
+        match self.pending.decode(
+            index,
             &self.shared,
             self.max_columns,
-            wrap,
             self.previous_row,
             &mut self.meta,
         ) {
             Ok(row) => {
+                let (start, end, _) = self.pending.rows[index];
                 if self.collect_formula_metadata
                     && let Err(error) = annotate_formulas(
-                        &self.pending.xml[start..end],
+                        &self.pending.bytes()[start..end],
                         &mut self.meta,
                         self.max_columns,
                     )
@@ -726,6 +869,31 @@ impl<R: BufRead> RowScanner<R> {
         result
     }
 
+    /// Append the input up to and including the next `>` (or its end) to
+    /// `buf`; `false` at the end of the input. `read_until`, with a faster
+    /// search.
+    fn read_token(&mut self, buf: &mut Vec<u8>) -> Result<bool, String> {
+        let mut any = false;
+        loop {
+            let available = match self.input.fill_buf() {
+                Ok(available) => available,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            if available.is_empty() {
+                return Ok(any);
+            }
+            any = true;
+            let end = memchr::memchr(b'>', available);
+            let used = end.map_or(available.len(), |at| at + 1);
+            buf.extend_from_slice(&available[..used]);
+            self.input.consume(used);
+            if end.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+
     fn read_row(
         &mut self,
         row_buf: &mut Vec<u8>,
@@ -734,12 +902,7 @@ impl<R: BufRead> RowScanner<R> {
         let mut in_row = false;
         loop {
             let start = row_buf.len();
-            if self
-                .input
-                .read_until(b'>', row_buf)
-                .map_err(|e| e.to_string())?
-                == 0
-            {
+            if !self.read_token(row_buf)? {
                 if in_row {
                     return Err("worksheet row is unterminated".to_string());
                 }
@@ -813,6 +976,14 @@ fn is_row_open(token: &[u8]) -> bool {
 }
 
 fn is_row_close(token: &[u8]) -> bool {
+    // `row` or whitespace precedes the `>` of a closing tag; most tokens end
+    // otherwise.
+    if let [.., last, b'>'] = token
+        && *last != b'w'
+        && !last.is_ascii_whitespace()
+    {
+        return false;
+    }
     let token = token.trim_ascii_start();
     let Some(name) = token.strip_prefix(b"</") else {
         return false;
@@ -828,9 +999,8 @@ fn is_row_close(token: &[u8]) -> bool {
     rest.iter().all(|b| b.is_ascii_whitespace() || *b == b'>') && rest.contains(&b'>')
 }
 
-/// Decode one `<row>` element (`row_buf` starts at `<row`). A row without an
-/// `r` attribute is the one after `previous_row`. `meta` receives each
-/// cell's [`CellMeta`].
+/// Decode one `<row>` element (`row_buf` starts at `<row`) as a batch of one.
+#[cfg(test)]
 pub(crate) fn parse_row(
     row_buf: &[u8],
     shared: &SharedStrings,
@@ -839,47 +1009,13 @@ pub(crate) fn parse_row(
     previous_row: u32,
     meta: &mut Vec<CellMeta>,
 ) -> Result<SheetRow, String> {
-    let xml =
-        std::str::from_utf8(row_buf).map_err(|_| "worksheet row is not valid UTF-8".to_string())?;
-    meta.clear();
-    if let Some((number, scanned, mut owned)) = scan_row(xml, shared.len()) {
-        let max_col = scanned.iter().map(|c| c.col).max().unwrap_or(0);
-        check_columns(max_col, max_columns)?;
-        let mut cells = vec![None; max_col as usize];
-        meta.resize(max_col as usize, CellMeta::default());
-        for scanned in scanned {
-            let value = match scanned.cell {
-                FastCell::Int(n) => SheetCell::Integer(n),
-                FastCell::Float(f) | FastCell::Date(f) => SheetCell::Float(f),
-                FastCell::Shared(index) => SheetCell::Str(Text::from(shared.get(index as usize))),
-                FastCell::Slice { start, end } => {
-                    SheetCell::Str(Text::from(&xml[start as usize..end as usize]))
-                }
-                FastCell::Owned(index) => {
-                    SheetCell::Str(Text::from(std::mem::take(&mut owned[index as usize])))
-                }
-                FastCell::Bool(b) => SheetCell::Bool(b),
-                FastCell::Error(e) => SheetCell::Error(e),
-            };
-            let slot = (scanned.col - 1) as usize;
-            cells[slot] = Some(value);
-            meta[slot] = CellMeta {
-                style: scanned.style,
-                iso_date: scanned.iso_date,
-                error: scanned.error,
-                ..CellMeta::default()
-            };
-        }
-        return Ok(SheetRow { row: number, cells });
-    }
-    parse_row_full(
-        xml,
-        shared.list(),
-        max_columns,
-        wrap_in_sheet_data,
-        previous_row,
-        meta,
-    )
+    let mut batch = RawRows {
+        xml: row_buf.to_vec(),
+        rows: vec![(0, row_buf.len(), wrap_in_sheet_data)],
+        ..RawRows::default()
+    };
+    batch.scan(shared.len());
+    batch.decode(0, shared, max_columns, previous_row, meta)
 }
 
 fn check_columns(max_col: u32, max_columns: usize) -> Result<(), String> {
@@ -957,7 +1093,7 @@ fn annotate_formulas(
     Ok(())
 }
 
-/// [`parse_row`] with the full reader, for every row the byte scanner does
+/// Decode a row with the full reader, for every row the byte scanner does
 /// not take. `t="d"` cells are skipped here, as by the other readers, and
 /// only classic error codes get [`CellMeta::error`].
 fn parse_row_full(
@@ -1062,6 +1198,11 @@ mod tests {
         )
     }
 
+    /// Whether the byte scanner takes the row.
+    fn scanned(xml: &str, shared_len: usize) -> bool {
+        scan_rows(xml, [(0, xml.len())].into_iter(), shared_len).rows[0].is_some()
+    }
+
     fn row(xml: &str, shared: &[Text]) -> SheetRow {
         pr(xml.as_bytes(), shared, usize::MAX, true, 0).unwrap()
     }
@@ -1138,7 +1279,7 @@ mod tests {
             r#"<row r="3"><c r="A3" t="e"><v>#SPILL!</v></c><c r="B3" t="e"><v>#DIV/0!</v></c></row>"#,
         ];
         for xml in plain {
-            assert!(scan_row(xml, shared.len()).is_some(), "not scanned: {xml}");
+            assert!(scanned(xml, shared.len()), "not scanned: {xml}");
             let wrap = !xml.trim_end().ends_with("/>");
             assert_eq!(
                 pr(xml.trim_start().as_bytes(), &shared, 100, wrap, 2),
@@ -1156,7 +1297,7 @@ mod tests {
             r#"<row r="3"><c r="A3"><v><![CDATA[1]]></v></c></row>"#,
         ];
         for xml in unusual {
-            assert!(scan_row(xml, shared.len()).is_none(), "scanned: {xml}");
+            assert!(!scanned(xml, shared.len()), "scanned: {xml}");
             assert_eq!(
                 pr(xml.as_bytes(), &shared, 100, true, 2),
                 full(xml, &shared, 100, true, 2),
@@ -1165,11 +1306,11 @@ mod tests {
         }
         // An out-of-range shared string is the full reader's error.
         let bad = r#"<row r="3"><c r="A3" t="s"><v>2</v></c></row>"#;
-        assert!(scan_row(bad, shared.len()).is_none());
+        assert!(!scanned(bad, shared.len()));
         assert!(pr(bad.as_bytes(), &shared, 100, true, 2).is_err());
         // The column limit applies to scanned rows too.
         let wide = r#"<row r="3"><c r="E3"><v>1</v></c></row>"#;
-        assert!(scan_row(wide, shared.len()).is_some());
+        assert!(scanned(wide, shared.len()));
         assert!(
             pr(wide.as_bytes(), &shared, 4, true, 2)
                 .unwrap_err()
@@ -1192,6 +1333,98 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("2 columns"), "{error}");
         assert!(pr(b"<row r=\"1\">\xff</row>", &[], 2, true, 0).is_err());
+    }
+
+    /// An `.xlsx` in memory with one sheet of the given rows.
+    fn package(rows: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let mut part = |name: &str, pieces: &[&[u8]]| {
+            zip.start_file(name, options).unwrap();
+            for piece in pieces {
+                zip.write_all(piece).unwrap();
+            }
+        };
+        part(
+            "[Content_Types].xml",
+            &[br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#],
+        );
+        part(
+            "xl/workbook.xml",
+            &[br#"<workbook xmlns:r="r"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#],
+        );
+        part(
+            "xl/_rels/workbook.xml.rels",
+            &[br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#],
+        );
+        part(
+            "xl/worksheets/sheet1.xml",
+            &[b"<worksheet><sheetData>", rows, b"</sheetData></worksheet>"],
+        );
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// Many batches: the first is scanned by the caller, the rest on the
+    /// scanning thread, with rows for the full reader in between.
+    #[test]
+    fn batches_scanned_on_the_way_match_rows_decoded_one_by_one() {
+        let mut xml = Vec::new();
+        let mut expected = Vec::new();
+        for n in 1..=3000u32 {
+            let row = match n % 5 {
+                0 => format!("<row><c><v>{n}</v></c></row>"),
+                1 => format!(
+                    r#"<row r="{n}"><c r="A{n}" s="0" t="inlineStr"><is><t>a &amp; {n}</t></is></c><c r="C{n}"><v>1.5</v></c></row>"#
+                ),
+                2 => format!(r#"<row r="{n}"/>"#),
+                3 => format!(r#"<row r="{n}"><c t='str' r='B{n}'><f>A1</f><v>v{n}</v></c></row>"#),
+                _ => format!(
+                    r#"<row r="{n}"><c r="A{n}" t="e"><v>#N/A</v></c><c r="B{n}" t="d"><v>2026-12-26</v></c></row>"#
+                ),
+            };
+            let mut meta = Vec::new();
+            let decoded = parse_row(
+                row.as_bytes(),
+                &SharedStrings::from(Vec::new()),
+                10,
+                !row.ends_with("/>"),
+                n - 1,
+                &mut meta,
+            )
+            .unwrap();
+            expected.push((decoded, meta));
+            xml.extend_from_slice(row.as_bytes());
+        }
+        let open = |rows: &[u8]| {
+            RowReader::open_bytes(package(rows), None, RowReaderOptions::default()).unwrap()
+        };
+        let mut reader = open(&xml);
+        for (row, meta) in &expected {
+            assert_eq!(&reader.next().unwrap().unwrap(), row);
+            assert_eq!(reader.row_meta(), meta);
+        }
+        assert!(reader.next().is_none());
+
+        // An error in a late row comes after every row before it.
+        let good = xml.len();
+        xml.extend_from_slice(b"<row r=\"3001\"><c r=\"A3001\" t=\"str\"><v>\xff</v></c></row>");
+        let results: Vec<_> = open(&xml).collect();
+        assert_eq!(results.len(), 3001);
+        assert!(results[..3000].iter().all(Result::is_ok));
+        assert!(results[3000].as_ref().unwrap_err().contains("UTF-8"));
+        xml.truncate(good);
+        xml.extend_from_slice(b"<row r=\"3001\"><c>");
+        let results: Vec<_> = open(&xml).collect();
+        assert_eq!(results.len(), 3001);
+        assert!(results[3000].as_ref().unwrap_err().contains("unterminated"));
+
+        // Dropping a reader part way through stops its threads.
+        let mut reader = open(&xml);
+        for _ in 0..500 {
+            reader.next().unwrap().unwrap();
+        }
+        drop(reader);
     }
 
     #[test]
