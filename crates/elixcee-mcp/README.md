@@ -46,7 +46,7 @@ Other MCP clients use the same command and arguments.
 
 | Tool | What it does |
 | --- | --- |
-| `open_workbook` | Open `.xlsx`, `.xlsm`, `.xlsb` or `.ods` into memory; returns a `workbook_id` and each sheet's used range |
+| `open_workbook` | Open `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.ods`, `.csv` and the other readable formats into memory; returns a `workbook_id` and each sheet's used range |
 | `create_workbook` | Start a new empty workbook, optionally with named sheets |
 | `list_workbooks` | Workbooks held open, with sheets and used ranges |
 | `read_range` | Values of a range (or the used range) as rows; optionally the formulas too |

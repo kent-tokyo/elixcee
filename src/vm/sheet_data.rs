@@ -83,15 +83,7 @@ impl Vm {
     pub(crate) fn load_sheet_code_names(&mut self, path: &str) -> Result<(), String> {
         self.sheet_code_names.clear();
         self.sheet_code_names_loaded = true;
-        let is_ooxml = std::path::Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| {
-                ["xlsx", "xlsm", "xltx", "xltm"]
-                    .iter()
-                    .any(|known| value.eq_ignore_ascii_case(known))
-            });
-        if !is_ooxml {
+        if reader::lacks_ooxml_parts(path) {
             return Ok(());
         }
         let parts: Vec<(String, String)> = self

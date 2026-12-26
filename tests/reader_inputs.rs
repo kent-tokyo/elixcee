@@ -4,7 +4,9 @@
 
 use std::io::Write;
 
-use elixcee::reader::{CellValueRef, TypedValueRef, read_typed_values, read_values};
+use elixcee::reader::{
+    CellValueRef, SheetCell, TypedValueRef, read_typed_values, read_values, read_workbook,
+};
 
 const WORKBOOK: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
@@ -839,5 +841,36 @@ fn row_reader_opens_case_duplicate_sheets_and_non_utf8_paths() {
         );
         let _ = std::fs::remove_file(&odd);
         let _ = std::fs::remove_file(&text);
+    }
+}
+
+#[test]
+fn text_and_flat_opendocument_files_open_under_their_own_names() {
+    let csv = temp_path("plain.csv").to_str().unwrap().to_string();
+    std::fs::write(&csv, "name,code,n\n\"a,b\",007,1.5\n").unwrap();
+    let sheets = read_workbook(&csv).unwrap();
+    assert_eq!(sheets[0].cells[&(2, 1)], SheetCell::Str("a,b".into()));
+    assert_eq!(sheets[0].cells[&(2, 2)], SheetCell::Str("007".into()));
+    assert_eq!(sheets[0].cells[&(2, 3)], SheetCell::Float(1.5));
+
+    let tsv = temp_path("tabs.tsv").to_str().unwrap().to_string();
+    std::fs::write(&tsv, "1,5\tx\n").unwrap();
+    let sheets = read_workbook(&tsv).unwrap();
+    assert_eq!(sheets[0].cells[&(1, 1)], SheetCell::Str("1,5".into()));
+    assert_eq!(sheets[0].cells[&(1, 2)], SheetCell::Str("x".into()));
+
+    let fods = temp_path("flat.fods").to_str().unwrap().to_string();
+    std::fs::write(
+        &fods,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+<office:body><office:spreadsheet><table:table table:name="Flat"><table:table-row><table:table-cell office:value-type="float" office:value="2"/></table:table-row></table:table></office:spreadsheet></office:body></office:document>"#,
+    )
+    .unwrap();
+    let sheets = read_workbook(&fods).unwrap();
+    assert_eq!(sheets[0].name, "Flat");
+    assert_eq!(sheets[0].cells[&(1, 1)], SheetCell::Integer(2));
+    for path in [csv, tsv, fods] {
+        let _ = std::fs::remove_file(path);
     }
 }

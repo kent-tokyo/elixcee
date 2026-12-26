@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- More input formats open directly: `.fods`, `.ots`, `.xlt`, `.xla`, `.xlam`,
+  `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm` and SpreadsheetML 2003
+  `.xml`. CSV and TSV values are typed as `elixcee convert` types them.
+- `.ods` formulas are read (converted to Excel syntax), so they recalculate
+  and survive a save as `.xlsx`.
+
+### Fixed
+- `.ods`: a value repeated in neighbouring cells or rows was kept only in the
+  first one. Line breaks and repeated spaces inside a cell were lost, comment
+  text was mixed into the cell's value, and sheet names were lowercased.
+
 ### Changed
 - `RowReader` (and Python's `open_stream`) reads large sheets faster: cells are
   scanned on a second thread between decompression and the caller, and the

@@ -216,27 +216,19 @@ pub(crate) fn read_workbook_for_vm(
     options: &ReadOptions,
 ) -> Result<VmWorkbook, String> {
     ReadBudget::new(options)?.check()?;
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|value| value.to_str());
-    if !extension.is_some_and(|value| {
-        ["xlsx", "xlsm", "xltx", "xltm"]
-            .iter()
-            .any(|known| value.eq_ignore_ascii_case(known))
-    }) || !foreign::starts_like_zip(path)?
-    {
-        // .ods, .xls/.xlsb, an unsupported extension (same error), or an
+    if !has_ooxml_extension(path) || !foreign::starts_like_zip(path)? {
+        // Any other format, an unsupported extension (same error), or an
         // .xlsx that is not a ZIP package (judged by its content).
         let sheets = read_workbook_with_options(path, options)?;
-        let legacy = is_legacy_path(path);
-        let defined_names = if legacy {
+        let binary = is_binary_path(path);
+        let defined_names = if binary {
             binary_defined_names(path)?
         } else {
             Vec::new()
         };
         return Ok(VmWorkbook {
             sheets: sheets.into_iter().map(|sheet| (sheet, None)).collect(),
-            date1904: legacy && xlsx_date1904_for_path(path)?,
+            date1904: binary && xlsx_date1904_for_path(path)?,
             defined_names,
             sheet_shells: SheetShells::new(),
             sheet_outlines: Vec::new(),
@@ -666,7 +658,7 @@ pub(super) fn xlsx_workbook_date1904(xml: &str) -> bool {
 /// parser to the VM. ODS and missing workbook parts use the 1900 default.
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
-    if is_legacy_path(path) {
+    if lacks_ooxml_parts(path) {
         return match foreign::detect(path)? {
             foreign::SourceFormat::Xlsb => xlsb::date1904_for_path(path),
             foreign::SourceFormat::Xls => xls::date1904_for_path(path),

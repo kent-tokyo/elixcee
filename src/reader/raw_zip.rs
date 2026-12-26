@@ -147,8 +147,8 @@ pub(crate) fn read_raw_zip_entry_if_present(
     path: &str,
     name: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    // `.xls`/`.xlsb` sources have no OOXML parts to look up.
-    if is_legacy_path(path) {
+    // Non-OOXML sources have no parts to look up.
+    if lacks_ooxml_parts(path) {
         return Ok(None);
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -183,7 +183,7 @@ pub(crate) fn read_raw_zip_entry_prefixes(
     names: &[&str],
     limit: u64,
 ) -> Result<Vec<Option<Vec<u8>>>, String> {
-    if is_legacy_path(path) {
+    if lacks_ooxml_parts(path) {
         return Ok(vec![None; names.len()]);
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;

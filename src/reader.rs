@@ -92,17 +92,17 @@ pub fn read_workbook_with_options(
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(|value| value.to_str());
-    let ooxml = extension.is_some_and(|value| {
-        ["xlsx", "xlsm", "xltx", "xltm"]
-            .iter()
-            .any(|known| value.eq_ignore_ascii_case(known))
-    });
-    let ods = extension.is_some_and(|value| value.eq_ignore_ascii_case("ods"));
-    if !ooxml && !ods && !extension.is_some_and(is_legacy_extension) {
+    let is = |known: &[&str]| {
+        extension.is_some_and(|value| known.iter().any(|k| value.eq_ignore_ascii_case(k)))
+    };
+    let ooxml = is(&OOXML_EXTENSIONS);
+    let ods = is(&ODS_EXTENSIONS);
+    let delimited = is(&DELIMITED_EXTENSIONS);
+    if !ooxml && !ods && !delimited && !is(&SNIFFED_EXTENSIONS) && !is(&BINARY_EXTENSIONS) {
         return Err(unsupported_input_extension());
     }
-    // An .xlsx/.xlsm/.ods that is a ZIP file is read as named, without
-    // opening it twice; anything else is judged by its content.
+    // An OOXML or OpenDocument package that is a ZIP file is read as named,
+    // without opening it twice; anything else is judged by its content.
     let format = if (ooxml || ods) && foreign::starts_like_zip(path)? {
         if ods {
             foreign::SourceFormat::Ods
@@ -115,30 +115,74 @@ pub fn read_workbook_with_options(
     match format {
         foreign::SourceFormat::Xlsx => read_xlsx(path, options),
         foreign::SourceFormat::Ods => read_ods(path, options),
+        foreign::SourceFormat::FlatOds => read_flat_ods(path, options),
         foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
         foreign::SourceFormat::Xls => xls::read_xls(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
+        foreign::SourceFormat::Text if delimited => foreign::read_delimited(path, options),
         foreign::SourceFormat::Text => foreign::read_text(path, options),
     }
 }
 
-/// Whether `path` names a `.xls`/`.xlsb` file (not a ZIP package elixcee reads parts of).
-pub(crate) fn is_legacy_path(path: &str) -> bool {
+pub(crate) const OOXML_EXTENSIONS: [&str; 5] = ["xlsx", "xlsm", "xltx", "xltm", "xlam"];
+const ODS_EXTENSIONS: [&str; 2] = ["ods", "ots"];
+const BINARY_EXTENSIONS: [&str; 4] = ["xls", "xlsb", "xlt", "xla"];
+const DELIMITED_EXTENSIONS: [&str; 4] = ["csv", "tsv", "tab", "txt"];
+const SNIFFED_EXTENSIONS: [&str; 4] = ["fods", "html", "htm", "xml"];
+
+pub(crate) fn has_ooxml_extension(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .and_then(|value| value.to_str())
-        .is_some_and(is_legacy_extension)
+        .is_some_and(|value| {
+            OOXML_EXTENSIONS
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known))
+        })
 }
 
-/// `.xls` and `.xlsb`: binary workbooks with no OOXML parts, read by
+/// Whether `path` is a source with no OOXML parts to read again (binary,
+/// OpenDocument, text, HTML and XML workbooks, including ones saved under an
+/// `.xlsx` name).
+pub(crate) fn lacks_ooxml_parts(path: &str) -> bool {
+    !has_ooxml_extension(path) || !foreign::starts_like_zip(path).unwrap_or(true)
+}
+
+/// `.xls`, `.xlsb`, `.xlt` and `.xla`: binary workbooks read by
 /// `reader/xls.rs` and `reader/xlsb.rs`.
-pub(crate) fn is_legacy_extension(extension: &str) -> bool {
-    extension.eq_ignore_ascii_case("xls") || extension.eq_ignore_ascii_case("xlsb")
+fn is_binary_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            BINARY_EXTENSIONS
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known))
+        })
 }
 
 pub(crate) fn unsupported_input_extension() -> String {
-    "unsupported input extension; use .xlsx, .xlsm, .xls, .xlsb, or .ods".to_string()
+    "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
+        .to_string()
+}
+
+fn read_flat_ods(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>, String> {
+    let mut budget = ReadBudget::new(options)?;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > budget.limits.max_zip_entry_bytes {
+        return Err(format!(
+            "{path} is too large ({size} bytes; maximum is {})",
+            budget.limits.max_zip_entry_bytes
+        ));
+    }
+    budget.charge(size, path)?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let xml = decode_xml_part(bytes)?;
+    validate_xml_budget_within(path, &xml, &budget.limits)?;
+    budget.check()?;
+    ods_parse(&xml, budget.limits.max_sheet_cells)
 }
 
 /// Read an in-memory XLSX/XLSM (Office Open XML ZIP) buffer into sheets — the buffer-

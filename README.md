@@ -137,6 +137,11 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
+**Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
+`.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
+SpreadsheetML 2003 `.xml`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.ods`.
+CSV values are typed as `elixcee convert` types them.
+
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
 formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust
 users reading Shift_JIS/GBK/Big5/EUC-KR text files or Excel 5.0/95 workbooks in

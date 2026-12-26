@@ -3449,7 +3449,7 @@ def load_workbook(
     rich_text: bool = False,
     **kwargs: Any,
 ) -> Workbook:
-    """Open an ``.xlsx``/``.xlsm``/``.ods`` file (openpyxl.load_workbook),
+    """Open a workbook file (``.xlsx``, ``.xlsm``, ``.xls``, ``.ods``, ``.csv``, ...; openpyxl.load_workbook),
     given as a path or a binary file object such as ``io.BytesIO``.
 
     *read_only* and *keep_vba* are accepted for compatibility; elixcee

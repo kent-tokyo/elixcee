@@ -200,7 +200,7 @@ fn non_json_snapshot_of_a_missing_file_prints_to_stderr_and_exits_nonzero() {
 
 #[test]
 fn snapshot_of_an_unsupported_extension_is_an_io_error() {
-    let path = std::env::temp_dir().join("elixcee_cli_snapshot_wrong_ext.txt");
+    let path = std::env::temp_dir().join("elixcee_cli_snapshot_wrong_ext.bin");
     fs::write(&path, "not a workbook").unwrap();
     let (ok, v) = run_snapshot_json(&path);
     assert!(!ok, "{:?}", v);
