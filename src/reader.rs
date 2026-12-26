@@ -45,6 +45,7 @@ mod raw_zip;
 mod sheet;
 mod styles;
 mod tables;
+mod tables_text;
 mod workbook;
 mod xml;
 pub(crate) use charts::*;
@@ -98,6 +99,16 @@ pub fn read_workbook_with_options(
     let ooxml = is(&OOXML_EXTENSIONS);
     let ods = is(&ODS_EXTENSIONS);
     let delimited = is(&DELIMITED_EXTENSIONS);
+    // Table formats are read by their name: a `.dbf` has no text to judge.
+    if is(&["dbf"]) {
+        return tables_text::read_dbf(path, options);
+    }
+    if is(&["slk"]) {
+        return tables_text::read_slk(path, options);
+    }
+    if is(&["dif"]) {
+        return tables_text::read_dif(path, options);
+    }
     if !ooxml && !ods && !delimited && !is(&SNIFFED_EXTENSIONS) && !is(&BINARY_EXTENSIONS) {
         return Err(unsupported_input_extension());
     }
@@ -164,7 +175,7 @@ fn is_binary_path(path: &str) -> bool {
 
 pub(crate) fn unsupported_input_extension() -> String {
     "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
-     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .dbf, .slk, or .dif"
         .to_string()
 }
 

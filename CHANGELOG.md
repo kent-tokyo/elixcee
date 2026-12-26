@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file, following the [
 - More input formats open directly: `.fods`, `.ots`, `.xlt`, `.xla`, `.xlam`,
   `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm` and SpreadsheetML 2003
   `.xml`. CSV and TSV values are typed as `elixcee convert` types them.
+- dBASE (`.dbf`), SYLK (`.slk`) and Data Interchange Format (`.dif`) tables
+  open as workbooks. SYLK formulas and number formats are kept.
 - `.ods` formulas are read (converted to Excel syntax), so they recalculate
   and survive a save as `.xlsx`.
 

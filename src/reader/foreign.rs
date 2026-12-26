@@ -298,7 +298,7 @@ fn decode_legacy_text(path: &str, _bytes: &[u8], declared: Option<&str>) -> Resu
     ))
 }
 
-fn read_all(path: &str, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
+pub(super) fn read_all(path: &str, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > budget.limits.max_zip_total_bytes {
         return Err(format!(
@@ -311,7 +311,7 @@ fn read_all(path: &str, budget: &mut ReadBudget) -> Result<Vec<u8>, String> {
 }
 
 /// A sheet holding only values (and merges/number formats).
-fn plain_sheet(
+pub(super) fn plain_sheet(
     name: String,
     cells: HashMap<(u32, u32), SheetCell>,
     merged_ranges: Vec<((u32, u32), (u32, u32))>,
@@ -345,7 +345,7 @@ fn plain_sheet(
 
 /// The sheet name for a single-sheet text or HTML file: its file stem, cut
 /// to Excel's 31 characters and without the characters Excel forbids.
-fn sheet_name_from_path(path: &str) -> String {
+pub(super) fn sheet_name_from_path(path: &str) -> String {
     let stem = std::path::Path::new(path)
         .file_stem()
         .and_then(|stem| stem.to_str())
