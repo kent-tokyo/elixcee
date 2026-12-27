@@ -31,6 +31,7 @@ mod py_vm;
 #[cfg(feature = "python")]
 mod py_vm_support;
 mod save;
+mod save_binary;
 mod save_chart;
 mod save_cols;
 mod save_drawing;
@@ -41,6 +42,8 @@ mod save_rewrite;
 mod save_sheet;
 mod save_sheet_parts;
 mod save_styles;
+#[cfg(not(target_family = "wasm"))]
+mod save_text;
 mod save_xlsx;
 mod xml_util;
 use a1::column_letters;
@@ -53,6 +56,7 @@ pub use py_vm::*;
 #[cfg(feature = "python")]
 use py_vm_support::*;
 pub use save::*;
+use save_binary::*;
 use save_chart::*;
 use save_cols::*;
 use save_drawing::*;
@@ -63,6 +67,8 @@ use save_rewrite::*;
 use save_sheet::*;
 pub(crate) use save_sheet_parts::*;
 use save_styles::*;
+#[cfg(not(target_family = "wasm"))]
+use save_text::*;
 use save_xlsx::*;
 pub(crate) use xml_util::*;
 

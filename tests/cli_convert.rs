@@ -97,3 +97,34 @@ fn european_decimal_comma_round_trips() {
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn every_text_output_reads_back_with_the_same_values() {
+    use elixcee::reader::{SheetCell, read_workbook};
+    let directory =
+        std::env::temp_dir().join(format!("elixcee-cli-convert-all-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    std::fs::write(
+        path("in.csv"),
+        "name,qty,code\r\n\"  two  spaces\n<b> & \"\"q\"\"\",1.5,007\r\n",
+    )
+    .unwrap();
+    let source = read_workbook(&path("in.csv")).unwrap();
+    for name in [
+        "o.csv", "o.tsv", "o.html", "o.xml", "o.ods", "o.fods", "o.xlsx", "o.xlsb", "o.xls",
+    ] {
+        let out = run(&[&path("in.csv"), &path(name)]);
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sheets = read_workbook(&path(name)).unwrap();
+        assert_eq!(sheets[0].cells, source[0].cells, "{name}");
+    }
+    assert_eq!(source[0].cells[&(2, 3)], SheetCell::Str("007".into()));
+    let out = run(&[&path("in.csv"), &path("o.pdf")]);
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&directory);
+}

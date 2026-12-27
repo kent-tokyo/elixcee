@@ -44,13 +44,15 @@ def main() -> None:
         assert ws["D3"].value == dt.datetime(2024, 2, 1, 13, 30), ws["D3"].value
         assert ws["B4"].value == "=SUM(B2:B3)", ws["B4"].value
 
-        # Saving back to .xls is not supported.
-        try:
-            vm.save_workbook(os.path.join(tmp, "back.xls"))
-        except (OSError, ValueError):
-            pass
-        else:
-            raise AssertionError("saving .xls should fail")
+        # And back to .xls, with its formulas.
+        back = os.path.join(tmp, "back.xls")
+        vm.save_workbook(back)
+        again = elixcee.load_workbook(back)
+        assert again.get_range("B4", sheet="Data") == [[15]]
+        assert again.get_range_formulas("B4:C4", sheet="Data") == [
+            ["SUM(B2:B3)", "B2*C2"]
+        ]
+        assert again.merged_cells(sheet="Data") == ["G1:H2"]
 
     # The openpyxl-style wrapper and pandas helpers take .xls paths too.
     assert compat.load_workbook(SAMPLE)["Data"]["A2"].value == "apple"

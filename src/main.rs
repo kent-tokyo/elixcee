@@ -133,8 +133,9 @@ fn usage() -> ! {
          \x20   file (default <name>.repaired.xlsx; the input is never changed) and\n\
          \x20   lists every change. Exits 0 when the result validates without errors.\n\
            elixcee convert <input> <output> [--sheet <name>] [--delimiter <c|tab>] [--no-convert] [--bom] [--encoding <name>] [--decimal ,] [--thousands <space|.|'>]\n\
-         \x20   CSV/TSV -> .xlsx, or one workbook sheet -> CSV/TSV (cached values,\n\
-         \x20   ISO dates). .tsv/.tab files are tab-separated, others comma-separated.\n\
+         \x20   Converts between any readable and writable formats (see README).\n\
+         \x20   CSV/TSV output holds one sheet's cached values with ISO dates;\n\
+         \x20   .tsv/.tab files are tab-separated, others comma-separated.\n\
            elixcee test-workbook <fixture.toml> [--json] [--seed <N>] [--case <N>]\n\
          \x20   Property-based test runner: reruns a macro against a starting\n\
          \x20   workbook many times with generated boundary-value inputs, checking\n\
@@ -464,8 +465,19 @@ fn default_delimiter(path: &str, decimal: char) -> char {
     }
 }
 
-/// `elixcee convert <input> <output>`: CSV/TSV to `.xlsx`, or a workbook
-/// sheet to CSV/TSV. The direction and the delimiter come from the file
+/// Load any readable workbook and save it in the format `output` names.
+fn convert_workbook(input: &str, output: &str, sheet: Option<&str>) -> Result<String, String> {
+    let mut vm = elixcee::vm::Vm::new();
+    let sheets = vm.load_workbook_file(input)?;
+    if let Some(sheet) = sheet {
+        vm.set_active_sheet(&sheet.to_lowercase())?;
+    }
+    elixcee::save_workbook(&vm, output)?;
+    Ok(format!("{} sheet(s)", sheets.len()))
+}
+
+/// `elixcee convert <input> <output>`: between any readable and writable
+/// formats. The direction and the delimiter come from the file
 /// extensions (`.tsv`/`.tab` are tab-separated) unless `--delimiter` is given.
 fn run_convert_command(args: &[String]) -> ! {
     use elixcee::delimited;
@@ -542,39 +554,43 @@ fn run_convert_command(args: &[String]) -> ! {
     }
     let [input, output] = <[String; 2]>::try_from(paths)
         .unwrap_or_else(|_| die("convert takes an input and an output file"));
-    let result = if delimited::is_text_path(&input) {
-        if delimited::is_text_path(&output) {
-            die("convert writes .xlsx from CSV/TSV input");
-        }
+    let text_input = delimited::is_text_path(&input);
+    let xlsx_output = std::path::Path::new(&output)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            ["xlsx", "xlsm", "xltx", "xltm"]
+                .iter()
+                .any(|known| e.eq_ignore_ascii_case(known))
+        });
+    let options = |path: &str| delimited::TextOptions {
+        delimiter: delimiter.unwrap_or_else(|| default_delimiter(path, decimal)),
+        convert,
+        bom,
+        encoding: encoding.clone(),
+        decimal,
+        thousands,
+    };
+    let result = if delimited::is_text_path(&output) {
+        delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options(&output))
+            .map(|rows| format!("{rows} row(s)"))
+    } else if text_input && xlsx_output {
         if sheet.is_some() {
             die("--sheet applies to workbook input only");
         }
-        let options = delimited::TextOptions {
-            delimiter: delimiter.unwrap_or_else(|| default_delimiter(&input, decimal)),
-            convert,
-            bom,
-            encoding: encoding.clone(),
-            decimal,
-            thousands,
-        };
-        delimited::delimited_to_xlsx(&input, &output, &options)
+        delimited::delimited_to_xlsx(&input, &output, &options(&input))
+            .map(|rows| format!("{rows} row(s)"))
     } else {
-        if !delimited::is_text_path(&output) {
-            die("convert writes .csv/.tsv/.tab/.txt from workbook input");
+        if !convert || bom || encoding.is_some() || decimal != '.' || thousands.is_some() {
+            die(
+                "--no-convert, --bom, --encoding, --decimal and --thousands apply to CSV/TSV conversions",
+            );
         }
-        let options = delimited::TextOptions {
-            delimiter: delimiter.unwrap_or_else(|| default_delimiter(&output, decimal)),
-            convert,
-            bom,
-            encoding,
-            decimal,
-            thousands,
-        };
-        delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options)
+        convert_workbook(&input, &output, sheet.as_deref())
     };
     match result {
-        Ok(rows) => {
-            eprintln!("{input} -> {output}: {rows} row(s)");
+        Ok(summary) => {
+            eprintln!("{input} -> {output}: {summary}");
             process::exit(0);
         }
         Err(message) => {

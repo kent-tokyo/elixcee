@@ -211,7 +211,7 @@ impl Server {
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "instructions": format!(
-                "elixcee works on Excel workbooks (.xlsx, .xlsm, .xlsb, .ods) without Excel. \
+                "elixcee works on Excel workbooks (.xlsx, .xlsm, .xlsb, .xls, .ods) without Excel. \
                  Typical flow: open_workbook -> read_range / write_range (strings starting \
                  with '=' are formulas) -> recalculate -> run_vba if needed -> save_workbook. \
                  Rows and columns use A1 notation. VBA source is passed as text; it is not \
@@ -734,9 +734,11 @@ impl Server {
             .map(str::to_ascii_lowercase);
         if !matches!(
             extension.as_deref(),
-            Some("xlsx" | "xlsm" | "ods" | "ots" | "fods")
+            Some("xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "fods")
         ) {
-            return Err("save_workbook writes .xlsx, .xlsm, .ods, .ots or .fods files".into());
+            return Err(
+                "save_workbook writes .xlsx, .xlsm, .xlsb, .xls, .ods, .ots or .fods files".into(),
+            );
         }
         let parent = absolute
             .parent()
@@ -906,7 +908,7 @@ impl Server {
             tools.push(json!({
                 "name": "save_workbook",
                 "title": "Save workbook",
-                "description": "Save an open workbook to .xlsx, .xlsm, .ods, .ots or .fods. The file is \
+                "description": "Save an open workbook to .xlsx, .xlsm, .xlsb, .xls, .ods, .ots or .fods. The file is \
                     checked by reading it back before it replaces anything. An existing file is \
                     only replaced when overwrite is true.",
                 "inputSchema": {

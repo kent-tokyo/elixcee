@@ -562,6 +562,17 @@ fn html_charset(head: &str) -> Option<String> {
     (!label.is_empty()).then(|| label.to_string())
 }
 
+/// The `<td>`/`<th>` being read.
+struct OpenCell {
+    position: (u32, u32),
+    span: (u32, u32),
+    text_format: bool,
+    /// `white-space: pre`: spaces and line breaks are part of the value.
+    preformatted: bool,
+    x_num: Option<String>,
+    text: String,
+}
+
 /// Every `<tr>` of the document's tables, one after another on one sheet,
 /// as Excel lays them out when it opens an HTML file.
 #[allow(clippy::type_complexity)]
@@ -582,15 +593,27 @@ fn parse_html_tables(
     let mut col = 0u32;
     let mut in_row = false;
     // The open cell: position, spans, forced text, x:num value, text.
-    let mut cell: Option<(u32, u32, u32, u32, bool, Option<String>, String)> = None;
+    let mut cell: Option<OpenCell> = None;
     let mut rest = html;
-    let finish = |cell: &mut Option<(u32, u32, u32, u32, bool, Option<String>, String)>,
+    let finish = |cell: &mut Option<OpenCell>,
                   cells: &mut HashMap<(u32, u32), SheetCell>,
                   merges: &mut Vec<((u32, u32), (u32, u32))>| {
-        let Some((r, c, rows, cols, text_format, x_num, text)) = cell.take() else {
+        let Some(open) = cell.take() else {
             return;
         };
-        let text = collapse_whitespace(&text);
+        let OpenCell {
+            position: (r, c),
+            span: (rows, cols),
+            text_format,
+            preformatted,
+            x_num,
+            text,
+        } = open;
+        let text = if preformatted {
+            text
+        } else {
+            collapse_whitespace(&text)
+        };
         let value = match x_num.and_then(|n| n.trim().parse::<f64>().ok()) {
             Some(number) => Some(num_to_cell(number)),
             None if text_format => (!text.is_empty()).then(|| SheetCell::Str(text.clone().into())),
@@ -609,7 +632,7 @@ fn parse_html_tables(
     while let Some(lt) = rest.find('<') {
         let text = &rest[..lt];
         if let Some(open) = cell.as_mut() {
-            open.6.push_str(&decode_html_entities(text));
+            open.text.push_str(&decode_html_entities(text));
         }
         rest = &rest[lt..];
         tags += 1;
@@ -676,13 +699,20 @@ fn parse_html_tables(
                     || style.contains("mso-number-format:'\\@'")
                     || style.contains("mso-number-format:\\@");
                 let x_num = html_attr(attrs, "x:num").filter(|v| !v.is_empty());
-                cell = Some((row, col, rows, cols, text_format, x_num, String::new()));
+                cell = Some(OpenCell {
+                    position: (row, col),
+                    span: (rows, cols),
+                    text_format,
+                    preformatted: style.replace(' ', "").contains("white-space:pre"),
+                    x_num,
+                    text: String::new(),
+                });
                 col += cols - 1;
             }
             ("td" | "th", true) => finish(&mut cell, &mut cells, &mut merges),
             ("br", _) => {
                 if let Some(open) = cell.as_mut() {
-                    open.6.push('\n');
+                    open.text.push('\n');
                 }
             }
             ("table", _) => {
