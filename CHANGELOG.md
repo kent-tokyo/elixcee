@@ -4,19 +4,14 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
 ### Added
 - Save as `.fods` (flat XML) and `.ots` (template).
 - Save as `.xlsb` and `.xls` (Excel 97-2003): values, formulas, number
   formats, merged ranges and sheet visibility.
 - Save as `.csv`, `.tsv`, `.html` and SpreadsheetML 2003 `.xml`, and
   `elixcee convert` between any readable and writable formats.
-
-### Changed
-- `.ods` output keeps formulas, merged ranges and number, percentage, date
-  and time formats, and stores runs of empty rows and cells compactly. Line
-  breaks and repeated spaces in text survive.
-
-### Added
 - More input formats open directly: `.fods`, `.ots`, `.xlt`, `.xla`, `.xlam`,
   `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm` and SpreadsheetML 2003
   `.xml`. CSV and TSV values are typed as `elixcee convert` types them.
@@ -25,17 +20,10 @@ All notable changes to this project are documented in this file, following the [
 - `.ods` formulas are read (converted to Excel syntax), so they recalculate
   and survive a save as `.xlsx`.
 
-### Fixed
-- `.ods`: a value repeated in neighbouring cells or rows was kept only in the
-  first one. Line breaks and repeated spaces inside a cell were lost, comment
-  text was mixed into the cell's value, and sheet names were lowercased.
-
-### Fixed
-- `reader::rows::sheet_names` and `sheet_names_from_reader` list the sheets of
-  a workbook whose worksheets exceed the default size limits. Only
-  `xl/workbook.xml`, the part they read, is held to them (#240).
-
 ### Changed
+- `.ods` output keeps formulas, merged ranges and number, percentage, date
+  and time formats, and stores runs of empty rows and cells compactly. Line
+  breaks and repeated spaces in text survive.
 - `RowReader` (and Python's `open_stream`) reads large sheets faster: cells are
   scanned on a second thread between decompression and the caller, and the
   usual `r`, `s` and `t` cell attributes take a shortcut, which other `.xlsx`
@@ -44,6 +32,14 @@ All notable changes to this project are documented in this file, following the [
   On four or more cores the cells are scanned on two threads: a 400,000 × 8
   sheet takes 0.41 s instead of 0.64 s, and a 1,000,000 × 4 sheet of numbers
   0.48 s instead of 0.98 s, compared with one scanning thread (#241).
+
+### Fixed
+- `.ods`: a value repeated in neighbouring cells or rows was kept only in the
+  first one. Line breaks and repeated spaces inside a cell were lost, comment
+  text was mixed into the cell's value, and sheet names were lowercased.
+- `reader::rows::sheet_names` and `sheet_names_from_reader` list the sheets of
+  a workbook whose worksheets exceed the default size limits. Only
+  `xl/workbook.xml`, the part they read, is held to them (#240).
 
 ## [1.4.0] - 2026-12-26
 
