@@ -1567,6 +1567,14 @@ pub(super) fn func_imtanh(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
 
 pub(super) fn func_imsec(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     complex_unary("IMSEC", args, cells, |value| {
+        if value.im == 0.0 {
+            // The real secant is the reciprocal of cos(x). The
+            // double-angle form loses precision near cos(x) = 0.
+            return Ok(ComplexValue {
+                re: 1.0 / value.re.cos(),
+                im: 0.0,
+            });
+        }
         let below = (2.0 * value.re).cos() + (2.0 * value.im).cosh();
         let result = ComplexValue {
             re: 2.0 * value.re.cos() * value.im.cosh() / below,

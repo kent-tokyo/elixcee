@@ -256,12 +256,18 @@ pub(super) fn func_datedif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
             m as i64
         }
         "YD" => {
-            let base = date_to_serial(y2, m1, d1);
-            if base <= s2 {
-                s2 - base
-            } else {
-                s2 - date_to_serial(y2 - 1, m1, d1)
+            let year = y2 - i32::from((m2, d2) < (m1, d1));
+            let mut base = date_to_serial(year, m1, d1);
+            if (m1, d1) == (2, 29) && days_in_month(year, 2) == 28 {
+                // In a non-leap anniversary year Excel starts counting
+                // from March 1 until a full month has elapsed, then
+                // counts the remainder from February 28.
+                let before_first_month = year == y2 && m2 == 3 && d2 < 29;
+                if !before_first_month {
+                    base -= 1;
+                }
             }
+            s2 - base
         }
         u => return Err(format!("DATEDIF: unknown unit '{}'", u)),
     };

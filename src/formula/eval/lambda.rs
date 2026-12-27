@@ -67,7 +67,14 @@ pub(super) fn func_extended_trig(
         "SINH" => value.sinh(),
         "COSH" => value.cosh(),
         "TANH" => value.tanh(),
-        "ASINH" => value.asinh(),
+        "ASINH" => {
+            let magnitude = value.abs();
+            // Excel uses the logarithmic form on the magnitude, including
+            // the rounding before the logarithm for very small inputs.
+            (magnitude + (magnitude * magnitude + 1.0).sqrt())
+                .ln()
+                .copysign(value)
+        }
         "ACOSH" if value >= 1.0 => value.acosh(),
         "ACOSH" => return Ok(Variant::Error(ExcelError::Num)),
         "ATANH" if value.abs() < 1.0 => value.atanh(),

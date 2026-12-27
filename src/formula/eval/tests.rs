@@ -2321,6 +2321,61 @@ fn test_stdev_var() {
 }
 
 #[test]
+fn text_and_numeric_boundaries_match_excel() {
+    let cells = cells_from(&[
+        ((1, 1), Variant::Integer(5)),
+        ((2, 1), Variant::Integer(7)),
+        ((3, 1), Variant::Integer(9)),
+        ((1, 2), Variant::Integer(6)),
+        ((2, 2), Variant::Integer(6)),
+        ((3, 2), Variant::Integer(9)),
+        ((1, 3), Variant::Integer(0)),
+        ((2, 3), Variant::Integer(6)),
+        ((3, 3), Variant::Integer(9)),
+    ]);
+    let value = calc("=CHISQ.TEST(A1:A3,B1:B3)", &cells);
+    assert!(matches!(value, Variant::Float(p) if (p - 0.846481724890614).abs() < 1e-12));
+    let value = calc("=CHISQ.TEST({5,7,9},{6,6,9})", &cells);
+    assert!(matches!(value, Variant::Float(p) if (p - 0.846481724890614).abs() < 1e-12));
+    assert_eq!(
+        calc("=CHISQ.TEST(A1,A1)", &cells),
+        Variant::Error(ExcelError::NA)
+    );
+    assert_eq!(
+        calc("=CHISQ.TEST(A1:A3,C1:C3)", &cells),
+        Variant::Error(ExcelError::DivZero)
+    );
+    assert_eq!(
+        calc(r#"=IMSEC("1.5")"#, &cells),
+        Variant::Str("14.1368329029699".into())
+    );
+    let value = calc("=ASINH(-1E-9)", &cells);
+    assert!(matches!(value, Variant::Float(x) if (x + 1.0000000822403709e-9).abs() < 1e-20));
+    assert_eq!(
+        calc("=ASINH(1E160)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+
+    for (end, expected) in [
+        ("DATE(2020,1,1)", 307),
+        ("DATE(2020,2,28)", 365),
+        ("DATE(2021,2,28)", 365),
+        ("DATE(2021,3,1)", 0),
+        ("DATE(2021,3,28)", 27),
+        ("DATE(2021,3,29)", 29),
+        ("DATE(2021,6,30)", 122),
+        ("DATE(2024,3,1)", 1),
+    ] {
+        let formula = format!(r#"=DATEDIF(DATE(2000,2,29),{end},"YD")"#);
+        assert_eq!(
+            calc(&formula, &cells),
+            Variant::Integer(expected),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
 fn test_floor_ceiling_mround() {
     let c = CellMap::new();
     assert_eq!(calc("=FLOOR(3.7,1)", &c), Variant::Integer(3));
