@@ -3472,7 +3472,7 @@ def load_workbook(
         wb = Workbook(_vm=vm, data_only=data_only, rich_text=rich_text)
         wb._suffix = _os.path.splitext(path)[1].lower()
         wb.template = wb._suffix in (".xltx", ".xltm")
-        if wb._suffix not in (".xlsx", ".xlsm", ".xltx", ".xltm", ".ods"):
+        if wb._suffix not in (".xlsx", ".xlsm", ".xltx", ".xltm", ".ods", ".ots", ".fods"):
             wb._suffix = ".xlsx"
         return wb
     path, suffix = _spool(filename)
