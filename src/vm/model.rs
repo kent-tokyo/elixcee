@@ -392,6 +392,7 @@ pub enum ExitKind {
     Do,
     Sub,
     Function,
+    Resume { next: bool, label: Option<String> },
 }
 
 /// A 1-based inclusive `((row1,col1),(row2,col2))` rect (Milestone B6c2) —
@@ -1377,6 +1378,7 @@ pub(super) fn default_description_for_vba_error_number(number: i64) -> &'static 
         9 => "Subscript out of range",
         11 => "Division by zero",
         13 => "Type mismatch",
+        20 => "Resume without error",
         91 => OBJECT_NOT_SET,
         94 => "Invalid use of Null",
         424 => "Object required",
@@ -1407,6 +1409,8 @@ pub(super) fn classify_vba_error_number(msg: &str) -> (i64, String) {
         Some(13)
     } else if msg == "Invalid procedure call or argument" {
         Some(5)
+    } else if msg == "Resume without error" {
+        Some(20)
     } else if msg == "Invalid use of Null" {
         Some(94)
     } else if msg == OBJECT_NOT_SET {

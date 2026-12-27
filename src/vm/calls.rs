@@ -990,6 +990,7 @@ impl Vm {
         F: Fn(&ExitKind) -> bool,
     {
         let mut i = 0;
+        let mut resume_site = None;
         while i < stmts.len() {
             // Handle pending unconditional GoTo
             if let Some(label) = self.pending_goto.take() {
@@ -1015,7 +1016,24 @@ impl Vm {
 
             let result = self.exec_stmt(&stmts[i]); // per-stmt catch preserves resume_next behavior
             match result {
-                Ok(()) => {}
+                Ok(()) => {
+                    if matches!(self.exit_flag, Some(ExitKind::Resume { .. })) {
+                        let Some(ExitKind::Resume { next, label }) = self.exit_flag.take() else {
+                            unreachable!("checked resume signal");
+                        };
+                        let (failed, handler) = resume_site.take().ok_or("Resume without error")?;
+                        i = match label {
+                            Some(label) => stmts
+                                .iter()
+                                .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == &label))
+                                .ok_or_else(|| format!("Resume: label '{}' not found", label))?,
+                            None => failed + usize::from(next),
+                        };
+                        self.set_current_error_mode(ErrorMode::GoTo(handler));
+                        self.clear_vba_error();
+                        continue;
+                    }
+                }
                 Err(e) => {
                     // On Error GoTo: jump to handler label — skipped in
                     // strict-resolution mode (`diagnose`) so the first
@@ -1038,6 +1056,7 @@ impl Vm {
                             .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == &label))
                         {
                             Some(pos) => {
+                                resume_site = Some((i, label));
                                 i = pos;
                                 continue;
                             }
