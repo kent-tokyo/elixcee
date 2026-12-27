@@ -116,12 +116,7 @@ impl Vm {
         self.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
         self.set_loaded_opaque_errors(workbook.opaque_errors);
-        for (key, positions) in workbook.array_formulas {
-            if let Some(cells) = self.sheets.get_mut(&key) {
-                cells.implicit_intersection = true;
-                cells.array_formulas = positions;
-            }
-        }
+        self.set_loaded_array_formulas(workbook.array_formulas);
         if reader::lacks_ooxml_parts(path) {
             self.queue_loaded_number_formats_for_save();
         }
@@ -131,6 +126,18 @@ impl Vm {
         }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         Ok(names)
+    }
+
+    pub(crate) fn set_loaded_array_formulas(
+        &mut self,
+        sheets: Vec<(String, std::collections::HashSet<(u32, u32)>)>,
+    ) {
+        for (key, positions) in sheets {
+            if let Some(cells) = self.sheets.get_mut(&key) {
+                cells.implicit_intersection = true;
+                cells.array_formulas = positions;
+            }
+        }
     }
 
     pub(crate) fn set_loaded_opaque_errors(&mut self, sheets: reader::SheetErrorCells) {

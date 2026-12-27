@@ -317,6 +317,7 @@ pub(super) fn load_workbook(
         );
         vm.populate_from_loaded(sheets);
         vm.set_loaded_opaque_errors(workbook.opaque_errors);
+        vm.set_loaded_array_formulas(workbook.array_formulas);
         if reader::lacks_ooxml_parts(path) {
             vm.queue_loaded_number_formats_for_save();
         }
