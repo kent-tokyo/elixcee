@@ -631,8 +631,13 @@ impl Vm {
         }
     }
 
-    fn set_table_bottom(&mut self, sheet: &str, name: &str, bottom: u32) -> Result<(), String> {
-        let layout = self.table_layout(sheet, name)?;
+    fn checked_table_extent(
+        &self,
+        sheet: &str,
+        name: &str,
+        layout: &TableLayout,
+        bottom: u32,
+    ) -> Result<MergeRect, String> {
         if bottom < layout.top + layout.header_rows + layout.totals_rows {
             return Err("a table needs at least its header row".to_string());
         }
@@ -646,6 +651,12 @@ impl Vm {
         {
             return Err("the table would overlap another table".to_string());
         }
+        Ok(new_ref)
+    }
+
+    fn set_table_bottom(&mut self, sheet: &str, name: &str, bottom: u32) -> Result<(), String> {
+        let layout = self.table_layout(sheet, name)?;
+        let new_ref = self.checked_table_extent(sheet, name, &layout, bottom)?;
         self.edit_table_on_sheet(sheet, name, None, Some(new_ref), None, None, &[], &[])?;
         if let Some(index) = self.table_index(sheet, name).ok()
             && let Some(table) = self.tables.get_mut(sheet).and_then(|t| t.get_mut(index))
@@ -658,14 +669,16 @@ impl Vm {
         Ok(())
     }
 
-    /// `lo.ListRows.Add [Position]`: a new empty row at the end of the
-    /// data. Rows below the table must be empty (cells are not shifted).
+    /// `lo.ListRows.Add [Position]`: insert at a data-row position or append.
+    /// The table grows into a vacant row. Its own cells below the insertion
+    /// point move within the table columns.
     fn list_rows_add(
         &mut self,
         sheet: &str,
         name: &str,
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
+        self.check_sheet_not_protected(sheet, sheet)?;
         let layout = self.table_layout(sheet, name)?;
         let position = args
             .iter()
@@ -678,19 +691,16 @@ impl Vm {
             })
             .map(|arg| self.eval_expr(arg))
             .transpose()?;
-        let new_index = layout.data_rows() + 1;
-        if let Some(position) = position {
-            let position = to_f64(&position)? as i64;
-            if position != new_index as i64 {
-                return Err(
-                    "ListRows.Add with a Position inside the table is not supported; add at the end"
-                        .to_string(),
-                );
-            }
+        let append_index = layout.data_rows() + 1;
+        let index = position
+            .as_ref()
+            .map(to_i64_rounded)
+            .transpose()?
+            .unwrap_or(i64::from(append_index));
+        if !(1..=i64::from(append_index)).contains(&index) {
+            return Err("Subscript out of range".into());
         }
-        if layout.totals_rows > 0 {
-            return Err("ListRows.Add on a table with a totals row is not supported".to_string());
-        }
+        let index = index as u32;
         let row = layout.bottom + 1;
         if row > MAX_ROW {
             return Err("the table is at the last row of the sheet".to_string());
@@ -708,11 +718,27 @@ impl Vm {
                     .to_string(),
             );
         }
+        self.checked_table_extent(sheet, name, &layout, row)?;
+        let at = layout.first_data_row() + index - 1;
+        if at <= layout.bottom {
+            self.move_range_on_sheet(
+                sheet,
+                formula::MoveRect {
+                    r1: at,
+                    c1: layout.left,
+                    r2: layout.bottom,
+                    c2: layout.right,
+                },
+                at + 1,
+                layout.left,
+            )?;
+            self.invalidate_formula_results();
+        }
         self.set_table_bottom(sheet, name, row)?;
         Ok(ObjectRef::Table(TableRef::ListRow {
             sheet: sheet.to_string(),
             name: name.to_string(),
-            index: new_index,
+            index,
         }))
     }
 
@@ -1063,7 +1089,7 @@ mod tests {
     MsgBox \"19 \" & Err.Description: Err.Clear
     lo.Unlist
     MsgBox \"20 \" & Err.Description: Err.Clear
-    lo.ListRows.Add Position:=1
+    lo.ListRows.Add Position:=0
     MsgBox \"21 \" & Err.Description: Err.Clear
     lo.ListRows.Add 6
     MsgBox \"22 \" & lo.ListRows.Count & \" \" & Err.Description: Err.Clear
@@ -1119,8 +1145,8 @@ mod tests {
             "18 ListObject.Resize takes one Range",
             "19 the table would overlap another table",
             "20 ",
-            "21 ListRows.Add with a Position inside the table is not supported; add at the end",
-            "22 4 ListRows.Add with a Position inside the table is not supported; add at the end",
+            "21 Subscript out of range",
+            "22 4 Subscript out of range",
             "23 ListRows.Add: the row below the table is not empty (cells are not shifted)",
             "24 ListObjects.Add supports only SourceType xlSrcRange",
             "25 ListObjects.Add with xlNo (no header row) is not supported",
@@ -1135,6 +1161,39 @@ mod tests {
             "33 a table needs at least its header row",
         ];
         assert_eq!(vm.take_messages(), expected);
+    }
+
+    #[test]
+    fn list_rows_add_inserts_at_a_position_and_preserves_adjacent_cells() {
+        let mut vm = Vm::new();
+        let program = parser::parse(
+            r#"
+Sub MySub()
+    Range("A1").Value = "Item"
+    Range("B1").Value = "Cost"
+    Range("A2").Value = 1
+    Range("A3").Value = 2
+    Range("B3").Formula = "=A3*2"
+    Range("B3").NumberFormat = "0.000"
+    Range("D3").Value = "adjacent"
+    Range("E1").Formula = "=B3"
+    Set lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range("A1:B3"), , xlYes)
+    Set inserted = lo.ListRows.Add(Position:=2)
+    inserted.Range.Cells(1, 1).Value = 3
+    Range("E2").Value = lo.ListRows.Count
+    Range("E3").Value = Range("E1").Value
+End Sub
+"#,
+        )
+        .unwrap();
+        vm.run_sub(&program, "MySub").unwrap();
+        assert_eq!(vm.get_cell(3, 1), Variant::Integer(3));
+        assert_eq!(vm.get_cell(4, 1), Variant::Integer(2));
+        assert_eq!(vm.get_cell(4, 2), Variant::Integer(4));
+        assert_eq!(vm.get_cell_number_format(4, 2), Some("0.000"));
+        assert_eq!(vm.get_cell(3, 4), Variant::Str("adjacent".into()));
+        assert_eq!(vm.get_cell(2, 5), Variant::Integer(3));
+        assert_eq!(vm.get_cell(3, 5), Variant::Integer(4));
     }
 
     /// `Range.Formula = "=SUM(Sales[Amt])"` is accepted and calculated, and
