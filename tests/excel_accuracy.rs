@@ -2,7 +2,7 @@
 //! compares column Z with the values real Excel for Mac computed for the same
 //! workbook. The number of matching formulas must not drop; raise the floor
 //! when a change makes more of them match.
-use elixcee::{reader, types::Variant, vm::Vm};
+use elixcee::{formula::FormulaLocale, reader, types::Variant, vm::Vm};
 
 const DIR: &str = "compat/oracle-excel-mac/accuracy";
 
@@ -69,6 +69,9 @@ fn compare(
     };
     let mut vm = Vm::new();
     vm.load_workbook_file(&path).unwrap();
+    if std::env::var("ELIXCEE_ACCURACY_LOCALE").as_deref() == Ok("ja-JP") {
+        vm.set_formula_locale(FormulaLocale::JaJp);
+    }
     vm.recalculate_all().unwrap();
     let cells = vm.get_sheet_cells(&sheet).unwrap();
 
@@ -97,10 +100,8 @@ fn compare(
         }
         let got = cells.get(&(row, 26)).map(|cell| &cell.value);
         let matched = matches(got, kind, want);
-        if !matched
-            && !known_mismatches.contains(address.as_str())
-            && !known_libm_difference(workbook, address, got, want)
-        {
+        let platform_difference = known_libm_difference(workbook, address, got, want);
+        if !matched && !known_mismatches.contains(address.as_str()) && !platform_difference {
             regressions.push(format!("{address} ={formula}: {got:?}, Excel {want}"));
         }
         if emit_parity {
@@ -110,6 +111,7 @@ fn compare(
                 "address": address,
                 "value": got.map(parity_value),
                 "matches_excel": matched,
+                "known_platform_difference": platform_difference,
             });
             println!("ELIXCEE_PARITY {observation}");
         }

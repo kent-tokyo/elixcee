@@ -1,5 +1,6 @@
 """Compare the installed wheel with the Rust Excel accuracy suite."""
 
+import argparse
 import datetime
 import json
 import math
@@ -42,11 +43,20 @@ def equal(left, right):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--locale", choices=("en-US", "ja-JP"), default="en-US")
+    parser.add_argument("--min-matches", type=int, default=0)
+    options = parser.parse_args()
+
     rust = subprocess.run(
         ["cargo", "test", "--locked", "--test", "excel_accuracy", "--",
          "--nocapture", "--test-threads=1"],
         cwd=ROOT,
-        env={**os.environ, "ELIXCEE_EMIT_ACCURACY_PARITY": "1"},
+        env={
+            **os.environ,
+            "ELIXCEE_EMIT_ACCURACY_PARITY": "1",
+            "ELIXCEE_ACCURACY_LOCALE": options.locale,
+        },
         stdout=subprocess.PIPE,
         text=True,
         check=False,
@@ -58,6 +68,7 @@ def main():
     cases = set()
     differences = []
     excel_matches = 0
+    platform_differences = 0
     date_exceptions = 0
     for line in rust.stdout.splitlines():
         if "ELIXCEE_PARITY " not in line:
@@ -70,12 +81,14 @@ def main():
         cases.add(case)
         if (workbook, sheet) not in books:
             vm = elixcee.load_workbook(str(ACCURACY / workbook))
+            vm.set_formula_locale(options.locale)
             vm.recalculate()
             vm.set_sheet(sheet)
             books[workbook, sheet] = vm
         python_value = normalize(books[workbook, sheet].get_cell(int(address[1:]), 26))
         rust_value = record["value"]
         excel_matches += record["matches_excel"]
+        platform_differences += record["known_platform_difference"]
         if equal(python_value, rust_value):
             continue
         if EXCEL_1900_DATE_STRINGS.get((workbook, address)) == (python_value, rust_value):
@@ -87,8 +100,16 @@ def main():
             f"{len(cases)} cases, {len(differences)} parity differences:\n"
             + "\n".join(differences[:50])
         )
-    print(f"{len(cases)} cases, {excel_matches} Rust matches with Excel, "
-          f"{date_exceptions} documented date conversions")
+    if excel_matches + platform_differences < options.min_matches:
+        raise AssertionError(
+            f"{options.locale}: {excel_matches}/{len(cases)} Excel matches, "
+            f"{platform_differences} known platform differences, expected floor {options.min_matches}"
+        )
+    print(
+        f"{options.locale}: {len(cases)} cases, {excel_matches} Rust matches with Excel, "
+        f"{platform_differences} known platform differences, "
+        f"{date_exceptions} documented date conversions"
+    )
 
 
 if __name__ == "__main__":
