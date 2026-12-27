@@ -437,11 +437,6 @@ pub(super) fn parse_weekend_mask(v: &Variant) -> Result<[bool; 7], String> {
             for (i, c) in s.chars().enumerate() {
                 mask[i] = c == '1';
             }
-            if mask.iter().all(|&weekend| weekend) {
-                // Excel rejects a week with no working day; WORKDAY.INTL
-                // would otherwise search for one forever
-                return Err("NETWORKDAYS.INTL: the weekend mask leaves no working day".into());
-            }
             Ok(mask)
         }
         Variant::Str(_) => {
@@ -507,6 +502,9 @@ pub(super) fn func_networkdays_intl(
     } else {
         std::collections::HashSet::new()
     };
+    if mask.iter().all(|&weekend| weekend) {
+        return Ok(Variant::Integer(0));
+    }
     let (lo, hi, sign) = if start <= end {
         (start, end, 1i64)
     } else {
@@ -532,6 +530,9 @@ pub(super) fn func_workday_intl(args: &[FormulaExpr], cells: &CellMap) -> Result
     } else {
         [false, false, false, false, false, true, true]
     };
+    if mask.iter().all(|&weekend| weekend) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     let holidays: std::collections::HashSet<i64> = if args.len() == 4 {
         collect_values(&args[3], cells)?
             .iter()
