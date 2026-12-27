@@ -58,3 +58,12 @@ If a later phase ever vendors a tarball or CDN copy for install-time redistribut
 (rather than an ordinary `npm install`/`dependencies` declaration), that **does** trigger
 full redistribution obligations and this document must be expanded — with a complete
 per-package NOTICE inventory — before doing so.
+
+
+## Rust Bessel kernels
+
+The Bessel kernels include adapted MIT and Apache-2.0 numerical
+approximations. The source identifies the adapted portions and their
+provenance. The Rust source package, Python wheel, and CLI release distribute
+[third-party notices](../THIRD_PARTY_NOTICES.md) and the
+[Apache 2.0 license text](../LICENSE-APACHE-2.0).

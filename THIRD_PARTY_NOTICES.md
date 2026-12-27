@@ -60,6 +60,20 @@ consumers) are not listed here; see `docs/licensing.md` for that broader invento
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 > DEALINGS IN THE SOFTWARE.
 
+## Bessel function approximations
+
+The Rust Bessel kernels in `src/formula/eval/bessel.rs` adapt published
+approximations, with changes to scalar arithmetic and input handling for
+elixcee. No runtime dependency is added.
+
+- **DnaCalc** ([bf54f01ce949](https://github.com/DnaCalc/DnaCalc/tree/bf54f01ce949)).
+  Copyright (c) 2026 DNA Kode, Inc. MIT (the same terms as calamine's, above).
+- **SheetJS/bessel** ([2e23313](https://github.com/SheetJS/bessel/tree/2e2331329891dc5c16bda3461db0b9fe590ff2e9)).
+  Copyright (C) 2013-present SheetJS. [Apache License 2.0](LICENSE-APACHE-2.0).
+- **ITK** ([311b706](https://github.com/InsightSoftwareConsortium/ITK/tree/311b7060ef39e371f3cd209ec135284ff5fde735)),
+  GaussianOperator recurrence. Copyright 1999–2019 Insight Software Consortium
+  and Copyright 2020–present NumFOCUS. [Apache License 2.0](LICENSE-APACHE-2.0).
+
 ## ExcelDataReader (test fixture)
 
 - **Source:** https://github.com/ExcelDataReader/ExcelDataReader
