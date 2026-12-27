@@ -475,7 +475,9 @@ fn text_of(xml: &str) -> String {
         }
         let body = &tail[open_end + 1..];
         let Some(end) = body.find("</t>") else { break };
-        out.push_str(&crate::reader::xml_unescape(&body[..end]));
+        out.push_str(&crate::reader::decode_xstring(
+            &crate::reader::xml_text_cow(&body[..end]),
+        ));
         rest = &body[end + "</t>".len()..];
     }
     out

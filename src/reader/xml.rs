@@ -43,7 +43,7 @@ impl<'a> XmlIter<'a> {
                 let end = self.s.find('<').unwrap_or(self.s.len());
                 let raw = &self.s[..end];
                 self.s = &self.s[end..];
-                let text = xml_unescape_cow(raw);
+                let text = xml_text_cow(raw);
                 if text.is_empty() {
                     continue;
                 }
@@ -88,7 +88,7 @@ impl<'a> XmlIter<'a> {
                     self.s = "";
                     return None;
                 };
-                let text = Cow::Borrowed(&self.s[..end]);
+                let text = xml_line_endings(&self.s[..end]);
                 self.s = &self.s[end + 3..];
                 if !text.is_empty() {
                     return Some(Ev::Text(text));
@@ -287,6 +287,31 @@ pub(super) fn attr_is_true(attrs: &[Attr<'_>], name: &str) -> bool {
 // many unterminated '&' characters O(n) instead of O(n^2) (each `find`
 // would otherwise rescan to the end of the string).
 pub(super) const MAX_ENTITY_BODY_LEN: usize = 12;
+
+/// XML 1.0 normalizes literal CR and CRLF before expanding character
+/// references. An explicit `&#13;` still represents a carriage return.
+pub(crate) fn xml_text_cow(s: &str) -> Cow<'_, str> {
+    match xml_line_endings(s) {
+        Cow::Borrowed(raw) => xml_unescape_cow(raw),
+        Cow::Owned(normalized) => match xml_unescape_cow(&normalized) {
+            Cow::Borrowed(_) => Cow::Owned(normalized),
+            Cow::Owned(text) => Cow::Owned(text),
+        },
+    }
+}
+
+fn xml_line_endings(s: &str) -> Cow<'_, str> {
+    let Some(first) = memchr::memchr(b'\r', s.as_bytes()) else {
+        return Cow::Borrowed(s);
+    };
+    let mut normalized = String::with_capacity(s.len());
+    normalized.push_str(&s[..first]);
+    for tail in s[first + 1..].split('\r') {
+        normalized.push('\n');
+        normalized.push_str(tail.strip_prefix('\n').unwrap_or(tail));
+    }
+    Cow::Owned(normalized)
+}
 
 pub(super) fn xml_unescape_cow(s: &str) -> Cow<'_, str> {
     if memchr::memchr(b'&', s.as_bytes()).is_none() {
