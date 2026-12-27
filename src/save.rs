@@ -29,6 +29,10 @@ pub(super) fn save_workbook_impl_with_sync(vm: &Vm, path: &str, sync: bool) -> R
     if is_opendocument_path(path) {
         return save_ods_impl(vm, path);
     }
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(format) = TextFormat::for_path(path) {
+        return save_text_impl(vm, path, format);
+    }
     save_xlsx_impl(vm, path, sync, false)
 }
 
@@ -38,6 +42,10 @@ pub(super) fn save_workbook_verified_impl(vm: &Vm, path: &str) -> Result<(), Str
     validate_output_extension(path)?;
     if is_opendocument_path(path) {
         return save_ods_impl(vm, path);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(format) = TextFormat::for_path(path) {
+        return save_text_impl(vm, path, format);
     }
     save_xlsx_impl(vm, path, true, true)
 }
@@ -56,13 +64,17 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
                 || extension.eq_ignore_ascii_case("ods")
                 || extension.eq_ignore_ascii_case("ots")
                 || extension.eq_ignore_ascii_case("fods")
+                || (cfg!(not(target_family = "wasm"))
+                    && ["csv", "tsv", "tab", "txt", "html", "htm", "xml"]
+                        .iter()
+                        .any(|known| extension.eq_ignore_ascii_case(known)))
         })
         .unwrap_or(false);
     if supported {
         Ok(())
     } else {
         Err(
-            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, or .fods"
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
                 .to_string(),
         )
     }

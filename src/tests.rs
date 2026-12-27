@@ -1522,7 +1522,7 @@ fn atomic_output_preserves_permissions_and_rejects_read_only_files() {
 #[test]
 fn save_workbook_rejects_unsupported_output_extension() {
     let path = std::env::temp_dir().join(format!(
-        "elixcee_unsupported_output_{}.txt",
+        "elixcee_unsupported_output_{}.bin",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);
@@ -1532,7 +1532,7 @@ fn save_workbook_rejects_unsupported_output_extension() {
     assert_eq!(
         result,
         Err(
-            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, or .fods"
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
                 .to_string()
         )
     );

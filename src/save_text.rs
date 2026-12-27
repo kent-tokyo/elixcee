@@ -1,0 +1,291 @@
+//! Values-only output: CSV/TSV, an HTML table and XML Spreadsheet 2003.
+//!
+//! CSV, TSV and HTML hold one sheet, the active one, as Excel saves them;
+//! SpreadsheetML holds every sheet. Cells keep their cached values; formulas
+//! are not written.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::*;
+use crate::reader::SheetCell;
+
+/// The largest rectangle (rows × columns) a text output spells out.
+const MAX_GRID: u64 = 50_000_000;
+
+#[derive(Clone, Copy)]
+pub(super) enum TextFormat {
+    Delimited(char),
+    Html,
+    SpreadsheetMl,
+}
+
+impl TextFormat {
+    pub(super) fn for_path(path: &str) -> Option<Self> {
+        let extension = std::path::Path::new(path)
+            .extension()?
+            .to_str()?
+            .to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "csv" | "txt" => Self::Delimited(','),
+            "tsv" | "tab" => Self::Delimited('\t'),
+            "html" | "htm" => Self::Html,
+            "xml" => Self::SpreadsheetMl,
+            _ => return None,
+        })
+    }
+}
+
+pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<(), String> {
+    let text = match format {
+        TextFormat::Delimited(delimiter) => {
+            let sheet = Sheet::collect(vm, &vm.active_sheet)?;
+            let cells: HashMap<_, _> = sheet.cells.into_iter().collect();
+            crate::delimited::render_sheet(&cells, &sheet.formats, delimiter, '.')
+        }
+        TextFormat::Html => html(vm, &Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::SpreadsheetMl => spreadsheetml(vm)?,
+    };
+    replace_output(path, text.as_bytes())
+}
+
+struct Sheet {
+    cells: BTreeMap<(u32, u32), SheetCell>,
+    formats: HashMap<(u32, u32), String>,
+}
+
+impl Sheet {
+    fn collect(vm: &Vm, key: &str) -> Result<Self, String> {
+        let date1904 = vm.workbook_date1904();
+        let mut cells = BTreeMap::new();
+        let mut formats = HashMap::new();
+        let (mut rows, mut cols) = (0u32, 0u32);
+        for (&(row, col), content) in vm.get_sheet_cells(key).into_iter().flat_map(|c| c.iter()) {
+            let mut code = vm.sheet_cell_number_format(key, row, col);
+            let cell = match &content.value {
+                Variant::Integer(n) => SheetCell::Integer(*n),
+                Variant::Float(f) => SheetCell::Float(*f),
+                Variant::Str(s) => SheetCell::Str(s.clone()),
+                Variant::Boolean(b) => SheetCell::Bool(*b),
+                Variant::Error(e) => SheetCell::Error(e.clone()),
+                Variant::Date(serial) => {
+                    code = code.or(Some("yyyy-mm-dd"));
+                    SheetCell::Integer(*serial)
+                }
+                _ => continue,
+            };
+            // Dates are written from 1900-system serials.
+            let cell = match (code, cell) {
+                (Some(code), SheetCell::Integer(n))
+                    if date1904 && crate::formula::is_date_format(code) =>
+                {
+                    SheetCell::Integer(n.saturating_add(1462))
+                }
+                (Some(code), SheetCell::Float(f))
+                    if date1904 && crate::formula::is_date_format(code) =>
+                {
+                    SheetCell::Float(f + 1462.0)
+                }
+                (_, cell) => cell,
+            };
+            if let Some(code) = code {
+                formats.insert((row, col), code.to_string());
+            }
+            cells.insert((row, col), cell);
+            rows = rows.max(row);
+            cols = cols.max(col);
+        }
+        if u64::from(rows) * u64::from(cols) > MAX_GRID {
+            return Err(format!(
+                "sheet is too large to write as text ({rows} rows by {cols} columns)"
+            ));
+        }
+        Ok(Self { cells, formats })
+    }
+
+    fn date(&self, position: (u32, u32)) -> Option<String> {
+        let code = self.formats.get(&position)?;
+        if !crate::formula::is_date_format(code) {
+            return None;
+        }
+        match self.cells.get(&position)? {
+            SheetCell::Integer(n) => iso_date_time(*n as f64, false),
+            SheetCell::Float(f) => iso_date_time(*f, false),
+            _ => None,
+        }
+    }
+}
+
+fn number_text(cell: &SheetCell) -> Option<String> {
+    match cell {
+        SheetCell::Integer(n) => Some(n.to_string()),
+        SheetCell::Float(f) if f.is_finite() => Some(f.to_string()),
+        _ => None,
+    }
+}
+
+fn html(vm: &Vm, sheet: &Sheet) -> String {
+    let merges = vm.merged_ranges.get(&vm.active_sheet);
+    let merges: &[_] = merges.map_or(&[], Vec::as_slice);
+    let mut anchors = HashMap::new();
+    let mut covered = std::collections::HashSet::new();
+    let (mut rows, mut cols) = (0, 0);
+    for position in sheet.cells.keys() {
+        rows = rows.max(position.0);
+        cols = cols.max(position.1);
+    }
+    for &((top, left), (bottom, right)) in merges {
+        let area = u64::from(bottom - top + 1) * u64::from(right - left + 1);
+        if area > 1_000_000 {
+            continue;
+        }
+        anchors.insert((top, left), (bottom - top + 1, right - left + 1));
+        for row in top..=bottom {
+            for col in left..=right {
+                if (row, col) != (top, left) {
+                    covered.insert((row, col));
+                }
+            }
+        }
+        rows = rows.max(bottom);
+        cols = cols.max(right);
+    }
+    let name = attribute_escape(&vm.sheet_display_name(&vm.active_sheet));
+    let mut out = format!(
+        "<!DOCTYPE html>\n<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\n<head>\n\
+         <meta charset=\"utf-8\">\n<title>{name}</title>\n</head>\n<body>\n<table>\n"
+    );
+    for row in 1..=rows {
+        out.push_str("<tr>");
+        for col in 1..=cols {
+            if covered.contains(&(row, col)) {
+                continue;
+            }
+            out.push_str("<td");
+            if let Some((r, c)) = anchors.get(&(row, col)) {
+                out.push_str(&format!(" rowspan=\"{r}\" colspan=\"{c}\""));
+            }
+            let cell = sheet.cells.get(&(row, col));
+            let text = match cell {
+                Some(SheetCell::Str(s)) => {
+                    out.push_str(" style=\"white-space:pre; mso-number-format:'\\@'\"");
+                    Some(s.to_string())
+                }
+                Some(SheetCell::Bool(b)) => Some(if *b { "TRUE" } else { "FALSE" }.to_string()),
+                Some(SheetCell::Error(e)) => Some(e.as_str().to_string()),
+                Some(number) => {
+                    let value = number_text(number);
+                    match (sheet.date((row, col)), value) {
+                        (Some(date), Some(value)) => {
+                            out.push_str(&format!(" x:num=\"{value}\""));
+                            Some(date.replace('T', " "))
+                        }
+                        (_, value) => value,
+                    }
+                }
+                None => None,
+            };
+            out.push('>');
+            if let Some(text) = text {
+                for (index, line) in text.split('\n').enumerate() {
+                    if index > 0 {
+                        out.push_str("<br>");
+                    }
+                    out.push_str(&attribute_escape(line));
+                }
+            }
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</table>\n</body>\n</html>\n");
+    out
+}
+
+fn spreadsheetml(vm: &Vm) -> Result<String, String> {
+    let mut styles: Vec<String> = Vec::new();
+    let mut body = String::new();
+    for key in &vm.sheet_order {
+        let sheet = Sheet::collect(vm, key)?;
+        let name = attribute_escape(&vm.sheet_display_name(key));
+        body.push_str(&format!("<Worksheet ss:Name=\"{name}\">\n<Table>\n"));
+        let mut anchors = HashMap::new();
+        let mut positions: std::collections::BTreeSet<(u32, u32)> =
+            sheet.cells.keys().copied().collect();
+        for &((top, left), (bottom, right)) in
+            vm.merged_ranges.get(key).map_or(&[][..], Vec::as_slice)
+        {
+            anchors.insert((top, left), (bottom - top, right - left));
+            positions.insert((top, left));
+        }
+        let mut current = 0;
+        for (row, col) in positions {
+            if row != current {
+                if current != 0 {
+                    body.push_str("</Row>\n");
+                }
+                body.push_str(&format!("<Row ss:Index=\"{row}\">"));
+                current = row;
+            }
+            body.push_str(&format!("<Cell ss:Index=\"{col}\""));
+            if let Some((down, across)) = anchors.get(&(row, col)) {
+                if *across > 0 {
+                    body.push_str(&format!(" ss:MergeAcross=\"{across}\""));
+                }
+                if *down > 0 {
+                    body.push_str(&format!(" ss:MergeDown=\"{down}\""));
+                }
+            }
+            if let Some(code) = sheet.formats.get(&(row, col))
+                && !code.eq_ignore_ascii_case("general")
+            {
+                let index = styles.iter().position(|s| s == code).unwrap_or_else(|| {
+                    styles.push(code.clone());
+                    styles.len() - 1
+                });
+                body.push_str(&format!(" ss:StyleID=\"s{index}\""));
+            }
+            let data = sheet.cells.get(&(row, col)).and_then(|cell| {
+                match (sheet.date((row, col)), cell) {
+                    (Some(date), _) => {
+                        let date = if date.contains('T') {
+                            format!("{date}.000")
+                        } else {
+                            format!("{date}T00:00:00.000")
+                        };
+                        Some(("DateTime", date))
+                    }
+                    (None, SheetCell::Str(s)) => Some(("String", s.to_string())),
+                    (None, SheetCell::Bool(b)) => Some(("Boolean", u8::from(*b).to_string())),
+                    (None, SheetCell::Error(e)) => Some(("Error", e.as_str().to_string())),
+                    (None, number) => number_text(number).map(|n| ("Number", n)),
+                }
+            });
+            match data {
+                Some((kind, value)) => body.push_str(&format!(
+                    "><Data ss:Type=\"{kind}\">{}</Data></Cell>",
+                    attribute_escape(&value)
+                )),
+                None => body.push_str("/>"),
+            }
+        }
+        if current != 0 {
+            body.push_str("</Row>\n");
+        }
+        body.push_str("</Table>\n</Worksheet>\n");
+    }
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?mso-application progid=\"Excel.Sheet\"?>\n\
+         <Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" \
+         xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">\n<Styles>\n",
+    );
+    for (index, code) in styles.iter().enumerate() {
+        out.push_str(&format!(
+            "<Style ss:ID=\"s{index}\"><NumberFormat ss:Format=\"{}\"/></Style>\n",
+            attribute_escape(code)
+        ));
+    }
+    out.push_str("</Styles>\n");
+    out.push_str(&body);
+    out.push_str("</Workbook>\n");
+    Ok(out)
+}

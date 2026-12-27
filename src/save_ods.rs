@@ -337,7 +337,7 @@ fn write_cell(
 }
 
 /// An Excel serial as `yyyy-mm-dd` or `yyyy-mm-ddThh:mm:ss`.
-fn iso_date_time(serial: f64, date1904: bool) -> Option<String> {
+pub(super) fn iso_date_time(serial: f64, date1904: bool) -> Option<String> {
     let serial = serial + if date1904 { 1462.0 } else { 0.0 };
     // 9999-12-31 is the last date Excel has.
     if !(1.0..2_958_466.0).contains(&serial) {

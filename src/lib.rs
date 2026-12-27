@@ -41,6 +41,8 @@ mod save_rewrite;
 mod save_sheet;
 mod save_sheet_parts;
 mod save_styles;
+#[cfg(not(target_family = "wasm"))]
+mod save_text;
 mod save_xlsx;
 mod xml_util;
 use a1::column_letters;
@@ -63,6 +65,8 @@ use save_rewrite::*;
 use save_sheet::*;
 pub(crate) use save_sheet_parts::*;
 use save_styles::*;
+#[cfg(not(target_family = "wasm"))]
+use save_text::*;
 use save_xlsx::*;
 pub(crate) use xml_util::*;
 

@@ -77,12 +77,11 @@ fn missing_and_unknown_arguments() {
         (&["convert", "--thousands", "x"], "--thousands takes"),
         (&["convert", "--bogus"], "unknown option"),
         (&["convert", "a"], "input and an output"),
-        (&["convert", "a.csv", "b.csv"], "writes .xlsx"),
         (
             &["convert", "a.csv", "b.xlsx", "--sheet", "S"],
             "workbook input only",
         ),
-        (&["convert", "a.xlsx", "b.xlsx"], "writes .csv"),
+        (&["convert", "a.xlsx", "b.ods", "--bom"], "apply to CSV/TSV"),
         (&["validate"], "requires a file"),
         (&["validate", "a", "b"], "exactly one"),
         (&["validate", "--bogus"], "unknown option"),

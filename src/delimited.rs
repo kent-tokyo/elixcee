@@ -449,7 +449,7 @@ pub fn workbook_to_delimited(
     ))
 }
 
-fn render_sheet(
+pub(crate) fn render_sheet(
     cells: &HashMap<(u32, u32), SheetCell>,
     formats: &HashMap<(u32, u32), String>,
     delimiter: char,

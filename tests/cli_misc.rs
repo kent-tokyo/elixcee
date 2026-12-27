@@ -298,11 +298,7 @@ fn subcommand_errors_and_options() {
             "requires a value",
             false,
         ),
-        (
-            vec!["convert", csv, back],
-            "writes .xlsx from CSV/TSV input",
-            false,
-        ),
+        (vec!["convert", csv, back], "2 row(s)", true),
         (
             vec!["convert", csv, xlsx, "--sheet", "X"],
             "workbook input only",
@@ -310,7 +306,7 @@ fn subcommand_errors_and_options() {
         ),
         (
             vec!["convert", xlsx, "out.pdf"],
-            "from workbook input",
+            "unsupported output extension",
             false,
         ),
         (
