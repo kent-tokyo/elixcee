@@ -2164,17 +2164,31 @@ pub(super) fn func_db(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
     } else {
         12.0
     };
-    if cost < 0.0 || salvage < 0.0 || life <= 0.0 || period <= 0.0 || month <= 0.0 || month > 12.0 {
+    // A positive fractional period below one still refers to the first
+    // period. A short first year leaves a partial year after the useful life.
+    let month = month.trunc();
+    let years = period.trunc().max(1.0);
+    let last_year = life.trunc() + if month < 12.0 { 1.0 } else { 0.0 };
+    if ![cost, salvage, life, period, month]
+        .into_iter()
+        .all(f64::is_finite)
+        || cost < 0.0
+        || salvage < 0.0
+        || life <= 0.0
+        || period <= 0.0
+        || !(1.0..=12.0).contains(&month)
+        || years > last_year
+        || years > MAX_PERIODS as f64
+    {
         return Ok(Variant::Error(ExcelError::Num));
+    }
+    if cost == 0.0 {
+        return Ok(Variant::Float(0.0));
     }
     let factor = ((1.0 - (salvage / cost).powf(1.0 / life)) * 1000.0).round() / 1000.0;
     let mut book = cost;
     let mut depreciation = 0.0;
-    if period > MAX_PERIODS as f64 {
-        return Ok(Variant::Error(ExcelError::Num));
-    }
-    let years = period.ceil() as i64;
-    for year in 1..=years {
+    for year in 1..=years as i64 {
         let months = if year == 1 { month } else { 12.0 };
         // A first year cut short leaves its other months for one extra year.
         let months = if year as f64 > life {

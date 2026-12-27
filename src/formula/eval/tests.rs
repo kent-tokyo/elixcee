@@ -3059,6 +3059,55 @@ fn test_hlookup_row_index_bounds() {
 }
 
 #[test]
+fn lookup_missing_key_precedes_invalid_return_index() {
+    let cells = cells_from(&[
+        ((1, 1), Variant::Integer(1)),
+        ((1, 2), Variant::Integer(2)),
+        ((2, 1), Variant::Integer(3)),
+        ((2, 2), Variant::Integer(4)),
+    ]);
+    for name in ["HLOOKUP", "VLOOKUP"] {
+        for (key, index, approximate, error) in [
+            (99, 3, "FALSE", ExcelError::NA),
+            (99, 0, "FALSE", ExcelError::NA),
+            (0, 3, "TRUE", ExcelError::NA),
+            (0, 0, "TRUE", ExcelError::NA),
+            (1, 3, "FALSE", ExcelError::Ref),
+            (1, 0, "TRUE", ExcelError::Value),
+        ] {
+            let formula = format!("={name}({key},A1:B2,{index},{approximate})");
+            assert_eq!(calc(&formula, &cells), Variant::Error(error), "{formula}");
+        }
+    }
+}
+
+#[test]
+fn db_truncates_period_and_month_and_bounds_the_extra_year() {
+    let cells = CellMap::new();
+    for (formula, expected) in [
+        ("=DB(50000,5000,8,1.5,1.5)", 1041.666666666666),
+        ("=DB(50000,5000,8,8.5,12)", 1668.548583984375),
+        ("=DB(50000,5000,8,9.5,1)", 1497.63822555542),
+        ("=DB(50000,5000,8.5,9,1)", 1603.018026270188),
+        ("=DB(50000,5000,8,9,11.5)", 107.181072235107),
+        ("=DB(0,500,8,2,12)", 0.0),
+    ] {
+        let value = calc(formula, &cells);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-9),
+            "{formula}: {value:?}"
+        );
+    }
+    for formula in ["=DB(50000,5000,8,9,12)", "=DB(50000,5000,8,10,1)"] {
+        assert_eq!(
+            calc(formula, &cells),
+            Variant::Error(ExcelError::Num),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
 fn test_approximate_lookup_binary_searches_unsorted_keys() {
     let vlookup = cells_from(&[
         ((1, 1), Variant::Integer(1)),
