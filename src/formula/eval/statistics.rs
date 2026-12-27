@@ -165,6 +165,11 @@ pub(super) fn forecast_ets_seasonality(values: &[f64]) -> usize {
     if values.len() < 4 {
         return 1;
     }
+    // A series with a constant nonzero slope has no seasonal cycle.
+    let slope = values[1] - values[0];
+    if slope != 0.0 && values.windows(2).all(|pair| pair[1] - pair[0] == slope) {
+        return 0;
+    }
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let variance = values
         .iter()
