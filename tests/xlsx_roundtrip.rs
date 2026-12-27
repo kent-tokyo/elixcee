@@ -295,6 +295,118 @@ fn literal_xml_newlines_and_escaped_carriage_returns_survive_save() {
     std::fs::remove_file(output).unwrap();
 }
 
+#[test]
+fn same_text_can_have_distinct_rich_runs_or_no_decoration() {
+    let mut entries = read_all_zip_entries(&build_fixture_xlsx());
+    entries.insert(
+        "xl/worksheets/sheet1.xml".into(),
+        concat!(
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<sheetData><row r=\"1\">",
+            "<c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" t=\"s\"><v>2</v></c>",
+            "<c r=\"C1\" t=\"s\"><v>3</v></c><c r=\"D1\" t=\"s\"><v>4</v></c>",
+            "</row></sheetData></worksheet>",
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+    entries.insert(
+        "xl/sharedStrings.xml".into(),
+        concat!(
+            "<sst><si/><si><t>AB</t></si>",
+            "<si><r><rPr><b/></rPr><t>A</t></r><r><t>B</t></r></si>",
+            "<si><r><t>A</t></r><r><rPr><i/></rPr><t>B</t></r></si>",
+            "<si><t>AB</t><rPh sb=\"0\" eb=\"2\"><t>エービー</t></rPh></si></sst>",
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+    let original = tmp_path("rich-identity-src.xlsx");
+    let output = tmp_path("rich-identity-out.xlsx");
+    std::fs::write(&original, write_all_zip_entries(&entries)).unwrap();
+
+    let mut vm = Vm::new();
+    for path in [&original, &output] {
+        if path == &output {
+            save_workbook(&vm, path).unwrap();
+        }
+        vm.load_workbook_file(path).unwrap();
+        let sheet = "sheet1";
+        assert_eq!(vm.rich_text_on_sheet(sheet, 1, 1, true).unwrap(), None);
+        assert_eq!(vm.rich_text_on_sheet(sheet, 1, 2, false).unwrap(), None);
+        let bold = vm.rich_text_on_sheet(sheet, 1, 2, true).unwrap().unwrap();
+        let italic = vm.rich_text_on_sheet(sheet, 1, 3, true).unwrap().unwrap();
+        assert_eq!(bold[0].font.as_ref().unwrap().bold, Some(true));
+        assert_eq!(bold[1].font, None);
+        assert_eq!(italic[0].font, None);
+        assert_eq!(italic[1].font.as_ref().unwrap().italic, Some(true));
+        assert_eq!(vm.rich_text_on_sheet(sheet, 1, 4, true).unwrap(), None);
+    }
+    let output_parts = read_all_zip_entries(&std::fs::read(&output).unwrap());
+    let strings = std::str::from_utf8(&output_parts["xl/sharedStrings.xml"]).unwrap();
+    assert_eq!(strings.matches("<rPh ").count(), 1);
+    let cells = std::str::from_utf8(&output_parts["xl/worksheets/sheet1.xml"]).unwrap();
+    for (col, index) in [('A', 0), ('B', 1), ('C', 2), ('D', 3)] {
+        assert!(
+            cells.contains(&format!("<c r=\"{col}1\" t=\"s\"><v>{index}</v></c>")),
+            "{cells}"
+        );
+    }
+
+    // The visible strings are equal. Sorting must move the run metadata
+    // using the same column permutation and retain it in both undo states.
+    use elixcee::vm::{Rect, SortKey, Variant};
+    vm.write_rect(
+        "sheet1",
+        (2, 2),
+        &[vec![Variant::Integer(2), Variant::Integer(1)]],
+    );
+    vm.sort_block_on_sheet(
+        "sheet1",
+        Rect {
+            start_row: 1,
+            start_col: 2,
+            end_row: 2,
+            end_col: 3,
+        },
+        &[SortKey {
+            index: 2,
+            ..SortKey::default()
+        }],
+        Some(false),
+        true,
+        false,
+    );
+    let leading_run_is_bold = |vm: &Vm| {
+        vm.rich_text_on_sheet("sheet1", 1, 2, true)
+            .unwrap()
+            .unwrap()[0]
+            .font
+            .as_ref()
+            .is_some_and(|font| font.bold == Some(true))
+    };
+    assert!(!leading_run_is_bold(&vm));
+    assert!(vm.undo_edit());
+    assert!(leading_run_is_bold(&vm));
+    assert!(vm.redo_edit());
+    assert!(!leading_run_is_bold(&vm));
+    assert!(vm.undo_edit());
+
+    // Writing the same string as plain value removes the original decoration.
+    vm.set_cell_value(1, 2, elixcee::vm::Variant::Str("AB".into()))
+        .unwrap();
+    save_workbook(&vm, &output).unwrap();
+    vm.load_workbook_file(&output).unwrap();
+    assert_eq!(vm.rich_text_on_sheet("sheet1", 1, 2, true).unwrap(), None);
+    assert!(
+        vm.rich_text_on_sheet("sheet1", 1, 3, true)
+            .unwrap()
+            .is_some()
+    );
+    std::fs::remove_file(original).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
 fn is_writer_owned(name: &str) -> bool {
     matches!(
         name,

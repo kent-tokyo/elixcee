@@ -87,7 +87,7 @@ fn part_parsers_never_panic_on_damaged_xml() {
     for broken in damaged(SHARED) {
         black_box(xlsx_shared_strings(&broken));
         black_box(xlsx_shared_strings_for_stream(&broken));
-        black_box(xlsx_phonetic_shared_strings(&broken));
+        black_box(super::workbook::rich_shared_strings(&broken));
         runs += 1;
     }
     for broken in damaged(CHART) {

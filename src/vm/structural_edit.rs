@@ -1454,6 +1454,11 @@ impl Vm {
                 .insert(key.to_string(), translated);
         }
 
+        if let Some(rich) = self.rich_text_cells.get(key) {
+            let translated = translate_keyed_cell_map(rich, source, d_row, d_col);
+            self.rich_text_cells.insert(key.to_string(), translated);
+        }
+
         let snapshot: Vec<((u32, u32), CellContent)> = self
             .get_sheet_cells(key)
             .into_iter()

@@ -44,8 +44,6 @@ pub(super) fn save_xlsx_impl(
     let mut passthrough_source_names: Vec<String> = Vec::new();
     let mut source_archive_for_save: Option<zip::ZipArchive<std::fs::File>> = None;
     let mut defer_source_shared_strings = false;
-    let mut source_phonetic_strings: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
     let mut has_vba = false;
     let mut carried_overrides: Vec<(String, String)> = Vec::new();
     // Other workbook-level relationships (theme, calcChain, etc.) whose target part
@@ -2164,12 +2162,11 @@ pub(super) fn save_xlsx_impl(
     }
 
     if let Some(xml) = source_shared_strings_xml.take() {
-        let source_strings = reader::xlsx_shared_strings_for_stream(&xml);
-        defer_source_shared_strings =
-            shared_string_table_matches_index(&source_strings, &str_index);
-        if !defer_source_shared_strings {
-            source_phonetic_strings = reader::xlsx_phonetic_shared_strings(&xml);
-        }
+        defer_source_shared_strings = !xml.contains("<r")
+            && shared_string_table_matches_index(
+                &reader::xlsx_shared_strings_for_stream(&xml),
+                &str_index,
+            );
     }
     if !defer_source_shared_strings {
         zip.start_file("xl/sharedStrings.xml", deflated)
@@ -2179,12 +2176,8 @@ pub(super) fn save_xlsx_impl(
             inner: std::io::BufWriter::with_capacity(64 * 1024, &mut zip),
         };
         let mut strings_sink = strings_writer;
-        write_xlsx_shared_strings_from_index(
-            &mut strings_sink,
-            &str_index,
-            &source_phonetic_strings,
-        )
-        .map_err(|e| e.to_string())?;
+        write_xlsx_shared_strings_from_index(&mut strings_sink, &str_index)
+            .map_err(|e| e.to_string())?;
         strings_sink.inner.into_inner().map_err(|e| e.to_string())?;
     }
 

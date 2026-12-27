@@ -1593,6 +1593,7 @@ pub(super) struct EditHistoryState {
     pub(super) pending_number_formats: HashMap<String, HashMap<(u32, u32), String>>,
     pub(super) pending_style_attrs: HashMap<String, HashMap<(u32, u32), StyleAttrEdit>>,
     pub(super) pending_style_copies: StyleCopyMap,
+    pub(super) rich_text_cells: HashMap<String, HashMap<(u32, u32), rich_text::RichTextCell>>,
 }
 
 /// One undo/redo step. A plain cell edit records only the cells it can touch
@@ -1613,6 +1614,7 @@ pub(super) struct CellEditDelta {
     pub(super) cells: Vec<((u32, u32), Option<CellContent>)>,
     pub(super) opaque_errors: HashSet<(u32, u32)>,
     pub(super) sort_permutation: Option<range_sort::SortPermutation>,
+    pub(super) rich_text: HashMap<(u32, u32), rich_text::RichTextCell>,
     /// The parsed formulas among `cells`; a cell not listed had none.
     pub(super) asts: Vec<((u32, u32), CachedFormulaAst)>,
     pub(super) spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
