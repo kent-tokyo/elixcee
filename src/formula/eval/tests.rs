@@ -2047,6 +2047,44 @@ fn test_networkdays_intl() {
 }
 
 #[test]
+fn workbook_payment_and_calendar_boundaries_match_excel() {
+    let cells = CellMap::new();
+    for (formula, expected) in [
+        ("=CUMIPMT(0.01,24,5000,1,12,1)", -419.2932846433041),
+        ("=CUMPRINC(0.01,24,5000,1,24,1)", -5000.0),
+        ("=CUMPRINC(0.01,24,5000,5,12,1)", -1582.431977685212),
+        ("=CUMIPMT(0.01,24,5000,1.5,2.5,0)", -48.146326388837),
+        ("=CUMIPMT(0.01,24,5000,1.1,1.9,0)", 0.0),
+    ] {
+        let value = calc(formula, &cells);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-9),
+            "{formula}: {value:?}"
+        );
+    }
+    assert_eq!(
+        calc("=CUMIPMT(0,24,5000,1,2,0)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+    assert_eq!(calc("=FACTDOUBLE(-1)", &cells), Variant::Integer(1));
+    assert_eq!(
+        calc("=FACTDOUBLE(-1.99)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+    assert_eq!(
+        calc(
+            r#"=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,2,1),"1111111")"#,
+            &cells
+        ),
+        Variant::Integer(0)
+    );
+    assert_eq!(
+        calc(r#"=WORKDAY.INTL(DATE(2024,1,1),1,"1111111")"#, &cells),
+        Variant::Error(ExcelError::Value)
+    );
+}
+
+#[test]
 fn test_workday_intl() {
     let c = CellMap::new();
     // 5 workdays after Mon Jan 3 2000 (serial 36528) = Fri Jan 7 2000 (36532)? no, it's Mon Jan 10 (36535)

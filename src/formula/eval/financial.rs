@@ -262,40 +262,6 @@ pub(super) fn func_ppmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     })
 }
 
-pub(super) fn cumulative_period_args(
-    args: &[FormulaExpr],
-    cells: &CellMap,
-    name: &str,
-) -> Result<(f64, f64, f64, i64, i64, f64), String> {
-    if args.len() != 6 {
-        return Err(format!("{name} requires 6 arguments"));
-    }
-    let rate = to_float(&evaluate(&args[0], cells)?)?;
-    let nper = to_float(&evaluate(&args[1], cells)?)?;
-    let pv = to_float(&evaluate(&args[2], cells)?)?;
-    let start = to_float(&evaluate(&args[3], cells)?)?;
-    let end = to_float(&evaluate(&args[4], cells)?)?;
-    let typ = to_float(&evaluate(&args[5], cells)?)?;
-    if !rate.is_finite()
-        || !nper.is_finite()
-        || !pv.is_finite()
-        || !start.is_finite()
-        || !end.is_finite()
-        || !typ.is_finite()
-        || nper < 1.0
-        || nper.fract() != 0.0
-        || start.fract() != 0.0
-        || end.fract() != 0.0
-        || start < 1.0
-        || end < start
-        || end > nper
-        || (typ != 0.0 && typ != 1.0)
-    {
-        return Err(format!("{name}: invalid period or payment type"));
-    }
-    Ok((rate, nper, pv, start as i64, end as i64, typ))
-}
-
 /// Most periods a depreciation or cumulative-payment loop walks.
 const MAX_PERIODS: i64 = 1_000_000;
 
@@ -305,14 +271,39 @@ pub(super) fn cumulative_interest_or_principal(
     principal: bool,
 ) -> Result<Variant, String> {
     let name = if principal { "CUMPRINC" } else { "CUMIPMT" };
-    let (rate, nper, pv, start, end, typ) = cumulative_period_args(args, cells, name)?;
+    if args.len() != 6 {
+        return Err(format!("{name} requires 6 arguments"));
+    }
+    let rate = to_float(&evaluate(&args[0], cells)?)?;
+    let nper = to_float(&evaluate(&args[1], cells)?)?;
+    let pv = to_float(&evaluate(&args[2], cells)?)?;
+    let start = to_float(&evaluate(&args[3], cells)?)?;
+    let end = to_float(&evaluate(&args[4], cells)?)?;
+    let typ = to_float(&evaluate(&args[5], cells)?)?;
+    if ![rate, nper, pv, start, end, typ]
+        .into_iter()
+        .all(f64::is_finite)
+        || rate <= 0.0
+        || nper < 1.0
+        || pv <= 0.0
+        || start < 1.0
+        || end < start
+        || end > nper
+        || (typ != 0.0 && typ != 1.0)
+    {
+        return Ok(Variant::Error(ExcelError::Num));
+    }
+    let start = start.ceil() as i64;
+    let end = end.floor() as i64;
     if end - start > MAX_PERIODS {
         return Ok(Variant::Error(ExcelError::Num));
     }
     let mut total = 0.0;
     let pmt = compute_pmt(rate, nper, pv, 0.0, typ);
     for period in start..=end {
-        let balance = annuity_fv(rate, (period - 1) as f64, pmt, pv, 0.0);
+        // Include the start-of-period payment convention in the balance
+        // before extracting interest, as for IPMT.
+        let balance = annuity_fv(rate, (period - 1) as f64, pmt, pv, typ);
         let mut interest = balance * rate;
         if typ == 1.0 {
             if period == 1 {
