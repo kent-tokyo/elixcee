@@ -1601,7 +1601,11 @@ impl Vm {
                         options,
                     );
                 }
-                return self.refresh_formulas_for_read();
+                self.refresh_formulas_for_read()?;
+                for area in dest_areas {
+                    self.dispatch_worksheet_change_after_range_write(&active, area)?;
+                }
+                return Ok(());
             }
             return Err(self.multi_area_paste_failure(&clip, dest_addr, dest_areas_probe));
         }
@@ -1651,6 +1655,12 @@ impl Vm {
         self.check_merge_conflicts(
             &active, dest_addr, anchor_row, anchor_col, fill_rows, fill_cols, &clip, transpose,
         )?;
+        let dest = Rect {
+            start_row: anchor_row,
+            start_col: anchor_col,
+            end_row: anchor_row + fill_rows - 1,
+            end_col: anchor_col + fill_cols - 1,
+        };
         if options.content == PasteContent::ColumnWidths {
             if transpose {
                 return Err("PasteSpecial: column widths cannot be transposed".into());
@@ -1660,7 +1670,7 @@ impl Vm {
                 let src = if single_cell_source { 0 } else { col as usize };
                 self.set_column_width_on_sheet(&active, at, at, clip.column_widths[src]);
             }
-            return Ok(());
+            return self.dispatch_worksheet_change_after_range_write(&active, dest);
         }
         self.paste_block(
             PasteBlock {
@@ -1670,18 +1680,14 @@ impl Vm {
                     &clip.cells
                 },
                 metadata: &clip.metadata[0],
-                dest: Rect {
-                    start_row: anchor_row,
-                    start_col: anchor_col,
-                    end_row: anchor_row + fill_rows - 1,
-                    end_col: anchor_col + fill_cols - 1,
-                },
+                dest,
                 fill_one: single_cell_source,
                 sparse: !single_cell_source && is_whole_lines(&clip.areas[0]),
             },
             options,
         );
-        self.refresh_formulas_for_read()
+        self.refresh_formulas_for_read()?;
+        self.dispatch_worksheet_change_after_range_write(&active, dest)
     }
 
     fn refresh_copied_formula_values(&mut self, clip: &mut ClipboardState) -> Result<(), String> {
