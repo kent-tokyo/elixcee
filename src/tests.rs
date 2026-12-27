@@ -32,6 +32,32 @@ fn sorting_packed_cells_matches_a_plain_sort() {
 }
 
 #[test]
+fn workbook_emits_pivot_caches_after_calculation_properties() {
+    let fragments = OpaqueWorkbookFragments {
+        external_references: Some(
+            r#"<externalReferences><externalReference r:id="rId4"/></externalReferences>"#,
+        ),
+        defined_names: Some(
+            r#"<definedNames><definedName name="Cells">Sheet1!$A$1</definedName></definedNames>"#,
+        ),
+        calc_pr: Some(r#"<calcPr calcId="162913"/>"#),
+        pivot_caches: Some(r#"<pivotCaches><pivotCache cacheId="0" r:id="rId5"/></pivotCaches>"#),
+        ext_lst: Some("<extLst/>"),
+        ..OpaqueWorkbookFragments::default()
+    };
+    let xml = build_xlsx_workbook(&[], &[], &fragments);
+    let offsets = [
+        "<externalReferences>",
+        "<definedNames>",
+        "<calcPr ",
+        "<pivotCaches>",
+        "<extLst/>",
+    ]
+    .map(|fragment| xml.find(fragment).unwrap());
+    assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
+}
+
+#[test]
 fn structural_ooxml_reference_gate_detects_chart_and_pivot_packages() {
     let mut chart = std::collections::HashMap::new();
     chart.insert(
@@ -1204,6 +1230,7 @@ fn pyvm_run_and_save_is_transactional_on_macro_failure() {
         "Main",
         output.to_str().unwrap(),
         None,
+        false,
     );
 
     assert!(result.is_err());
@@ -1234,6 +1261,7 @@ fn pyvm_run_and_save_cancellation_keeps_caller_and_destination_clean() {
             "Main",
             output.to_str().unwrap(),
             None,
+            false,
         );
         assert!(result.is_err(), "case={case} should be canceled");
         assert_eq!(

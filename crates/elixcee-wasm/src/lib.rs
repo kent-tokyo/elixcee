@@ -851,6 +851,7 @@ fn variant_to_sheet_cell(value: &Variant) -> SheetCell {
     match value {
         Variant::Integer(value) => SheetCell::Integer(*value),
         Variant::Float(value) => SheetCell::Float(*value),
+        Variant::Currency(value) => SheetCell::Float(elixcee::types::currency_to_f64(*value)),
         Variant::Str(value) => SheetCell::Str(value.clone()),
         Variant::Boolean(value) => SheetCell::Bool(*value),
         Variant::Date(value) => SheetCell::Integer(*value),

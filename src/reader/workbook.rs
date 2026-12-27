@@ -119,10 +119,9 @@ pub(crate) struct VmWorkbook {
     /// sheet (empty when it has none). The save path reads worksheets
     /// without their `<sheetData>`, where row levels live.
     pub(crate) sheet_outlines: Vec<(String, crate::vm::outline::SheetOutline)>,
-    /// Inline strings with rich-text runs (`<c t="inlineStr"><is><r>..`), as
-    /// `<si>` elements by sheet name and 1-based `(row, col)`; openpyxl
-    /// writes rich text this way. Sheets without any are left out.
-    pub(crate) sheet_inline_rich: Vec<(String, InlineRichStrings)>,
+    /// Rich or phonetic strings by sheet and 1-based `(row, col)`, both
+    /// inline strings and exact entries from the shared string table.
+    pub(crate) sheet_rich_strings: Vec<(String, CellRichStrings)>,
     pub(crate) opaque_errors: SheetErrorCells,
     /// The array formula cells of every `.xlsx`/`.xlsm` sheet (an entry even
     /// when it has none): its other formulas intersect implicitly.
@@ -132,11 +131,13 @@ pub(crate) struct VmWorkbook {
 /// Cells explicitly marked as errors whose codes are opaque to the VM.
 pub(crate) type SheetErrorCells = Vec<(String, HashSet<(u32, u32)>)>;
 
-/// A sheet's rich inline strings: `(row, col)` -> `<si>` element.
-pub(crate) type InlineRichStrings = HashMap<(u32, u32), String>;
+/// Rich strings by cell, each keyed by a NUL followed by its source `<si>`.
+/// Cells referring to the same shared-string entry reuse the same allocation.
+pub(crate) type CellRichStrings = HashMap<(u32, u32), std::sync::Arc<str>>;
+type RichSharedStrings = HashMap<usize, std::sync::Arc<str>>;
 
 /// The rich inline strings of worksheet `xml`, as `<si>` elements.
-pub(crate) fn inline_rich_strings(xml: &str) -> InlineRichStrings {
+pub(crate) fn inline_rich_strings(xml: &str) -> CellRichStrings {
     let mut out = HashMap::new();
     if !xml.contains("inlineStr") || !xml.contains("<rPr") {
         return out;
@@ -171,10 +172,102 @@ pub(crate) fn inline_rich_strings(xml: &str) -> InlineRichStrings {
                 .map(|v| v.trim_matches(|c| c == '"' || c == '\''))
         });
         if let Some(cell) = reference.and_then(parse_cell_ref) {
-            out.insert(cell, format!("<si>{}</si>", &body[start + 4..end]));
+            out.insert(cell, format!("\0<si>{}</si>", &body[start + 4..end]).into());
         }
     }
     out
+}
+
+/// Rich and phonetic entries by their original index, including empty
+/// entries in the count. Indexing by visible text would collapse different
+/// run boundaries, fonts or readings.
+pub(super) fn rich_shared_strings(xml: &str) -> RichSharedStrings {
+    let mut strings = HashMap::new();
+    if !xml.contains("<r") {
+        return strings;
+    }
+    let mut input = XmlIter::new(xml);
+    let mut index = 0;
+    let mut start = None;
+    let mut rich = false;
+    while let Some(event) = input.next_ev() {
+        match &event {
+            Ev::Open("si", _) => {
+                let consumed = xml.len() - input.s.len();
+                start = xml[..consumed].rfind('<');
+                rich = false;
+            }
+            Ev::Open("r" | "rPh", _) if start.is_some() => rich = true,
+            Ev::Close(tag) if tag.rsplit(':').next() == Some("si") => {
+                if let Some(start) = start.take().filter(|_| rich) {
+                    let end = xml.len() - input.s.len();
+                    strings.insert(index, format!("\0{}", &xml[start..end]).into());
+                }
+                index += 1;
+            }
+            Ev::SelfClose(tag, _) if tag.rsplit(':').next() == Some("si") => index += 1,
+            _ => {}
+        }
+        input.recycle_attributes(event);
+    }
+    strings
+}
+
+/// Keeps the rich entry selected by each shared-string cell. The worksheet
+/// has already passed the normal reader's worksheet and text limits.
+fn attach_shared_rich_strings(
+    xml: &str,
+    shared: &RichSharedStrings,
+    cells: &mut CellRichStrings,
+    budget: &ReadBudget,
+) -> Result<(), String> {
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let mut input = XmlIter::new(xml);
+    let mut in_data = false;
+    let mut cell = None;
+    let mut in_value = false;
+    let mut value = String::new();
+    let mut events = 0usize;
+    while let Some(event) = input.next_ev() {
+        events += 1;
+        if events.is_multiple_of(4096) {
+            budget.check()?;
+        }
+        match &event {
+            Ev::Open(tag, attrs) => match tag.rsplit(':').next() {
+                Some("sheetData") => in_data = true,
+                Some("c") if in_data => {
+                    cell = (attr_get(attrs, "t") == Some("s"))
+                        .then(|| attr_get(attrs, "r").and_then(parse_cell_ref))
+                        .flatten();
+                    value.clear();
+                }
+                Some("f") => cell = None,
+                Some("v") if cell.is_some() => in_value = true,
+                _ => {}
+            },
+            Ev::SelfClose(tag, _) if tag.rsplit(':').next() == Some("f") => cell = None,
+            Ev::Text(text) if in_value => value.push_str(text),
+            Ev::Close(tag) => match tag.rsplit(':').next() {
+                Some("v") => in_value = false,
+                Some("c") => {
+                    if let Some(cell) = cell.take()
+                        && let Ok(index) = value.trim().parse::<usize>()
+                        && let Some(si) = shared.get(&index)
+                    {
+                        cells.insert(cell, std::sync::Arc::clone(si));
+                    }
+                }
+                Some("sheetData") => break,
+                _ => {}
+            },
+            _ => {}
+        }
+        input.recycle_attributes(event);
+    }
+    Ok(())
 }
 
 /// A large worksheet's XML with its `<sheetData>` body dropped, exactly as
@@ -232,14 +325,14 @@ pub(crate) fn read_workbook_for_vm(
             defined_names,
             sheet_shells: SheetShells::new(),
             sheet_outlines: Vec::new(),
-            sheet_inline_rich: Vec::new(),
+            sheet_rich_strings: Vec::new(),
             opaque_errors: Vec::new(),
             array_formulas: Vec::new(),
         });
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let (workbook, lists, sheet_shells, sheet_outlines, sheet_inline_rich, cell_marks) =
+    let (workbook, lists, sheet_shells, sheet_outlines, sheet_rich_strings, cell_marks) =
         read_workbook_from_archive_impl(archive, options, true)?;
     Ok(VmWorkbook {
         sheets: workbook
@@ -252,7 +345,7 @@ pub(crate) fn read_workbook_for_vm(
         defined_names: workbook.defined_names,
         sheet_shells,
         sheet_outlines,
-        sheet_inline_rich,
+        sheet_rich_strings,
         opaque_errors: cell_marks.0,
         array_formulas: cell_marks.1,
     })
@@ -265,7 +358,7 @@ pub(super) type ArchiveRead = (
     Vec<Option<CellList>>,
     SheetShells,
     Vec<(String, crate::vm::outline::SheetOutline)>,
-    Vec<(String, InlineRichStrings)>,
+    Vec<(String, CellRichStrings)>,
     (SheetErrorCells, SheetErrorCells),
 );
 
@@ -279,7 +372,7 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
     let mut lists = Vec::new();
     let mut sheet_shells = SheetShells::new();
     let mut sheet_outlines = Vec::new();
-    let mut sheet_inline_rich = Vec::new();
+    let mut sheet_rich_strings = Vec::new();
     let mut opaque_errors = Vec::new();
     let mut array_formulas = Vec::new();
     let mut budget = ReadBudget::new(options)?;
@@ -309,14 +402,19 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         .filter(|(_, rid, ..)| rels.contains_key(rid) || !other_sheets.contains(rid))
         .collect();
 
-    let shared: Vec<Text> = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
+    let (shared, rich_shared) = if zip_part_name(&archive, "xl/sharedStrings.xml").is_some() {
         let xml = zip_read_text_with_budget(&mut archive, "xl/sharedStrings.xml", &budget)?;
         budget.check()?;
         let strings = xlsx_shared_strings(&xml);
         validate_shared_strings_within(&strings, &budget.limits)?;
-        strings
+        let rich = if list_cells {
+            rich_shared_strings(&xml)
+        } else {
+            RichSharedStrings::new()
+        };
+        (strings, rich)
     } else {
-        vec![]
+        (Vec::new(), RichSharedStrings::new())
     };
 
     let styles = if zip_part_name(&archive, "xl/styles.xml").is_some() {
@@ -362,6 +460,10 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         // Outline levels and rich inline strings are read from the whole
         // worksheet, which the scanner lets us skip for plain sheets.
         let mut fast_outline = None;
+        let mut rich = CellRichStrings::new();
+        if list_cells {
+            attach_shared_rich_strings(&sheet_xml, &rich_shared, &mut rich, &budget)?;
+        }
         let (sheet_data, sheet_xml, list) = match fast_values::sheet_cells_fast(
             &zip_path,
             &sheet_xml,
@@ -414,14 +516,14 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
                         crate::vm::outline::SheetOutline::from_sheet_xml(&sheet_xml)
                             .unwrap_or_default(),
                     );
-                    let rich = inline_rich_strings(&sheet_xml);
-                    if !rich.is_empty() {
-                        sheet_inline_rich.push((name.clone(), rich));
-                    }
+                    rich.extend(inline_rich_strings(&sheet_xml));
                 }
                 (data, sheet_xml, None)
             }
         };
+        if !rich.is_empty() {
+            sheet_rich_strings.push((name.clone(), rich));
+        }
         if let Some(outline) = fast_outline {
             sheet_outlines.push((name.clone(), outline));
         }
@@ -633,7 +735,7 @@ pub(super) fn read_workbook_from_archive_impl<R: Read + Seek>(
         lists,
         sheet_shells,
         sheet_outlines,
-        sheet_inline_rich,
+        sheet_rich_strings,
         (opaque_errors, array_formulas),
     ))
 }

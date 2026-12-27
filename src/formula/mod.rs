@@ -9,6 +9,35 @@ mod workbook;
 mod xlfn;
 
 pub use ast::{FormulaExpr, SheetQualifier};
+
+/// Locale used by worksheet functions that interpret localized format codes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FormulaLocale {
+    #[default]
+    EnUs,
+    JaJp,
+}
+
+thread_local! {
+    static FORMULA_LOCALE: std::cell::Cell<FormulaLocale> = const {
+        std::cell::Cell::new(FormulaLocale::EnUs)
+    };
+}
+
+pub(crate) fn current_locale() -> FormulaLocale {
+    FORMULA_LOCALE.get()
+}
+
+pub(crate) fn with_locale<T>(locale: FormulaLocale, evaluate: impl FnOnce() -> T) -> T {
+    struct Restore(FormulaLocale);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORMULA_LOCALE.set(self.0);
+        }
+    }
+    let _restore = Restore(FORMULA_LOCALE.replace(locale));
+    evaluate()
+}
 pub(crate) use eval::array_shape_for_expr;
 pub(crate) use eval::criteria_matcher;
 pub(crate) use eval::database_criteria_matches;
@@ -27,6 +56,7 @@ pub(crate) use numfmt::{
     format_number as numfmt_format_number, format_text as numfmt_format_text, is_date_format,
 };
 pub use parser::{RefOccurrence, parse, parse_with_refs};
+pub(crate) use rewrite::transpose_formula_for_paste;
 pub use rewrite::{
     MoveRect, MoveRewrite, RefAxis, StructuralEdit, offset_relative_references,
     rename_sheet_references, shift_references, translate_references_for_move,

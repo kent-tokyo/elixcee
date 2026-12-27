@@ -425,9 +425,6 @@ impl FormulaParser {
 
     fn parse_primary(&mut self) -> Result<FormulaExpr, String> {
         self.skip_ws();
-        if let Some(qualifier) = self.try_parse_sheet_qualifier()? {
-            return self.parse_qualified_ref(qualifier);
-        }
         match self.peek() {
             Some('(') => {
                 self.advance();
@@ -487,10 +484,16 @@ impl FormulaParser {
         self.parse_reference_operators(expr)
     }
 
+    // Keep the sheet qualifier and reference temporaries out of the frame
+    // used for every nested parenthesized expression.
     #[inline(never)]
     fn parse_atom_with_operators(&mut self) -> Result<FormulaExpr, String> {
-        let atom = self.parse_atom()?;
-        self.parse_reference_operators(atom)
+        let reference = if let Some(qualifier) = self.try_parse_sheet_qualifier()? {
+            self.parse_qualified_ref(qualifier)?
+        } else {
+            self.parse_atom()?
+        };
+        self.parse_reference_operators(reference)
     }
 
     /// The rest of a reference union, `(A1:A3,B1:B3)`, after its first area.
@@ -533,6 +536,15 @@ impl FormulaParser {
             } else {
                 self.parse_atom()
             };
+            if spanning
+                && let Ok(FormulaExpr::FuncCall { name, .. }) = &next
+                && name == "INDEX"
+            {
+                return Ok(FormulaExpr::FuncCall {
+                    name: INDEX_RANGE_FN.into(),
+                    args: vec![expr, next?],
+                });
+            }
             let Some(right) = next.as_ref().ok().and_then(area) else {
                 self.pos = start;
                 self.refs.truncate(refs);
@@ -711,10 +723,14 @@ impl FormulaParser {
     ) -> Result<FormulaExpr, String> {
         let (col, row, abs_col, abs_row, corner1_start, corner1_end) = corner1;
         self.skip_ws();
-        if self.peek() == Some(':') {
-            self.advance();
+        let after_corner = self.pos;
+        let second_corner = if self.consume(':') {
             self.skip_ws();
-            let (c2, r2, abs_c2, abs_r2, c2_start, c2_end) = self.parse_ref_corner()?;
+            self.parse_ref_corner().ok()
+        } else {
+            None
+        };
+        if let Some((c2, r2, abs_c2, abs_r2, c2_start, c2_end)) = second_corner {
             if self.refs.len() >= MAX_FORMULA_REFS {
                 return Err(format!(
                     "Formula has too many references (maximum is {})",
@@ -753,6 +769,7 @@ impl FormulaParser {
                 MAX_FORMULA_REFS
             ));
         }
+        self.pos = after_corner;
         self.refs.push(RefOccurrence::Cell {
             span: (corner1_start, corner1_end),
             col,
@@ -1200,6 +1217,9 @@ impl FormulaParser {
 /// with `{`.
 pub const UNION_FN: &str = "{UNION";
 
+/// Parser representation of a range ending at an INDEX reference.
+pub(crate) const INDEX_RANGE_FN: &str = "{INDEX_RANGE";
+
 /// Name of the zero-row-call wrapper an array constant parses into; see
 /// `FormulaParser::parse_array_constant`.
 pub(crate) const ARRAY_LITERAL_FN: &str = "{ARRAY}";
@@ -1354,6 +1374,35 @@ fn area(expr: &FormulaExpr) -> Option<(u32, u32, u32, u32, Option<&SheetQualifie
         )),
         _ => None,
     }
+}
+
+/// Bounds every potential cell read by a range with an INDEX endpoint.
+pub(crate) fn index_range_envelope(name: &str, args: &[FormulaExpr]) -> Option<FormulaExpr> {
+    if name != INDEX_RANGE_FN {
+        return None;
+    }
+    let [left, FormulaExpr::FuncCall { args: index, .. }] = args else {
+        return None;
+    };
+    let left = area(left)?;
+    let right = area(index.first()?)?;
+    let sheet_name = |qualifier: Option<&SheetQualifier>| {
+        qualifier.map(|sheet| sheet.normalized_name.to_lowercase())
+    };
+    if sheet_name(left.4) != sheet_name(right.4) {
+        return None;
+    }
+    Some(FormulaExpr::Range {
+        c1: left.0.min(right.0),
+        r1: left.1.min(right.1),
+        c2: left.2.max(right.2),
+        r2: left.3.max(right.3),
+        abs_c1: false,
+        abs_r1: false,
+        abs_c2: false,
+        abs_r2: false,
+        sheet: left.4.cloned(),
+    })
 }
 
 fn is_reference(expr: &FormulaExpr) -> bool {
@@ -2013,6 +2062,12 @@ mod tests {
 
     #[test]
     fn formula_limits_reject_excessive_nesting_before_stack_growth() {
+        let within_limit = format!(
+            "{}1{}",
+            "(".repeat(MAX_FORMULA_DEPTH),
+            ")".repeat(MAX_FORMULA_DEPTH)
+        );
+        assert!(matches!(parse(&within_limit), Ok(FormulaExpr::Number(1.0))));
         let input = format!(
             "{}1{}",
             "(".repeat(MAX_FORMULA_DEPTH + 1),

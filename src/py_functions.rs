@@ -317,13 +317,14 @@ pub(super) fn load_workbook(
         );
         vm.populate_from_loaded(sheets);
         vm.set_loaded_opaque_errors(workbook.opaque_errors);
+        vm.set_loaded_array_formulas(workbook.array_formulas);
         if reader::lacks_ooxml_parts(path) {
             vm.queue_loaded_number_formats_for_save();
         }
         vm.loaded_workbook_path = Some(path.to_string());
         vm.loaded_sheet_shells = workbook.sheet_shells;
         vm.set_loaded_outlines(workbook.sheet_outlines);
-        vm.set_loaded_inline_rich_text(workbook.sheet_inline_rich);
+        vm.set_loaded_rich_strings(workbook.sheet_rich_strings);
         vm.load_sheet_code_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
         vm.load_simple_defined_names(path)

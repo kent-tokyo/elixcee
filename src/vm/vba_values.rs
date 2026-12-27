@@ -325,10 +325,11 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
     // Dates and times ("yyyy/mm/dd", "hh:nn", "ggge年m月d日(aaa)") and
     // kanji numerals ("[DBNum1]") go through the worksheet number-format
     // engine. VBA writes minutes as `n`; Excel's code is `m`.
-    if let Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) = v {
+    if let Variant::Integer(_) | Variant::Float(_) | Variant::Currency(_) | Variant::Date(_) = v {
         let serial = match v {
             Variant::Integer(n) => *n as f64,
             Variant::Float(f) => *f,
+            Variant::Currency(value) => elixcee_types::currency_to_f64(*value),
             Variant::Date(d) => *d as f64,
             _ => 0.0,
         };
@@ -369,6 +370,7 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
     let num = match v {
         Variant::Integer(n) => *n as f64,
         Variant::Float(f) => *f,
+        Variant::Currency(value) => elixcee_types::currency_to_f64(*value),
         _ => return vba_to_str(v),
     };
     let percent = fmt.contains('%');
@@ -420,10 +422,140 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
     out
 }
 
+/// Numeric text accepted by VBA's conversion functions and IsNumeric.
+pub(super) fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f64> {
+    let trimmed = text.trim();
+    if let Ok(value) = trimmed.parse::<f64>() {
+        return value.is_finite().then_some(value);
+    }
+    let value = normalize_vba_numeric(trimmed, locale)?
+        .parse::<f64>()
+        .ok()?;
+    value.is_finite().then_some(value)
+}
+
+fn normalize_vba_numeric(trimmed: &str, locale: formula::FormulaLocale) -> Option<String> {
+    // Width forms share their ASCII semantics. The Unicode minus sign is
+    // separate from the full-width ASCII range.
+    let normalized: String = trimmed
+        .chars()
+        .map(|ch| match ch {
+            '！'..='～' => char::from_u32(u32::from(ch) - 0xfee0).expect("ASCII width mapping"),
+            '−' => '-',
+            '￥' => '¥',
+            _ => ch,
+        })
+        .collect();
+    let currency = match locale {
+        formula::FormulaLocale::EnUs => '$',
+        formula::FormulaLocale::JaJp => '¥',
+    };
+    let parentheses = normalized
+        .strip_prefix('(')
+        .and_then(|value| value.strip_suffix(')'));
+    let number = parentheses.unwrap_or(&normalized).trim();
+    let number = number.strip_prefix(currency).unwrap_or(number).trim_start();
+    if parentheses.is_some() && number.starts_with(['+', '-']) {
+        return None;
+    }
+    let fractional = number.find(['.', 'e', 'E']).unwrap_or(number.len());
+    let (integer, suffix) = number.split_at(fractional);
+    if integer.starts_with(',') || integer.ends_with(',') || suffix.contains(',') {
+        return None;
+    }
+    let sign = if parentheses.is_some() { "-" } else { "" };
+    Some(format!("{sign}{}{suffix}", integer.replace(',', "")))
+}
+
+pub(super) fn coerce_currency(
+    value: &Variant,
+    locale: formula::FormulaLocale,
+) -> Result<Variant, String> {
+    use elixcee_types::CURRENCY_SCALE;
+    let overflow = || "Overflow".to_string();
+    let scaled = match value {
+        Variant::Currency(scaled) => *scaled,
+        Variant::Integer(value) => value.checked_mul(CURRENCY_SCALE).ok_or_else(overflow)?,
+        Variant::Str(text) => {
+            let normalized = normalize_vba_numeric(text.trim(), locale)
+                .ok_or_else(|| "Type mismatch".to_string())?;
+            parse_currency_decimal(&normalized)?
+        }
+        other => scale_currency_float(to_f64(other)?)?,
+    };
+    Ok(Variant::Currency(scaled))
+}
+
+fn scale_currency_float(value: f64) -> Result<i64, String> {
+    let scaled = (value * elixcee_types::CURRENCY_SCALE as f64).round_ties_even();
+    if (i64::MIN as f64..-(i64::MIN as f64)).contains(&scaled) {
+        Ok(scaled as i64)
+    } else {
+        Err("Overflow".into())
+    }
+}
+
+fn parse_currency_decimal(number: &str) -> Result<i64, String> {
+    let mismatch = || "Type mismatch".to_string();
+    let overflow = || "Overflow".to_string();
+    let negative = number.starts_with('-');
+    let unsigned = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().map_err(|_| mismatch())?),
+        None => (unsigned, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if mantissa.is_empty()
+        || whole.len() + fraction.len() == 0
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|digit| digit.is_ascii_digit())
+    {
+        return Err(mismatch());
+    }
+    let digits = whole.bytes().chain(fraction.bytes());
+    let leading_zeroes = digits.clone().take_while(|digit| *digit == b'0').count();
+    if leading_zeroes == whole.len() + fraction.len() {
+        return Ok(0);
+    }
+    let kept = exponent.saturating_add(whole.len() as i64 - leading_zeroes as i64 + 4);
+    if kept < 0 {
+        return Ok(0);
+    }
+    if kept > 19 {
+        return Err(overflow());
+    }
+    let mut digits = digits.skip(leading_zeroes);
+    let mut scaled = 0_i128;
+    for _ in 0..kept {
+        scaled = scaled * 10 + i128::from(digits.next().unwrap_or(b'0') - b'0');
+    }
+    if let Some(next) = digits.next()
+        && (next > b'5' || (next == b'5' && (scaled % 2 == 1 || digits.any(|digit| digit != b'0'))))
+    {
+        scaled += 1;
+    }
+    i64::try_from(if negative { -scaled } else { scaled }).map_err(|_| overflow())
+}
+
+pub(super) fn coerce_vba_numeric(
+    value: &Variant,
+    locale: formula::FormulaLocale,
+) -> Result<f64, String> {
+    match value {
+        Variant::Str(text) => {
+            parse_vba_numeric(text, locale).ok_or_else(|| "Type mismatch".to_string())
+        }
+        _ => to_f64(value),
+    }
+}
+
 pub(super) fn to_f64(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Integer(n) => Ok(*n as f64),
         Variant::Float(f) => Ok(*f),
+        Variant::Currency(scaled) => Ok(elixcee_types::currency_to_f64(*scaled)),
         // VBA represents True as -1 internally (CInt(True) = -1), unlike Excel worksheet
         // formulas where TRUE arithmetic-coerces to 1 -- see formula::eval's separate
         // to_float, which is correct as 1.0 for that different language. Found via the
@@ -465,6 +597,7 @@ pub(super) fn is_truthy(v: &Variant) -> bool {
         Variant::Boolean(b) => *b,
         Variant::Integer(n) => *n != 0,
         Variant::Float(f) => *f != 0.0,
+        Variant::Currency(scaled) => *scaled != 0,
         Variant::Str(s) => !s.is_empty(),
         Variant::Date(_) => true,
         Variant::Error(_) => false,
@@ -483,6 +616,14 @@ pub(super) fn vba_eq_with_compare(a: &Variant, b: &Variant, compare: OptionCompa
     match (a, b) {
         (Variant::Integer(x), Variant::Integer(y)) => x == y,
         (Variant::Float(x), Variant::Float(y)) => x == y,
+        (Variant::Currency(x), Variant::Currency(y)) => x == y,
+        (Variant::Currency(x), Variant::Integer(y))
+        | (Variant::Integer(y), Variant::Currency(x)) => {
+            Some(*x) == y.checked_mul(elixcee_types::CURRENCY_SCALE)
+        }
+        (Variant::Currency(x), Variant::Float(y)) | (Variant::Float(y), Variant::Currency(x)) => {
+            elixcee_types::currency_to_f64(*x) == *y
+        }
         (Variant::Integer(x), Variant::Float(y)) => (*x as f64) == *y,
         (Variant::Float(x), Variant::Integer(y)) => *x == (*y as f64),
         (Variant::Date(x), Variant::Date(y)) => x == y,
@@ -525,6 +666,9 @@ pub(super) fn vba_cmp_with_compare(
                 sa.to_uppercase().cmp(&sb.to_uppercase())
             }
         });
+    }
+    if let (Variant::Currency(a), Variant::Currency(b)) = (a, b) {
+        return Ok(a.cmp(b));
     }
     // Mixed string/number: try numeric first, fall back to string coercion.
     match (to_f64(a), to_f64(b)) {
@@ -1047,6 +1191,46 @@ fn plain_number(v: &Variant) -> Option<f64> {
     }
 }
 
+fn currency_arithmetic(
+    op: &VbaBinOp,
+    left: &Variant,
+    right: &Variant,
+) -> Option<Result<Variant, String>> {
+    use elixcee_types::CURRENCY_SCALE;
+    let scale = i128::from(CURRENCY_SCALE);
+    let scaled = |value: &Variant| match value {
+        Variant::Currency(value) => Some(i128::from(*value)),
+        Variant::Integer(value) => Some(i128::from(*value) * scale),
+        Variant::Boolean(value) => Some(if *value { -scale } else { 0 }),
+        Variant::Empty => Some(0),
+        _ => None,
+    };
+    let (a, b) = (scaled(left)?, scaled(right)?);
+    let overflow = || "Overflow".to_string();
+    let result = match op {
+        VbaBinOp::Add => a + b,
+        VbaBinOp::Sub => a - b,
+        VbaBinOp::Mul => {
+            let Some(product) = a.checked_mul(b) else {
+                return Some(Err(overflow()));
+            };
+            let whole = product / scale;
+            let remainder = (product % scale).abs();
+            if 2 * remainder > scale || (2 * remainder == scale && whole % 2 != 0) {
+                whole + product.signum()
+            } else {
+                whole
+            }
+        }
+        _ => return None,
+    };
+    Some(
+        i64::try_from(result)
+            .map(Variant::Currency)
+            .map_err(|_| overflow()),
+    )
+}
+
 pub(super) fn eval_binop_with_compare(
     op: &VbaBinOp,
     l: Variant,
@@ -1064,6 +1248,10 @@ pub(super) fn eval_binop_with_compare(
     }
     if let Some(v) = null_rule(op, &l, &r) {
         return Ok(v);
+    }
+    let has_currency = matches!(l, Variant::Currency(_)) || matches!(r, Variant::Currency(_));
+    if has_currency && let Some(result) = currency_arithmetic(op, &l, &r) {
+        return result;
     }
     match op {
         VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul | VbaBinOp::Div | VbaBinOp::Pow => {
@@ -1092,6 +1280,12 @@ pub(super) fn eval_binop_with_compare(
                 VbaBinOp::Pow => lf.powf(rf),
                 _ => unreachable!(),
             };
+            if has_currency {
+                if matches!(op, VbaBinOp::Add | VbaBinOp::Sub | VbaBinOp::Mul) {
+                    return scale_currency_float(result).map(Variant::Currency);
+                }
+                return Ok(Variant::Float(result));
+            }
             Ok(as_int_if_whole(result))
         }
         VbaBinOp::IntDiv | VbaBinOp::Mod => {

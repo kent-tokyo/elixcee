@@ -2,7 +2,7 @@
 //! compares column Z with the values real Excel for Mac computed for the same
 //! workbook. The number of matching formulas must not drop; raise the floor
 //! when a change makes more of them match.
-use elixcee::{reader, types::Variant, vm::Vm};
+use elixcee::{formula::FormulaLocale, reader, types::Variant, vm::Vm};
 
 const DIR: &str = "compat/oracle-excel-mac/accuracy";
 
@@ -28,6 +28,32 @@ fn matches(got: Option<&Variant>, kind: &str, want: &str) -> bool {
     }
 }
 
+// The Ubuntu CI runner's libm produces a one-digit difference in this
+// formatted complex result. Keep counting it as an Excel mismatch and require
+// the installed Python wheel to agree with Rust on that runner.
+fn known_libm_difference(workbook: &str, address: &str, got: Option<&Variant>, want: &str) -> bool {
+    cfg!(all(target_os = "linux", target_env = "gnu"))
+        && workbook == "accuracy-probe3.xlsx"
+        && address == "Z2179"
+        && want == "-6.58066304055116-7.58155274274655i"
+        && matches!(got, Some(Variant::Str(s)) if s.as_str() == "-6.58066304055116-7.58155274274654i")
+}
+
+fn parity_value(value: &Variant) -> serde_json::Value {
+    use serde_json::json;
+    match value {
+        Variant::Empty | Variant::Null => serde_json::Value::Null,
+        Variant::Integer(value) | Variant::Date(value) => json!(value),
+        Variant::Float(value) if value.is_finite() => json!(value),
+        Variant::Float(value) => json!({"nonfinite": value.to_string()}),
+        Variant::Boolean(value) => json!(value),
+        Variant::Str(value) => json!(value.as_str()),
+        Variant::Error(error) => json!({"error": error.as_str()}),
+        Variant::Array(values) => json!(values.iter().map(parity_value).collect::<Vec<_>>()),
+        other => panic!("Unexpected worksheet result for parity comparison: {other:?}"),
+    }
+}
+
 /// Every formula of a probe that counts as evidence: its row, whether elixcee
 /// agrees with Excel, and a line describing the difference.
 fn compare(
@@ -43,11 +69,24 @@ fn compare(
     };
     let mut vm = Vm::new();
     vm.load_workbook_file(&path).unwrap();
+    if std::env::var("ELIXCEE_ACCURACY_LOCALE").as_deref() == Ok("ja-JP") {
+        vm.set_formula_locale(FormulaLocale::JaJp);
+    }
     vm.recalculate_all().unwrap();
     let cells = vm.get_sheet_cells(&sheet).unwrap();
 
     let json = std::fs::read_to_string(format!("{DIR}/{values}")).unwrap();
     let excel: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let known_mismatches: std::collections::HashSet<_> =
+        include_str!("../compat/oracle-excel-mac/accuracy/known-mismatches.txt")
+            .lines()
+            .filter_map(|line| {
+                let (file, address) = line.split_once(' ')?;
+                (file == workbook).then_some(address)
+            })
+            .collect();
+    let mut regressions = Vec::new();
+    let emit_parity = std::env::var_os("ELIXCEE_EMIT_ACCURACY_PARITY").is_some();
     let mut results = Vec::new();
     for (address, expected) in &excel {
         let row: u32 = address[1..].parse().unwrap();
@@ -60,12 +99,33 @@ fn compare(
             continue;
         }
         let got = cells.get(&(row, 26)).map(|cell| &cell.value);
+        let matched = matches(got, kind, want);
+        let platform_difference = known_libm_difference(workbook, address, got, want);
+        if !matched && !known_mismatches.contains(address.as_str()) && !platform_difference {
+            regressions.push(format!("{address} ={formula}: {got:?}, Excel {want}"));
+        }
+        if emit_parity {
+            let observation = serde_json::json!({
+                "workbook": workbook,
+                "sheet": sheet,
+                "address": address,
+                "value": got.map(parity_value),
+                "matches_excel": matched,
+                "known_platform_difference": platform_difference,
+            });
+            println!("ELIXCEE_PARITY {observation}");
+        }
         results.push((
             row,
-            matches(got, kind, want),
+            matched,
             format!("{address} ={formula} => {got:?}, Excel {want}"),
         ));
     }
+    assert!(
+        regressions.is_empty(),
+        "New Excel mismatches in {workbook}:\n{}",
+        regressions.join("\n")
+    );
     results.sort_by_key(|r| r.0);
     results
 }

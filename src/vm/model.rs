@@ -298,6 +298,50 @@ impl RuntimeFailureKind {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteContent {
+    #[default]
+    All,
+    Values,
+    Formulas,
+    Formats,
+    ColumnWidths,
+    FormulasAndNumberFormats,
+    ValuesAndNumberFormats,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteOperation {
+    #[default]
+    None,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct PasteOptions {
+    pub(super) content: PasteContent,
+    pub(super) operation: PasteOperation,
+    pub(super) skip_blanks: bool,
+    pub(super) transpose: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct CopiedCell {
+    pub(super) formula: Option<(u32, u32, String)>,
+    pub(super) style_index: Option<u32>,
+    pub(super) number_format: Option<String>,
+    pub(super) pending_number_format: Option<String>,
+    pub(super) style_attributes: Option<StyleAttrEdit>,
+    pub(super) rich: Option<rich_text::RichTextCell>,
+    pub(super) array_formula: bool,
+    pub(super) opaque_error: bool,
+}
+
+pub(super) type CopiedCells = HashMap<(u32, u32), CopiedCell>;
+
 /// The VM's clipboard state, populated by `.Copy` and consumed by
 /// `.Paste`/`.PasteSpecial` (Milestone B6b). Values are snapshotted at copy
 /// time (`cells`), not re-read from the source range at paste time — this
@@ -330,6 +374,9 @@ pub(super) struct ClipboardState {
     /// `Areas.Count`s, matching per-area shapes) rather than only
     /// diagnosed — see `do_paste`.
     pub(super) area_cells: Vec<Vec<Vec<Variant>>>,
+    /// Formula and style metadata keyed by offset within each copied area.
+    pub(super) metadata: Vec<CopiedCells>,
+    pub(super) column_widths: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,6 +392,7 @@ pub enum ExitKind {
     Do,
     Sub,
     Function,
+    Resume { next: bool, label: Option<String> },
 }
 
 /// A 1-based inclusive `((row1,col1),(row2,col2))` rect (Milestone B6c2) —
@@ -493,7 +541,7 @@ pub(super) fn merge_rects_have_cell(rects: &[MergeRect], row: u32, col: u32) -> 
 
 pub(super) fn special_value_matches(value: &Variant, mask: i64) -> bool {
     let bit = match value {
-        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => 1,
+        Variant::Integer(_) | Variant::Float(_) | Variant::Currency(_) | Variant::Date(_) => 1,
         Variant::Str(_) => 2,
         Variant::Boolean(_) => 4,
         Variant::Error(_) => 16,
@@ -973,6 +1021,7 @@ pub(super) fn normalize_optional_args(
 pub(super) fn coerce_declared_argument(
     value: Variant,
     type_name: Option<&str>,
+    locale: formula::FormulaLocale,
 ) -> Result<Variant, String> {
     let Some(type_name) = type_name else {
         return Ok(value);
@@ -1002,13 +1051,7 @@ pub(super) fn coerce_declared_argument(
             Ok(Variant::Integer(integer))
         }
         "single" | "double" | "decimal" => Ok(Variant::Float(to_f64(&value)?)),
-        "currency" => {
-            // Variant currently stores Currency as f64. Keep the documented
-            // four-decimal Currency scale at the typed boundary rather than
-            // silently retaining arbitrary binary-float precision.
-            let scaled = (to_f64(&value)? * 10_000.0).round_ties_even();
-            Ok(Variant::Float(scaled / 10_000.0))
-        }
+        "currency" => coerce_currency(&value, locale),
         "date" => match value {
             Variant::Date(serial) => Ok(Variant::Date(serial)),
             Variant::Integer(serial) => Ok(Variant::Date(serial)),
@@ -1330,6 +1373,7 @@ pub(super) fn default_description_for_vba_error_number(number: i64) -> &'static 
         9 => "Subscript out of range",
         11 => "Division by zero",
         13 => "Type mismatch",
+        20 => "Resume without error",
         91 => OBJECT_NOT_SET,
         94 => "Invalid use of Null",
         424 => "Object required",
@@ -1360,6 +1404,8 @@ pub(super) fn classify_vba_error_number(msg: &str) -> (i64, String) {
         Some(13)
     } else if msg == "Invalid procedure call or argument" {
         Some(5)
+    } else if msg == "Resume without error" {
+        Some(20)
     } else if msg == "Invalid use of Null" {
         Some(94)
     } else if msg == OBJECT_NOT_SET {
@@ -1593,6 +1639,7 @@ pub(super) struct EditHistoryState {
     pub(super) pending_number_formats: HashMap<String, HashMap<(u32, u32), String>>,
     pub(super) pending_style_attrs: HashMap<String, HashMap<(u32, u32), StyleAttrEdit>>,
     pub(super) pending_style_copies: StyleCopyMap,
+    pub(super) rich_text_cells: HashMap<String, HashMap<(u32, u32), rich_text::RichTextCell>>,
 }
 
 /// One undo/redo step. A plain cell edit records only the cells it can touch
@@ -1613,6 +1660,7 @@ pub(super) struct CellEditDelta {
     pub(super) cells: Vec<((u32, u32), Option<CellContent>)>,
     pub(super) opaque_errors: HashSet<(u32, u32)>,
     pub(super) sort_permutation: Option<range_sort::SortPermutation>,
+    pub(super) rich_text: HashMap<(u32, u32), rich_text::RichTextCell>,
     /// The parsed formulas among `cells`; a cell not listed had none.
     pub(super) asts: Vec<((u32, u32), CachedFormulaAst)>,
     pub(super) spill_rects: Option<HashMap<(u32, u32), SpillRect>>,
@@ -1762,6 +1810,7 @@ pub struct CommentSpec {
 #[derive(Clone, Default)]
 pub(super) struct LocalFrame {
     pub(super) variables: HashMap<String, Variant>,
+    pub(super) currency_locals: HashSet<String>,
     pub(super) object_variables: HashMap<String, ObjectRef>,
     pub(super) object_variable_types: HashMap<String, String>,
     pub(super) object_arrays: HashMap<String, ObjectArray>,

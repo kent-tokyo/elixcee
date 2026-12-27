@@ -611,6 +611,7 @@ pub(super) fn func_type_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         Variant::Integer(_)
         | Variant::Float(_)
         | Variant::Date(_)
+        | Variant::Currency(_)
         | Variant::Empty
         | Variant::Null => 1,
         Variant::Str(_) => 2,
@@ -834,30 +835,35 @@ pub(super) fn func_chitest(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if observed.is_empty() || observed.len() != expected.len() {
         return Ok(Variant::Error(ExcelError::NA));
     }
-    let mut statistic = 0.0;
-    for (actual, expected) in observed.iter().zip(expected.iter()) {
-        if !actual.is_finite() || !expected.is_finite() || *expected <= 0.0 {
-            return Ok(Variant::Error(ExcelError::Num));
-        }
-        statistic += (actual - expected).powi(2) / expected;
-    }
     let dimensions = |expr: &FormulaExpr| match expr {
         FormulaExpr::Range { r1, r2, c1, c2, .. } => Some((
             ((*r1).max(*r2) - (*r1).min(*r2) + 1) as usize,
             ((*c1).max(*c2) - (*c1).min(*c2) + 1) as usize,
         )),
-        _ => None,
+        _ => array_literal_shape(expr),
     };
     let (rows, cols) = dimensions(&args[0]).unwrap_or((1, observed.len()));
     if dimensions(&args[1]).is_some_and(|shape| shape != (rows, cols)) {
         return Ok(Variant::Error(ExcelError::NA));
     }
-    let degrees = (rows.saturating_sub(1) * cols.saturating_sub(1)) as f64;
-    if degrees <= 0.0 {
-        return Ok(Variant::Error(ExcelError::Num));
+    let degrees = match (rows, cols) {
+        (1, 1) => return Ok(Variant::Error(ExcelError::NA)),
+        (1, cols) => cols - 1,
+        (rows, 1) => rows - 1,
+        (rows, cols) => (rows - 1) * (cols - 1),
+    };
+    let mut statistic = 0.0;
+    for (actual, expected) in observed.iter().zip(expected.iter()) {
+        if *expected == 0.0 {
+            return Ok(Variant::Error(ExcelError::DivZero));
+        }
+        if !actual.is_finite() || !expected.is_finite() || *expected < 0.0 {
+            return Ok(Variant::Error(ExcelError::Num));
+        }
+        statistic += (actual - expected).powi(2) / expected;
     }
     Ok(Variant::Float(reg_inc_gamma_q(
-        degrees / 2.0,
+        degrees as f64 / 2.0,
         statistic / 2.0,
     )))
 }

@@ -15,6 +15,7 @@
 //! Chinese, Korean or one of 23 European languages (numbers keep `.` and
 //! `,`, as in Excel, where separators follow the system, not the tag).
 
+use super::FormulaLocale;
 use super::numfmt_locales::{EU_LOCALES, EuNames};
 use crate::types::serial_to_ymd;
 
@@ -241,60 +242,68 @@ const ERA_START_YEARS: [i32; 5] = [2019, 1989, 1926, 1912, 1868];
 pub(crate) fn is_date_format(code: &str) -> bool {
     split_sections(code)
         .first()
-        .is_some_and(|section| is_date_time(&parse_section(section).toks))
+        .and_then(|section| parse_section(section, FormulaLocale::EnUs))
+        .is_some_and(|section| is_date_time(&section.toks))
 }
 
 /// Format `n` with an Excel number-format code.
 pub(crate) fn format_number(n: f64, code: &str) -> String {
-    format_number_checked(n, code).unwrap_or_else(|| "#".repeat(8))
-}
-
-/// Like [`format_number`], but `None` when a date/time section gets a value
-/// outside Excel's date range (0 to 2958465.99999, 31-Dec-9999), which
-/// Excel shows as `#####` in a cell and `TEXT` reports as `#VALUE!`.
-pub(crate) fn format_number_checked(n: f64, code: &str) -> Option<String> {
-    let sections: Vec<Section> = split_sections(code)
-        .iter()
-        .map(|s| parse_section(s))
-        .collect();
-    if sections.is_empty() {
-        return Some(general(n));
-    }
-    let (section, value, show_minus) = choose_section(&sections, n);
-    if is_date_time(&section.toks) {
-        let serial = if show_minus { -value } else { value };
-        if !(0.0..MAX_DATE_SERIAL).contains(&serial) {
-            return None;
-        }
-    }
-    Some(render(section, value, show_minus))
+    NumberFormat::parse(code, FormulaLocale::EnUs)
+        .and_then(|format| format.number(n))
+        .unwrap_or_else(|| "#".repeat(8))
 }
 
 /// One past the last serial Excel can show as a date (31-Dec-9999).
 const MAX_DATE_SERIAL: f64 = 2_958_466.0;
 
-/// Format text with an Excel number-format code: only a section containing
-/// `@` (or the fourth section) applies; otherwise the text is unchanged.
+/// Format text with an Excel number-format code.
 pub(crate) fn format_text(text: &str, code: &str) -> String {
-    let sections: Vec<Section> = split_sections(code)
-        .iter()
-        .map(|s| parse_section(s))
-        .collect();
-    let section = sections
-        .get(3)
-        .or_else(|| sections.iter().find(|s| s.toks.contains(&Tok::At)));
-    let Some(section) = section else {
-        return text.to_string();
-    };
-    let mut out = String::new();
-    for tok in &section.toks {
-        match tok {
-            Tok::At => out.push_str(text),
-            Tok::Lit(s) => out.push_str(s),
-            _ => {}
-        }
+    NumberFormat::parse(code, FormulaLocale::EnUs)
+        .map_or_else(|| text.to_string(), |format| format.text(text))
+}
+
+pub(crate) struct NumberFormat(Vec<Section>);
+
+impl NumberFormat {
+    pub(crate) fn parse(code: &str, language: FormulaLocale) -> Option<Self> {
+        split_sections(code)
+            .iter()
+            .map(|section| parse_section(section, language))
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
     }
-    out
+
+    /// Returns `None` if a date/time section gets an out-of-range serial.
+    pub(crate) fn number(&self, n: f64) -> Option<String> {
+        let (section, value, show_minus) = choose_section(&self.0, n);
+        if is_date_time(&section.toks) {
+            let serial = if show_minus { -value } else { value };
+            if !(0.0..MAX_DATE_SERIAL).contains(&serial) {
+                return None;
+            }
+        }
+        Some(render(section, value, show_minus))
+    }
+
+    /// Only a section containing `@` (or the fourth section) formats text.
+    pub(crate) fn text(&self, text: &str) -> String {
+        let section = self
+            .0
+            .get(3)
+            .or_else(|| self.0.iter().find(|s| s.toks.contains(&Tok::At)));
+        let Some(section) = section else {
+            return text.to_string();
+        };
+        let mut out = String::new();
+        for tok in &section.toks {
+            match tok {
+                Tok::At => out.push_str(text),
+                Tok::Lit(s) => out.push_str(s),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 fn choose_section(sections: &[Section], n: f64) -> (&Section, f64, bool) {
@@ -384,13 +393,16 @@ fn split_sections(code: &str) -> Vec<String> {
     out
 }
 
-fn parse_section(src: &str) -> Section {
+fn parse_section(src: &str, language: FormulaLocale) -> Option<Section> {
+    let japanese = language == FormulaLocale::JaJp;
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
     let mut cond = None;
     let mut kanji = false;
     let mut gannen = false;
     let mut dbnum = 0u8;
+    // The date tokens ddd, mmm and AM/PM stay English even in Japanese
+    // TEXT. A locale tag can switch their output independently.
     let mut locale = Locale::En;
     let mut i = 0;
     let lower = |c: char| c.to_ascii_lowercase();
@@ -433,6 +445,11 @@ fn parse_section(src: &str) -> Section {
                 };
                 let inner: String = chars[i + 1..end].iter().collect();
                 let low = inner.to_ascii_lowercase();
+                // Excel for Mac's Japanese TEXT accepts [赤] and other
+                // localized color names, while English directives are invalid.
+                if japanese && is_english_color(&low) {
+                    return None;
+                }
                 if let Some(rest) = inner.strip_prefix('$') {
                     // [$€-407] currency/locale: emit the symbol part.
                     // [$-411], [$-ja-JP-x-gannen], [$-1030411] are locale only.
@@ -524,8 +541,15 @@ fn parse_section(src: &str) -> Section {
                 .to_ascii_lowercase()
                 .starts_with("general") =>
             {
+                if japanese {
+                    return None;
+                }
                 toks.push(Tok::General);
                 i += 7;
+            }
+            '標' if japanese && chars.get(i + 1) == Some(&'準') => {
+                toks.push(Tok::General);
+                i += 2;
             }
             // `General` as Japanese, Chinese and Korean Excel save it.
             'G' | 'g'
@@ -618,14 +642,23 @@ fn parse_section(src: &str) -> Section {
         }
     }
     resolve_minutes(&mut toks);
-    Section {
+    Some(Section {
         toks,
         cond,
         kanji,
         gannen,
         dbnum,
         locale,
-    }
+    })
+}
+
+fn is_english_color(word: &str) -> bool {
+    matches!(
+        word,
+        "black" | "blue" | "cyan" | "green" | "magenta" | "red" | "white" | "yellow"
+    ) || word
+        .strip_prefix("color")
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn char_offset(s: &str, char_index: usize) -> usize {
@@ -1058,24 +1091,22 @@ fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
     let frac_places = point.map_or(0, |p| {
         mant_toks[p + 1..].iter().filter(|t| is_digit(t)).count()
     });
+    let exponent_step = int_places as i32;
     let (mut mantissa, mut exponent) = if value == 0.0 {
         (0.0, 0i32)
     } else {
         let e = value.abs().log10().floor() as i32;
         // Engineering-style grouping when several integer placeholders exist
         // (`##0.0E+0`): the exponent is a multiple of their count.
-        let step = int_places as i32;
-        let e = if step > 1 {
-            e.div_euclid(step) * step
-        } else {
-            e
-        };
+        let e = e.div_euclid(exponent_step) * exponent_step;
         (value / 10f64.powi(e), e)
     };
-    let (i, f) = round_digits(mantissa, frac_places);
-    if i.len() > int_places && value != 0.0 {
-        exponent += 1;
-        mantissa /= 10.0;
+    let (rounded_integer, _) = round_digits(mantissa, frac_places);
+    if rounded_integer.len() > int_places && value != 0.0 {
+        // Carry into the next exponent group when the rounded mantissa
+        // no longer fits the integer placeholders.
+        exponent += exponent_step;
+        mantissa /= 10f64.powi(exponent_step);
     }
     let mant_text = render_number(mant_toks, mantissa);
     let exp_digits = exp_toks.iter().filter(|t| is_digit(t)).count().max(1);
@@ -1086,7 +1117,6 @@ fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
     } else {
         ""
     };
-    let _ = f;
     format!(
         "{mant_text}E{sign}{:0width$}",
         exponent.abs(),
@@ -1411,6 +1441,11 @@ mod tests {
             (1234.5, "0.0E+00", "1.2E+03"),
             (0.000123, "0.00E+00", "1.23E-04"),
             (12345.0, "##0.0E+0", "12.3E+3"),
+            (0.1, "00.00E+0", "10.00E-2"),
+            (0.9999999999, "00.00E+0", "01.00E+0"),
+            (-99999.99999, "00.00E+0", "-10.00E+4"),
+            (999.99, "##0.0E+0", "1.0E+3"),
+            (9.999, "0.00E+00", "1.00E+01"),
             (1.25, "# ?/?", "1 1/4"),
             (0.75, "?/4", "3/4"),
             (1.0, "0.00 \"kg\"", "1.00 kg"),

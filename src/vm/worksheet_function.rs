@@ -104,7 +104,9 @@ impl Vm {
         }
         let text = format!("={}({})", func.to_uppercase(), rendered.join(","));
         let result = match scratch {
-            Some(cells) => formula::evaluate_formula(&formula::parse(&text)?, &cells)?,
+            Some(cells) => formula::with_locale(self.formula_locale, || {
+                formula::evaluate_formula(&formula::parse(&text)?, &cells)
+            })?,
             None => self.eval_formula_text_on(&sheet, &text)?,
         };
         match result {
@@ -176,8 +178,10 @@ impl Vm {
         let empty = CellMap::new();
         let cells = self.sheets.get(sheet).unwrap_or(&empty);
         let _hidden = self.hidden_rows_guard(sheet);
-        formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-            formula::evaluate_formula(&expr, cells)
+        formula::with_locale(self.formula_locale, || {
+            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                formula::evaluate_formula(&expr, cells)
+            })
         })
     }
 

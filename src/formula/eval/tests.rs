@@ -122,23 +122,35 @@ fn test_engineering_bitwise_and_error_functions() {
         Variant::Float(value) => assert!((value - 1.0).abs() < 1e-12),
         other => panic!("ERFC: {:?}", other),
     }
-    assert_eq!(calc("=BESSELJ(0,0)", &c), Variant::Integer(1));
-    match calc("=BESSELJ(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.7651976865579666).abs() < 1e-12),
-        other => panic!("BESSELJ: {:?}", other),
+    for (formula, expected) in [
+        ("=BESSELJ(0,0)", 1.00000000283141),
+        ("=BESSELJ(1,0)", 0.765197683755),
+        ("=BESSELI(1,0)", 1.266065848034),
+        ("=BESSELY(1,0)", 0.088256971398),
+        ("=BESSELK(1,0)", 0.421024421083),
+        ("=BESSELJ(1.9,2)", 0.3299258286697852),
+        ("=BESSELJ(-1.5,1.75)", -0.557936507891),
+    ] {
+        let value = calc(formula, &c);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-11),
+            "{formula}: {value:?}"
+        );
     }
     assert_eq!(calc("=BESSELI(0,0)", &c), Variant::Integer(1));
-    match calc("=BESSELI(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 1.2660658777520084).abs() < 1e-12),
-        other => panic!("BESSELI: {:?}", other),
-    }
-    match calc("=BESSELY(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.08825696421567696).abs() < 1e-12),
-        other => panic!("BESSELY: {:?}", other),
-    }
-    match calc("=BESSELK(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.42102443824070834).abs() < 1e-12),
-        other => panic!("BESSELK: {:?}", other),
+    assert_eq!(calc("=BESSELK(706,0)", &c), Variant::Integer(0));
+    for formula in [
+        "=BESSELJ(1,-0.5)",
+        "=BESSELJ(1E-120,2)",
+        "=BESSELI(709.71,0)",
+        "=BESSELY(0,0)",
+        "=BESSELK(-1,0)",
+    ] {
+        assert_eq!(
+            calc(formula, &c),
+            Variant::Error(ExcelError::Num),
+            "{formula}"
+        );
     }
     assert_eq!(
         calc("=BITLSHIFT(281474976710655,1)", &c),
@@ -2035,6 +2047,44 @@ fn test_networkdays_intl() {
 }
 
 #[test]
+fn workbook_payment_and_calendar_boundaries_match_excel() {
+    let cells = CellMap::new();
+    for (formula, expected) in [
+        ("=CUMIPMT(0.01,24,5000,1,12,1)", -419.2932846433041),
+        ("=CUMPRINC(0.01,24,5000,1,24,1)", -5000.0),
+        ("=CUMPRINC(0.01,24,5000,5,12,1)", -1582.431977685212),
+        ("=CUMIPMT(0.01,24,5000,1.5,2.5,0)", -48.146326388837),
+        ("=CUMIPMT(0.01,24,5000,1.1,1.9,0)", 0.0),
+    ] {
+        let value = calc(formula, &cells);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-9),
+            "{formula}: {value:?}"
+        );
+    }
+    assert_eq!(
+        calc("=CUMIPMT(0,24,5000,1,2,0)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+    assert_eq!(calc("=FACTDOUBLE(-1)", &cells), Variant::Integer(1));
+    assert_eq!(
+        calc("=FACTDOUBLE(-1.99)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+    assert_eq!(
+        calc(
+            r#"=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,2,1),"1111111")"#,
+            &cells
+        ),
+        Variant::Integer(0)
+    );
+    assert_eq!(
+        calc(r#"=WORKDAY.INTL(DATE(2024,1,1),1,"1111111")"#, &cells),
+        Variant::Error(ExcelError::Value)
+    );
+}
+
+#[test]
 fn test_workday_intl() {
     let c = CellMap::new();
     // 5 workdays after Mon Jan 3 2000 (serial 36528) = Fri Jan 7 2000 (36532)? no, it's Mon Jan 10 (36535)
@@ -2321,6 +2371,61 @@ fn test_stdev_var() {
 }
 
 #[test]
+fn text_and_numeric_boundaries_match_excel() {
+    let cells = cells_from(&[
+        ((1, 1), Variant::Integer(5)),
+        ((2, 1), Variant::Integer(7)),
+        ((3, 1), Variant::Integer(9)),
+        ((1, 2), Variant::Integer(6)),
+        ((2, 2), Variant::Integer(6)),
+        ((3, 2), Variant::Integer(9)),
+        ((1, 3), Variant::Integer(0)),
+        ((2, 3), Variant::Integer(6)),
+        ((3, 3), Variant::Integer(9)),
+    ]);
+    let value = calc("=CHISQ.TEST(A1:A3,B1:B3)", &cells);
+    assert!(matches!(value, Variant::Float(p) if (p - 0.846481724890614).abs() < 1e-12));
+    let value = calc("=CHISQ.TEST({5,7,9},{6,6,9})", &cells);
+    assert!(matches!(value, Variant::Float(p) if (p - 0.846481724890614).abs() < 1e-12));
+    assert_eq!(
+        calc("=CHISQ.TEST(A1,A1)", &cells),
+        Variant::Error(ExcelError::NA)
+    );
+    assert_eq!(
+        calc("=CHISQ.TEST(A1:A3,C1:C3)", &cells),
+        Variant::Error(ExcelError::DivZero)
+    );
+    assert_eq!(
+        calc(r#"=IMSEC("1.5")"#, &cells),
+        Variant::Str("14.1368329029699".into())
+    );
+    let value = calc("=ASINH(-1E-9)", &cells);
+    assert!(matches!(value, Variant::Float(x) if (x + 1.000_000_082_240_371e-9).abs() < 1e-20));
+    assert_eq!(
+        calc("=ASINH(1E160)", &cells),
+        Variant::Error(ExcelError::Num)
+    );
+
+    for (end, expected) in [
+        ("DATE(2020,1,1)", 307),
+        ("DATE(2020,2,28)", 365),
+        ("DATE(2021,2,28)", 365),
+        ("DATE(2021,3,1)", 0),
+        ("DATE(2021,3,28)", 27),
+        ("DATE(2021,3,29)", 29),
+        ("DATE(2021,6,30)", 122),
+        ("DATE(2024,3,1)", 1),
+    ] {
+        let formula = format!(r#"=DATEDIF(DATE(2000,2,29),{end},"YD")"#);
+        assert_eq!(
+            calc(&formula, &cells),
+            Variant::Integer(expected),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
 fn test_floor_ceiling_mround() {
     let c = CellMap::new();
     assert_eq!(calc("=FLOOR(3.7,1)", &c), Variant::Integer(3));
@@ -2330,6 +2435,15 @@ fn test_floor_ceiling_mround() {
     assert_eq!(calc("=MROUND(10,3)", &c), Variant::Integer(9));
     assert_eq!(calc("=MROUND(11,3)", &c), Variant::Integer(12));
     approx(calc("=MROUND(1.4,0.5)", &c), 1.5);
+    approx(calc("=MROUND(6.05,0.1)", &c), 6.0);
+    approx(calc("=MROUND(7.05,0.1)", &c), 7.1);
+    approx(calc("=MROUND(0.15,0.1)", &c), 0.2);
+    approx(calc("=MROUND(1.15,0.1)", &c), 1.2);
+    approx(calc("=MROUND(-1.15,-0.1)", &c), -1.2);
+    approx(calc("=MROUND(3.15,0.1)", &c), 3.2);
+    approx(calc("=MROUND(0.7,0.2)", &c), 0.8);
+    approx(calc("=MROUND(1.1499999999999,0.1)", &c), 1.1);
+    approx(calc("=MROUND(-7.05,-0.1)", &c), -7.1);
 }
 
 #[test]
@@ -3056,6 +3170,55 @@ fn test_hlookup_row_index_bounds() {
         calc("=HLOOKUP(1,A1:B2,1.5,FALSE)", &c),
         Variant::Error(ExcelError::Value)
     );
+}
+
+#[test]
+fn lookup_missing_key_precedes_invalid_return_index() {
+    let cells = cells_from(&[
+        ((1, 1), Variant::Integer(1)),
+        ((1, 2), Variant::Integer(2)),
+        ((2, 1), Variant::Integer(3)),
+        ((2, 2), Variant::Integer(4)),
+    ]);
+    for name in ["HLOOKUP", "VLOOKUP"] {
+        for (key, index, approximate, error) in [
+            (99, 3, "FALSE", ExcelError::NA),
+            (99, 0, "FALSE", ExcelError::NA),
+            (0, 3, "TRUE", ExcelError::NA),
+            (0, 0, "TRUE", ExcelError::NA),
+            (1, 3, "FALSE", ExcelError::Ref),
+            (1, 0, "TRUE", ExcelError::Value),
+        ] {
+            let formula = format!("={name}({key},A1:B2,{index},{approximate})");
+            assert_eq!(calc(&formula, &cells), Variant::Error(error), "{formula}");
+        }
+    }
+}
+
+#[test]
+fn db_truncates_period_and_month_and_bounds_the_extra_year() {
+    let cells = CellMap::new();
+    for (formula, expected) in [
+        ("=DB(50000,5000,8,1.5,1.5)", 1041.666666666666),
+        ("=DB(50000,5000,8,8.5,12)", 1668.548583984375),
+        ("=DB(50000,5000,8,9.5,1)", 1497.63822555542),
+        ("=DB(50000,5000,8.5,9,1)", 1603.018026270188),
+        ("=DB(50000,5000,8,9,11.5)", 107.181072235107),
+        ("=DB(0,500,8,2,12)", 0.0),
+    ] {
+        let value = calc(formula, &cells);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-9),
+            "{formula}: {value:?}"
+        );
+    }
+    for formula in ["=DB(50000,5000,8,9,12)", "=DB(50000,5000,8,10,1)"] {
+        assert_eq!(
+            calc(formula, &cells),
+            Variant::Error(ExcelError::Num),
+            "{formula}"
+        );
+    }
 }
 
 #[test]
@@ -6742,5 +6905,48 @@ fn exact_lookups_over_ranges_read_in_place() {
     assert_eq!(
         calc("=XLOOKUP(\"a\",A1:A3,B1:B3,0,0,-1)", &c),
         Variant::Integer(3)
+    );
+}
+
+#[test]
+fn sum_with_index_range_endpoint() {
+    let mut cells = CellMap::new();
+    for row in 1..=10 {
+        cells.insert(
+            (row, 1),
+            CellContent {
+                value: Variant::Integer(i64::from(row) + i64::from(row % 2) + 3),
+                formula: None,
+            },
+        );
+    }
+    assert_eq!(
+        calc("=SUM(A1:INDEX(A1:A10,4))", &cells),
+        Variant::Integer(24)
+    );
+    assert_eq!(
+        calc("=SUM(A1:INDEX(A1:A10,11))", &cells),
+        Variant::Error(ExcelError::Ref)
+    );
+}
+
+#[test]
+fn forecast_ets_extrapolates_a_linear_trend() {
+    let mut cells = CellMap::new();
+    for row in 1..=10 {
+        for (col, value) in [(1, i64::from(row)), (2, i64::from(row) * 10)] {
+            cells.insert(
+                (row, col),
+                CellContent {
+                    value: Variant::Integer(value),
+                    formula: None,
+                },
+            );
+        }
+    }
+    approx(calc("=FORECAST.ETS(11,B1:B10,A1:A10)", &cells), 110.0);
+    assert_eq!(
+        calc("=FORECAST.ETS.SEASONALITY(B1:B10,A1:A10)", &cells),
+        Variant::Integer(0)
     );
 }

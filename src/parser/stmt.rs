@@ -132,7 +132,15 @@ impl Parser {
                 } else {
                     false
                 };
-                Ok(Stmt::Resume { next })
+                let label = match self.peek() {
+                    Tok::Ident(label) if !next && label != "else" => Some(self.consume_ident()?),
+                    Tok::Int(0) if !next => {
+                        self.advance();
+                        None
+                    }
+                    _ => None,
+                };
+                Ok(Stmt::Resume { next, label })
             }
             "set" => self.parse_set(),
             "dim" => self.parse_dim(),
@@ -433,8 +441,10 @@ impl Parser {
                         type_name,
                     });
                 }
-                // Emit DimRecord only for non-built-in types (user-defined types).
-                if type_name == "object" || !Self::is_vba_builtin_type(&type_name) {
+                // Keep declarations whose type affects runtime assignment.
+                if matches!(type_name.as_str(), "object" | "currency")
+                    || !Self::is_vba_builtin_type(&type_name)
+                {
                     return Ok(Stmt::DimRecord { var, type_name });
                 }
             }

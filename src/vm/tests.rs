@@ -848,6 +848,79 @@ fn test_on_error_goto_label() {
     assert_eq!(vm.variables["handled"], Variant::Integer(1)); // handler ran
 }
 
+#[test]
+fn resume_label_and_resume_next_restore_the_handler() {
+    let vm = run(r#"
+Sub MySub()
+    On Error GoTo Recovery
+    firstError = False
+    zero = 0
+    first = 6 / zero
+    Exit Sub
+ContinueWork:
+    Range("A2").Value = Err.Number
+    second = 6 / zero
+    Range("A4").Value = Err.Number
+    Exit Sub
+Recovery:
+    If firstError Then
+        Range("A3").Value = Err.Number
+        Resume Next
+    End If
+    firstError = True
+    Range("A1").Value = Err.Number
+    Resume ContinueWork
+End Sub
+"#);
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
+    assert_eq!(vm.get_cell(3, 1), Variant::Integer(11));
+    assert_eq!(vm.get_cell(4, 1), Variant::Integer(0));
+}
+
+#[test]
+fn disabling_error_handling_clears_err() {
+    let vm = run(r#"
+Sub MySub()
+    On Error Resume Next
+    Err.Raise 13
+    Range("A1").Value = Err.Number
+    On Error GoTo 0
+    Range("A2").Value = Err.Number
+End Sub
+"#);
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(13));
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
+}
+
+#[test]
+fn vba_numeric_conversion_accepts_japanese_width_and_grouping() {
+    let program = parser::parse(
+        r#"
+Sub MySub()
+    Range("A1").Value = CDbl("１，２３４．５")
+    Range("A2").Value = CDbl("(￥1,234.5)")
+    Range("A3").Value = CInt(" １，２３４ ")
+    Range("A4").Value = IsNumeric("1,234円")
+    Range("A5").Value = "date:" & CStr(DateSerial(2026, 12, 3))
+    On Error Resume Next
+    n = CDbl("不明")
+    Range("A6").Value = Err.Number
+End Sub
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.formula_locale = formula::FormulaLocale::JaJp;
+    vm.run_sub(&program, "MySub").unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Float(1234.5));
+    assert_eq!(vm.get_cell(2, 1), Variant::Float(-1234.5));
+    assert_eq!(vm.get_cell(3, 1), Variant::Integer(1234));
+    assert_eq!(vm.get_cell(4, 1), Variant::Boolean(false));
+    assert_eq!(vm.get_cell(5, 1), Variant::Str("date:2026/12/03".into()));
+    assert_eq!(vm.get_cell(6, 1), Variant::Integer(13));
+}
+
 // ── Err.Number / Err.Description / Err.Clear / Err.Raise ────────────────
 
 #[test]
@@ -1741,6 +1814,63 @@ fn declared_currency_coercion_keeps_four_decimal_places() {
         "Sub Capture(value As Currency)\n    Cells(1, 1).Value = value\nEnd Sub\nSub MySub()\n    Call Capture(1.23456)\nEnd Sub\n",
     );
     assert_eq!(vm.get_cell(1, 1), Variant::Float(1.2346));
+}
+
+#[test]
+fn currency_preserves_fixed_point_values_and_saves_numeric_cells() {
+    let vm = run(r#"Sub MySub()
+Dim money As Currency
+before = TypeName(money) & ":" & CStr(money)
+money = "1.23455"
+other = CCur("0.0002")
+total = money + other
+mixed = money + CDbl(2)
+product = money * 2
+quotient = money / 2
+negative = -money
+absolute = Abs(negative)
+subtype = VarType(money)
+numeric = IsNumeric(money)
+largest = CStr(CCur("922337203685477.5807"))
+smallest = CStr(CCur("-922337203685477.5808"))
+positive_tie = CCur("0.00005")
+negative_tie = CCur("-0.00015")
+Range("A1").Value2 = money
+Range("A2").Formula = "=A1+1"
+On Error Resume Next
+other = CCur("922337203685477.5808")
+overflow_code = Err.Number
+End Sub"#);
+    assert_eq!(vm.variables["before"], Variant::Str("Currency:0".into()));
+    assert_eq!(vm.variables["total"], Variant::Currency(12_348));
+    assert_eq!(vm.variables["mixed"], Variant::Currency(32_346));
+    assert_eq!(vm.variables["product"], Variant::Currency(24_692));
+    assert_eq!(vm.variables["quotient"], Variant::Float(0.6173));
+    assert_eq!(vm.variables["negative"], Variant::Currency(-12_346));
+    assert_eq!(vm.variables["absolute"], Variant::Currency(12_346));
+    assert_eq!(vm.variables["subtype"], Variant::Integer(6));
+    assert_eq!(vm.variables["numeric"], Variant::Boolean(true));
+    assert_eq!(
+        vm.variables["largest"],
+        Variant::Str("922337203685477.5807".into())
+    );
+    assert_eq!(
+        vm.variables["smallest"],
+        Variant::Str("-922337203685477.5808".into())
+    );
+    assert_eq!(vm.variables["positive_tie"], Variant::Currency(0));
+    assert_eq!(vm.variables["negative_tie"], Variant::Currency(-2));
+    assert_eq!(vm.variables["overflow_code"], Variant::Integer(6));
+
+    let file = std::env::temp_dir().join(format!("elixcee-currency-{}.xlsx", std::process::id()));
+    let path = file.to_str().unwrap();
+    crate::save_workbook(&vm, path).unwrap();
+    let mut reloaded = Vm::new();
+    let loaded = reloaded.load_workbook_file(path);
+    std::fs::remove_file(file).unwrap();
+    loaded.unwrap();
+    assert_eq!(reloaded.get_cell(1, 1), Variant::Float(1.2346));
+    assert_eq!(reloaded.get_cell(2, 1), Variant::Float(2.2346));
 }
 
 #[test]
@@ -6429,6 +6559,25 @@ fn dirty_formula_recalculation_keeps_range_dependencies_correct() {
 }
 
 #[test]
+fn index_range_tracks_formulas_between_its_endpoints() {
+    let mut vm = Vm::new();
+    vm.ensure_sheet("Data");
+    vm.write_rect("data", (1, 1), &[vec![Variant::Integer(4)]]);
+    vm.write_rect("data", (3, 1), &[vec![Variant::Integer(7)]]);
+    vm.write_rect("data", (4, 1), &[vec![Variant::Integer(8)]]);
+    vm.set_active_sheet("data").unwrap();
+    vm.set_cell_formula(2, 1, "=A1+1").unwrap();
+    vm.set_active_sheet("sheet1").unwrap();
+    vm.set_cell_formula(1, 1, "=SUM(Data!A1:INDEX(Data!A3:A4,2))")
+        .unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(24));
+    vm.write_rect("data", (1, 1), &[vec![Variant::Integer(5)]]);
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(26));
+}
+
+#[test]
 fn dirty_recalculation_matches_a_forced_full_formula_rescan() {
     let mut dirty = Vm::new();
     dirty.write_rect(
@@ -9530,6 +9679,104 @@ fn transpose_true_swaps_rows_and_columns_on_paste() {
     );
     assert_eq!(vm.get_cell(1, 5), Variant::Integer(10));
     assert_eq!(vm.get_cell(2, 5), Variant::Integer(20));
+}
+
+#[test]
+fn copy_and_paste_special_keep_formula_values_and_formats_distinct() {
+    let vm = run(r#"
+Sub MySub()
+    Range("A1").Value = 4
+    Range("A2").Value = 9
+    Range("B1").Formula = "=A1*2"
+    Range("B1").NumberFormat = "0.000"
+    Range("B1").Copy Destination:=Range("B2")
+    Range("B1").Copy
+    Range("A1").Value = 7
+    Range("C1").PasteSpecial Paste:=xlPasteValues
+    Range("D1").Value = 17
+    Range("B1").Copy
+    Range("D1").PasteSpecial xlPasteFormats
+    Range("A1:A2").Copy
+    Range("D1:E1").PasteSpecial Paste:=xlPasteValues, Operation:=xlPasteSpecialOperationAdd, Transpose:=True
+    Range("F1").Formula = "=ROW()+COLUMN()"
+    Range("G1").Formula = "=F1*2"
+    Range("F1:G1").Copy
+    Range("H2").PasteSpecial Paste:=xlPasteFormulas, Transpose:=True
+    Range("J2").Value = 17
+    Range("A2:A3").Copy
+    Range("J1:J2").PasteSpecial Paste:=xlPasteValues, SkipBlanks:=True
+End Sub
+"#);
+
+    assert_eq!(
+        vm.cells().get(&(2, 2)).unwrap().formula.as_deref(),
+        Some("=A2*2")
+    );
+    assert_eq!(vm.get_cell(2, 2), Variant::Integer(18));
+    assert_eq!(vm.get_cell_number_format(2, 2), Some("0.000"));
+    assert_eq!(vm.get_cell(1, 3), Variant::Integer(14));
+    assert!(vm.cells().get(&(1, 3)).unwrap().formula.is_none());
+    assert_eq!(vm.get_cell(1, 4), Variant::Float(24.0));
+    assert_eq!(vm.get_cell_number_format(1, 4), Some("0.000"));
+    assert_eq!(
+        vm.cells().get(&(3, 8)).unwrap().formula.as_deref(),
+        Some("=H2*2")
+    );
+    assert_eq!(vm.get_cell(3, 8), Variant::Integer(20));
+    assert_eq!(vm.get_cell(2, 10), Variant::Integer(17));
+}
+
+#[test]
+fn paste_dispatches_worksheet_change_for_the_expanded_destination() {
+    let program = parser::parse(
+        r#"
+Sub MySub()
+    Range("A1").Value = 7
+    Range("A2").Value = 11
+    Range("A1:A2").Copy Destination:=Range("B2")
+    Range("A1:A2").Copy
+    Range("C2").PasteSpecial Paste:=xlPasteValues
+    Range("D2").PasteSpecial Paste:=xlPasteFormats
+    Range("D3").PasteSpecial Paste:=xlPasteColumnWidths
+    Application.EnableEvents = False
+    Range("B5").PasteSpecial Paste:=xlPasteValues
+    Application.EnableEvents = True
+End Sub
+
+Sub Worksheet_Change(ByVal Target As Range)
+    If Target.Column >= 2 And Target.Column <= 4 Then
+        Range("F1").Value = Range("F1").Value + 1
+        Range("F2").Value = Range("F2").Value & "|" & Target.Address
+    End If
+End Sub
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub_with_events(&program, "MySub").unwrap();
+    assert_eq!(vm.get_cell(1, 6), Variant::Integer(4));
+    assert_eq!(
+        vm.get_cell(2, 6),
+        Variant::Str("|$B$2:$B$3|$C$2:$C$3|$D$2:$D$3|$D$3:$D$4".into())
+    );
+    assert_eq!(vm.get_cell(5, 2), Variant::Integer(7));
+}
+
+#[test]
+fn transpose_paste_leaves_mixed_and_absolute_references_fixed() {
+    let vm = run(r#"
+Sub MySub()
+    Range("C4").Formula = "=A3+$A3+A$3+$A$3"
+    Range("C4").Copy
+    Dim target As Range
+    Set target = Range("F8")
+    target.PasteSpecial Paste:=xlPasteFormulas, Transpose:=True
+End Sub
+"#);
+    assert_eq!(
+        vm.cells().get(&(8, 6)).unwrap().formula.as_deref(),
+        Some("=E6+$A3+A$3+$A$3")
+    );
 }
 
 #[test]

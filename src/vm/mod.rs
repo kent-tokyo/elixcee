@@ -393,6 +393,7 @@ pub struct Vm {
     /// Whether `sheet_code_names` reflects the loaded workbook yet.
     sheet_code_names_loaded: bool,
     pub variables: HashMap<String, Variant>,
+    currency_locals: HashSet<String>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
     /// through the ordinary mutable-variable path.
@@ -410,6 +411,7 @@ pub struct Vm {
     /// fallback to the flat type namespace.
     current_module_scope: Option<String>,
     pub calc_mode: CalculationMode,
+    formula_locale: formula::FormulaLocale,
     /// Whether explicit event dispatch is enabled. This mirrors
     /// `Application.EnableEvents`; events are never inferred from ordinary
     /// cell writes, so callers must opt into `run_event` explicitly.
@@ -912,12 +914,9 @@ pub struct Vm {
     /// Manual page breaks by sheet key, once read or edited (absent keeps
     /// the source's `<rowBreaks>` / `<colBreaks>` as they are).
     pub(crate) page_breaks: HashMap<String, sheet_view::PageBreaks>,
-    /// Rich text (per-run fonts) set through the API, by sheet key and
+    /// Loaded or API-set rich text by sheet key and
     /// 1-based `(row, col)`; see `rich_text.rs`.
     pub(crate) rich_text_cells: HashMap<String, HashMap<(u32, u32), rich_text::RichTextCell>>,
-    /// The loaded file's rich shared strings (text -> `<si>`), read on the
-    /// first `rich_text_on_sheet` and kept per (path, modified time).
-    pub(crate) loaded_rich_strings: rich_text::LoadedRichStrings,
     /// `ws.Tab.Color = v`: sheet key -> ARGB (`None` = no colour).
     pub(crate) tab_colors: HashMap<String, Option<String>>,
     /// Per-sheet pictures added by `add_image_on_sheet`, written on save into
@@ -1165,12 +1164,14 @@ impl Vm {
             sheet_code_names: HashMap::new(),
             sheet_code_names_loaded: false,
             variables: HashMap::new(),
+            currency_locals: HashSet::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
             module_object_variables: HashMap::new(),
             module_object_types: HashMap::new(),
             current_module_scope: None,
             calc_mode: CalculationMode::Automatic,
+            formula_locale: formula::FormulaLocale::default(),
             enable_events: true,
             error_on_msgbox: false,
             print_msgbox: false,
@@ -1315,7 +1316,6 @@ impl Vm {
             sheet_view_edits: HashMap::new(),
             page_breaks: HashMap::new(),
             rich_text_cells: HashMap::new(),
-            loaded_rich_strings: Default::default(),
             workbook_protection: None,
             tab_colors: HashMap::new(),
             new_images: HashMap::new(),

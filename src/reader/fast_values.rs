@@ -31,7 +31,7 @@ use super::{
     validate_workbook_sheet_elements, validate_workbook_sheets, validate_xml_preamble,
     validate_zip_archive_with_budget, xlsx_parse_cell, xlsx_shared_strings, xlsx_sheet_cells_impl,
     xlsx_sheet_cells_validated, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
-    xlsx_worksheet_rels, xml_unescape_cow, zip_part_name, zip_read_text_with_budget,
+    xlsx_worksheet_rels, xml_text_cow, zip_part_name, zip_read_text_with_budget,
 };
 use elixcee_types::Text;
 use std::borrow::Cow;
@@ -1785,7 +1785,7 @@ impl<'a> Scanner<'a> {
                         if let Some(full) = self.full.as_mut()
                             && start < end
                         {
-                            let text = xml_unescape_cow(&self.s[start..end]).into_owned();
+                            let text = xml_text_cow(&self.s[start..end]).into_owned();
                             full.formulas.insert((row, col), text);
                         }
                     }
@@ -1824,7 +1824,7 @@ impl<'a> Scanner<'a> {
             let raw = &self.s[start..end];
             self.text_cell(raw, start)
         } else if let Some((start, end, preserve)) = value {
-            let decoded = xml_unescape_cow(&self.s[start..end]);
+            let decoded = xml_text_cow(&self.s[start..end]);
             // A text formula's cached result keeps its spaces.
             let raw: &str = if preserve || kind == "str" {
                 decoded.as_ref()
@@ -1923,11 +1923,11 @@ impl<'a> Scanner<'a> {
     /// An inline-string cell's text (not trimmed, entities decoded).
     fn text_cell(&mut self, raw: &str, start: usize) -> FastCell {
         if has_xstring_escape(raw) {
-            let text = decode_xstring(&xml_unescape_cow(raw)).into_owned();
+            let text = decode_xstring(&xml_text_cow(raw)).into_owned();
             self.owned.push(text);
             return FastCell::Owned((self.owned.len() - 1) as u32);
         }
-        match xml_unescape_cow(raw) {
+        match xml_text_cow(raw) {
             Cow::Borrowed(_) => FastCell::Slice {
                 start: start as u32,
                 end: (start + raw.len()) as u32,

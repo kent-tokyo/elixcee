@@ -650,44 +650,85 @@ pub fn offset_relative_references(
     if d_row == 0 && d_col == 0 {
         return Ok(None);
     }
+    rewrite_copy_references(formula, |input, span, col, row, abs_col, abs_row| {
+        let (has_col, has_row) = copy_reference_axes(input, span);
+        let col = if has_col && !abs_col {
+            bounded_coordinate(i64::from(col) + d_col, StructuralEdit::MAX_COL)?
+        } else {
+            col
+        };
+        let row = if has_row && !abs_row {
+            bounded_coordinate(i64::from(row) + d_row, StructuralEdit::MAX_ROW)?
+        } else {
+            row
+        };
+        Some(format_corner(input, span, col, row, abs_col, abs_row))
+    })
+}
+
+pub(crate) fn transpose_formula_for_paste(
+    formula: &str,
+    (source_row, source_col): (u32, u32),
+    (dest_row, dest_col): (u32, u32),
+) -> Result<Option<String>, String> {
+    rewrite_copy_references(formula, |input, span, col, row, abs_col, abs_row| {
+        // Excel rotates only entirely relative references in a transposed
+        // paste. Even one absolute marker keeps the entire corner fixed.
+        if abs_col || abs_row {
+            return Some(format_corner(input, span, col, row, abs_col, abs_row));
+        }
+        let (has_col, has_row) = copy_reference_axes(input, span);
+        let rotated_col = || {
+            bounded_coordinate(
+                i64::from(dest_col) + i64::from(row) - i64::from(source_row),
+                StructuralEdit::MAX_COL,
+            )
+        };
+        let rotated_row = || {
+            bounded_coordinate(
+                i64::from(dest_row) + i64::from(col) - i64::from(source_col),
+                StructuralEdit::MAX_ROW,
+            )
+        };
+        match (has_col, has_row) {
+            (true, true) => Some(format_cell_ref(
+                rotated_col()?,
+                rotated_row()?,
+                false,
+                false,
+            )),
+            (true, false) => Some(rotated_row()?.to_string()),
+            (false, true) => Some(col_to_letter(rotated_col()?)),
+            (false, false) => None,
+        }
+    })
+}
+
+fn bounded_coordinate(value: i64, max: u32) -> Option<u32> {
+    (1..=i64::from(max))
+        .contains(&value)
+        .then_some(value as u32)
+}
+
+fn copy_reference_axes(input: &str, span: (usize, usize)) -> (bool, bool) {
+    let text: String = input.chars().skip(span.0).take(span.1 - span.0).collect();
+    let letters = text.chars().any(|c| c.is_ascii_alphabetic());
+    let digits = text.chars().any(|c| c.is_ascii_digit());
+    match (letters, digits) {
+        (true, false) => (true, false),
+        (false, true) => (false, true),
+        _ => (true, true),
+    }
+}
+
+fn rewrite_copy_references(
+    formula: &str,
+    corner: impl Fn(&str, (usize, usize), u32, u32, bool, bool) -> Option<String>,
+) -> Result<Option<String>, String> {
     let trimmed = formula.trim();
     let had_equals = trimmed.starts_with('=');
     let input = trimmed.trim_start_matches('=').to_string();
     let (_, refs) = parse_with_refs(&input)?;
-    const MAX_ROW: i64 = 1_048_576;
-    const MAX_COL: i64 = 16_384;
-    let shift = |value: u32, abs: bool, delta: i64, max: i64| -> Option<u32> {
-        if abs {
-            return Some(value);
-        }
-        let shifted = value as i64 + delta;
-        (1..=max).contains(&shifted).then_some(shifted as u32)
-    };
-    // Which axes a corner's text names: `A1` both, `A` column only, `1` row only.
-    let names = |span: (usize, usize)| -> (bool, bool) {
-        let text: String = input.chars().skip(span.0).take(span.1 - span.0).collect();
-        let letters = text.chars().any(|c| c.is_ascii_alphabetic());
-        let digits = text.chars().any(|c| c.is_ascii_digit());
-        match (letters, digits) {
-            (true, false) => (true, false),
-            (false, true) => (false, true),
-            _ => (true, true),
-        }
-    };
-    let corner = |span: (usize, usize), col: u32, row: u32, abs_col: bool, abs_row: bool| {
-        let (has_col, has_row) = names(span);
-        let col = if has_col {
-            shift(col, abs_col, d_col, MAX_COL)?
-        } else {
-            col
-        };
-        let row = if has_row {
-            shift(row, abs_row, d_row, MAX_ROW)?
-        } else {
-            row
-        };
-        Some(format_corner(&input, span, col, row, abs_col, abs_row))
-    };
     let mut patches: Vec<(usize, usize, String)> = Vec::new();
     for r in &refs {
         match r {
@@ -699,7 +740,7 @@ pub fn offset_relative_references(
                 abs_row,
                 ..
             } => {
-                let text = corner(*span, *col, *row, *abs_col, *abs_row)
+                let text = corner(&input, *span, *col, *row, *abs_col, *abs_row)
                     .unwrap_or_else(|| "#REF!".to_string());
                 patches.push((span.0, span.1, text));
             }
@@ -717,8 +758,8 @@ pub fn offset_relative_references(
                 c2_span,
                 ..
             } => match (
-                corner(*c1_span, *c1, *r1, *abs_c1, *abs_r1),
-                corner(*c2_span, *c2, *r2, *abs_c2, *abs_r2),
+                corner(&input, *c1_span, *c1, *r1, *abs_c1, *abs_r1),
+                corner(&input, *c2_span, *c2, *r2, *abs_c2, *abs_r2),
             ) {
                 (Some(first), Some(second)) => {
                     patches.push((c1_span.0, c1_span.1, first));

@@ -467,6 +467,12 @@ impl Vm {
             .iter()
             .map(|&i| std::mem::take(&mut lines[i]))
             .collect();
+        let rich_text = self.rich_text_cells.get(&sheet).map(|map| {
+            map.iter()
+                .filter(|&(&(row, col), _)| rect_has_cell(rect, row, col))
+                .map(|(&pos, text)| (permutation.position(pos), text.clone()))
+                .collect::<Vec<_>>()
+        });
         let start = (if left_to_right { c1 } else { r1 }) + skip as u32;
         if left_to_right {
             self.write_rect(&sheet, (r1, start), &transpose(data));
@@ -478,6 +484,12 @@ impl Vm {
             && let Some(EditHistoryEntry::Cells(delta)) = self.edit_undo.last_mut()
         {
             delta.sort_permutation = Some(permutation.inverse());
+        }
+        if let Some(rich_text) = rich_text {
+            self.rich_text_cells
+                .entry(sheet.clone())
+                .or_default()
+                .extend(rich_text);
         }
         self.permute_sort_styles(&sheet, &permutation);
         let Some(cells) = self.sheets.get_mut(&sheet) else {

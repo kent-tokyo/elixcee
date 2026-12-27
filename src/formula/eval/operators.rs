@@ -395,6 +395,7 @@ pub(super) fn to_float(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Integer(n) => Ok(*n as f64),
         Variant::Float(f) => Ok(*f),
+        Variant::Currency(value) => Ok(elixcee_types::currency_to_f64(*value)),
         Variant::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
         Variant::Date(s) => Ok(*s as f64),
         Variant::Error(e) => Err(e.to_string()),
@@ -420,6 +421,7 @@ pub(super) fn to_str(v: &Variant) -> String {
         }
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => number_to_text(*f),
+        Variant::Currency(value) => number_to_text(elixcee_types::currency_to_f64(*value)),
         Variant::Boolean(b) => {
             if *b {
                 "TRUE".into()
@@ -441,6 +443,7 @@ pub(super) fn is_truthy(v: &Variant) -> bool {
         Variant::Boolean(b) => *b,
         Variant::Integer(n) => *n != 0,
         Variant::Float(f) => *f != 0.0,
+        Variant::Currency(value) => *value != 0,
         Variant::Str(s) => !s.is_empty(),
         Variant::Date(_) => true,
         Variant::Error(_) => false,

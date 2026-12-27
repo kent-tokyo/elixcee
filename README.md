@@ -61,6 +61,10 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
+For Japanese Excel results from `TEXT` and `DOLLAR`, call
+`vm.set_formula_locale("ja-JP")` before `vm.recalculate()`. The setting
+applies to that VM. Newly loaded workbooks use `en-US` until configured.
+
 Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
 [migration guide](docs/openpyxl-migration.md). For pandas,

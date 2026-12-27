@@ -643,7 +643,8 @@ pub(super) fn make_record_default(
         .map(|(name, vba_type)| {
             let default = match vba_type.as_str() {
                 "integer" | "long" | "longlong" | "byte" => Variant::Integer(0),
-                "single" | "double" | "currency" | "decimal" => Variant::Float(0.0),
+                "currency" => Variant::Currency(0),
+                "single" | "double" | "decimal" => Variant::Float(0.0),
                 "boolean" => Variant::Boolean(false),
                 "string" => Variant::Str(String::new().into()),
                 other => {
@@ -906,7 +907,10 @@ pub(super) fn collect_formula_dependencies(
             collect_formula_dependencies(rhs, index, spill_rects, out);
         }
         UnaryMinus(inner) => collect_formula_dependencies(inner, index, spill_rects, out),
-        FuncCall { args, .. } => {
+        FuncCall { name, args } => {
+            if let Some(range) = crate::formula::parser::index_range_envelope(name, args) {
+                collect_formula_dependencies(&range, index, spill_rects, out);
+            }
             for arg in args {
                 collect_formula_dependencies(arg, index, spill_rects, out);
             }

@@ -79,3 +79,18 @@ It reports the workbook hash, preserved `vbaProject.bin` parts, OOXML-side
 supplied source hashes, and an explicit
 `not_available_without_ole_source_parser` module-identity state. It never
 extracts, modifies, or executes embedded VBA.
+
+### Excel for Mac comparison
+
+[The December 27 run](results/excel-mac-2026-12-27.jsonl) used copies of the
+manifest's input workbooks. VBA was loaded into each copy for execution,
+and Excel values and formula presence were compared at the declared cells.
+Six successful workflows and the expected error in the failure-boundary
+workflow agreed. Excel for Mac returned error 429 in two workflows that use
+`Scripting.Dictionary`. The early-bound dictionary workflow returned an
+oracle error before any result could be read.
+
+The local CLI verified all ten workflows, including the published XLSX
+readback checks. The Excel run captures cell and formula observations in
+memory. The save and reopen results are recorded separately under
+[the Excel oracle](../oracle-excel-mac/README.md).

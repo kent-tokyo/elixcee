@@ -71,7 +71,20 @@ impl Vm {
         Ok(())
     }
 
+    /// Selects the locale for worksheet functions. Call
+    /// [`recalculate_all`](Self::recalculate_all) to refresh cached results.
+    pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {
+        if self.formula_locale != locale {
+            self.formula_locale = locale;
+            self.invalidate_formula_results();
+        }
+    }
+
     pub fn recalculate_all(&mut self) -> Result<(), String> {
+        formula::with_locale(self.formula_locale, || self.recalculate_with_locale())
+    }
+
+    fn recalculate_with_locale(&mut self) -> Result<(), String> {
         self.check_recalc_interrupted()?;
         let active = self.active_sheet.clone();
         let _hidden = self.hidden_rows_guard(&active);
@@ -342,7 +355,11 @@ impl Vm {
         for &((row, col), ref parsed, ref value) in &pending {
             let shape = parsed
                 .as_ref()
-                .and_then(|expr| formula_spill_shape(expr, self.cells(), value))
+                .and_then(|expr| {
+                    formula::with_locale(self.formula_locale, || {
+                        formula_spill_shape(expr, self.cells(), value)
+                    })
+                })
                 .or_else(|| value.array_shape())
                 .expect("array formula values always have a spill plan");
             let rect = SpillRect::new(row, col, shape)?;
@@ -373,7 +390,11 @@ impl Vm {
         value: &Variant,
     ) -> Result<SpillRect, String> {
         let shape = formula
-            .and_then(|expr| formula_spill_shape(expr, self.cells(), value))
+            .and_then(|expr| {
+                formula::with_locale(self.formula_locale, || {
+                    formula_spill_shape(expr, self.cells(), value)
+                })
+            })
             .or_else(|| value.array_shape())
             .ok_or_else(|| "cannot apply a scalar value as a spill".to_string())?;
         let rect = SpillRect::new(origin_row, origin_col, shape)?;

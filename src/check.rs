@@ -1066,8 +1066,16 @@ fn check_body_for_compile_errors(
 ) -> Option<(String, SourceSpan)> {
     for s in body {
         match &s.stmt {
-            Stmt::GoTo(label) if !labels.contains(label) => {
-                return Some((format!("GoTo: label '{}' not found", label), s.span));
+            Stmt::GoTo(label)
+            | Stmt::Resume {
+                label: Some(label), ..
+            } if !labels.contains(label) => {
+                let jump = if matches!(s.stmt, Stmt::Resume { .. }) {
+                    "Resume"
+                } else {
+                    "GoTo"
+                };
+                return Some((format!("{jump}: label '{label}' not found"), s.span));
             }
             Stmt::OnErrorGoTo(label) if !labels.contains(label) => {
                 return Some((
@@ -1237,12 +1245,22 @@ fn collect_extra_compile_diagnostics_body(
 ) {
     for s in body {
         match &s.stmt {
-            Stmt::GoTo(label) if !labels.contains(label) => {
+            Stmt::GoTo(label)
+            | Stmt::Resume {
+                label: Some(label), ..
+            } if !labels.contains(label) => {
                 diags.push(Diagnostic {
                     severity: "error",
                     code: "E1009",
                     kind: "undefined_label",
-                    message: format!("GoTo: label '{}' not found", label),
+                    message: format!(
+                        "{}: label '{label}' not found",
+                        if matches!(s.stmt, Stmt::Resume { .. }) {
+                            "Resume"
+                        } else {
+                            "GoTo"
+                        }
+                    ),
                     location: Some(locate(source, file, s.span)),
                 });
             }
@@ -1550,11 +1568,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             out.extend(indices);
             collect_object_exprs(value, out);
         }
-        Stmt::RangePaste { transpose, .. } => {
-            if let Some(e) = transpose {
-                out.push(e);
-            }
-        }
+        Stmt::RangePaste { args, .. } => out.extend(args),
         Stmt::SheetRangePaste { sheet, .. } => out.push(sheet),
         Stmt::SheetProtection { sheet, ui_only, .. } => {
             out.push(sheet);

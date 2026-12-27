@@ -212,10 +212,12 @@ def a1(row: int, col: int) -> str:
     return f"{letters}{row}"
 
 
-def elixcee_outcome(source: str, entrypoint: str) -> dict[str, Any]:
+def elixcee_outcome(source: str, entrypoint: str, locale: str | None = None) -> dict[str, Any]:
     import elixcee  # noqa: PLC0415
 
     vm = elixcee.Vm()
+    if locale is not None:
+        vm.set_formula_locale(locale)
     try:
         vm.run(source, entrypoint, 10_000)
     except Exception as exc:  # noqa: BLE001 - every elixcee failure is an outcome
@@ -300,9 +302,9 @@ def unattended_blocker(source: str) -> str | None:
 
 
 def run_case(osa: Osascript, host: str, case: dict[str, Any], expected: dict[str, Any] | None,
-             timeout_s: float) -> dict[str, Any]:
+             timeout_s: float, locale: str | None = None) -> dict[str, Any]:
     record: dict[str, Any] = {"id": case["id"], "category": case.get("category", ""), "status": "DONE"}
-    ours = elixcee_outcome(case["vbaSource"], case["entrypoint"])
+    ours = elixcee_outcome(case["vbaSource"], case["entrypoint"], locale)
     record["elixcee"] = ours
     blocker = unattended_blocker(case["vbaSource"])
     if case["entrypoint"] != "Scenario":
@@ -343,7 +345,8 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
 
 
 def run_vba(osa: Osascript, host_path: Path, cases_path: Path, expected_path: Path | None,
-            open_wait_s: int, timeout_s: float, only: set[str] | None) -> dict[str, Any]:
+            open_wait_s: int, timeout_s: float, only: set[str] | None,
+            locale: str | None = None) -> dict[str, Any]:
     cases = load_cases(cases_path)
     expected = json.loads(expected_path.read_text(encoding="utf-8")) if expected_path and expected_path.is_file() else {}
     base = runner.default_workdir()
@@ -374,7 +377,7 @@ def run_vba(osa: Osascript, host_path: Path, cases_path: Path, expected_path: Pa
                             "verdict": "ORACLE_FAILURE", "excel_vs_expected": "NOT_COMPARED", "error": problem})
             continue
         before = osa.timeouts
-        record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s)
+        record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s, locale)
         if osa.timeouts != before:  # Excel was killed and relaunched: reopen the host
             problem = open_host()
         elif record.get("verdict") == "ORACLE_FAILURE" and record.get("status") == "ERROR":
@@ -384,7 +387,7 @@ def run_vba(osa: Osascript, host_path: Path, cases_path: Path, expected_path: Pa
             problem = open_host()
             if not problem:
                 first_error = record.get("error", "")
-                record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s)
+                record = run_case(osa, host.name, case, expected.get(case["id"]), timeout_s, locale)
                 record["retried_after"] = first_error
                 if osa.timeouts != before:
                     problem = open_host()

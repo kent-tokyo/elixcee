@@ -21,7 +21,11 @@ pub(super) fn xlsx_shared_strings_each(xml: &str, mut each: impl FnMut(Cow<'_, s
 
     while let Some(ev) = iter.next_ev() {
         match &ev {
-            Ev::Open(tag, _) | Ev::SelfClose(tag, _) => {
+            Ev::SelfClose(tag, _) if tag.rsplit(':').next() == Some("si") => {
+                each(Cow::Borrowed(""));
+            }
+            Ev::SelfClose(..) => {}
+            Ev::Open(tag, _) => {
                 let local = tag.split(':').next_back().unwrap_or(tag);
                 match local {
                     "si" => {
@@ -32,7 +36,7 @@ pub(super) fn xlsx_shared_strings_each(xml: &str, mut each: impl FnMut(Cow<'_, s
                     "t" => {
                         in_t = true;
                     }
-                    "rPh" if matches!(ev, Ev::Open(..)) => phonetic_depth += 1,
+                    "rPh" => phonetic_depth += 1,
                     _ => {}
                 }
             }

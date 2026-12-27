@@ -256,12 +256,18 @@ pub(super) fn func_datedif(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
             m as i64
         }
         "YD" => {
-            let base = date_to_serial(y2, m1, d1);
-            if base <= s2 {
-                s2 - base
-            } else {
-                s2 - date_to_serial(y2 - 1, m1, d1)
+            let year = y2 - i32::from((m2, d2) < (m1, d1));
+            let mut base = date_to_serial(year, m1, d1);
+            if (m1, d1) == (2, 29) && days_in_month(year, 2) == 28 {
+                // In a non-leap anniversary year Excel starts counting
+                // from March 1 until a full month has elapsed, then
+                // counts the remainder from February 28.
+                let before_first_month = year == y2 && m2 == 3 && d2 < 29;
+                if !before_first_month {
+                    base -= 1;
+                }
             }
+            s2 - base
         }
         u => return Err(format!("DATEDIF: unknown unit '{}'", u)),
     };
@@ -437,11 +443,6 @@ pub(super) fn parse_weekend_mask(v: &Variant) -> Result<[bool; 7], String> {
             for (i, c) in s.chars().enumerate() {
                 mask[i] = c == '1';
             }
-            if mask.iter().all(|&weekend| weekend) {
-                // Excel rejects a week with no working day; WORKDAY.INTL
-                // would otherwise search for one forever
-                return Err("NETWORKDAYS.INTL: the weekend mask leaves no working day".into());
-            }
             Ok(mask)
         }
         Variant::Str(_) => {
@@ -507,6 +508,9 @@ pub(super) fn func_networkdays_intl(
     } else {
         std::collections::HashSet::new()
     };
+    if mask.iter().all(|&weekend| weekend) {
+        return Ok(Variant::Integer(0));
+    }
     let (lo, hi, sign) = if start <= end {
         (start, end, 1i64)
     } else {
@@ -532,6 +536,9 @@ pub(super) fn func_workday_intl(args: &[FormulaExpr], cells: &CellMap) -> Result
     } else {
         [false, false, false, false, false, true, true]
     };
+    if mask.iter().all(|&weekend| weekend) {
+        return Ok(Variant::Error(ExcelError::Value));
+    }
     let holidays: std::collections::HashSet<i64> = if args.len() == 4 {
         collect_values(&args[3], cells)?
             .iter()

@@ -468,17 +468,23 @@ pub(super) fn func_dollar(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         return Err("DOLLAR requires 1 or 2 arguments".into());
     }
     let value = to_float(&evaluate(&args[0], cells)?)?;
+    let japanese = crate::formula::current_locale() == crate::formula::FormulaLocale::JaJp;
     let decimals = if args.len() == 2 {
         to_float(&evaluate(&args[1], cells)?)? as i32
+    } else if japanese {
+        0
     } else {
         2
     };
-    let text = fixed_number(value.abs(), decimals, false).map_err(|e| format!("DOLLAR: {e}"))?;
-    Ok(Variant::Str(if value < 0.0 {
-        format!("-${}", text).into()
+    let magnitude =
+        fixed_number(value.abs(), decimals, false).map_err(|e| format!("DOLLAR: {e}"))?;
+    let sign = if value < 0.0 { "-" } else { "" };
+    let text = if japanese {
+        format!("¥{sign}{magnitude}")
     } else {
-        format!("${}", text).into()
-    }))
+        format!("{sign}${magnitude}")
+    };
+    Ok(Variant::Str(text.into()))
 }
 
 pub(super) fn func_base(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

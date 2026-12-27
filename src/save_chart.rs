@@ -49,6 +49,7 @@ pub(super) fn chart_cache_value(value: &Variant) -> String {
     match value {
         Variant::Integer(value) => value.to_string(),
         Variant::Float(value) => value.to_string(),
+        Variant::Currency(value) => elixcee_types::currency_to_f64(*value).to_string(),
         Variant::Str(value) => value.clone().into(),
         Variant::Boolean(value) => value.to_string(),
         Variant::Date(value) => value.to_string(),
@@ -62,6 +63,7 @@ pub(super) fn chart_numeric_cache_value(value: &Variant) -> String {
     match value {
         Variant::Integer(value) => value.to_string(),
         Variant::Float(value) => value.to_string(),
+        Variant::Currency(value) => elixcee_types::currency_to_f64(*value).to_string(),
         Variant::Boolean(value) => if *value { "1" } else { "0" }.to_string(),
         Variant::Date(value) => value.to_string(),
         Variant::Str(_)

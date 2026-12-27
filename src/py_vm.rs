@@ -61,6 +61,13 @@ pub(super) fn validate_execution_timeout_ms(timeout_ms: Option<u64>) -> PyResult
 }
 
 #[cfg(feature = "python")]
+enum ExecutionEvents {
+    Disabled,
+    WorkbookRun,
+    WorkbookSave,
+}
+
+#[cfg(feature = "python")]
 impl PyVm {
     /// Gives each `(row, col, code)` cell Python just wrote a date or time
     /// into a date number format, unless it already shows dates (a cell
@@ -84,13 +91,13 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
-    /// The body of `run` and `run_with_events`.
+    /// Shared execution and timeout handling for the run entrypoints.
     fn execute(
         &mut self,
         vba_code: &str,
         macro_name: &str,
         timeout_ms: Option<u64>,
-        with_events: bool,
+        events: ExecutionEvents,
     ) -> PyResult<()> {
         validate_execution_timeout_ms(timeout_ms)?;
         self.last_termination_class = None;
@@ -116,10 +123,10 @@ impl PyVm {
             .1;
         let timeout_ms = timeout_ms.or(self.timeout_ms);
         self.inner.deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        let result = if with_events {
-            self.inner.run_sub_with_events(prog, macro_name)
-        } else {
-            self.inner.run_sub(prog, macro_name)
+        let result = match events {
+            ExecutionEvents::Disabled => self.inner.run_sub(prog, macro_name),
+            ExecutionEvents::WorkbookRun => self.inner.run_sub_with_events(prog, macro_name),
+            ExecutionEvents::WorkbookSave => self.inner.run_sub_for_save(prog, macro_name),
         };
         self.inner.deadline = None;
         match result {
@@ -397,20 +404,23 @@ impl PyVm {
         macro_name: &str,
         timeout_ms: Option<u64>,
     ) -> PyResult<()> {
-        self.execute(vba_code, macro_name, timeout_ms, false)
+        self.execute(vba_code, macro_name, timeout_ms, ExecutionEvents::Disabled)
     }
 
     /// Execute a VBA macro, recalculate the workbook, and publish it through
     /// the durable atomic-save path. If execution or recalculation fails,
     /// the destination is not touched; if saving fails, an existing
-    /// destination remains intact.
-    #[pyo3(signature = (vba_code, macro_name, output_path, timeout_ms = None))]
+    /// destination remains intact. With ``trigger_events=True``, workbook
+    /// and worksheet events are enabled and Workbook_BeforeSave can cancel
+    /// publication.
+    #[pyo3(signature = (vba_code, macro_name, output_path, timeout_ms = None, *, trigger_events = false))]
     pub(super) fn run_and_save(
         &mut self,
         vba_code: &str,
         macro_name: &str,
         output_path: &str,
         timeout_ms: Option<u64>,
+        trigger_events: bool,
     ) -> PyResult<()> {
         // Execute on an isolated fork. A failed macro or recalculation may have
         // performed earlier writes; those must not contaminate the reusable host VM
@@ -423,7 +433,12 @@ impl PyVm {
             #[cfg(test)]
             program_parse_count: 0,
         };
-        if let Err(error) = candidate.run(vba_code, macro_name, timeout_ms) {
+        let events = if trigger_events {
+            ExecutionEvents::WorkbookSave
+        } else {
+            ExecutionEvents::Disabled
+        };
+        if let Err(error) = candidate.execute(vba_code, macro_name, timeout_ms, events) {
             self.last_termination_class = candidate.last_termination_class;
             return Err(error);
         }
@@ -458,7 +473,12 @@ impl PyVm {
         macro_name: &str,
         timeout_ms: Option<u64>,
     ) -> PyResult<()> {
-        self.execute(vba_code, macro_name, timeout_ms, true)
+        self.execute(
+            vba_code,
+            macro_name,
+            timeout_ms,
+            ExecutionEvents::WorkbookRun,
+        )
     }
 
     /// Dispatch an explicitly requested zero-argument VBA event procedure.
@@ -865,6 +885,23 @@ impl PyVm {
         self.inner
             .set_sheet_named_range(sheet, name, address)
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
+    /// Set the worksheet formula and VBA conversion locale to ``"en-US"`` or ``"ja-JP"``.
+    /// Call ``recalculate()`` to refresh cached values.
+    pub(super) fn set_formula_locale(&mut self, locale: &str) -> PyResult<()> {
+        use crate::formula::FormulaLocale;
+        let locale = if locale.eq_ignore_ascii_case("en-US") {
+            FormulaLocale::EnUs
+        } else if locale.eq_ignore_ascii_case("ja-JP") {
+            FormulaLocale::JaJp
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "formula locale must be en-US or ja-JP",
+            ));
+        };
+        self.inner.set_formula_locale(locale);
+        Ok(())
     }
 
     /// Re-evaluate all cells that have a stored formula.

@@ -40,51 +40,15 @@ pub struct TextRun {
     pub font: Option<RunFont>,
 }
 
-/// Rich text set on a cell through the API.
+/// A cell's original rich string or one set through the API.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RichTextCell {
-    pub(crate) runs: Vec<TextRun>,
-    /// The runs joined: the cell value they belong to.
-    pub(crate) text: String,
-    /// The shared-string key the writer uses: a NUL (which no XML text can
-    /// hold, so it never collides with a plain string) followed by the
-    /// `<si>` element.
-    pub(crate) sst_key: String,
-    /// Read from the loaded file's inline string, not set through the API.
-    pub(crate) loaded: bool,
-}
-
-/// Cache of a loaded file's rich shared strings, shared by clones of a Vm.
-#[derive(Clone, Default)]
-pub(crate) struct LoadedRichStrings(Arc<Mutex<Option<LoadedRichCache>>>);
-
-type LoadedRichCache = (
-    String,
-    Option<std::time::SystemTime>,
-    Arc<HashMap<String, String>>,
-);
-
-impl LoadedRichStrings {
-    fn get(&self, path: &str) -> Result<Arc<HashMap<String, String>>, String> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((p, m, map)) = slot.as_ref()
-            && p == path
-            && *m == modified
-        {
-            return Ok(Arc::clone(map));
-        }
-        let map = match crate::reader::read_raw_zip_entry_if_present(path, "xl/sharedStrings.xml")?
-        {
-            Some(bytes) => {
-                crate::reader::xlsx_phonetic_shared_strings(&String::from_utf8_lossy(&bytes))
-            }
-            None => HashMap::new(),
-        };
-        let map = Arc::new(map);
-        *slot = Some((path.to_string(), modified, Arc::clone(&map)));
-        Ok(map)
-    }
+    /// Preparsed API runs. Loaded strings are parsed only when requested.
+    runs: Option<Vec<TextRun>>,
+    /// The cell value the decoration still belongs to.
+    pub(crate) text: crate::types::Text,
+    /// A NUL prevents a rich entry from colliding with a plain string.
+    pub(crate) sst_key: Arc<str>,
 }
 
 pub(crate) const UNDERLINE_STYLES: &[&str] =
@@ -122,20 +86,15 @@ impl Vm {
         cells.insert(
             (row, col),
             RichTextCell {
-                runs,
-                text,
-                sst_key,
-                loaded: false,
+                runs: Some(runs),
+                text: text.into(),
+                sst_key: sst_key.into(),
             },
         );
         Ok(())
     }
 
-    /// The runs of 1-based `(row, col)` on sheet `key`: those set through
-    /// the API while the cell still holds their text, else the runs of the
-    /// loaded file's shared string for the cell's text (when
-    /// `include_loaded`). `None` when the
-    /// cell holds no rich text.
+    /// The runs of a cell, including file-loaded runs when requested.
     pub fn rich_text_on_sheet(
         &self,
         key: &str,
@@ -143,33 +102,26 @@ impl Vm {
         col: u32,
         include_loaded: bool,
     ) -> Result<Option<Vec<TextRun>>, String> {
-        let value = self
+        let cell = self
             .sheets
             .get(key)
             .ok_or_else(|| format!("no sheet named '{key}'"))?
-            .get(&(row, col))
-            .map(|c| c.value.clone());
-        let Some(Variant::Str(text)) = value else {
+            .get(&(row, col));
+        let Some(Variant::Str(text)) = cell.map(|cell| &cell.value) else {
             return Ok(None);
         };
-        if let Some(cell) = self.session_rich_text(key, row, col, &text) {
-            return Ok((include_loaded || !cell.loaded).then(|| cell.runs.clone()));
+        let Some(rich) = self.session_rich_text(key, row, col, text) else {
+            return Ok(None);
+        };
+        if let Some(runs) = &rich.runs {
+            return Ok(Some(runs.clone()));
         }
-        let Some(path) = self
-            .loaded_workbook_path
-            .as_deref()
-            .filter(|_| include_loaded)
-        else {
-            return Ok(None);
-        };
-        let rich = self.loaded_rich_strings.get(path)?;
-        Ok(rich
-            .get(&*text)
-            .map(|si| parse_rich_text_si(si))
-            .filter(|runs| runs.iter().any(|r| r.font.is_some())))
+        Ok(include_loaded
+            .then(|| parse_rich_text_si(&rich.sst_key[1..]))
+            .filter(|runs| runs.iter().any(|run| run.font.is_some())))
     }
 
-    /// The API-set rich text of a cell, when the cell still holds its text.
+    /// The rich text of a cell while it still holds the original value.
     pub(crate) fn session_rich_text(
         &self,
         key: &str,
@@ -180,32 +132,37 @@ impl Vm {
         self.rich_text_cells
             .get(key)?
             .get(&(row, col))
-            .filter(|cell| cell.text == text)
+            .filter(|cell| cell.text.as_str() == text)
     }
 
-    /// Keeps the loaded file's rich inline strings (openpyxl writes rich
-    /// text that way) so a save writes them back.
-    pub(crate) fn set_loaded_inline_rich_text(
+    /// Binds the loaded XML to the current value in each decorated cell.
+    pub(crate) fn set_loaded_rich_strings(
         &mut self,
-        sheets: Vec<(String, crate::reader::InlineRichStrings)>,
+        sheets: Vec<(String, crate::reader::CellRichStrings)>,
     ) {
         self.rich_text_cells.clear();
-        for (name, cells) in sheets {
-            let map = cells
+        for (name, entries) in sheets {
+            let key = name.to_lowercase();
+            let Some(cells) = self.sheets.get(&key) else {
+                continue;
+            };
+            let rich = entries
                 .into_iter()
-                .map(|(pos, si)| {
-                    let runs = parse_rich_text_si(&si);
-                    let text = runs.iter().map(|r| r.text.as_str()).collect();
-                    let cell = RichTextCell {
-                        runs,
-                        text,
-                        sst_key: format!("\0{si}"),
-                        loaded: true,
+                .filter_map(|(pos, sst_key)| {
+                    let Variant::Str(text) = &cells.get(&pos)?.value else {
+                        return None;
                     };
-                    (pos, cell)
+                    Some((
+                        pos,
+                        RichTextCell {
+                            runs: None,
+                            text: text.clone(),
+                            sst_key,
+                        },
+                    ))
                 })
                 .collect();
-            self.rich_text_cells.insert(name.to_lowercase(), map);
+            self.rich_text_cells.insert(key, rich);
         }
     }
 
@@ -475,7 +432,9 @@ fn text_of(xml: &str) -> String {
         }
         let body = &tail[open_end + 1..];
         let Some(end) = body.find("</t>") else { break };
-        out.push_str(&crate::reader::xml_unescape(&body[..end]));
+        out.push_str(&crate::reader::decode_xstring(
+            &crate::reader::xml_text_cow(&body[..end]),
+        ));
         rest = &body[end + "</t>".len()..];
     }
     out

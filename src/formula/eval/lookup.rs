@@ -152,18 +152,22 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         Ok(value) => i64::from(value),
         Err(_) => return Ok(Variant::Error(ExcelError::Value)),
     };
-    if col_n <= 0 {
-        return Ok(Variant::Error(ExcelError::Value));
-    }
     let exact = if args.len() == 4 {
         !is_truthy(&evaluate(&args[3], cells)?)
     } else {
         false
     };
-    let ret_col = i64::from(c1) + col_n - 1;
-    if ret_col > i64::from(c2) {
-        return Ok(Variant::Error(ExcelError::Ref));
-    }
+    // A missing key takes precedence over an out-of-bounds return index.
+    let value_at = |row| {
+        let ret_col = i64::from(c1) + col_n - 1;
+        if col_n <= 0 {
+            Variant::Error(ExcelError::Value)
+        } else if ret_col > i64::from(c2) {
+            Variant::Error(ExcelError::Ref)
+        } else {
+            cell_val(cells, row, ret_col as u32)
+        }
+    };
 
     if exact {
         let empty = Variant::Empty;
@@ -181,13 +185,11 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
                 .iter()
                 .map(|&offset| r1 + offset)
                 .find(|&row| lookup_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key))
-                .map_or(Variant::Error(ExcelError::NA), |row| {
-                    cell_val(cells, row, ret_col as u32)
-                }));
+                .map_or(Variant::Error(ExcelError::NA), value_at));
         }
         for row in r1..=r2 {
             if lookup_eq(cell_ref(cells, row, c1).unwrap_or(&empty), &key) {
-                return Ok(cell_val(cells, row, ret_col as u32));
+                return Ok(value_at(row));
             }
         }
         Ok(Variant::Error(ExcelError::NA))
@@ -199,7 +201,7 @@ pub(super) fn func_vlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
             Ordering::Greater,
         );
         Ok(at
-            .map(|i| cell_val(cells, r1 + i as u32, ret_col as u32))
+            .map(|i| value_at(r1 + i as u32))
             .unwrap_or(Variant::Error(ExcelError::NA)))
     }
 }
@@ -217,24 +219,25 @@ pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         Ok(value) => i64::from(value),
         Err(_) => return Ok(Variant::Error(ExcelError::Value)),
     };
-    if row_n <= 0 {
-        return Ok(Variant::Error(ExcelError::Value));
-    }
-    let height = i64::from(r2 - r1 + 1);
-    if row_n > height {
-        return Ok(Variant::Error(ExcelError::Ref));
-    }
     let exact = if args.len() == 4 {
         !is_truthy(&evaluate(&args[3], cells)?)
     } else {
         false
     };
-    let ret_row = r1 + row_n as u32 - 1;
+    let value_at = |col| {
+        if row_n <= 0 {
+            Variant::Error(ExcelError::Value)
+        } else if row_n > i64::from(r2 - r1 + 1) {
+            Variant::Error(ExcelError::Ref)
+        } else {
+            cell_val(cells, r1 + row_n as u32 - 1, col)
+        }
+    };
 
     if exact {
         for col in c1..=c2 {
             if lookup_eq(&cell_val(cells, r1, col), &key) {
-                return Ok(cell_val(cells, ret_row, col));
+                return Ok(value_at(col));
             }
         }
         Ok(Variant::Error(ExcelError::NA))
@@ -246,7 +249,7 @@ pub(super) fn func_hlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
             Ordering::Greater,
         );
         Ok(at
-            .map(|i| cell_val(cells, ret_row, c1 + i as u32))
+            .map(|i| value_at(c1 + i as u32))
             .unwrap_or(Variant::Error(ExcelError::NA)))
     }
 }

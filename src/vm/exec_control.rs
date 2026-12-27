@@ -313,17 +313,13 @@ impl Vm {
                 } else {
                     ErrorMode::Disabled
                 });
+                self.clear_vba_error();
             }
             Stmt::OnErrorGoTo(label) => {
                 self.set_current_error_mode(ErrorMode::GoTo(label.clone()));
+                self.clear_vba_error();
             }
-            Stmt::ErrClear => {
-                self.err_number = 0;
-                self.err_description.clear();
-                self.err_source.clear();
-                self.err_help_file.clear();
-                self.err_help_context = 0;
-            }
+            Stmt::ErrClear => self.clear_vba_error(),
             Stmt::ErrRaise {
                 number,
                 source,
@@ -361,17 +357,23 @@ impl Vm {
             Stmt::GoTo(label) => {
                 self.pending_goto = Some(label.clone());
             }
-            Stmt::Resume { .. } => {
-                // After error handler runs: clear error state, continue.
-                // Already `Disabled` by the time a `GoTo` handler's own
-                // body reaches a `Resume` (consumed on the jump itself —
-                // see `exec_body`), so this only matters if the handler
-                // ran under `Resume Next` instead.
-                self.set_current_error_mode(ErrorMode::Disabled);
+            Stmt::Resume { next, label } => {
+                self.exit_flag = Some(ExitKind::Resume {
+                    next: *next,
+                    label: label.clone(),
+                });
             }
             _ => unreachable!("not a control statement"),
         }
         Ok(())
+    }
+
+    pub(super) fn clear_vba_error(&mut self) {
+        self.err_number = 0;
+        self.err_description.clear();
+        self.err_source.clear();
+        self.err_help_file.clear();
+        self.err_help_context = 0;
     }
 
     /// Stores a `For` counter, keeping the name already stored.

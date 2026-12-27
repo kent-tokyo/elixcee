@@ -1341,6 +1341,7 @@ def main(argv: list[str] | None = None) -> int:
     vba.add_argument("--expected", type=Path, default=REPO / "compat" / "vba-semantics" / "expected-results.json")
     vba.add_argument("--out", type=Path, required=True)
     vba.add_argument("--open-wait", type=int, default=45, help="seconds to wait for the host workbook to open")
+    vba.add_argument("--formula-locale", choices=("en-US", "ja-JP"))
     vba.add_argument("--only", action="append", help="run only this case id (repeatable)")
     args = parser.parse_args(argv)
 
@@ -1368,7 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "vba":
         import vba_oracle  # noqa: PLC0415
         body = vba_oracle.run_vba(osa, args.host, args.cases, args.expected, args.open_wait, args.timeout,
-                                  set(args.only) if args.only else None)
+                                  set(args.only) if args.only else None, args.formula_locale)
     else:
         body = run_reopen(osa, args.manifest, args.open_wait, set(args.only) if args.only else None)
     document = {"schema_version": SCHEMA_VERSION, "environment": env, **body}
