@@ -1,0 +1,242 @@
+[
+  {
+    "id": "copy_relative",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"A2\").Value = 9\nRange(\"B1\").Formula = \"=A1*2\"\nRange(\"B1\").Copy Destination:=Range(\"B2\")\nRange(\"C1\").Value = \"formula:\" & Range(\"B2\").Formula\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "paste_values",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"A2\").Value = 9\nRange(\"B1\").Formula = \"=A1*2\"\nRange(\"B1\").Copy\nRange(\"B2\").PasteSpecial Paste:=xlPasteValues\nRange(\"C1\").Value = Range(\"B2\").HasFormula\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "paste_formulas",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"A2\").Value = 9\nRange(\"B1\").Formula = \"=A1*2\"\nRange(\"B1\").Copy\nRange(\"B2\").PasteSpecial xlPasteFormulas\nRange(\"C1\").Value = \"formula:\" & Range(\"B2\").Formula\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "paste_formats",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"A1\").NumberFormat = \"0.000\"\nRange(\"B1\").Value = 9\nRange(\"A1\").Copy\nRange(\"B1\").PasteSpecial Paste:=xlPasteFormats\nRange(\"C1\").Value = \"format:\" & Range(\"B1\").NumberFormat\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "paste_skip_blanks",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"B1\").Value = 9\nRange(\"B2\").Value = 17\nRange(\"A1:A2\").Copy\nRange(\"B1:B2\").PasteSpecial Paste:=xlPasteValues, SkipBlanks:=True\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "paste_transpose_formula",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Formula = \"=ROW()+COLUMN()\"\nRange(\"B1\").Formula = \"=A1*2\"\nRange(\"A1:B1\").Copy\nRange(\"D2\").PasteSpecial Paste:=xlPasteFormulas, Transpose:=True\nRange(\"E1\").Value = \"formula:\" & Range(\"D3\").Formula\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "copy_overlap",
+    "category": "range_copy_paste",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"B1\").Formula = \"=A1*3\"\nRange(\"A1:B1\").Copy Destination:=Range(\"B1\")\nRange(\"D1\").Value = \"formula:\" & Range(\"C1\").Formula\nEnd Sub\n",
+    "entrypoint": "Scenario"
+  },
+  {
+    "id": "transpose_mixed_anchors",
+    "category": "range_copy_paste",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"C3\").Formula = \"=B2+$B2+B$2+$B$2\"\nRange(\"C3\").Copy\nRange(\"F7\").PasteSpecial Paste:=xlPasteFormulas, Transpose:=True\nRange(\"H1\").Value = \"formula:\" & Range(\"F7\").Formula\nEnd Sub\n"
+  },
+  {
+    "id": "transpose_distinct_deltas",
+    "category": "range_copy_paste",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"C4\").Formula = \"=A3+$A3+A$3+$A$3\"\nRange(\"C4\").Copy\nRange(\"F8\").PasteSpecial Paste:=xlPasteFormulas, Transpose:=True\nRange(\"H1\").Value = \"formula:\" & Range(\"F8\").Formula\nEnd Sub\n"
+  },
+  {
+    "id": "order_copy_source_change",
+    "category": "range_copy_paste",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 4\nRange(\"B1\").Formula = \"=A1*2\"\nRange(\"B1\").Copy\nRange(\"A1\").Value = 7\nRange(\"C1\").PasteSpecial Paste:=xlPasteValues\nRange(\"D1\").Value = Range(\"C1\").Value\nEnd Sub\n"
+  },
+  {
+    "id": "formats_clear_number",
+    "category": "range_copy_paste",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 7\nRange(\"B1\").Value = 9\nRange(\"B1\").NumberFormat = \"0.000\"\nRange(\"A1\").Copy\nRange(\"B1\").PasteSpecial xlPasteFormats\nRange(\"D1\").Value = \"format:\" & Range(\"B1\").NumberFormat\nEnd Sub\n"
+  },
+  {
+    "id": "operation_skip",
+    "category": "range_copy_paste",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 5\nRange(\"B1\").Value = 7\nRange(\"A1\").Copy\nRange(\"B1\").PasteSpecial Paste:=xlPasteValues, Operation:=xlPasteSpecialOperationAdd\nEnd Sub\n"
+  },
+  {
+    "id": "reconcile_half_even",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CInt(2.5)\nRange(\"A2\").Value = CInt(3.5)\nRange(\"A3\").Value = CLng(-2.5)\nEnd Sub\n"
+  },
+  {
+    "id": "billing_round",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(1.25, 1)\nRange(\"A2\").Value = Round(-1.35, 1)\nEnd Sub\n"
+  },
+  {
+    "id": "date_serial",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CDbl(DateSerial(2026, 12, 1))\nRange(\"A2\").Value = Month(DateSerial(2026, 12, 1))\nEnd Sub\n"
+  },
+  {
+    "id": "currency_decimal",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CDbl(CCur(12.34567))\nRange(\"A2\").Value = TypeName(CCur(12.34567))\nEnd Sub\n"
+  },
+  {
+    "id": "numeric_string_commas",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = IsNumeric(\"1,234\")\nRange(\"A2\").Value = CDbl(\"1,234\")\nEnd Sub\n"
+  },
+  {
+    "id": "numeric_string_wide",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = IsNumeric(\"１２３\")\nRange(\"A2\").Value = CDbl(\"１２３\")\nEnd Sub\n"
+  },
+  {
+    "id": "japanese_width_normalization",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrConv(\"ＡＢＣガ\", vbNarrow)\nRange(\"A2\").Value = StrConv(\"ｶﾀｶﾅ\", vbWide)\nEnd Sub\n"
+  },
+  {
+    "id": "japanese_kana_normalization",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrConv(\"ひらがな\", vbKatakana)\nRange(\"A2\").Value = StrConv(\"カタカナ\", vbHiragana)\nEnd Sub\n"
+  },
+  {
+    "id": "japanese_business_month",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"text:\" & CStr(DateSerial(2026, 12, 3))\nRange(\"A2\").Value = Format$(DateSerial(2026, 12, 3), \"yyyy年mm月dd日\")\nEnd Sub\n"
+  },
+  {
+    "id": "japanese_private_fee",
+    "category": "variant_conversion",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Val(\"125.50円\")\nRange(\"A2\").Value = \"text:\" & CStr(125.5)\nEnd Sub\n"
+  },
+  {
+    "id": "invoice_skip_invalid",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nOn Error Resume Next\n        x = CDbl(\"不明\")\n        Range(\"A1\").Value = Err.Number\n        Err.Clear\n        Range(\"A2\").Value = Err.Number\n        On Error GoTo 0\n        Range(\"A3\").Value = CDbl(\"125.5\")\nEnd Sub\n"
+  },
+  {
+    "id": "summary_error_handler",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nOn Error GoTo Recovery\n        zero = 0\n        x = 6 / zero\n        Exit Sub\n    Recovery:\n        Range(\"A1\").Value = Err.Number\n        Resume ContinueWork\n    ContinueWork:\n        Range(\"A2\").Value = Err.Number\nEnd Sub\n"
+  },
+  {
+    "id": "expense_raise_custom",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nOn Error Resume Next\n        Err.Raise 1001, \"Expense\"\n        Range(\"A1\").Value = Err.Number\n        Range(\"A2\").Value = Err.Source\n        Err.Clear\n        Range(\"A3\").Value = Err.Number\n        On Error GoTo 0\nEnd Sub\n"
+  },
+  {
+    "id": "error_unwind_callstack",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nOn Error GoTo Recovery\n        ValidateRow\n        Exit Sub\n    Recovery:\n        Range(\"A1\").Value = Err.Number\nEnd Sub\n\nSub ValidateRow()\n    Err.Raise 13\nEnd Sub\n"
+  },
+  {
+    "id": "disabled_handler",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nOn Error Resume Next\n        Err.Raise 13\n        Range(\"A1\").Value = Err.Number\n        On Error GoTo 0\n        Range(\"A2\").Value = Err.Number\nEnd Sub\n"
+  },
+  {
+    "id": "worksheet_error_as_variant",
+    "category": "exceptions",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CVErr(xlErrNA)\n        Range(\"A2\").Value = IsError(Range(\"A1\").Value)\n        Range(\"A3\").Value = VarType(Range(\"A1\").Value)\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_lookup",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nRange(\"E1\").Value = lo.ListColumns(\"Amount\").Index\nRange(\"E2\").Value = lo.ListRows.Count\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_data_rows",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nRange(\"E1\").Value = lo.DataBodyRange.Rows.Count\nRange(\"E2\").Value = lo.HeaderRowRange.Cells(1, 2).Value\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_append",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nSet newRow = lo.ListRows.Add\nnewRow.Range.Cells(1, 1).Value = \"仙台\"\nnewRow.Range.Cells(1, 2).Value = 50\nRange(\"E1\").Value = lo.ListRows.Count\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_object_filter",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nlo.Range.AutoFilter Field:=1, Criteria1:=\"東京\"\nRange(\"E1\").Value = Rows(3).Hidden\nlo.AutoFilter.ShowAllData\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_select_filter_values",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nlo.Range.AutoFilter Field:=1, Criteria1:=Array(\"東京\", \"札幌\"), Operator:=xlFilterValues\nRange(\"E1\").Value = Rows(3).Hidden\nlo.AutoFilter.ShowAllData\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_structured_total",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nRange(\"E1\").Formula = \"=SUM(SalesRoadmap[Amount])\"\nRange(\"E2\").Value = Range(\"E1\").Value\nRange(\"E1\").Value = Range(\"E2\").Value\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_inserting_position",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nSet newRow = lo.ListRows.Add(Position:=2)\nnewRow.Range.Cells(1, 1).Value = \"京都\"\nRange(\"E1\").Value = lo.ListRows.Count\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_table_row_delete",
+    "category": "listobject",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nDim lo As ListObject\nSet lo = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:B5\"), , xlYes)\nlo.Name = \"SalesRoadmap\"\nlo.ListRows(2).Delete\nRange(\"E1\").Value = lo.ListRows.Count\nRange(\"E2\").Value = lo.ListRows(2).Range.Cells(1, 1).Value\nlo.Unlist\nEnd Sub\n"
+  },
+  {
+    "id": "sales_filter_wildcard",
+    "category": "autofilter",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nRange(\"A1:B5\").AutoFilter Field:=1, Criteria1:=\"東*\"\nRange(\"E1\").Value = Rows(3).Hidden\nRange(\"E2\").Value = Rows(4).Hidden\nActiveSheet.AutoFilterMode = False\nEnd Sub\n"
+  },
+  {
+    "id": "sales_filter_intersection",
+    "category": "autofilter",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nRange(\"A1:B5\").AutoFilter Field:=1, Criteria1:=\"東京\"\nRange(\"A1:B5\").AutoFilter Field:=2, Criteria1:=\">15\"\nRange(\"E1\").Value = Rows(2).Hidden\nRange(\"E2\").Value = Rows(4).Hidden\nActiveSheet.AutoFilterMode = False\nEnd Sub\n"
+  },
+  {
+    "id": "sales_filter_subtotal",
+    "category": "autofilter",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nRange(\"A1:B5\").AutoFilter Field:=1, Criteria1:=\"東京\"\nRange(\"E1\").Formula = \"=SUBTOTAL(109,B2:B5)\"\nRange(\"E2\").Value = Range(\"E1\").Value\nRange(\"E1\").Value = Range(\"E2\").Value\nActiveSheet.AutoFilterMode = False\nEnd Sub\n"
+  },
+  {
+    "id": "sales_filter_clear_reapply",
+    "category": "autofilter",
+    "entrypoint": "Scenario",
+    "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"Region\"\nRange(\"B1\").Value = \"Amount\"\nRange(\"A2\").Value = \"東京\"\nRange(\"B2\").Value = 10\nRange(\"A3\").Value = \"大阪\"\nRange(\"B3\").Value = 20\nRange(\"A4\").Value = \"東京\"\nRange(\"B4\").Value = 30\nRange(\"A5\").Value = \"札幌\"\nRange(\"B5\").Value = 40\nRange(\"A1:B5\").AutoFilter Field:=1, Criteria1:=\"大阪\"\nRange(\"E1\").Value = ActiveSheet.FilterMode\nActiveSheet.ShowAllData\nRange(\"E2\").Value = ActiveSheet.FilterMode\nActiveSheet.AutoFilterMode = False\nEnd Sub\n"
+  }
+]

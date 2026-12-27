@@ -203,3 +203,22 @@ exist before elixcee implements them.
 `compat/vba-semantics/expected-results.json`: `AGREES`, `DISAGREES` and
 `NOT_COMPARED`. That suite was written from documentation, so `DISAGREES`
 means the documented answer is wrong, not elixcee.
+
+### VBA acceptance cases
+
+The [roadmap cases](vba/roadmap-cases.json) cover 40 targeted VBA scenarios for
+copy and paste, number and date conversion, error handling, tables, and filters.
+Excel for Mac 16.108 recorded 39 matching cases with the Japanese locale.
+The recorded difference is the Variant subtype from `CCur`; the numeric
+result matches. The [reference outcomes](results/vba-roadmap-2026-12-27.jsonl)
+are replayed in wheel CI.
+
+```sh
+python compat/oracle-excel-mac/vba_acceptance.py
+python compat/oracle-excel-mac/runner.py vba --formula-locale ja-JP \
+  --cases compat/oracle-excel-mac/vba/roadmap-cases.json --out vba-roadmap.json
+```
+
+These cases measure specific behaviors in an Excel-authored host workbook.
+The separate [workbook workflow corpus](../vba-workflows/README.md) covers
+end-to-end scenarios with fixture data and saved outputs.
