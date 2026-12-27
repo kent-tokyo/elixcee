@@ -2350,7 +2350,7 @@ fn text_and_numeric_boundaries_match_excel() {
         Variant::Str("14.1368329029699".into())
     );
     let value = calc("=ASINH(-1E-9)", &cells);
-    assert!(matches!(value, Variant::Float(x) if (x + 1.0000000822403709e-9).abs() < 1e-20));
+    assert!(matches!(value, Variant::Float(x) if (x + 1.000_000_082_240_371e-9).abs() < 1e-20));
     assert_eq!(
         calc("=ASINH(1E160)", &cells),
         Variant::Error(ExcelError::Num)
