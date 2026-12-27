@@ -961,8 +961,9 @@ impl WorkbookPlan {
             if !std::mem::replace(&mut self.remapped[i], true) {
                 remap_expr(mapped, offset, &offsets)?;
             }
-            let intersects = sheets
-                .get(&layout.name)
+            let host_cells = sheets.get_mut(&layout.name);
+            let intersects = host_cells
+                .as_deref()
                 .is_some_and(|cells| cells.intersects_implicitly((row, col)));
             let value = eval::with_sheet_context(layout.number, self.order.len(), || {
                 eval::with_sheet_offsets(offset, &offsets, &anchors, || {
@@ -993,10 +994,7 @@ impl WorkbookPlan {
                 cell.value = value.clone();
             }
             eval::range_cache::note_write(mapped_row, col);
-            if let Some(cell) = sheets
-                .get_mut(&layout.name)
-                .and_then(|cells| cells.get_mut(&(row, col)))
-            {
+            if let Some(cell) = host_cells.and_then(|cells| cells.get_mut(&(row, col))) {
                 cell.value = value;
             }
         }
