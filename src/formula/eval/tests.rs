@@ -2330,6 +2330,10 @@ fn test_floor_ceiling_mround() {
     assert_eq!(calc("=MROUND(10,3)", &c), Variant::Integer(9));
     assert_eq!(calc("=MROUND(11,3)", &c), Variant::Integer(12));
     approx(calc("=MROUND(1.4,0.5)", &c), 1.5);
+    approx(calc("=MROUND(6.05,0.1)", &c), 6.0);
+    approx(calc("=MROUND(7.05,0.1)", &c), 7.1);
+    approx(calc("=MROUND(0.15,0.1)", &c), 0.2);
+    approx(calc("=MROUND(-7.05,-0.1)", &c), -7.1);
 }
 
 #[test]

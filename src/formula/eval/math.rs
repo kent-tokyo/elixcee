@@ -99,13 +99,14 @@ pub(super) fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if (num < 0.0) != (mult < 0.0) {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    // A remainder a few units in the last place short of half still rounds
-    // up (0.15 to 0.2), but 6.05, further under 60.5 tenths, rounds to 6.
-    let rest = num % mult;
-    let mut count = ((num - rest) / mult).round();
-    if (mult / 2.0 - rest).abs() <= mult.abs() * 2e-15 || rest.abs() > mult.abs() / 2.0 {
-        count += 1.0;
-    }
+    // The quotient retains the floating-point distinction Excel uses at
+    // decimal midpoints, including 6.05 / 0.1 and 7.05 / 0.1.
+    let quotient = (num / mult).abs();
+    let whole = quotient.floor();
+    let fraction = quotient - whole;
+    let round_up =
+        fraction >= 0.5 || (quotient < 2.0 && (0.5 - fraction).abs() <= 2.0 * f64::EPSILON);
+    let count = whole + f64::from(round_up);
     Ok(as_integer_if_whole(sig15(count * mult)))
 }
 
