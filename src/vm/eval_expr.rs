@@ -248,7 +248,13 @@ impl Vm {
                     "xlpasteformulas" => Variant::Integer(-4123),
                     "xlpasteformats" => Variant::Integer(-4122),
                     "xlpastecolumnwidths" => Variant::Integer(8),
+                    "xlpasteformulasandnumberformats" => Variant::Integer(11),
                     "xlpastevaluesandnumberformats" => Variant::Integer(12),
+                    "xlpastespecialoperationnone" => Variant::Integer(-4142),
+                    "xlpastespecialoperationadd" => Variant::Integer(2),
+                    "xlpastespecialoperationsubtract" => Variant::Integer(3),
+                    "xlpastespecialoperationmultiply" => Variant::Integer(4),
+                    "xlpastespecialoperationdivide" => Variant::Integer(5),
                     // Borders
                     "xledgeleft" => Variant::Integer(7),
                     "xledgetop" => Variant::Integer(8),

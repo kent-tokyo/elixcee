@@ -1550,11 +1550,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             out.extend(indices);
             collect_object_exprs(value, out);
         }
-        Stmt::RangePaste { transpose, .. } => {
-            if let Some(e) = transpose {
-                out.push(e);
-            }
-        }
+        Stmt::RangePaste { args, .. } => out.extend(args),
         Stmt::SheetRangePaste { sheet, .. } => out.push(sheet),
         Stmt::SheetProtection { sheet, ui_only, .. } => {
             out.push(sheet);

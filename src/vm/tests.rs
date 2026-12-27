@@ -9552,6 +9552,68 @@ fn transpose_true_swaps_rows_and_columns_on_paste() {
 }
 
 #[test]
+fn copy_and_paste_special_keep_formula_values_and_formats_distinct() {
+    let vm = run(r#"
+Sub MySub()
+    Range("A1").Value = 4
+    Range("A2").Value = 9
+    Range("B1").Formula = "=A1*2"
+    Range("B1").NumberFormat = "0.000"
+    Range("B1").Copy Destination:=Range("B2")
+    Range("B1").Copy
+    Range("A1").Value = 7
+    Range("C1").PasteSpecial Paste:=xlPasteValues
+    Range("D1").Value = 17
+    Range("B1").Copy
+    Range("D1").PasteSpecial xlPasteFormats
+    Range("A1:A2").Copy
+    Range("D1:E1").PasteSpecial Paste:=xlPasteValues, Operation:=xlPasteSpecialOperationAdd, Transpose:=True
+    Range("F1").Formula = "=ROW()+COLUMN()"
+    Range("G1").Formula = "=F1*2"
+    Range("F1:G1").Copy
+    Range("H2").PasteSpecial Paste:=xlPasteFormulas, Transpose:=True
+    Range("J2").Value = 17
+    Range("A2:A3").Copy
+    Range("J1:J2").PasteSpecial Paste:=xlPasteValues, SkipBlanks:=True
+End Sub
+"#);
+
+    assert_eq!(
+        vm.cells().get(&(2, 2)).unwrap().formula.as_deref(),
+        Some("=A2*2")
+    );
+    assert_eq!(vm.get_cell(2, 2), Variant::Integer(18));
+    assert_eq!(vm.get_cell_number_format(2, 2), Some("0.000"));
+    assert_eq!(vm.get_cell(1, 3), Variant::Integer(14));
+    assert!(vm.cells().get(&(1, 3)).unwrap().formula.is_none());
+    assert_eq!(vm.get_cell(1, 4), Variant::Float(24.0));
+    assert_eq!(vm.get_cell_number_format(1, 4), Some("0.000"));
+    assert_eq!(
+        vm.cells().get(&(3, 8)).unwrap().formula.as_deref(),
+        Some("=H2*2")
+    );
+    assert_eq!(vm.get_cell(3, 8), Variant::Integer(20));
+    assert_eq!(vm.get_cell(2, 10), Variant::Integer(17));
+}
+
+#[test]
+fn transpose_paste_leaves_mixed_and_absolute_references_fixed() {
+    let vm = run(r#"
+Sub MySub()
+    Range("C4").Formula = "=A3+$A3+A$3+$A$3"
+    Range("C4").Copy
+    Dim target As Range
+    Set target = Range("F8")
+    target.PasteSpecial Paste:=xlPasteFormulas, Transpose:=True
+End Sub
+"#);
+    assert_eq!(
+        vm.cells().get(&(8, 6)).unwrap().formula.as_deref(),
+        Some("=E6+$A3+A$3+$A$3")
+    );
+}
+
+#[test]
 fn paste_shape_mismatch_is_a_hard_error_with_evidence() {
     let prog = parser::parse(
         "Sub MySub()\n    Range(\"A1:C10\").Copy\n    Range(\"E1:F10\").PasteSpecial\nEnd Sub\n",

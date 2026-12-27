@@ -1008,9 +1008,16 @@ impl Vm {
                         .first()
                         .ok_or_else(|| "Range has no areas".to_string())?;
                     let addr = format!("{}{}", column_letters(first.start_col), first.start_row);
-                    self.with_active_sheet(&target.sheet, |vm| vm.do_paste(&addr, false))?;
+                    self.with_active_sheet(&target.sheet, |vm| {
+                        vm.do_paste(&addr, PasteOptions::default())
+                    })?;
                 }
                 Ok(())
+            }
+            "paste" | "pastespecial" => {
+                let options = self.paste_options(args)?;
+                let addr = range_address_text(&range);
+                self.with_active_sheet(&range.sheet, |vm| vm.do_paste(&addr, options))
             }
             "delete" | "insert" => {
                 let values = self.chain_args(

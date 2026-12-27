@@ -17,6 +17,45 @@ End Sub
 """
 
 
+PASTE_MACRO = """Sub PasteAndCopy()
+    Range("A1").Value = 4
+    Range("A2").Value = 9
+    Range("B1").Formula = "=A1*2"
+    Range("B1").NumberFormat = "0.000"
+    Range("B1").Copy Destination:=Range("B2")
+    Range("B2").Copy
+    Range("C2").PasteSpecial Paste:=xlPasteValues
+    Range("D2").Value = 17
+    Range("D2").PasteSpecial Paste:=xlPasteFormats
+End Sub
+"""
+
+
+def assert_paste_roundtrip(folder):
+    import openpyxl
+
+    output = os.path.join(folder, "paste.xlsx")
+    vm = elixcee.Vm()
+    vm.run(PASTE_MACRO, "PasteAndCopy")
+    assert vm.get_cell(2, 2) == 18
+    vm.save_workbook(output)
+
+    reloaded = elixcee.load_workbook(output)
+    assert reloaded.get_cell(2, 2) == 18
+    assert reloaded.get_cell(2, 3) == 18
+    book = openpyxl.load_workbook(output)
+    try:
+        sheet = book.active
+        assert sheet["B2"].value == "=A2*2"
+        assert sheet["B2"].number_format == "0.000"
+        assert sheet["C2"].value == 18
+        assert sheet["C2"].number_format == "General"
+        assert sheet["D2"].value == 17
+        assert sheet["D2"].number_format == "0.000"
+    finally:
+        book.close()
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         source = os.path.join(tmp, "data.xlsx")
@@ -45,7 +84,8 @@ def main():
         assert vm.get_cell(1, 4) == 1
         cells = vm.workbook_cells("data.xlsx", "Data")
         assert cells[(1, 3)] == "seen", cells
-    print("host workbooks ok")
+        assert_paste_roundtrip(tmp)
+    print("host workbooks and paste roundtrip ok")
 
 
 if __name__ == "__main__":

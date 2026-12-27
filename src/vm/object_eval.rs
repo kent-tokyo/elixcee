@@ -2,6 +2,55 @@
 
 use super::*;
 
+struct PasteBlock<'a> {
+    values: &'a [Vec<Variant>],
+    metadata: &'a CopiedCells,
+    dest: Rect,
+    fill_one: bool,
+    sparse: bool,
+}
+
+fn replace_pasted_style<T>(
+    styles: &mut HashMap<String, HashMap<(u32, u32), T>>,
+    sheet: &str,
+    at: (u32, u32),
+    value: Option<T>,
+) {
+    if let Some(value) = value {
+        styles
+            .entry(sheet.to_string())
+            .or_default()
+            .insert(at, value);
+    } else if let Some(styles) = styles.get_mut(sheet) {
+        styles.remove(&at);
+    }
+}
+
+fn pasted_arithmetic(dest: &Variant, source: &Variant, operation: PasteOperation) -> Variant {
+    if let Variant::Error(error) = source {
+        return Variant::Error(error.clone());
+    }
+    if let Variant::Error(error) = dest {
+        return Variant::Error(error.clone());
+    }
+    let (Ok(dest), Ok(src)) = (to_f64(dest), to_f64(source)) else {
+        return source.clone();
+    };
+    let value = match operation {
+        PasteOperation::Add => dest + src,
+        PasteOperation::Subtract => dest - src,
+        PasteOperation::Multiply => dest * src,
+        PasteOperation::Divide if src == 0.0 => return Variant::Error(ExcelError::DivZero),
+        PasteOperation::Divide => dest / src,
+        PasteOperation::None => src,
+    };
+    if value.is_finite() {
+        Variant::Float(value)
+    } else {
+        Variant::Error(ExcelError::Num)
+    }
+}
+
 impl Vm {
     /// Duplicates `source_name`'s cells, merges, hidden-row/col state, cell
     /// styles, cell number formats, whole-tab visibility state, and row
@@ -1144,6 +1193,13 @@ impl Vm {
         } else {
             Vec::new()
         };
+        let metadata = areas
+            .iter()
+            .map(|&area| self.copy_cell_metadata(&sheet, area))
+            .collect();
+        let column_widths = (first.start_col..=first.end_col)
+            .map(|col| self.column_width_on_sheet(&sheet, col))
+            .collect();
         self.clipboard = Some(ClipboardState {
             source_addr,
             src_sheet: sheet,
@@ -1153,6 +1209,8 @@ impl Vm {
             span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
             areas,
             area_cells,
+            metadata,
+            column_widths,
         });
     }
 
@@ -1188,6 +1246,19 @@ impl Vm {
             end_row: first.start_row + rows - 1,
             end_col: first.end_col,
         };
+        let mut metadata = CopiedCells::new();
+        let mut offset = 0;
+        for band in bands {
+            metadata.extend(
+                self.copy_cell_metadata(&sheet, band)
+                    .into_iter()
+                    .map(|((r, c), cell)| ((r + offset, c), cell)),
+            );
+            offset += band.rows();
+        }
+        let column_widths = (first.start_col..=first.end_col)
+            .map(|col| self.column_width_on_sheet(&sheet, col))
+            .collect();
         self.clipboard = Some(ClipboardState {
             source_addr,
             src_sheet: sheet,
@@ -1197,7 +1268,113 @@ impl Vm {
             span: self.current_span.unwrap_or(SourceSpan { start: 0, end: 0 }),
             areas: vec![block],
             area_cells: vec![cells],
+            metadata: vec![metadata],
+            column_widths,
         });
+    }
+
+    fn copy_cell_metadata(&self, sheet: &str, area: Rect) -> CopiedCells {
+        let mut metadata = CopiedCells::new();
+        let local = |(row, col)| {
+            rect_has_cell(area, row, col).then(|| (row - area.start_row, col - area.start_col))
+        };
+        if let Some(cells) = self.sheets.get(sheet)
+            && (self.formula_cells_present || !cells.opaque_errors.is_empty())
+        {
+            for (&(row, col), cell) in cells.iter_in(
+                (area.start_row, area.start_col),
+                (area.end_row, area.end_col),
+            ) {
+                let opaque_error = cells.opaque_errors.contains(&(row, col));
+                if cell.formula.is_some() || opaque_error {
+                    let target = metadata
+                        .entry((row - area.start_row, col - area.start_col))
+                        .or_default();
+                    target.formula = cell
+                        .formula
+                        .as_ref()
+                        .map(|formula| (row, col, formula.clone()));
+                    target.array_formula = cells.array_formulas.contains(&(row, col));
+                    target.opaque_error = opaque_error;
+                }
+            }
+        }
+        if let Some(styles) = self.cell_style_indices.get(sheet) {
+            for (&position, &style) in styles {
+                if let Some(offset) = local(position) {
+                    metadata.entry(offset).or_default().style_index = Some(style);
+                }
+            }
+        }
+        if let Some(formats) = self.cell_number_formats.get(sheet) {
+            for (&position, format) in formats {
+                if let Some(offset) = local(position) {
+                    metadata.entry(offset).or_default().number_format = Some(format.clone());
+                }
+            }
+        }
+        if let Some(formats) = self.pending_number_formats.get(sheet) {
+            for (&position, format) in formats {
+                if let Some(offset) = local(position) {
+                    metadata.entry(offset).or_default().pending_number_format =
+                        Some(format.clone());
+                }
+            }
+        }
+        if let Some(styles) = self.pending_style_attrs.get(sheet) {
+            for (&position, style) in styles {
+                if let Some(offset) = local(position) {
+                    metadata.entry(offset).or_default().style_attributes = Some(style.clone());
+                }
+            }
+        }
+        if let Some(rich) = self.rich_text_cells.get(sheet) {
+            for (&position, text) in rich {
+                if let Some(offset) = local(position) {
+                    metadata.entry(offset).or_default().rich = Some(text.clone());
+                }
+            }
+        }
+        metadata
+    }
+
+    pub(super) fn paste_options(&mut self, args: &[Expr]) -> Result<PasteOptions, String> {
+        let values = self.chain_args(
+            args,
+            &["paste", "operation", "skipblanks", "transpose"],
+            "PasteSpecial",
+        )?;
+        let number = |value: &Option<Variant>, default| -> Result<f64, String> {
+            value
+                .as_ref()
+                .map(to_f64)
+                .transpose()
+                .map(|n| n.unwrap_or(default))
+        };
+        let content = match number(&values[0], -4104.0)? {
+            -4104.0 => PasteContent::All,
+            -4163.0 => PasteContent::Values,
+            -4123.0 => PasteContent::Formulas,
+            -4122.0 => PasteContent::Formats,
+            8.0 => PasteContent::ColumnWidths,
+            11.0 => PasteContent::FormulasAndNumberFormats,
+            12.0 => PasteContent::ValuesAndNumberFormats,
+            code => return Err(format!("PasteSpecial: unsupported Paste type {code}")),
+        };
+        let operation = match number(&values[1], -4142.0)? {
+            -4142.0 => PasteOperation::None,
+            2.0 => PasteOperation::Add,
+            3.0 => PasteOperation::Subtract,
+            4.0 => PasteOperation::Multiply,
+            5.0 => PasteOperation::Divide,
+            code => return Err(format!("PasteSpecial: unsupported Operation {code}")),
+        };
+        Ok(PasteOptions {
+            content,
+            operation,
+            skip_blanks: values[2].as_ref().is_some_and(is_truthy),
+            transpose: values[3].as_ref().is_some_and(is_truthy),
+        })
     }
 
     /// Checks the 3 merged-cell-conflict cases for a Paste (Milestone
@@ -1345,10 +1522,15 @@ impl Vm {
     /// Once the anchor/fill dimensions are settled, `check_merge_conflicts`
     /// (Milestone B6c2) applies the same unconditional-hard-error treatment
     /// to merged-cell conflicts — same reasoning, same precedent.
-    pub(super) fn do_paste(&mut self, dest_addr: &str, transpose: bool) -> Result<(), String> {
+    pub(super) fn do_paste(
+        &mut self,
+        dest_addr: &str,
+        options: PasteOptions,
+    ) -> Result<(), String> {
+        let transpose = options.transpose;
         let active = self.active_sheet.clone();
         self.check_sheet_not_protected(&active, &active)?;
-        let clip = match &self.clipboard {
+        let mut clip = match &self.clipboard {
             Some(c) => c.clone(),
             None => {
                 self.last_resolution_failure = Some(ResolutionFailureKind::PasteWithoutCopy {
@@ -1358,6 +1540,13 @@ impl Vm {
             }
         };
 
+        let refresh_values = matches!(
+            options.content,
+            PasteContent::Values | PasteContent::ValuesAndNumberFormats
+        ) || options.operation != PasteOperation::None;
+        if refresh_values {
+            self.refresh_copied_formula_values(&mut clip)?;
+        }
         // Milestone B7a: multi-area foundation. Only taken when source or
         // destination unambiguously parses to more than one area; an
         // unparseable destination or a single-area-only paste falls
@@ -1397,22 +1586,22 @@ impl Vm {
                     .zip(dest_areas.iter())
                     .all(|(s, d)| s.rows() == d.rows() && s.cols() == d.cols())
             {
-                for (i, dst_area) in dest_areas.iter().enumerate() {
-                    let src_area = clip.areas[i];
-                    for r in 0..src_area.rows() {
-                        for c in 0..src_area.cols() {
-                            let v = clip.area_cells[i][r as usize][c as usize].clone();
-                            self.cells_mut().insert(
-                                (dst_area.start_row + r, dst_area.start_col + c),
-                                CellContent {
-                                    formula: None,
-                                    value: v,
-                                },
-                            );
-                        }
-                    }
+                if options.content == PasteContent::ColumnWidths {
+                    return Err("PasteSpecial: column widths require a single area".into());
                 }
-                return Ok(());
+                for (i, &dest) in dest_areas.iter().enumerate() {
+                    self.paste_block(
+                        PasteBlock {
+                            values: &clip.area_cells[i],
+                            metadata: &clip.metadata[i],
+                            dest,
+                            fill_one: false,
+                            sparse: false,
+                        },
+                        options,
+                    );
+                }
+                return self.refresh_formulas_for_read();
             }
             return Err(self.multi_area_paste_failure(&clip, dest_addr, dest_areas_probe));
         }
@@ -1454,84 +1643,241 @@ impl Vm {
             })?;
             (r, c, expected_rows, expected_cols)
         };
+        if anchor_row.saturating_add(fill_rows - 1) > MAX_WORKSHEET_ROW
+            || anchor_col.saturating_add(fill_cols - 1) > MAX_WORKSHEET_COLUMN
+        {
+            return Err("Paste error: destination extends beyond the worksheet".into());
+        }
         self.check_merge_conflicts(
             &active, dest_addr, anchor_row, anchor_col, fill_rows, fill_cols, &clip, transpose,
         )?;
-        if !single_cell_source && clip.areas.len() == 1 && is_whole_lines(&clip.areas[0]) {
-            self.paste_whole_lines(
-                &clip.cells,
-                (anchor_row, anchor_col),
-                (fill_rows, fill_cols),
-                transpose,
-            );
+        if options.content == PasteContent::ColumnWidths {
+            if transpose {
+                return Err("PasteSpecial: column widths cannot be transposed".into());
+            }
+            for col in 0..fill_cols {
+                let at = anchor_col + col;
+                let src = if single_cell_source { 0 } else { col as usize };
+                self.set_column_width_on_sheet(&active, at, at, clip.column_widths[src]);
+            }
             return Ok(());
         }
-        for r in 0..fill_rows {
-            for c in 0..fill_cols {
-                let v = if single_cell_source {
-                    clip.cells[0][0].clone()
-                } else if transpose {
-                    clip.cells[c as usize][r as usize].clone()
+        self.paste_block(
+            PasteBlock {
+                values: if refresh_values {
+                    &clip.area_cells[0]
                 } else {
-                    clip.cells[r as usize][c as usize].clone()
+                    &clip.cells
+                },
+                metadata: &clip.metadata[0],
+                dest: Rect {
+                    start_row: anchor_row,
+                    start_col: anchor_col,
+                    end_row: anchor_row + fill_rows - 1,
+                    end_col: anchor_col + fill_cols - 1,
+                },
+                fill_one: single_cell_source,
+                sparse: !single_cell_source && is_whole_lines(&clip.areas[0]),
+            },
+            options,
+        );
+        self.refresh_formulas_for_read()
+    }
+
+    fn refresh_copied_formula_values(&mut self, clip: &mut ClipboardState) -> Result<(), String> {
+        if !clip
+            .metadata
+            .iter()
+            .any(|area| area.values().any(|cell| cell.formula.is_some()))
+        {
+            return Ok(());
+        }
+        self.refresh_formulas_for_read()?;
+        let Some(cells) = self.sheets.get(&clip.src_sheet) else {
+            return Ok(());
+        };
+        for (values, metadata) in clip.area_cells.iter_mut().zip(&clip.metadata) {
+            for (&(r, c), source) in metadata {
+                let Some((row, col, formula)) = &source.formula else {
+                    continue;
                 };
-                self.cells_mut().insert(
-                    (anchor_row + r, anchor_col + c),
-                    CellContent {
-                        formula: None,
-                        value: v,
-                    },
-                );
+                if let Some(cell) = cells.get(&(*row, *col))
+                    && cell.formula.as_deref() == Some(formula)
+                    && let Some(value) = values
+                        .get_mut(r as usize)
+                        .and_then(|line| line.get_mut(c as usize))
+                {
+                    *value = cell.value.clone();
+                }
             }
         }
         Ok(())
     }
 
-    /// Pastes whole rows or columns, whose snapshot stops at the last cell
-    /// in use: destination cells the source leaves blank are emptied, and no
-    /// cell is created for a blank.
-    fn paste_whole_lines(
-        &mut self,
-        source: &[Vec<Variant>],
-        (row, col): (u32, u32),
-        (rows, cols): (u32, u32),
-        transpose: bool,
-    ) {
-        let value_at = |r: u32, c: u32| {
-            let (r, c) = if transpose { (c, r) } else { (r, c) };
-            source
-                .get(r as usize)
-                .and_then(|line| line.get(c as usize))
-                .filter(|value| !matches!(value, Variant::Empty))
+    fn paste_block(&mut self, block: PasteBlock<'_>, options: PasteOptions) {
+        let sheet = self.active_sheet.clone();
+        let dest = block.dest;
+        let (height, width) = (dest.rows(), dest.cols());
+        let empty = Variant::Empty;
+        let no_meta = CopiedCell::default();
+        let source_position = |r, c| {
+            if block.fill_one {
+                (0, 0)
+            } else if options.transpose {
+                (c, r)
+            } else {
+                (r, c)
+            }
         };
-        let end = (row + rows - 1, col + cols - 1);
-        let cells = self.cells_mut();
-        let blanked: Vec<(u32, u32)> = cells
-            .iter_in((row, col), end)
-            .filter(|(at, _)| value_at(at.0 - row, at.1 - col).is_none())
-            .map(|(&at, _)| at)
-            .collect();
-        let width = source.iter().map(Vec::len).max().unwrap_or(0) as u32;
-        let (source_rows, source_cols) = if transpose {
-            (width, source.len() as u32)
-        } else {
-            (source.len() as u32, width)
-        };
-        let filled = (0..source_rows.min(rows))
-            .flat_map(|r| (0..source_cols.min(cols)).map(move |c| (r, c)))
-            .filter_map(|(r, c)| Some(((row + r, col + c), value_at(r, c)?.clone())));
-        for (at, value) in blanked
-            .into_iter()
-            .map(|at| (at, Variant::Empty))
-            .chain(filled)
-        {
-            cells.insert(
-                at,
-                CellContent {
-                    formula: None,
-                    value,
-                },
+        let paste = |vm: &mut Self, r: u32, c: u32| {
+            let (sr, sc) = source_position(r, c);
+            let value = block
+                .values
+                .get(sr as usize)
+                .and_then(|row| row.get(sc as usize))
+                .unwrap_or(&empty);
+            let meta = block.metadata.get(&(sr, sc)).unwrap_or(&no_meta);
+            if options.skip_blanks && matches!(value, Variant::Empty) && meta.formula.is_none() {
+                return;
+            }
+            vm.paste_cell(
+                &sheet,
+                (dest.start_row + r, dest.start_col + c),
+                value,
+                meta,
+                options,
             );
+        };
+        if block.sparse {
+            // Preserve the sparse whole-row/column path. Include decorated
+            // blanks and occupied destination cells that need clearing.
+            let mut positions = std::collections::BTreeSet::new();
+            for (&position, _) in self.cells().iter_in(
+                (dest.start_row, dest.start_col),
+                (dest.end_row, dest.end_col),
+            ) {
+                positions.insert((position.0 - dest.start_row, position.1 - dest.start_col));
+            }
+            for (r, row) in block.values.iter().enumerate() {
+                for (c, value) in row.iter().enumerate() {
+                    if !matches!(value, Variant::Empty) {
+                        positions.insert(source_position(r as u32, c as u32));
+                    }
+                }
+            }
+            positions.extend(block.metadata.keys().map(|&(r, c)| source_position(r, c)));
+            for (r, c) in positions {
+                if r < height && c < width {
+                    paste(self, r, c);
+                }
+            }
+        } else {
+            for r in 0..height {
+                for c in 0..width {
+                    paste(self, r, c);
+                }
+            }
+        }
+        if !matches!(
+            options.content,
+            PasteContent::Formats | PasteContent::ColumnWidths
+        ) {
+            self.invalidate_formula_results();
+        }
+    }
+
+    fn paste_cell(
+        &mut self,
+        sheet: &str,
+        at: (u32, u32),
+        value: &Variant,
+        meta: &CopiedCell,
+        options: PasteOptions,
+    ) {
+        use PasteContent::*;
+        let (row, col) = at;
+        if matches!(options.content, All | Formats) {
+            replace_pasted_style(&mut self.cell_style_indices, sheet, at, meta.style_index);
+            replace_pasted_style(
+                &mut self.pending_style_attrs,
+                sheet,
+                at,
+                meta.style_attributes.clone(),
+            );
+            replace_pasted_style(&mut self.pending_style_copies, sheet, at, None);
+            replace_pasted_style(
+                &mut self.cell_number_formats,
+                sheet,
+                at,
+                meta.number_format.clone(),
+            );
+            replace_pasted_style(
+                &mut self.pending_number_formats,
+                sheet,
+                at,
+                meta.pending_number_format.clone(),
+            );
+        } else if matches!(
+            options.content,
+            ValuesAndNumberFormats | FormulasAndNumberFormats
+        ) {
+            let source_format = meta.number_format.as_deref().unwrap_or("General");
+            let target_format = self
+                .sheet_cell_number_format(sheet, row, col)
+                .unwrap_or("General");
+            if source_format != target_format {
+                self.set_number_format_on_sheet(sheet, row, col, row, col, source_format);
+            }
+        }
+        if matches!(options.content, Formats | ColumnWidths) {
+            return;
+        }
+        let (value, formula) = if options.operation != PasteOperation::None {
+            let current = self
+                .cells()
+                .get(&at)
+                .map(|cell| &cell.value)
+                .unwrap_or(&Variant::Empty);
+            (pasted_arithmetic(current, value, options.operation), None)
+        } else {
+            let formula = if matches!(options.content, All | Formulas | FormulasAndNumberFormats) {
+                meta.formula.as_ref().map(|(source_row, source_col, text)| {
+                    let rewritten = if options.transpose {
+                        formula::transpose_formula_for_paste(text, (*source_row, *source_col), at)
+                    } else {
+                        formula::offset_relative_references(
+                            text,
+                            i64::from(row) - i64::from(*source_row),
+                            i64::from(col) - i64::from(*source_col),
+                        )
+                    };
+                    rewritten.ok().flatten().unwrap_or_else(|| text.clone())
+                })
+            } else {
+                None
+            };
+            (value.clone(), formula)
+        };
+        self.formula_cells_present |= formula.is_some();
+        let array_formula = formula.is_some() && meta.array_formula;
+        let cells = self.cells_mut();
+        cells.insert(at, CellContent { formula, value });
+        if array_formula {
+            cells.array_formulas.insert(at);
+        } else {
+            cells.array_formulas.remove(&at);
+        }
+        if meta.opaque_error && options.operation == PasteOperation::None {
+            cells.opaque_errors.insert(at);
+        }
+        let rich = if options.content == All && options.operation == PasteOperation::None {
+            meta.rich.clone()
+        } else {
+            None
+        };
+        replace_pasted_style(&mut self.rich_text_cells, sheet, at, rich);
+        if let Some(cache) = self.formula_ast_cache.get_mut(sheet) {
+            cache.remove(&at);
         }
     }
 

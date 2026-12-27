@@ -206,7 +206,7 @@ impl Vm {
                 let sheet = self.active_sheet.clone();
                 self.copy_areas_to_clipboard(sheet, areas, src.clone());
                 if let Some(dst_addr) = dst {
-                    self.do_paste(dst_addr, false)?;
+                    self.do_paste(dst_addr, PasteOptions::default())?;
                 }
             }
             Stmt::RangeObjectCopy { var, dst } => {
@@ -218,18 +218,12 @@ impl Vm {
                 let display = format!("<{}>", var);
                 self.copy_areas_to_clipboard(r.sheet, r.areas, display);
                 if let Some(dst_addr) = dst {
-                    self.do_paste(dst_addr, false)?;
+                    self.do_paste(dst_addr, PasteOptions::default())?;
                 }
             }
-            Stmt::RangePaste {
-                dest_addr,
-                transpose,
-            } => {
-                let t = match transpose {
-                    Some(e) => is_truthy(&self.eval_expr(e)?),
-                    None => false,
-                };
-                self.do_paste(dest_addr, t)?;
+            Stmt::RangePaste { dest_addr, args } => {
+                let options = self.paste_options(args)?;
+                self.do_paste(dest_addr, options)?;
             }
             Stmt::SheetRangePaste { sheet, dest_addr } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
@@ -239,7 +233,7 @@ impl Vm {
                     self.ensure_sheet(&key);
                 }
                 self.active_sheet = key;
-                let result = self.do_paste(dest_addr, false);
+                let result = self.do_paste(dest_addr, PasteOptions::default());
                 self.active_sheet = prev;
                 result?;
             }
