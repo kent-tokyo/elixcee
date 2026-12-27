@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- PyPI wheels for Linux on RISC-V (riscv64), CPython 3.10 and later.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

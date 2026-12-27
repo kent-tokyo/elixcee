@@ -42,6 +42,42 @@ jobs:
           name: wheels-linux-${{ matrix.target }}
           path: dist
 
+  # riscv64 is cross-compiled and only smoke-tested under emulation: the test
+  # suite runs on the other platforms. No 3.9 or PyPy interpreter is built.
+  linux-riscv64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: riscv64
+          args: >-
+            --release --out dist
+            -i python3.10 python3.11 python3.12 python3.13
+            python3.14 python3.14t python3.15 python3.15t
+          manylinux: auto
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+      - name: Install the wheel on riscv64 and calculate a formula
+        run: |
+          docker run --rm --platform linux/riscv64 -v "$PWD/dist:/dist:ro" python:3.12-slim sh -ec '
+            pip install --no-index --find-links /dist elixcee
+            python -c "
+          import elixcee
+          vm = elixcee.Vm()
+          vm.set_cell(1, 1, 20)
+          vm.set_cell_formula(1, 2, \"=A1*2+2\")
+          vm.recalculate()
+          assert vm.get_cell(1, 2) == 42, vm.get_cell(1, 2)
+          "'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-riscv64
+          path: dist
+
   windows:
     runs-on: windows-latest
     steps:
@@ -91,7 +127,7 @@ jobs:
 
   publish:
     if: github.event_name != 'pull_request'
-    needs: [linux, windows, macos, sdist]
+    needs: [linux, linux-riscv64, windows, macos, sdist]
     runs-on: ubuntu-latest
     environment:
       name: pypi
