@@ -867,6 +867,23 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
+    /// Set the worksheet formula locale to ``"en-US"`` or ``"ja-JP"``.
+    /// Call ``recalculate()`` to refresh cached values.
+    pub(super) fn set_formula_locale(&mut self, locale: &str) -> PyResult<()> {
+        use crate::formula::FormulaLocale;
+        let locale = if locale.eq_ignore_ascii_case("en-US") {
+            FormulaLocale::EnUs
+        } else if locale.eq_ignore_ascii_case("ja-JP") {
+            FormulaLocale::JaJp
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "formula locale must be en-US or ja-JP",
+            ));
+        };
+        self.inner.set_formula_locale(locale);
+        Ok(())
+    }
+
     /// Re-evaluate all cells that have a stored formula.
     pub(super) fn recalculate(&mut self) -> PyResult<()> {
         self.inner

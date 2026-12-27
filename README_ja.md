@@ -61,6 +61,10 @@ End Sub""", "Macro")
 vm.save_workbook("output.xlsx")
 ```
 
+日本語版 Excel に合わせて `TEXT` と `DOLLAR` を計算するには、
+`vm.set_formula_locale("ja-JP")` を呼んでから `vm.recalculate()` を実行してください。
+設定は VM ごとに適用され、ブックを読み込んだ直後の既定値は `en-US` です。
+
 openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。
 
 範囲、スタイル、テーブル、検証、Undo/Redo、イベント、ストリーミング入出力にも対応します。

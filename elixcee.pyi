@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime
 import os
 from collections.abc import Sequence
-from typing import Any, Optional, TypedDict
+from typing import Any, Literal, Optional, TypedDict
 
 class TableColumnInfo(TypedDict):
     id: str | None
@@ -449,6 +449,9 @@ class Vm:
         """
         ...
 
+    def set_formula_locale(self, locale: Literal["en-US", "ja-JP"]) -> None:
+        """Choose the worksheet formula locale. Recalculate to refresh cached values."""
+        ...
     def recalculate(self) -> None:
         """Re-evaluate all cells that have a stored formula.
 
