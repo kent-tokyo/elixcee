@@ -3,10 +3,12 @@
 //!
 //! A worker thread owns the ZIP entry, inflates it and cuts it into `<row>`
 //! elements, which reach the caller in batches of up to 128 rows, a few
-//! batches in flight. From the second batch on, another thread scans the
-//! cells of each batch on the way; the caller's thread then only builds the
-//! values of each row as the iterator advances. A sheet of any length streams in constant memory (the shared
-//! strings table is still read whole, as every row may refer to any entry).
+//! batches in flight. From the second batch on, one other thread (two on four
+//! or more cores, taking the batches in turn) scans the cells of each batch on
+//! the way; the caller's thread then only builds the values of each row as the
+//! iterator advances. A sheet of any length streams in constant memory (the
+//! shared strings table is still read whole, as every row may refer to any
+//! entry).
 //! Python's `elixcee.open_stream` is built on this reader.
 
 use elixcee_types::Text;
@@ -26,9 +28,9 @@ use super::{
     Ev, ReadBudget, ReadLimits, ReadOptions, SheetCell, XlsxStyles, XmlIter, attr_get,
     parse_cell_ref, resolve_xlsx_target, validate_shared_string_refs,
     validate_workbook_sheet_elements, validate_workbook_sheets_with,
-    validate_zip_archive_with_budget, xlsx_shared_strings_each, xlsx_sheet_cells, xlsx_styles,
-    xlsx_workbook_date1904, xlsx_workbook_sheets, xlsx_worksheet_rels, zip_part_name,
-    zip_read_text_with_budget,
+    validate_zip_archive_with_budget, validate_zip_listing, xlsx_shared_strings_each,
+    xlsx_sheet_cells, xlsx_styles, xlsx_workbook_date1904, xlsx_workbook_sheets,
+    xlsx_worksheet_rels, zip_part_name, zip_read_text_with_budget,
 };
 
 const STREAM_BUFFER_BYTES: usize = 64 * 1024;
@@ -196,13 +198,65 @@ impl RawRows {
     }
 }
 
-/// Start the thread that scans batches between the worker and the caller.
-/// Everything sent to the returned channel goes on to `out` in order. `None`
-/// (one core, or no thread to be had) leaves the scanning to the caller.
-fn spawn_scanner(out: &SyncSender<RowEvent>, shared_len: usize) -> Option<SyncSender<RowEvent>> {
-    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+/// How many threads scan batches. A second one pays off only with cores to
+/// spare beside the worker and the caller.
+fn scanner_count(cores: usize) -> usize {
+    match cores {
+        0 | 1 => 0,
+        2 | 3 => 1,
+        _ => 2,
+    }
+}
+
+/// Where the worker's events go: the caller, or the scanning threads, one
+/// batch each in turn.
+struct Output {
+    senders: Vec<SyncSender<RowEvent>>,
+    next: usize,
+}
+
+impl Output {
+    /// `false` once the receiving side is gone.
+    fn send(&mut self, event: RowEvent) -> bool {
+        let sender = &self.senders[self.next];
+        self.next = (self.next + 1) % self.senders.len();
+        sender.send(event).is_ok()
+    }
+}
+
+/// Start `count` threads (one or two) that scan batches between the worker
+/// and the caller. Events sent to the returned channels, one each in turn and
+/// starting with the first, reach `out` in the order sent. `None` (no thread
+/// to be had) leaves the scanning to the caller.
+fn spawn_scanners(
+    out: &SyncSender<RowEvent>,
+    shared_len: usize,
+    count: usize,
+) -> Option<Vec<SyncSender<RowEvent>>> {
+    if count == 2 {
+        // The turn to send to `out` passes back and forth between the two.
+        let (first_turn, first_waits) = mpsc::sync_channel(1);
+        let (second_turn, second_waits) = mpsc::sync_channel(1);
+        first_turn.send(()).ok()?;
+        let first = spawn_scanner(out, shared_len, Some((first_waits, second_turn)))?;
+        // If the second cannot start, `first` is dropped here, which ends its
+        // thread.
+        let second = spawn_scanner(out, shared_len, Some((second_waits, first_turn)))?;
+        return Some(vec![first, second]);
+    }
+    if count == 0 {
         return None;
     }
+    Some(vec![spawn_scanner(out, shared_len, None)?])
+}
+
+/// One scanning thread. With `turn`, it waits for its turn before sending each
+/// event on and then passes the turn to the other scanner.
+fn spawn_scanner(
+    out: &SyncSender<RowEvent>,
+    shared_len: usize,
+    turn: Option<(Receiver<()>, SyncSender<()>)>,
+) -> Option<SyncSender<RowEvent>> {
     let (tx, rx) = mpsc::sync_channel::<RowEvent>(1);
     let out = out.clone();
     std::thread::Builder::new()
@@ -221,8 +275,20 @@ fn spawn_scanner(out: &SyncSender<RowEvent>, shared_len: usize) -> Option<SyncSe
                     }
                     other => other,
                 };
+                // A closed turn channel: the other scanner has ended, so
+                // nothing after this event is wanted.
+                if let Some((mine, _)) = &turn
+                    && mine.recv().is_err()
+                {
+                    return;
+                }
                 let more = matches!(event, RowEvent::Rows(_));
                 if out.send(event).is_err() || !more {
+                    return;
+                }
+                if let Some((_, theirs)) = &turn
+                    && theirs.send(()).is_err()
+                {
                     return;
                 }
             }
@@ -354,7 +420,8 @@ impl From<Vec<String>> for SharedStrings {
 }
 
 /// Names of the worksheets of the `.xlsx`/`.xlsm` at `path`, in workbook
-/// order, without reading any worksheet.
+/// order, without reading any worksheet, however large. The default size
+/// limits apply only to `xl/workbook.xml`.
 ///
 /// Names that differ only in case (`Data` and `data`) are allowed here;
 /// exact duplicates are an error.
@@ -403,10 +470,21 @@ fn pick_sheet<'a, T>(
 
 /// [`sheet_names`] for a workbook held in memory or any other reader.
 pub fn sheet_names_from_reader<R: Read + Seek>(reader: R) -> Result<Vec<String>, String> {
-    let mut budget = ReadBudget::new(&ReadOptions::default())?;
+    sheet_names_within(reader, ReadLimits::default())
+}
+
+fn sheet_names_within<R: Read + Seek>(
+    reader: R,
+    limits: ReadLimits,
+) -> Result<Vec<String>, String> {
+    let options = ReadOptions {
+        limits,
+        ..ReadOptions::default()
+    };
+    let mut budget = ReadBudget::new(&options)?;
     budget.max_work_units = None;
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
-    validate_zip_archive_with_budget(&mut archive, &mut budget)?;
+    validate_zip_listing(&mut archive, "xl/workbook.xml", &budget)?;
     let workbook = zip_read_text_with_budget(&mut archive, "xl/workbook.xml", &budget)?;
     validate_workbook_sheet_elements(&workbook)?;
     let refs = xlsx_workbook_sheets(&workbook);
@@ -563,18 +641,24 @@ impl RowReader {
         let (tx, rx) = mpsc::sync_channel(2);
         std::thread::spawn(move || {
             // Where events go: the caller, or from the second batch on the
-            // scanning thread, which passes them on. A sheet of one batch
+            // scanning threads, which pass them on. A sheet of one batch
             // is not worth another thread.
-            let mut out = tx;
+            let mut out = Output {
+                senders: vec![tx],
+                next: 0,
+            };
             let mut batches = 0usize;
-            let mut send = |rows: RawRows| {
+            let mut send = |out: &mut Output, rows: RawRows| {
                 batches += 1;
-                if batches == 2
-                    && let Some(scanner) = spawn_scanner(&out, shared_len)
-                {
-                    out = scanner;
+                if batches == 2 {
+                    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                    if let Some(senders) =
+                        spawn_scanners(&out.senders[0], shared_len, scanner_count(cores))
+                    {
+                        *out = Output { senders, next: 0 };
+                    }
                 }
-                out.send(RowEvent::Rows(rows)).is_ok()
+                out.send(RowEvent::Rows(rows))
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let stopped = || {
@@ -618,13 +702,13 @@ impl RowReader {
                         Err(error) => {
                             // Rows before the error still reach the caller.
                             if !batch.rows.is_empty() {
-                                send(batch);
+                                send(&mut out, batch);
                             }
                             return Err(error);
                         }
                     };
                     let Some(wrap) = row else {
-                        if !batch.rows.is_empty() && !send(batch) {
+                        if !batch.rows.is_empty() && !send(&mut out, batch) {
                             return Ok(false);
                         }
                         return Ok(true);
@@ -632,7 +716,7 @@ impl RowReader {
                     batch.rows.push((start, batch.xml.len(), wrap));
                     if batch.rows.len() >= BATCH_ROWS || batch.xml.len() >= BATCH_BYTES {
                         let full = std::mem::take(&mut batch);
-                        if !send(full) {
+                        if !send(&mut out, full) {
                             return Ok(false);
                         }
                     }
@@ -647,7 +731,7 @@ impl RowReader {
                 Ok(Err(error)) => RowEvent::Error(error),
                 Err(payload) => internal_error(payload.as_ref()),
             };
-            let _ = out.send(event);
+            out.send(event);
         });
         Ok(Self {
             receiver: Some(rx),
@@ -1363,6 +1447,74 @@ mod tests {
             &[b"<worksheet><sheetData>", rows, b"</sheetData></worksheet>"],
         );
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn scanner_count_leaves_small_machines_alone() {
+        assert_eq!([1, 2, 3, 4, 16].map(scanner_count), [0, 1, 1, 2, 2]);
+    }
+
+    /// Both scanners, whatever this machine's core count: uneven batches come
+    /// out in the order sent, the final event last, and dropping the receiver
+    /// ends the sending side.
+    #[test]
+    fn two_scanners_keep_the_order() {
+        let batch = |n: usize| {
+            let mut rows = RawRows::default();
+            for _ in 0..1 + (n * 37) % 90 {
+                let start = rows.xml.len();
+                rows.xml
+                    .extend_from_slice(format!("<row><c><v>{n}</v></c></row>").as_bytes());
+                rows.rows.push((start, rows.xml.len(), true));
+            }
+            rows
+        };
+        let (tx, rx) = mpsc::sync_channel(2);
+        let senders = spawn_scanners(&tx, 0, 2).unwrap();
+        drop(tx);
+        let sender = std::thread::spawn(move || {
+            let mut out = Output { senders, next: 0 };
+            for n in 0..201 {
+                assert!(out.send(RowEvent::Rows(batch(n))));
+            }
+            out.send(RowEvent::Done);
+        });
+        for n in 0..201 {
+            let Ok(RowEvent::Rows(rows)) = rx.recv() else {
+                panic!("batch {n} is missing");
+            };
+            assert_eq!(rows.rows.len(), 1 + (n * 37) % 90);
+            assert!(
+                rows.bytes()
+                    .starts_with(format!("<row><c><v>{n}<").as_bytes())
+            );
+        }
+        assert!(matches!(rx.recv(), Ok(RowEvent::Done)));
+        assert!(rx.recv().is_err());
+        sender.join().unwrap();
+
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut out = Output {
+            senders: spawn_scanners(&tx, 0, 2).unwrap(),
+            next: 0,
+        };
+        drop((tx, rx));
+        assert!((0..100).any(|n| !out.send(RowEvent::Rows(batch(n)))));
+    }
+
+    #[test]
+    fn sheet_names_are_listed_beside_a_sheet_over_the_size_limit() {
+        let rows = b"<row r=\"1\"><c><v>1</v></c></row>".repeat(100);
+        let bytes = package(&rows);
+        let limits = |max| ReadLimits {
+            max_zip_entry_bytes: max,
+            max_zip_total_bytes: max,
+            ..ReadLimits::default()
+        };
+        let names = |max| sheet_names_within(Cursor::new(bytes.clone()), limits(max));
+        assert_eq!(names(1024).unwrap(), ["S"]);
+        // The part that is read is still held to the limit.
+        assert!(names(16).unwrap_err().contains("xl/workbook.xml"));
     }
 
     /// Many batches: the first is scanned by the caller, the rest on the

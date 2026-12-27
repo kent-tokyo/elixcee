@@ -273,6 +273,48 @@ pub(super) fn validate_zip_archive_with_budget<R: Read + Seek>(
     Ok(())
 }
 
+/// [`validate_zip_archive_with_budget`] for a caller that reads only `part`:
+/// the entry count, paths and compression ratios of the whole archive are
+/// checked, but only `part` is held to the size limits.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn validate_zip_listing<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    part: &str,
+    budget: &ReadBudget,
+) -> Result<(), String> {
+    budget.check()?;
+    if archive.len() > ZIP_MAX_ENTRIES {
+        return Err(format!(
+            "ZIP archive has too many entries ({}; maximum is {})",
+            archive.len(),
+            ZIP_MAX_ENTRIES
+        ));
+    }
+    let unread = ReadLimits {
+        max_zip_entry_bytes: u64::MAX,
+        max_zip_total_bytes: u64::MAX,
+        ..budget.limits
+    };
+    for i in 0..archive.len() {
+        budget.check()?;
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?;
+        let limits = if name.eq_ignore_ascii_case(part) {
+            &budget.limits
+        } else {
+            &unread
+        };
+        validate_zip_entry_metadata_within(
+            &name,
+            entry.size(),
+            entry.compressed_size(),
+            0,
+            limits,
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) struct XmlBudgetValidator<'xml> {
     pub(super) name: String,
     pub(super) elements: usize,

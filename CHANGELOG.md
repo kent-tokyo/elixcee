@@ -30,12 +30,20 @@ All notable changes to this project are documented in this file, following the [
   first one. Line breaks and repeated spaces inside a cell were lost, comment
   text was mixed into the cell's value, and sheet names were lowercased.
 
+### Fixed
+- `reader::rows::sheet_names` and `sheet_names_from_reader` list the sheets of
+  a workbook whose worksheets exceed the default size limits. Only
+  `xl/workbook.xml`, the part they read, is held to them (#240).
+
 ### Changed
 - `RowReader` (and Python's `open_stream`) reads large sheets faster: cells are
   scanned on a second thread between decompression and the caller, and the
   usual `r`, `s` and `t` cell attributes take a shortcut, which other `.xlsx`
   reads use too. A 200,000 × 8 sheet takes 0.24 s
   instead of 0.35 s on four cores, 0.44 s instead of 0.58 s on one (#221).
+  On four or more cores the cells are scanned on two threads: a 400,000 × 8
+  sheet takes 0.41 s instead of 0.64 s, and a 1,000,000 × 4 sheet of numbers
+  0.48 s instead of 0.98 s, compared with one scanning thread (#241).
 
 ## [1.4.0] - 2026-12-26
 
