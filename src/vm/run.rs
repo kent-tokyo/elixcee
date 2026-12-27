@@ -245,6 +245,62 @@ impl Vm {
         result
     }
 
+    /// Run the opted-in macro and its Workbook_BeforeSave handler while
+    /// the host still controls whether the output file is published.
+    pub fn run_sub_for_save(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
+        self.run_sub_with_events(program, sub_name)?;
+        if !self.enable_events || self.event_dispatch_depth != 0 {
+            return Ok(());
+        }
+        let mut handlers = program
+            .subs
+            .iter()
+            .filter(|sub| sub.name.eq_ignore_ascii_case("workbook_beforesave"));
+        let Some(handler) = handlers.next() else {
+            return Ok(());
+        };
+        if handlers.next().is_some() {
+            return Err("duplicate Workbook_BeforeSave handler".into());
+        }
+        if handler.params.len() != 2
+            || !matches!(
+                handler.param_types.as_slice(),
+                [Some(save_as_ui), Some(cancel)] if save_as_ui == "boolean" && cancel == "boolean"
+            )
+            || !matches!(
+                handler.param_modes.get(1),
+                Some(ParamMode::ByRef | ParamMode::DefaultByRef)
+            )
+        {
+            return Err(
+                "Workbook_BeforeSave requires Boolean SaveAsUI and ByRef Boolean Cancel".into(),
+            );
+        }
+
+        // No Save As dialog is shown by the headless API. Bind Cancel to
+        // a caller slot that cannot be named by VBA source.
+        let cancel_slot = "\0workbook_before_save_cancel";
+        self.variables
+            .insert(cancel_slot.into(), Variant::Boolean(false));
+        self.event_dispatch_depth = 1;
+        let result = self.call_sub_def_with_bindings(
+            handler,
+            vec![Variant::Boolean(false), Variant::Boolean(false)],
+            &[None, Some(cancel_slot.into())],
+            &HashSet::new(),
+        );
+        self.event_dispatch_depth = 0;
+        let canceled = self
+            .variables
+            .remove(cancel_slot)
+            .is_some_and(|value| is_truthy(&value));
+        result?;
+        if canceled {
+            return Err("CANCELED: Workbook_BeforeSave set Cancel to True".into());
+        }
+        Ok(())
+    }
+
     /// Run a multi-module entrypoint with an opt-in, uniquely resolved
     /// `Workbook_Open` dispatch first. Class modules are not workbook event
     /// owners here. Multiple standard-module handlers are rejected rather

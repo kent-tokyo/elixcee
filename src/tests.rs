@@ -1230,6 +1230,7 @@ fn pyvm_run_and_save_is_transactional_on_macro_failure() {
         "Main",
         output.to_str().unwrap(),
         None,
+        false,
     );
 
     assert!(result.is_err());
@@ -1260,6 +1261,7 @@ fn pyvm_run_and_save_cancellation_keeps_caller_and_destination_clean() {
             "Main",
             output.to_str().unwrap(),
             None,
+            false,
         );
         assert!(result.is_err(), "case={case} should be canceled");
         assert_eq!(

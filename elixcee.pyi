@@ -331,11 +331,14 @@ class Vm:
         macro_name: str,
         output_path: str,
         timeout_ms: int | None = None,
+        *,
+        trigger_events: bool = False,
     ) -> None:
         """Execute, recalculate, and atomically save a successful batch.
 
-        The destination is not published when execution or recalculation fails;
-        the caller VM is also unchanged because the batch runs on an isolated fork.
+        With ``trigger_events=True``, run workbook and worksheet events and
+        allow ``Workbook_BeforeSave`` to cancel publication.
+        Failed or canceled batches leave the destination and caller VM intact.
         """
         ...
 
