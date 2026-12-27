@@ -363,12 +363,12 @@ pub(super) fn build_xlsx_workbook(
     }
     out.push_str("</sheets>\n");
     // CT_Workbook order (§8): ... sheets, functionGroups, externalReferences,
-    // definedNames, calcPr, ...
+    // definedNames, calcPr, oleSize, customWorkbookViews, pivotCaches, ...
     for fragment in [
-        fragments.pivot_caches,
         fragments.external_references,
         fragments.defined_names,
         fragments.calc_pr,
+        fragments.pivot_caches,
         fragments.ext_lst,
     ]
     .into_iter()
