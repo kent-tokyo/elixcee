@@ -6744,3 +6744,24 @@ fn exact_lookups_over_ranges_read_in_place() {
         Variant::Integer(3)
     );
 }
+
+#[test]
+fn forecast_ets_extrapolates_a_linear_trend() {
+    let mut cells = CellMap::new();
+    for row in 1..=10 {
+        for (col, value) in [(1, i64::from(row)), (2, i64::from(row) * 10)] {
+            cells.insert(
+                (row, col),
+                CellContent {
+                    value: Variant::Integer(value),
+                    formula: None,
+                },
+            );
+        }
+    }
+    approx(calc("=FORECAST.ETS(11,B1:B10,A1:A10)", &cells), 110.0);
+    assert_eq!(
+        calc("=FORECAST.ETS.SEASONALITY(B1:B10,A1:A10)", &cells),
+        Variant::Integer(0)
+    );
+}
