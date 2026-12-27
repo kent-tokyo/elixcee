@@ -99,13 +99,13 @@ pub(super) fn func_mround(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if (num < 0.0) != (mult < 0.0) {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    // The quotient retains the floating-point distinction Excel uses at
-    // decimal midpoints, including 6.05 / 0.1 and 7.05 / 0.1.
+    // Compare only the fractional part with half. A narrow absolute
+    // tolerance covers the observed decimal midpoints without growing with
+    // the quotient: 1.15 / 0.1 rounds up, while 6.05 / 0.1 rounds down.
     let quotient = (num / mult).abs();
     let whole = quotient.floor();
     let fraction = quotient - whole;
-    let round_up =
-        fraction >= 0.5 || (quotient < 2.0 && (0.5 - fraction).abs() <= 2.0 * f64::EPSILON);
+    let round_up = fraction >= 0.5 - 16.0 * f64::EPSILON;
     let count = whole + f64::from(round_up);
     Ok(as_integer_if_whole(sig15(count * mult)))
 }
