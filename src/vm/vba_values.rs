@@ -531,10 +531,10 @@ fn parse_currency_decimal(number: &str) -> Result<i64, String> {
     for _ in 0..kept {
         scaled = scaled * 10 + i128::from(digits.next().unwrap_or(b'0') - b'0');
     }
-    if let Some(next) = digits.next() {
-        if next > b'5' || (next == b'5' && (scaled % 2 == 1 || digits.any(|digit| digit != b'0'))) {
-            scaled += 1;
-        }
+    if let Some(next) = digits.next()
+        && (next > b'5' || (next == b'5' && (scaled % 2 == 1 || digits.any(|digit| digit != b'0'))))
+    {
+        scaled += 1;
     }
     i64::try_from(if negative { -scaled } else { scaled }).map_err(|_| overflow())
 }
