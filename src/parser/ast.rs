@@ -750,7 +750,8 @@ pub enum Stmt {
     GoTo(String),  // GoTo <label>
     Resume {
         next: bool,
-    }, // Resume (false) / Resume Next (true)
+        label: Option<String>,
+    },
     CallSub {
         name: String,
         args: Vec<Expr>,

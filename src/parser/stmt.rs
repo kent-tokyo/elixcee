@@ -132,7 +132,15 @@ impl Parser {
                 } else {
                     false
                 };
-                Ok(Stmt::Resume { next })
+                let label = match self.peek() {
+                    Tok::Ident(label) if !next && label != "else" => Some(self.consume_ident()?),
+                    Tok::Int(0) if !next => {
+                        self.advance();
+                        None
+                    }
+                    _ => None,
+                };
+                Ok(Stmt::Resume { next, label })
             }
             "set" => self.parse_set(),
             "dim" => self.parse_dim(),

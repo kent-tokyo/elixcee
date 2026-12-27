@@ -1527,7 +1527,13 @@ fn test_goto_stmt() {
 #[test]
 fn test_resume_next_stmt() {
     let body = parse_body("Sub MySub()\n    Resume Next\nEnd Sub\n");
-    assert_eq!(body[0], Stmt::Resume { next: true });
+    assert_eq!(
+        body[0],
+        Stmt::Resume {
+            next: true,
+            label: None
+        }
+    );
 }
 
 // ── Multi-module resolution (Milestone B2) ─────────────────────────────

@@ -848,6 +848,51 @@ fn test_on_error_goto_label() {
     assert_eq!(vm.variables["handled"], Variant::Integer(1)); // handler ran
 }
 
+#[test]
+fn resume_label_and_resume_next_restore_the_handler() {
+    let vm = run(r#"
+Sub MySub()
+    On Error GoTo Recovery
+    firstError = False
+    zero = 0
+    first = 6 / zero
+    Exit Sub
+ContinueWork:
+    Range("A2").Value = Err.Number
+    second = 6 / zero
+    Range("A4").Value = Err.Number
+    Exit Sub
+Recovery:
+    If firstError Then
+        Range("A3").Value = Err.Number
+        Resume Next
+    End If
+    firstError = True
+    Range("A1").Value = Err.Number
+    Resume ContinueWork
+End Sub
+"#);
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(11));
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
+    assert_eq!(vm.get_cell(3, 1), Variant::Integer(11));
+    assert_eq!(vm.get_cell(4, 1), Variant::Integer(0));
+}
+
+#[test]
+fn disabling_error_handling_clears_err() {
+    let vm = run(r#"
+Sub MySub()
+    On Error Resume Next
+    Err.Raise 13
+    Range("A1").Value = Err.Number
+    On Error GoTo 0
+    Range("A2").Value = Err.Number
+End Sub
+"#);
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(13));
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
+}
+
 // ── Err.Number / Err.Description / Err.Clear / Err.Raise ────────────────
 
 #[test]

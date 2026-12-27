@@ -137,7 +137,7 @@
 136: OK 3
 137: OK 11Division by zero | 0 | z
 138: OK 1000mecustom
-139: OK h
+139: OK h | after
 140: ERR Invalid procedure call or argument []
 141: OK 
 142: OK 7deep
