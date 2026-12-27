@@ -9578,6 +9578,42 @@ End Sub
 }
 
 #[test]
+fn paste_dispatches_worksheet_change_for_the_expanded_destination() {
+    let program = parser::parse(
+        r#"
+Sub MySub()
+    Range("A1").Value = 7
+    Range("A2").Value = 11
+    Range("A1:A2").Copy Destination:=Range("B2")
+    Range("A1:A2").Copy
+    Range("C2").PasteSpecial Paste:=xlPasteValues
+    Range("D2").PasteSpecial Paste:=xlPasteFormats
+    Range("D3").PasteSpecial Paste:=xlPasteColumnWidths
+    Application.EnableEvents = False
+    Range("B5").PasteSpecial Paste:=xlPasteValues
+    Application.EnableEvents = True
+End Sub
+
+Sub Worksheet_Change(ByVal Target As Range)
+    If Target.Column >= 2 And Target.Column <= 4 Then
+        Range("F1").Value = Range("F1").Value + 1
+        Range("F2").Value = Range("F2").Value & "|" & Target.Address
+    End If
+End Sub
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.run_sub_with_events(&program, "MySub").unwrap();
+    assert_eq!(vm.get_cell(1, 6), Variant::Integer(4));
+    assert_eq!(
+        vm.get_cell(2, 6),
+        Variant::Str("|$B$2:$B$3|$C$2:$C$3|$D$2:$D$3|$D$3:$D$4".into())
+    );
+    assert_eq!(vm.get_cell(5, 2), Variant::Integer(7));
+}
+
+#[test]
 fn transpose_paste_leaves_mixed_and_absolute_references_fixed() {
     let vm = run(r#"
 Sub MySub()
