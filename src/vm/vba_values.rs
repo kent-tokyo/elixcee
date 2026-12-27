@@ -420,6 +420,60 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
     out
 }
 
+/// Numeric text accepted by VBA's conversion functions and IsNumeric.
+pub(super) fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f64> {
+    let trimmed = text.trim();
+    if let Ok(value) = trimmed.parse::<f64>() {
+        return value.is_finite().then_some(value);
+    }
+    // Width forms share their ASCII semantics. The Unicode minus sign is
+    // separate from the full-width ASCII range.
+    let normalized: String = trimmed
+        .chars()
+        .map(|ch| match ch {
+            '！'..='～' => char::from_u32(u32::from(ch) - 0xfee0).expect("ASCII width mapping"),
+            '−' => '-',
+            '￥' => '¥',
+            _ => ch,
+        })
+        .collect();
+    let currency = match locale {
+        formula::FormulaLocale::EnUs => '$',
+        formula::FormulaLocale::JaJp => '¥',
+    };
+    let parentheses = normalized
+        .strip_prefix('(')
+        .and_then(|value| value.strip_suffix(')'));
+    let number = parentheses.unwrap_or(&normalized).trim();
+    let number = number.strip_prefix(currency).unwrap_or(number).trim_start();
+    if parentheses.is_some() && number.starts_with(['+', '-']) {
+        return None;
+    }
+    let fractional = number.find(['.', 'e', 'E']).unwrap_or(number.len());
+    let (integer, suffix) = number.split_at(fractional);
+    if integer.starts_with(',') || integer.ends_with(',') || suffix.contains(',') {
+        return None;
+    }
+    let value = format!("{}{suffix}", integer.replace(',', ""))
+        .parse::<f64>()
+        .ok()?;
+    value
+        .is_finite()
+        .then_some(if parentheses.is_some() { -value } else { value })
+}
+
+pub(super) fn coerce_vba_numeric(
+    value: &Variant,
+    locale: formula::FormulaLocale,
+) -> Result<f64, String> {
+    match value {
+        Variant::Str(text) => {
+            parse_vba_numeric(text, locale).ok_or_else(|| "Type mismatch".to_string())
+        }
+        _ => to_f64(value),
+    }
+}
+
 pub(super) fn to_f64(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Integer(n) => Ok(*n as f64),
