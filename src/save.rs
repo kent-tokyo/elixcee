@@ -141,17 +141,18 @@ pub(super) fn write_output_atomically(path: &str, data: &[u8]) -> Result<(), Str
 fn write_and_publish(
     path: &str,
     temporary: std::path::PathBuf,
-    mut file: std::fs::File,
+    file: std::fs::File,
     data: &[u8],
 ) -> Result<(), String> {
     use std::io::Write;
 
-    let write_result = file
-        .write_all(data)
-        .and_then(|_| file.flush())
-        .and_then(|_| file.sync_all());
-    // Close the file before cleanup or rename on native platforms.
-    drop(file);
+    // Close the file before cleanup or rename.
+    let write_result = {
+        let mut file = file;
+        file.write_all(data)
+            .and_then(|_| file.flush())
+            .and_then(|_| file.sync_all())
+    };
     if let Err(error) = write_result {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("cannot write temporary output: {error}"));
