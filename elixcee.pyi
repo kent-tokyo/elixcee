@@ -450,7 +450,7 @@ class Vm:
         ...
 
     def set_formula_locale(self, locale: Literal["en-US", "ja-JP"]) -> None:
-        """Choose the worksheet formula locale. Recalculate to refresh cached values."""
+        """Choose the worksheet formula and VBA conversion locale. Recalculate to refresh cached values."""
         ...
     def recalculate(self) -> None:
         """Re-evaluate all cells that have a stored formula.

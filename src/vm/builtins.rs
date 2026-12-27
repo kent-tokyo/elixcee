@@ -90,7 +90,7 @@ impl Vm {
                 // default round-half-away-from-zero until now: `CInt(0.5)`
                 // was `1`, not real VBA's `0`.
                 let v = vals.first().ok_or("CByte/CInt/CLng requires 1 argument")?;
-                let rounded = to_i64_rounded(v)?;
+                let rounded = coerce_vba_numeric(v, self.formula_locale)?.round_ties_even() as i64;
                 let (type_name, lower, upper) = match name {
                     "cbyte" => ("Byte", 0, 255),
                     "cint" => ("Integer", i16::MIN as i64, i16::MAX as i64),
@@ -116,7 +116,7 @@ impl Vm {
                     Variant::Str(s) => match s.trim().to_lowercase().as_str() {
                         "true" => true,
                         "false" => false,
-                        _ => to_f64(v)? != 0.0,
+                        _ => coerce_vba_numeric(v, self.formula_locale)? != 0.0,
                     },
                     other => to_f64(other)? != 0.0,
                 };
@@ -165,7 +165,10 @@ impl Vm {
             }
             "ccur" => {
                 // Currency keeps four decimal places, rounding half to even
-                let f = to_f64(vals.first().ok_or("CCur requires 1 argument")?)?;
+                let f = coerce_vba_numeric(
+                    vals.first().ok_or("CCur requires 1 argument")?,
+                    self.formula_locale,
+                )?;
                 Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
             }
             "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
@@ -180,15 +183,26 @@ impl Vm {
             }
             "clnglng" => {
                 let v = vals.first().ok_or("CLngLng requires 1 argument")?;
-                Ok(Variant::Integer(to_i64_rounded(v)?))
+                Ok(Variant::Integer(
+                    coerce_vba_numeric(v, self.formula_locale)?.round_ties_even() as i64,
+                ))
             }
             "cdbl" | "csng" => {
-                let f = to_f64(vals.first().ok_or("CDbl requires 1 argument")?)?;
+                let f = coerce_vba_numeric(
+                    vals.first().ok_or("CDbl requires 1 argument")?,
+                    self.formula_locale,
+                )?;
                 Ok(Variant::Float(f))
             }
             "cstr" => {
-                let s = vals.first().ok_or("CStr requires 1 argument")?.to_string();
-                Ok(Variant::Str(s.into()))
+                let value = vals.first().ok_or("CStr requires 1 argument")?;
+                let mut text = value.to_string();
+                if matches!(value, Variant::Date(_))
+                    && self.formula_locale == formula::FormulaLocale::JaJp
+                {
+                    text = text.replace('-', "/");
+                }
+                Ok(Variant::Str(text.into()))
             }
             "str" => {
                 // Unlike CStr, real VBA's Str() reserves a leading space
@@ -324,22 +338,11 @@ impl Vm {
                 ))
             }
             "isnumeric" => {
-                // Real VBA's IsNumeric also accepts a string that parses as
-                // a number (`IsNumeric("123")` is True) and Empty (an
-                // uninitialized variable coerces to 0 in a numeric
-                // context) — not just an already-numeric Variant. Scoped
-                // to plain decimal/scientific-notation strings (Rust's own
-                // f64 parser, after trimming whitespace); real VBA's fuller
-                // numeric-string grammar (currency symbols, locale-specific
-                // decimal separators, parenthesized negatives, ...) isn't
-                // attempted here — no evidence (corpus or otherwise) it's
-                // needed, and guessing at locale-specific parsing rules
-                // isn't this project's style.
                 let is_numeric = match vals.first() {
                     Some(Variant::Integer(_)) | Some(Variant::Float(_)) | Some(Variant::Empty) => {
                         true
                     }
-                    Some(Variant::Str(s)) => s.trim().parse::<f64>().is_ok(),
+                    Some(Variant::Str(s)) => parse_vba_numeric(s, self.formula_locale).is_some(),
                     _ => false,
                 };
                 Ok(Variant::Boolean(is_numeric))

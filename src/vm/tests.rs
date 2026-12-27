@@ -893,6 +893,34 @@ End Sub
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
 }
 
+#[test]
+fn vba_numeric_conversion_accepts_japanese_width_and_grouping() {
+    let program = parser::parse(
+        r#"
+Sub MySub()
+    Range("A1").Value = CDbl("１，２３４．５")
+    Range("A2").Value = CDbl("(￥1,234.5)")
+    Range("A3").Value = CInt(" １，２３４ ")
+    Range("A4").Value = IsNumeric("1,234円")
+    Range("A5").Value = "date:" & CStr(DateSerial(2026, 12, 3))
+    On Error Resume Next
+    n = CDbl("不明")
+    Range("A6").Value = Err.Number
+End Sub
+"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.formula_locale = formula::FormulaLocale::JaJp;
+    vm.run_sub(&program, "MySub").unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Float(1234.5));
+    assert_eq!(vm.get_cell(2, 1), Variant::Float(-1234.5));
+    assert_eq!(vm.get_cell(3, 1), Variant::Integer(1234));
+    assert_eq!(vm.get_cell(4, 1), Variant::Boolean(false));
+    assert_eq!(vm.get_cell(5, 1), Variant::Str("date:2026/12/03".into()));
+    assert_eq!(vm.get_cell(6, 1), Variant::Integer(13));
+}
+
 // ── Err.Number / Err.Description / Err.Clear / Err.Raise ────────────────
 
 #[test]
