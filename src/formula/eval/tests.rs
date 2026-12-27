@@ -2333,6 +2333,11 @@ fn test_floor_ceiling_mround() {
     approx(calc("=MROUND(6.05,0.1)", &c), 6.0);
     approx(calc("=MROUND(7.05,0.1)", &c), 7.1);
     approx(calc("=MROUND(0.15,0.1)", &c), 0.2);
+    approx(calc("=MROUND(1.15,0.1)", &c), 1.2);
+    approx(calc("=MROUND(-1.15,-0.1)", &c), -1.2);
+    approx(calc("=MROUND(3.15,0.1)", &c), 3.2);
+    approx(calc("=MROUND(0.7,0.2)", &c), 0.8);
+    approx(calc("=MROUND(1.1499999999999,0.1)", &c), 1.1);
     approx(calc("=MROUND(-7.05,-0.1)", &c), -7.1);
 }
 
