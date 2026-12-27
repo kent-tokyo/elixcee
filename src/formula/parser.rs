@@ -425,10 +425,6 @@ impl FormulaParser {
 
     fn parse_primary(&mut self) -> Result<FormulaExpr, String> {
         self.skip_ws();
-        if let Some(qualifier) = self.try_parse_sheet_qualifier()? {
-            let reference = self.parse_qualified_ref(qualifier)?;
-            return self.parse_reference_operators(reference);
-        }
         match self.peek() {
             Some('(') => {
                 self.advance();
@@ -488,10 +484,16 @@ impl FormulaParser {
         self.parse_reference_operators(expr)
     }
 
+    // Keep the sheet qualifier and reference temporaries out of the frame
+    // used for every nested parenthesized expression.
     #[inline(never)]
     fn parse_atom_with_operators(&mut self) -> Result<FormulaExpr, String> {
-        let atom = self.parse_atom()?;
-        self.parse_reference_operators(atom)
+        let reference = if let Some(qualifier) = self.try_parse_sheet_qualifier()? {
+            self.parse_qualified_ref(qualifier)?
+        } else {
+            self.parse_atom()?
+        };
+        self.parse_reference_operators(reference)
     }
 
     /// The rest of a reference union, `(A1:A3,B1:B3)`, after its first area.
@@ -2060,6 +2062,12 @@ mod tests {
 
     #[test]
     fn formula_limits_reject_excessive_nesting_before_stack_growth() {
+        let within_limit = format!(
+            "{}1{}",
+            "(".repeat(MAX_FORMULA_DEPTH),
+            ")".repeat(MAX_FORMULA_DEPTH)
+        );
+        assert!(matches!(parse(&within_limit), Ok(FormulaExpr::Number(1.0))));
         let input = format!(
             "{}1{}",
             "(".repeat(MAX_FORMULA_DEPTH + 1),
