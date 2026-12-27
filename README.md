@@ -139,7 +139,9 @@ and custom XML when lossless preservation is not available.
 
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
 `.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
-SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk` and `.dif`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.ods`.
+SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk` and `.dif`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.ods`/`.ots`/`.fods`;
+OpenDocument output keeps values, formulas, merged ranges and number, date
+and time formats.
 CSV values are typed as `elixcee convert` types them.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number

@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file, following the [
 ## [Unreleased]
 
 ### Added
+- Save as `.fods` (flat XML) and `.ots` (template).
+
+### Changed
+- `.ods` output keeps formulas, merged ranges and number, percentage, date
+  and time formats, and stores runs of empty rows and cells compactly. Line
+  breaks and repeated spaces in text survive.
+
+### Added
 - More input formats open directly: `.fods`, `.ots`, `.xlt`, `.xla`, `.xlam`,
   `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm` and SpreadsheetML 2003
   `.xml`. CSV and TSV values are typed as `elixcee convert` types them.

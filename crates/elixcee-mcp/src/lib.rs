@@ -732,8 +732,11 @@ impl Server {
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
-        if !matches!(extension.as_deref(), Some("xlsx" | "xlsm" | "ods")) {
-            return Err("save_workbook writes .xlsx, .xlsm or .ods files".into());
+        if !matches!(
+            extension.as_deref(),
+            Some("xlsx" | "xlsm" | "ods" | "ots" | "fods")
+        ) {
+            return Err("save_workbook writes .xlsx, .xlsm, .ods, .ots or .fods files".into());
         }
         let parent = absolute
             .parent()
@@ -903,7 +906,7 @@ impl Server {
             tools.push(json!({
                 "name": "save_workbook",
                 "title": "Save workbook",
-                "description": "Save an open workbook to .xlsx, .xlsm or .ods. The file is \
+                "description": "Save an open workbook to .xlsx, .xlsm, .ods, .ots or .fods. The file is \
                     checked by reading it back before it replaces anything. An existing file is \
                     only replaced when overwrite is true.",
                 "inputSchema": {

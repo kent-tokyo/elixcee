@@ -1531,7 +1531,10 @@ fn save_workbook_rejects_unsupported_output_extension() {
 
     assert_eq!(
         result,
-        Err("unsupported output extension; use .xlsx, .xlsm, or .ods".to_string())
+        Err(
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, or .fods"
+                .to_string()
+        )
     );
     assert!(!path.exists(), "unsupported output must not create a file");
 }

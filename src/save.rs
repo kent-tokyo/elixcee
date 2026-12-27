@@ -26,7 +26,7 @@ pub(super) fn save_workbook_impl(vm: &Vm, path: &str) -> Result<(), String> {
 
 pub(super) fn save_workbook_impl_with_sync(vm: &Vm, path: &str, sync: bool) -> Result<(), String> {
     validate_output_extension(path)?;
-    if path.to_lowercase().ends_with(".ods") {
+    if is_opendocument_path(path) {
         return save_ods_impl(vm, path);
     }
     save_xlsx_impl(vm, path, sync, false)
@@ -36,7 +36,7 @@ pub(super) fn save_workbook_impl_with_sync(vm: &Vm, path: &str, sync: bool) -> R
 /// headless reader before publishing it. Ordinary saves retain their lower-overhead path.
 pub(super) fn save_workbook_verified_impl(vm: &Vm, path: &str) -> Result<(), String> {
     validate_output_extension(path)?;
-    if path.to_lowercase().ends_with(".ods") {
+    if is_opendocument_path(path) {
         return save_ods_impl(vm, path);
     }
     save_xlsx_impl(vm, path, true, true)
@@ -54,12 +54,17 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
                 || extension.eq_ignore_ascii_case("xltx")
                 || extension.eq_ignore_ascii_case("xltm")
                 || extension.eq_ignore_ascii_case("ods")
+                || extension.eq_ignore_ascii_case("ots")
+                || extension.eq_ignore_ascii_case("fods")
         })
         .unwrap_or(false);
     if supported {
         Ok(())
     } else {
-        Err("unsupported output extension; use .xlsx, .xlsm, or .ods".to_string())
+        Err(
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .ods, .ots, or .fods"
+                .to_string(),
+        )
     }
 }
 
