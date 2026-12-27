@@ -6429,6 +6429,25 @@ fn dirty_formula_recalculation_keeps_range_dependencies_correct() {
 }
 
 #[test]
+fn index_range_tracks_formulas_between_its_endpoints() {
+    let mut vm = Vm::new();
+    vm.ensure_sheet("Data");
+    vm.write_rect("data", (1, 1), &[vec![Variant::Integer(4)]]);
+    vm.write_rect("data", (3, 1), &[vec![Variant::Integer(7)]]);
+    vm.write_rect("data", (4, 1), &[vec![Variant::Integer(8)]]);
+    vm.set_active_sheet("data").unwrap();
+    vm.set_cell_formula(2, 1, "=A1+1").unwrap();
+    vm.set_active_sheet("sheet1").unwrap();
+    vm.set_cell_formula(1, 1, "=SUM(Data!A1:INDEX(Data!A3:A4,2))")
+        .unwrap();
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(24));
+    vm.write_rect("data", (1, 1), &[vec![Variant::Integer(5)]]);
+    vm.recalculate_all().unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(26));
+}
+
+#[test]
 fn dirty_recalculation_matches_a_forced_full_formula_rescan() {
     let mut dirty = Vm::new();
     dirty.write_rect(

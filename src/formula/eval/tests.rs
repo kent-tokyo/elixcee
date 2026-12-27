@@ -6744,3 +6744,25 @@ fn exact_lookups_over_ranges_read_in_place() {
         Variant::Integer(3)
     );
 }
+
+#[test]
+fn sum_with_index_range_endpoint() {
+    let mut cells = CellMap::new();
+    for row in 1..=10 {
+        cells.insert(
+            (row, 1),
+            CellContent {
+                value: Variant::Integer(i64::from(row) + i64::from(row % 2) + 3),
+                formula: None,
+            },
+        );
+    }
+    assert_eq!(
+        calc("=SUM(A1:INDEX(A1:A10,4))", &cells),
+        Variant::Integer(24)
+    );
+    assert_eq!(
+        calc("=SUM(A1:INDEX(A1:A10,11))", &cells),
+        Variant::Error(ExcelError::Ref)
+    );
+}
