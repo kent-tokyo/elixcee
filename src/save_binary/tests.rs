@@ -121,3 +121,89 @@ fn xlsb_reads_back() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+fn xls_reads_back() {
+    let mut vm = workbook();
+    vm.cells_mut().remove(&(3, 1024)); // past column IV
+    let path = temporary("binary.xls");
+    save_workbook_impl(&vm, &path).unwrap();
+
+    let sheets = crate::reader::read_workbook(&path).unwrap();
+    let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["sheet1", "My Sheet", "日本"]);
+    let cells = &sheets[0].cells;
+    use crate::reader::SheetCell;
+    assert!(matches!(cells.get(&(1, 2)), Some(SheetCell::Str(s)) if s == "text"));
+    assert!(matches!(cells.get(&(2, 2)), Some(SheetCell::Bool(true))));
+    assert_eq!(sheets[0].merged_ranges, vec![((5, 5), (6, 6))]);
+    for (n, formula) in FORMULAS.iter().enumerate() {
+        // Functions added with Excel 2007 have no `.xls` form.
+        let newer = ["IFERROR", "COUNTIFS", "EDATE"]
+            .iter()
+            .any(|name| formula.starts_with(name));
+        let found = sheets[0].formulas.get(&(n as u32 + 1, 4));
+        assert_eq!(
+            found.map(String::as_str),
+            (!newer).then_some(*formula),
+            "row {}",
+            n + 1
+        );
+    }
+
+    let mut loaded = Vm::new();
+    loaded.load_workbook_file(&path).unwrap();
+    assert_eq!(
+        loaded.sheet_cell_number_format("sheet1", 2, 3),
+        Some("0.0%")
+    );
+    assert_eq!(
+        loaded.sheet_states.get("日本").map(|s| s.as_str()),
+        Some("hidden")
+    );
+
+    let mut oracle: calamine::Xls<_> = open_workbook(&path).unwrap();
+    assert_eq!(oracle.sheet_names(), ["sheet1", "My Sheet", "日本"]);
+    let formulas = oracle.worksheet_formula("sheet1").unwrap();
+    assert_eq!(
+        formulas.get_value((0, 3)).map(String::as_str),
+        Some("A1+A2")
+    );
+    if std::env::var_os("KEEP_XLSB").is_none() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn large_xls_parts_read_back_and_too_large_sheets_are_refused() {
+    // Enough text to split the string table, and enough bytes to need DIFAT
+    // sectors in the container.
+    let long = "長い文字列".repeat(3000);
+    let mut vm = Vm::new();
+    let cells = vm.cells_mut();
+    for row in 1..=300u32 {
+        cells.insert(
+            (row, 1),
+            vm::CellContent {
+                formula: None,
+                value: Variant::Str(format!("{row}{long}").into()),
+            },
+        );
+    }
+    let path = temporary("large.xls");
+    save_workbook_impl(&vm, &path).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 8_000_000);
+    let sheets = crate::reader::read_workbook(&path).unwrap();
+    use crate::reader::SheetCell;
+    assert!(matches!(
+        sheets[0].cells.get(&(300, 1)),
+        Some(SheetCell::Str(s)) if *s == format!("300{long}")
+    ));
+    let mut oracle: calamine::Xls<_> = open_workbook(&path).unwrap();
+    assert_eq!(oracle.worksheet_range("sheet1").unwrap().height(), 300);
+    let _ = std::fs::remove_file(&path);
+
+    vm.cells_mut().insert((65_537, 1), with_formula("1"));
+    let error = save_workbook_impl(&vm, &path).unwrap_err();
+    assert!(error.contains("65536"), "{error}");
+}

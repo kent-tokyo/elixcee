@@ -1532,7 +1532,7 @@ fn save_workbook_rejects_unsupported_output_extension() {
     assert_eq!(
         result,
         Err(
-            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
                 .to_string()
         )
     );

@@ -1,26 +1,38 @@
-//! Binary workbook output: `.xlsb` (and the model it shares with `.xls`).
+//! Binary workbook output: `.xlsb` and Excel 97-2003 `.xls`.
 //!
 //! Values, formulas, number formats, merged ranges and sheet visibility are
 //! written. A formula with no token form here (defined names, structured or
 //! external references, array constants, functions newer than the built-in
-//! table) is left out and its cached value kept.
+//! table) is left out and its cached value kept. An `.xls` sheet ends at row
+//! 65,536 and column IV; a workbook with more is refused.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
 
+mod cfb;
 mod formula;
+mod xls;
 mod xlsb;
 
-pub(super) fn is_binary_workbook_path(path: &str) -> bool {
+fn has_extension(path: &str, extension: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsb"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
+pub(super) fn is_binary_workbook_path(path: &str) -> bool {
+    has_extension(path, "xlsb") || has_extension(path, "xls")
 }
 
 pub(super) fn save_binary_impl(vm: &Vm, path: &str) -> Result<(), String> {
-    let data = xlsb::workbook_bytes(&Book::from_vm(vm)?)?;
+    let book = Book::from_vm(vm)?;
+    let data = if has_extension(path, "xls") {
+        xls::workbook_bytes(&book)?
+    } else {
+        xlsb::workbook_bytes(&book)?
+    };
     write_output_atomically(path, &data)
 }
 

@@ -182,10 +182,24 @@ impl Class {
     }
 }
 
-/// The token bytes of `formula` in an `.xlsb` workbook whose sheets are
-/// `sheets`, or `None` if it has no token form here. `extern_sheets` collects
+/// Which binary format the tokens are for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Biff {
+    /// `.xls`: 16-bit rows, 8-bit columns, Excel 97-2003 functions.
+    Biff8,
+    Xlsb,
+}
+
+/// Functions from this table index on are newer than `.xls`.
+const BIFF8_FUNCTIONS: usize = 380;
+/// The longest token stream a `.xls` cell formula holds.
+const BIFF8_MAX_TOKENS: usize = 1800;
+
+/// The token bytes of `formula` in a workbook of format `biff` whose sheets
+/// are `sheets`, or `None` if it has no token form here. `extern_sheets` collects
 /// the sheet spans the 3D tokens index into.
 pub(super) fn encode(
+    biff: Biff,
     formula: &str,
     sheets: &[&str],
     extern_sheets: &mut Vec<Span>,
@@ -197,6 +211,7 @@ pub(super) fn encode(
     let mut parser = Parser {
         chars: body.chars().collect(),
         at: 0,
+        biff,
         sheets,
         depth: 0,
         volatile: false,
@@ -210,11 +225,18 @@ pub(super) fn encode(
     if parser.volatile {
         out.extend_from_slice(&[0x19, 0x01, 0, 0]);
     }
-    emit(&node, Class::Value, false, &mut out, extern_sheets)?;
-    Some(out)
+    let mut tokens = Tokens {
+        biff,
+        out,
+        extern_sheets,
+    };
+    emit(&node, Class::Value, false, &mut tokens)?;
+    out = tokens.out;
+    (biff == Biff::Xlsb || out.len() <= BIFF8_MAX_TOKENS).then_some(out)
 }
 
 struct Parser<'a> {
+    biff: Biff,
     chars: Vec<char>,
     at: usize,
     sheets: &'a [&'a str],
@@ -534,16 +556,35 @@ impl Parser<'_> {
         self.reference(Some(span))
     }
 
+    fn max_row(&self) -> u32 {
+        match self.biff {
+            Biff::Biff8 => BIFF8_MAX_ROW,
+            Biff::Xlsb => MAX_ROW,
+        }
+    }
+
+    fn max_col(&self) -> u32 {
+        match self.biff {
+            Biff::Biff8 => BIFF8_MAX_COL,
+            Biff::Xlsb => MAX_COL,
+        }
+    }
+
+    fn holds(&self, corner: Corner) -> bool {
+        corner.row <= self.max_row() && corner.col <= self.max_col()
+    }
+
     /// `A1`, `A1:B2`, `A:B` or `1:3`.
     fn reference(&mut self, span: Option<Span>) -> Option<Node> {
         if let Some(node) = self.whole_lines(span) {
             return Some(node);
         }
-        let first = cell(&self.word())?;
+        let first = cell(&self.word()).filter(|&c| self.holds(c))?;
         let after = self.at;
         if self.chars.get(self.at) == Some(&':') {
             self.at += 1;
             if let Some(last) = cell(&self.word())
+                && self.holds(last)
                 && !matches!(self.chars.get(self.at), Some('(' | '!'))
             {
                 return Some(Node::Area(span, first, last));
@@ -567,18 +608,22 @@ impl Parser<'_> {
                     row_relative,
                     col_relative,
                 };
-                if let (Some((a, ar)), Some((b, br))) = (column(&first), column(&second)) {
+                if let (Some((a, ar)), Some((b, br))) = (column(&first), column(&second))
+                    && (self.biff == Biff::Xlsb || a.max(b) <= BIFF8_MAX_COL)
+                {
                     return Some(Node::Area(
                         span,
                         whole(0, a, false, ar),
-                        whole(MAX_ROW, b, false, br),
+                        whole(self.max_row(), b, false, br),
                     ));
                 }
-                if let (Some((a, ar)), Some((b, br))) = (row(&first), row(&second)) {
+                if let (Some((a, ar)), Some((b, br))) = (row(&first), row(&second))
+                    && (self.biff == Biff::Xlsb || a.max(b) <= BIFF8_MAX_ROW)
+                {
                     return Some(Node::Area(
                         span,
                         whole(a, 0, ar, false),
-                        whole(b, MAX_COL, br, false),
+                        whole(b, self.max_col(), br, false),
                     ));
                 }
             }
@@ -591,6 +636,9 @@ impl Parser<'_> {
         let upper = name.to_ascii_uppercase();
         let upper = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
         let index = FTAB.iter().position(|&(known, _)| known == upper)?;
+        if self.biff == Biff::Biff8 && index >= BIFF8_FUNCTIONS {
+            return None;
+        }
         if VOLATILE_FUNCTIONS.contains(&upper) {
             self.volatile = true;
         }
@@ -624,6 +672,8 @@ impl Parser<'_> {
 
 const MAX_ROW: u32 = 1_048_575;
 const MAX_COL: u32 = 16_383;
+const BIFF8_MAX_ROW: u32 = 65_535;
+const BIFF8_MAX_COL: u32 = 255;
 
 /// `$AB` as a 0-based column and whether it is relative.
 fn column(word: &str) -> Option<(u32, bool)> {
@@ -676,71 +726,60 @@ fn column_bits(corner: Corner) -> u16 {
 
 /// Writes `node` in postfix order. `class` is what its parent expects;
 /// `in_array` is set under a function that evaluates arrays.
-fn emit(
-    node: &Node,
-    class: Class,
-    in_array: bool,
-    out: &mut Vec<u8>,
-    extern_sheets: &mut Vec<Span>,
-) -> Option<()> {
+fn emit(node: &Node, class: Class, in_array: bool, tokens: &mut Tokens<'_>) -> Option<()> {
     let operand = if in_array { Class::Array } else { Class::Value };
-    let extern_index = |span: Span, list: &mut Vec<Span>| {
-        let at = list.iter().position(|&s| s == span).unwrap_or_else(|| {
-            list.push(span);
-            list.len() - 1
-        });
-        u16::try_from(at).ok()
-    };
     match node {
         Node::Number(value) => {
             if value.fract() == 0.0 && (0.0..=65_535.0).contains(value) {
-                out.push(0x1E);
-                out.extend_from_slice(&(*value as u16).to_le_bytes());
+                tokens.out.push(0x1E);
+                tokens.out.extend_from_slice(&(*value as u16).to_le_bytes());
             } else {
-                out.push(0x1F);
-                out.extend_from_slice(&value.to_le_bytes());
+                tokens.out.push(0x1F);
+                tokens.out.extend_from_slice(&value.to_le_bytes());
             }
         }
         Node::Text(text) => {
-            out.push(0x17);
+            tokens.out.push(0x17);
             let units: Vec<u16> = text.encode_utf16().collect();
-            out.extend_from_slice(&(units.len() as u16).to_le_bytes());
-            out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+            match tokens.biff {
+                Biff::Xlsb => tokens
+                    .out
+                    .extend_from_slice(&(units.len() as u16).to_le_bytes()),
+                // The length, then a flag for two-byte characters.
+                Biff::Biff8 => tokens.out.extend_from_slice(&[units.len() as u8, 1]),
+            }
+            tokens
+                .out
+                .extend(units.iter().flat_map(|u| u.to_le_bytes()));
         }
-        Node::Bool(value) => out.extend_from_slice(&[0x1D, u8::from(*value)]),
-        Node::Error(code) => out.extend_from_slice(&[0x1C, *code]),
-        Node::Missing => out.push(0x16),
+        Node::Bool(value) => tokens.out.extend_from_slice(&[0x1D, u8::from(*value)]),
+        Node::Error(code) => tokens.out.extend_from_slice(&[0x1C, *code]),
+        Node::Missing => tokens.out.push(0x16),
         Node::Ref(span, corner) => {
             match span {
-                Some(span) => {
-                    out.push(class.of(0x3A));
-                    out.extend_from_slice(&extern_index(*span, extern_sheets)?.to_le_bytes());
-                }
-                None => out.push(class.of(0x24)),
+                Some(span) => tokens.sheet_token(class.of(0x3A), *span)?,
+                None => tokens.out.push(class.of(0x24)),
             }
-            out.extend_from_slice(&corner.row.to_le_bytes());
-            out.extend_from_slice(&column_bits(*corner).to_le_bytes());
+            tokens.row(corner.row);
+            tokens.column(*corner);
         }
         Node::Area(span, first, last) => {
             match span {
-                Some(span) => {
-                    out.push(class.of(0x3B));
-                    out.extend_from_slice(&extern_index(*span, extern_sheets)?.to_le_bytes());
-                }
-                None => out.push(class.of(0x25)),
+                Some(span) => tokens.sheet_token(class.of(0x3B), *span)?,
+                None => tokens.out.push(class.of(0x25)),
             }
-            out.extend_from_slice(&first.row.to_le_bytes());
-            out.extend_from_slice(&last.row.to_le_bytes());
-            out.extend_from_slice(&column_bits(*first).to_le_bytes());
-            out.extend_from_slice(&column_bits(*last).to_le_bytes());
+            tokens.row(first.row);
+            tokens.row(last.row);
+            tokens.column(*first);
+            tokens.column(*last);
         }
         Node::Paren(inner) => {
-            emit(inner, class, in_array, out, extern_sheets)?;
-            out.push(0x15);
+            emit(inner, class, in_array, tokens)?;
+            tokens.out.push(0x15);
         }
         Node::Unary(token, inner) => {
-            emit(inner, operand, in_array, out, extern_sheets)?;
-            out.push(*token);
+            emit(inner, operand, in_array, tokens)?;
+            tokens.out.push(*token);
         }
         Node::Binary(token, left, right) => {
             // The range operator takes references.
@@ -749,9 +788,9 @@ fn emit(
             } else {
                 operand
             };
-            emit(left, side, in_array, out, extern_sheets)?;
-            emit(right, side, in_array, out, extern_sheets)?;
-            out.push(*token);
+            emit(left, side, in_array, tokens)?;
+            emit(right, side, in_array, tokens)?;
+            tokens.out.push(*token);
         }
         Node::Call(index, args) => {
             let (name, count) = FTAB[*index];
@@ -762,20 +801,53 @@ fn emit(
                 Class::Reference
             };
             for arg in args {
-                emit(arg, argument, array, out, extern_sheets)?;
+                emit(arg, argument, array, tokens)?;
             }
             let result = match class {
                 Class::Reference if !REFERENCE_FUNCTIONS.contains(&name) => Class::Value,
                 other => other,
             };
             if count < 128 && !OPTIONAL_ARGUMENTS.contains(&name) {
-                out.push(result.of(0x21));
+                tokens.out.push(result.of(0x21));
             } else {
-                out.push(result.of(0x22));
-                out.push(args.len() as u8);
+                tokens.out.push(result.of(0x22));
+                tokens.out.push(args.len() as u8);
             }
-            out.extend_from_slice(&(*index as u16).to_le_bytes());
+            tokens.out.extend_from_slice(&(*index as u16).to_le_bytes());
         }
     }
     Some(())
+}
+
+struct Tokens<'a> {
+    biff: Biff,
+    out: Vec<u8>,
+    extern_sheets: &'a mut Vec<Span>,
+}
+
+impl Tokens<'_> {
+    /// A 3D token and the index of the sheets it names.
+    fn sheet_token(&mut self, token: u8, span: Span) -> Option<()> {
+        let list = &mut self.extern_sheets;
+        let at = list.iter().position(|&s| s == span).unwrap_or_else(|| {
+            list.push(span);
+            list.len() - 1
+        });
+        self.out.push(token);
+        self.out
+            .extend_from_slice(&u16::try_from(at).ok()?.to_le_bytes());
+        Some(())
+    }
+
+    fn row(&mut self, row: u32) {
+        match self.biff {
+            Biff::Biff8 => self.out.extend_from_slice(&(row as u16).to_le_bytes()),
+            Biff::Xlsb => self.out.extend_from_slice(&row.to_le_bytes()),
+        }
+    }
+
+    fn column(&mut self, corner: Corner) {
+        self.out
+            .extend_from_slice(&column_bits(corner).to_le_bytes());
+    }
 }

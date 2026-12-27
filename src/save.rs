@@ -71,6 +71,7 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
                 || extension.eq_ignore_ascii_case("ots")
                 || extension.eq_ignore_ascii_case("fods")
                 || extension.eq_ignore_ascii_case("xlsb")
+                || extension.eq_ignore_ascii_case("xls")
                 || (cfg!(not(target_family = "wasm"))
                     && ["csv", "tsv", "tab", "txt", "html", "htm", "xml"]
                         .iter()
@@ -81,7 +82,7 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(
-            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
                 .to_string(),
         )
     }

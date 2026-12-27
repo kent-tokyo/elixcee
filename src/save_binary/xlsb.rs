@@ -5,6 +5,7 @@ use std::io::{Cursor, Write};
 use zip::CompressionMethod;
 use zip::write::ZipWriter;
 
+use super::formula::Biff;
 use super::*;
 
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -232,7 +233,7 @@ fn sheet_part<'a>(
         let tokens = content
             .formula
             .as_deref()
-            .and_then(|text| formula::encode(text, sheet_names, extern_sheets));
+            .and_then(|text| formula::encode(Biff::Xlsb, text, sheet_names, extern_sheets));
         // The record of a constant; a formula's is 8 to 11 in the same order.
         let kind: u16 = match &content.value {
             Variant::Integer(n) => {
