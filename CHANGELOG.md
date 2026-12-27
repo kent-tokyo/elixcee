@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file, following the [
 
 ### Added
 - Save as `.fods` (flat XML) and `.ots` (template).
+- Save as `.xlsb`: values, formulas, number formats, merged ranges and sheet
+  visibility.
 - Save as `.csv`, `.tsv`, `.html` and SpreadsheetML 2003 `.xml`, and
   `elixcee convert` between any readable and writable formats.
 

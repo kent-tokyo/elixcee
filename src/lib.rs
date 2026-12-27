@@ -31,6 +31,7 @@ mod py_vm;
 #[cfg(feature = "python")]
 mod py_vm_support;
 mod save;
+mod save_binary;
 mod save_chart;
 mod save_cols;
 mod save_drawing;
@@ -55,6 +56,7 @@ pub use py_vm::*;
 #[cfg(feature = "python")]
 use py_vm_support::*;
 pub use save::*;
+use save_binary::*;
 use save_chart::*;
 use save_cols::*;
 use save_drawing::*;

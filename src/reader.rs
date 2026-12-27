@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use elixcee_types::{ExcelError, Text};
 use zip::ZipArchive;
 
-mod biff_ftab;
+pub(crate) mod biff_ftab;
 mod cfb;
 pub(crate) mod fast_values;
 mod foreign;

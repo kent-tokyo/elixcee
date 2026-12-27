@@ -139,12 +139,17 @@ and custom XML when lossless preservation is not available.
 
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
 `.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
-SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk` and `.dif`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.ods`/`.ots`/`.fods`,
+SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk` and `.dif`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.ods`/`.ots`/`.fods`,
 `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and SpreadsheetML `.xml`;
 CSV, TSV, HTML and SpreadsheetML output hold cached values only (CSV, TSV and
 HTML the active sheet), and `elixcee convert` converts between any of these
 formats. OpenDocument output keeps values, formulas, merged ranges and number, date
 and time formats.
+`.xlsb` output keeps values, formulas, number formats, merged ranges and sheet
+visibility, and nothing else (no other styles, column widths, defined names,
+charts or VBA project). A formula that uses a defined name, a table or external
+reference, an array constant or a function newer than Excel 2007 is saved as its
+cached value.
 CSV values are typed as `elixcee convert` types them.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
