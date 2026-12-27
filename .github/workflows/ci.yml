@@ -189,6 +189,7 @@ jobs:
           python -I tests/python/test_implicit_intersection.py
           python -I tests/python/test_formula_parity.py
           python -I tests/python/test_stub_parity.py
+          python -I tests/python/test_formula_locale.py
           python -I tests/python/test_sheet_authoring.py
           python -I tests/python/test_sort_range.py
           python -I tests/python/test_openpyxl_compat.py

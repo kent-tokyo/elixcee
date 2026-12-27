@@ -767,12 +767,13 @@ pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         Variant::Error(error) => return Ok(Variant::Error(error)),
         other => to_str(&other),
     };
-    // A date/time format applied to a serial outside Excel's date range.
+    let format =
+        crate::formula::numfmt::NumberFormat::parse(&fmt, crate::formula::current_locale());
     let number = |n: f64| {
         if fmt == "@" {
             return Some(crate::formula::numfmt::general(n));
         }
-        let text = crate::formula::numfmt::format_number_checked(n, &fmt)?;
+        let text = format.as_ref()?.number(n)?;
         // A negative number that rounds to zero shows no sign.
         let zero = !text.bytes().any(|b| matches!(b, b'1'..=b'9'));
         Some(match text.strip_prefix('-') {
@@ -782,6 +783,7 @@ pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     };
     let text = match value {
         Variant::Error(error) => return Ok(Variant::Error(error)),
+        _ if format.is_none() => return Ok(Variant::Error(ExcelError::Value)),
         Variant::Integer(n) => number(n as f64),
         Variant::Float(f) => number(f),
         Variant::Date(d) => number(d as f64),
@@ -790,7 +792,7 @@ pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         // Numeric text is formatted as the number it spells, like Excel.
         Variant::Str(s) => match s.trim().parse::<f64>() {
             Ok(n) => number(n),
-            Err(_) => Some(crate::formula::numfmt::format_text(&s, &fmt)),
+            Err(_) => format.as_ref().map(|format| format.text(&s)),
         },
         Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
             return Ok(Variant::Error(ExcelError::Value));

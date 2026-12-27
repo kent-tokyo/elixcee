@@ -410,6 +410,7 @@ pub struct Vm {
     /// fallback to the flat type namespace.
     current_module_scope: Option<String>,
     pub calc_mode: CalculationMode,
+    formula_locale: formula::FormulaLocale,
     /// Whether explicit event dispatch is enabled. This mirrors
     /// `Application.EnableEvents`; events are never inferred from ordinary
     /// cell writes, so callers must opt into `run_event` explicitly.
@@ -1171,6 +1172,7 @@ impl Vm {
             module_object_types: HashMap::new(),
             current_module_scope: None,
             calc_mode: CalculationMode::Automatic,
+            formula_locale: formula::FormulaLocale::default(),
             enable_events: true,
             error_on_msgbox: false,
             print_msgbox: false,

@@ -402,10 +402,12 @@ impl Vm {
             .iter()
             .position(|name| name == &self.active_sheet)
             .map_or(1, |index| index + 1);
-        formula::with_deadline(self.deadline, || {
-            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
-                formula::with_caller_cell(row, col, || {
-                    formula::evaluate_formula(expr, self.cells())
+        formula::with_locale(self.formula_locale, || {
+            formula::with_deadline(self.deadline, || {
+                formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                    formula::with_caller_cell(row, col, || {
+                        formula::evaluate_formula(expr, self.cells())
+                    })
                 })
             })
         })
