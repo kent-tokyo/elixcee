@@ -122,23 +122,35 @@ fn test_engineering_bitwise_and_error_functions() {
         Variant::Float(value) => assert!((value - 1.0).abs() < 1e-12),
         other => panic!("ERFC: {:?}", other),
     }
-    assert_eq!(calc("=BESSELJ(0,0)", &c), Variant::Integer(1));
-    match calc("=BESSELJ(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.7651976865579666).abs() < 1e-12),
-        other => panic!("BESSELJ: {:?}", other),
+    for (formula, expected) in [
+        ("=BESSELJ(0,0)", 1.00000000283141),
+        ("=BESSELJ(1,0)", 0.765197683755),
+        ("=BESSELI(1,0)", 1.266065848034),
+        ("=BESSELY(1,0)", 0.088256971398),
+        ("=BESSELK(1,0)", 0.421024421083),
+        ("=BESSELJ(1.9,2)", 0.3299258286697852),
+        ("=BESSELJ(-1.5,1.75)", -0.557936507891),
+    ] {
+        let value = calc(formula, &c);
+        assert!(
+            matches!(value, Variant::Float(n) if (n - expected).abs() < 1e-11),
+            "{formula}: {value:?}"
+        );
     }
     assert_eq!(calc("=BESSELI(0,0)", &c), Variant::Integer(1));
-    match calc("=BESSELI(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 1.2660658777520084).abs() < 1e-12),
-        other => panic!("BESSELI: {:?}", other),
-    }
-    match calc("=BESSELY(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.08825696421567696).abs() < 1e-12),
-        other => panic!("BESSELY: {:?}", other),
-    }
-    match calc("=BESSELK(1,0)", &c) {
-        Variant::Float(value) => assert!((value - 0.42102443824070834).abs() < 1e-12),
-        other => panic!("BESSELK: {:?}", other),
+    assert_eq!(calc("=BESSELK(706,0)", &c), Variant::Integer(0));
+    for formula in [
+        "=BESSELJ(1,-0.5)",
+        "=BESSELJ(1E-120,2)",
+        "=BESSELI(709.71,0)",
+        "=BESSELY(0,0)",
+        "=BESSELK(-1,0)",
+    ] {
+        assert_eq!(
+            calc(formula, &c),
+            Variant::Error(ExcelError::Num),
+            "{formula}"
+        );
     }
     assert_eq!(
         calc("=BITLSHIFT(281474976710655,1)", &c),

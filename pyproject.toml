@@ -43,6 +43,7 @@ features = ["python", "legacy-formats"]
 # Include the type stub so IDEs see it when the package is installed.
 include = [
     { path = "elixcee.pyi", format = ["sdist", "wheel"] },
+    { path = "THIRD_PARTY_NOTICES.md", format = ["sdist", "wheel"] },
     { path = "src/python/*.pyi", format = "sdist" },
     { path = "*.pyi", from = "out-dir", to = "elixcee/" },
 ]

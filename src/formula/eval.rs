@@ -26,6 +26,7 @@ use std::rc::Rc;
 mod aggregate;
 mod arrays;
 mod basic;
+mod bessel;
 mod combinatorics;
 mod database;
 mod datetime;
@@ -1097,10 +1098,10 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "GESTEP" => func_gestep(args, cells),
         "ERF" | "ERF.PRECISE" => func_erf(args, cells),
         "ERFC" | "ERFC.PRECISE" => func_erfc(args, cells),
-        "BESSELJ" => func_bessel(args, cells, false),
-        "BESSELI" => func_bessel(args, cells, true),
-        "BESSELY" => func_bessel_second_kind(args, cells, false),
-        "BESSELK" => func_bessel_second_kind(args, cells, true),
+        "BESSELJ" => bessel::evaluate_bessel(args, cells, bessel::BesselKind::J),
+        "BESSELI" => bessel::evaluate_bessel(args, cells, bessel::BesselKind::I),
+        "BESSELY" => bessel::evaluate_bessel(args, cells, bessel::BesselKind::Y),
+        "BESSELK" => bessel::evaluate_bessel(args, cells, bessel::BesselKind::K),
         "DEC2BIN" => func_dec_to_radix(args, cells, 2),
         "DEC2HEX" => func_dec_to_radix(args, cells, 16),
         "DEC2OCT" => func_dec_to_radix(args, cells, 8),
