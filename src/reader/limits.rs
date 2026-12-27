@@ -276,6 +276,7 @@ pub(super) fn validate_zip_archive_with_budget<R: Read + Seek>(
 /// [`validate_zip_archive_with_budget`] for a caller that reads only `part`:
 /// the entry count, paths and compression ratios of the whole archive are
 /// checked, but only `part` is held to the size limits.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn validate_zip_listing<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     part: &str,
