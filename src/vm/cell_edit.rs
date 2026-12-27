@@ -28,12 +28,7 @@ impl Vm {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
         self.charge_retained(&value)?;
-        // A cell cannot hold Null: `Range.Value = Null` leaves it empty in Excel
-        let value = if matches!(value, Variant::Null) {
-            Variant::Empty
-        } else {
-            value
-        };
+        let value = worksheet_scalar(value);
         self.record_cell_edit_history(
             sheet,
             Rect {
@@ -197,13 +192,13 @@ impl Vm {
         let mut array_index = 0;
         let mut next = || CellContent {
             formula: None,
-            value: match incoming {
+            value: worksheet_scalar(match incoming {
                 Some(values) => {
                     array_index += 1;
                     values[array_index - 1].clone()
                 }
                 None => value.clone(),
-            },
+            }),
         };
         for row in area.start_row..=area.end_row {
             // A row written before is overwritten in place.
@@ -579,5 +574,14 @@ impl Vm {
             .insert(name.to_ascii_lowercase(), address.to_string());
         self.workbook_formula_structure_dirty = true;
         Ok(())
+    }
+}
+
+// Worksheets store binary numbers and blanks. Currency and Null are VBA subtypes.
+fn worksheet_scalar(value: Variant) -> Variant {
+    match value {
+        Variant::Currency(value) => Variant::Float(elixcee_types::currency_to_f64(value)),
+        Variant::Null => Variant::Empty,
+        other => other,
     }
 }

@@ -68,6 +68,7 @@ pub fn json_string(s: &str) -> String {
 pub fn variant_to_json(v: &Variant) -> String {
     match v {
         Variant::Integer(n) => n.to_string(),
+        Variant::Currency(_) => v.to_string(),
         Variant::Float(f) if f.is_finite() => f.to_string(),
         // NaN/Infinity aren't valid JSON number literals — fall back to a
         // quoted label rather than emitting invalid JSON.

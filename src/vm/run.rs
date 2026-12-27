@@ -431,6 +431,7 @@ impl Vm {
         // one — call_sub_def pushes the entrypoint's own frame below, so
         // this only needs to be empty, not seeded.
         self.call_stack.clear();
+        self.currency_locals.clear();
         self.option_base = program.option_base;
         self.option_compare = program.option_compare;
         self.option_compare_by_module.clear();
@@ -654,6 +655,7 @@ impl Vm {
         self.deferred_gc_error = None;
         self.instruction_count = 0;
         self.call_stack.clear();
+        self.currency_locals.clear();
         self.check_variable_budget()?;
         // Real VBA scopes `Option Base` per module; this codebase's `Vm`
         // is a single flat namespace across every loaded module (same

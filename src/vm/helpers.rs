@@ -643,7 +643,8 @@ pub(super) fn make_record_default(
         .map(|(name, vba_type)| {
             let default = match vba_type.as_str() {
                 "integer" | "long" | "longlong" | "byte" => Variant::Integer(0),
-                "single" | "double" | "currency" | "decimal" => Variant::Float(0.0),
+                "currency" => Variant::Currency(0),
+                "single" | "double" | "decimal" => Variant::Float(0.0),
                 "boolean" => Variant::Boolean(false),
                 "string" => Variant::Str(String::new().into()),
                 other => {

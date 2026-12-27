@@ -942,6 +942,7 @@ pub(super) fn vba_to_str(v: &Variant) -> String {
         Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
         Variant::Float(f) => f.to_string(),
+        Variant::Currency(_) => v.to_string(),
         Variant::Boolean(b) => {
             if *b {
                 "True".into()

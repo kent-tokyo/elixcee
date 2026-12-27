@@ -351,6 +351,10 @@ impl Vm {
             Expr::UnaryMinus(inner) => match self.eval_expr(inner)? {
                 Variant::Integer(n) => Ok(Variant::Integer(-n)),
                 Variant::Float(f) => Ok(Variant::Float(-f)),
+                Variant::Currency(value) => value
+                    .checked_neg()
+                    .map(Variant::Currency)
+                    .ok_or_else(|| "Overflow".to_string()),
                 // Same documented rule as binary `-`: "If one or both
                 // expressions are Null expressions, result is Null."
                 Variant::Null => Ok(Variant::Null),

@@ -1817,6 +1817,63 @@ fn declared_currency_coercion_keeps_four_decimal_places() {
 }
 
 #[test]
+fn currency_preserves_fixed_point_values_and_saves_numeric_cells() {
+    let vm = run(r#"Sub MySub()
+Dim money As Currency
+before = TypeName(money) & ":" & CStr(money)
+money = "1.23455"
+other = CCur("0.0002")
+total = money + other
+mixed = money + CDbl(2)
+product = money * 2
+quotient = money / 2
+negative = -money
+absolute = Abs(negative)
+subtype = VarType(money)
+numeric = IsNumeric(money)
+largest = CStr(CCur("922337203685477.5807"))
+smallest = CStr(CCur("-922337203685477.5808"))
+positive_tie = CCur("0.00005")
+negative_tie = CCur("-0.00015")
+Range("A1").Value2 = money
+Range("A2").Formula = "=A1+1"
+On Error Resume Next
+other = CCur("922337203685477.5808")
+overflow_code = Err.Number
+End Sub"#);
+    assert_eq!(vm.variables["before"], Variant::Str("Currency:0".into()));
+    assert_eq!(vm.variables["total"], Variant::Currency(12_348));
+    assert_eq!(vm.variables["mixed"], Variant::Currency(32_346));
+    assert_eq!(vm.variables["product"], Variant::Currency(24_692));
+    assert_eq!(vm.variables["quotient"], Variant::Float(0.6173));
+    assert_eq!(vm.variables["negative"], Variant::Currency(-12_346));
+    assert_eq!(vm.variables["absolute"], Variant::Currency(12_346));
+    assert_eq!(vm.variables["subtype"], Variant::Integer(6));
+    assert_eq!(vm.variables["numeric"], Variant::Boolean(true));
+    assert_eq!(
+        vm.variables["largest"],
+        Variant::Str("922337203685477.5807".into())
+    );
+    assert_eq!(
+        vm.variables["smallest"],
+        Variant::Str("-922337203685477.5808".into())
+    );
+    assert_eq!(vm.variables["positive_tie"], Variant::Currency(0));
+    assert_eq!(vm.variables["negative_tie"], Variant::Currency(-2));
+    assert_eq!(vm.variables["overflow_code"], Variant::Integer(6));
+
+    let file = std::env::temp_dir().join(format!("elixcee-currency-{}.xlsx", std::process::id()));
+    let path = file.to_str().unwrap();
+    crate::save_workbook(&vm, path).unwrap();
+    let mut reloaded = Vm::new();
+    let loaded = reloaded.load_workbook_file(path);
+    std::fs::remove_file(file).unwrap();
+    loaded.unwrap();
+    assert_eq!(reloaded.get_cell(1, 1), Variant::Float(1.2346));
+    assert_eq!(reloaded.get_cell(2, 1), Variant::Float(2.2346));
+}
+
+#[test]
 fn declared_string_rejects_null_instead_of_coercing_to_empty() {
     let source =
         "Sub Capture(value As String)\nEnd Sub\nSub MySub()\n    Call Capture(Null)\nEnd Sub\n";

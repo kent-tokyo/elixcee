@@ -541,7 +541,7 @@ pub(super) fn merge_rects_have_cell(rects: &[MergeRect], row: u32, col: u32) -> 
 
 pub(super) fn special_value_matches(value: &Variant, mask: i64) -> bool {
     let bit = match value {
-        Variant::Integer(_) | Variant::Float(_) | Variant::Date(_) => 1,
+        Variant::Integer(_) | Variant::Float(_) | Variant::Currency(_) | Variant::Date(_) => 1,
         Variant::Str(_) => 2,
         Variant::Boolean(_) => 4,
         Variant::Error(_) => 16,
@@ -1021,6 +1021,7 @@ pub(super) fn normalize_optional_args(
 pub(super) fn coerce_declared_argument(
     value: Variant,
     type_name: Option<&str>,
+    locale: formula::FormulaLocale,
 ) -> Result<Variant, String> {
     let Some(type_name) = type_name else {
         return Ok(value);
@@ -1050,13 +1051,7 @@ pub(super) fn coerce_declared_argument(
             Ok(Variant::Integer(integer))
         }
         "single" | "double" | "decimal" => Ok(Variant::Float(to_f64(&value)?)),
-        "currency" => {
-            // Variant currently stores Currency as f64. Keep the documented
-            // four-decimal Currency scale at the typed boundary rather than
-            // silently retaining arbitrary binary-float precision.
-            let scaled = (to_f64(&value)? * 10_000.0).round_ties_even();
-            Ok(Variant::Float(scaled / 10_000.0))
-        }
+        "currency" => coerce_currency(&value, locale),
         "date" => match value {
             Variant::Date(serial) => Ok(Variant::Date(serial)),
             Variant::Integer(serial) => Ok(Variant::Date(serial)),
@@ -1815,6 +1810,7 @@ pub struct CommentSpec {
 #[derive(Clone, Default)]
 pub(super) struct LocalFrame {
     pub(super) variables: HashMap<String, Variant>,
+    pub(super) currency_locals: HashSet<String>,
     pub(super) object_variables: HashMap<String, ObjectRef>,
     pub(super) object_variable_types: HashMap<String, String>,
     pub(super) object_arrays: HashMap<String, ObjectArray>,

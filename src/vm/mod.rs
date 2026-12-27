@@ -393,6 +393,7 @@ pub struct Vm {
     /// Whether `sheet_code_names` reflects the loaded workbook yet.
     sheet_code_names_loaded: bool,
     pub variables: HashMap<String, Variant>,
+    currency_locals: HashSet<String>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
     /// through the ordinary mutable-variable path.
@@ -1163,6 +1164,7 @@ impl Vm {
             sheet_code_names: HashMap::new(),
             sheet_code_names_loaded: false,
             variables: HashMap::new(),
+            currency_locals: HashSet::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
             module_object_variables: HashMap::new(),

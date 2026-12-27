@@ -611,6 +611,7 @@ pub(super) fn func_type_fn(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         Variant::Integer(_)
         | Variant::Float(_)
         | Variant::Date(_)
+        | Variant::Currency(_)
         | Variant::Empty
         | Variant::Null => 1,
         Variant::Str(_) => 2,

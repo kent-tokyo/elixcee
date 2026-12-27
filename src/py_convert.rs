@@ -89,6 +89,11 @@ pub(super) fn variant_to_py(py: Python<'_>, v: &Variant) -> Py<PyAny> {
     match v {
         Variant::Integer(n) => (*n).into_pyobject(py).unwrap().into_any().unbind(),
         Variant::Float(f) => (*f).into_pyobject(py).unwrap().into_any().unbind(),
+        Variant::Currency(value) => elixcee_types::currency_to_f64(*value)
+            .into_pyobject(py)
+            .unwrap()
+            .into_any()
+            .unbind(),
         Variant::Str(s) => s.as_str().into_pyobject(py).unwrap().into_any().unbind(),
         Variant::Boolean(b) => {
             let borrowed = (*b).into_pyobject(py).unwrap();

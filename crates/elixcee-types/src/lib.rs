@@ -84,6 +84,8 @@ impl std::str::FromStr for ExcelError {
 pub enum Variant {
     Integer(i64),
     Float(f64),
+    /// VBA Currency, stored as a signed integer in units of 0.0001.
+    Currency(i64),
     Str(Text),
     Boolean(bool),
     Date(i64),         // Excel serial date — displays as "YYYY-MM-DD"
@@ -207,6 +209,12 @@ impl SpillRect {
             && self.origin_col as u64 <= other_end_col
             && other.origin_col as u64 <= self_end_col
     }
+}
+
+pub const CURRENCY_SCALE: i64 = 10_000;
+
+pub fn currency_to_f64(scaled: i64) -> f64 {
+    scaled as f64 / CURRENCY_SCALE as f64
 }
 
 impl Variant {
@@ -356,6 +364,17 @@ impl std::fmt::Display for Variant {
         match self {
             Variant::Integer(n) => write!(f, "{}", n),
             Variant::Float(v) => write!(f, "{}", v),
+            Variant::Currency(scaled) => {
+                let magnitude = scaled.unsigned_abs();
+                let scale = CURRENCY_SCALE as u64;
+                let sign = if *scaled < 0 { "-" } else { "" };
+                write!(f, "{sign}{}", magnitude / scale)?;
+                if magnitude % scale != 0 {
+                    let digits = format!("{:04}", magnitude % scale);
+                    write!(f, ".{}", digits.trim_end_matches('0'))?;
+                }
+                Ok(())
+            }
             Variant::Str(s) => write!(f, "{}", s),
             Variant::Boolean(b) => write!(f, "{}", if *b { "True" } else { "False" }),
             Variant::Date(s) => write!(f, "{}", serial_to_display(*s)),

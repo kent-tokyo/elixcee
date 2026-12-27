@@ -220,6 +220,10 @@ impl Vm {
                         self.current_module_scope.as_deref(),
                     );
                     self.variables.insert(var.clone(), record);
+                } else if type_name == "currency" {
+                    if self.currency_locals.insert(var.clone()) {
+                        self.variables.insert(var.clone(), Variant::Currency(0));
+                    }
                 } else if matches!(
                     type_name.as_str(),
                     "object"

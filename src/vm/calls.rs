@@ -55,7 +55,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<Variant, String> {
-        coerce_declared_argument(value, type_name).map_err(|message| {
+        coerce_declared_argument(value, type_name, self.formula_locale).map_err(|message| {
             self.argument_failure(
                 procedure,
                 position,
@@ -547,7 +547,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<(), String> {
-        let value = coerce_declared_argument(value, type_name)?;
+        let value = coerce_declared_argument(value, type_name, self.formula_locale)?;
         self.assign_byref_target(target, value)
     }
 

@@ -403,6 +403,7 @@ impl Vm {
     pub(super) fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
         LocalFrame {
             variables: std::mem::replace(&mut self.variables, frame.variables),
+            currency_locals: std::mem::replace(&mut self.currency_locals, frame.currency_locals),
             object_variables: std::mem::replace(&mut self.object_variables, frame.object_variables),
             object_variable_types: std::mem::replace(
                 &mut self.object_variable_types,

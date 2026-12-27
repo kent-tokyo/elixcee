@@ -441,6 +441,11 @@ impl Vm {
                 name
             ));
         }
+        let value = if !self.currency_locals.is_empty() && self.currency_locals.contains(name) {
+            coerce_currency(&value, self.formula_locale)?
+        } else {
+            value
+        };
         // Reassigning a local is the common case: reuse its key.
         if let Some(slot) = self.variables.get_mut(name) {
             *slot = value;
@@ -517,7 +522,8 @@ impl Vm {
     pub(super) fn default_module_variable(type_name: Option<&str>) -> Variant {
         match type_name.unwrap_or("variant").to_lowercase().as_str() {
             "byte" | "integer" | "long" | "longlong" => Variant::Integer(0),
-            "single" | "double" | "currency" | "decimal" => Variant::Float(0.0),
+            "currency" => Variant::Currency(0),
+            "single" | "double" | "decimal" => Variant::Float(0.0),
             "date" => Variant::Date(0),
             "boolean" => Variant::Boolean(false),
             "string" => Variant::Str(String::new().into()),
@@ -602,7 +608,11 @@ impl Vm {
         let scope = program.module_name.as_ref().map(|name| name.to_lowercase());
         for constant in &program.module_constants {
             let value = self.eval_expr(&constant.value)?;
-            let value = coerce_declared_argument(value, constant.type_name.as_deref())?;
+            let value = coerce_declared_argument(
+                value,
+                constant.type_name.as_deref(),
+                self.formula_locale,
+            )?;
             self.check_variant_budget(&value)?;
             self.module_constants
                 .insert((scope.clone(), constant.name.clone()), value);

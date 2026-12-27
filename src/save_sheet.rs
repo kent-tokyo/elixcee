@@ -814,6 +814,16 @@ pub(super) fn xlsx_cell_xml<'a, W: XmlSink>(
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), f)?;
             Ok(true)
         }
+        Variant::Currency(value) => {
+            write_cell_value(
+                out,
+                cell_ref,
+                s_attr.as_deref(),
+                f_tag.as_deref(),
+                elixcee_types::currency_to_f64(*value),
+            )?;
+            Ok(true)
+        }
         Variant::Date(s) => {
             write_cell_value(out, cell_ref, s_attr.as_deref(), f_tag.as_deref(), s)?;
             Ok(true)

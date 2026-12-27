@@ -163,14 +163,10 @@ impl Vm {
                 let factor = 10f64.powi(digits);
                 Ok(as_int_if_whole((f * factor).round_ties_even() / factor))
             }
-            "ccur" => {
-                // Currency keeps four decimal places, rounding half to even
-                let f = coerce_vba_numeric(
-                    vals.first().ok_or("CCur requires 1 argument")?,
-                    self.formula_locale,
-                )?;
-                Ok(as_int_if_whole((f * 10_000.0).round_ties_even() / 10_000.0))
-            }
+            "ccur" => coerce_currency(
+                vals.first().ok_or("CCur requires 1 argument")?,
+                self.formula_locale,
+            ),
             "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
             "atn" | "sin" | "cos" | "tan" => {
                 let f = to_f64(vals.first().ok_or("Atn/Sin/Cos/Tan requires 1 argument")?)?;
@@ -305,7 +301,14 @@ impl Vm {
                 if matches!(vals.first(), Some(Variant::Null)) {
                     return Ok(Variant::Null);
                 }
-                let f = to_f64(vals.first().ok_or("Abs requires 1 argument")?)?;
+                let v = vals.first().ok_or("Abs requires 1 argument")?;
+                if let Variant::Currency(value) = v {
+                    return value
+                        .checked_abs()
+                        .map(Variant::Currency)
+                        .ok_or_else(|| "Overflow".to_string());
+                }
+                let f = to_f64(v)?;
                 Ok(as_int_if_whole(f.abs()))
             }
             "sqr" => {
@@ -339,9 +342,12 @@ impl Vm {
             }
             "isnumeric" => {
                 let is_numeric = match vals.first() {
-                    Some(Variant::Integer(_)) | Some(Variant::Float(_)) | Some(Variant::Empty) => {
-                        true
-                    }
+                    Some(
+                        Variant::Integer(_)
+                        | Variant::Float(_)
+                        | Variant::Currency(_)
+                        | Variant::Empty,
+                    ) => true,
                     Some(Variant::Str(s)) => parse_vba_numeric(s, self.formula_locale).is_some(),
                     _ => false,
                 };
@@ -712,6 +718,7 @@ impl Vm {
                 let name = match vals.first().ok_or("TypeName requires 1 argument")? {
                     Variant::Integer(_) => "Long",
                     Variant::Float(_) => "Double",
+                    Variant::Currency(_) => "Currency",
                     Variant::Str(_) => "String",
                     Variant::Boolean(_) => "Boolean",
                     Variant::Date(_) => "Date",
@@ -728,6 +735,7 @@ impl Vm {
                     Variant::Empty => 0,
                     Variant::Null => 1,                               // vbNull
                     Variant::Integer(_) => 3,                         // vbLong
+                    Variant::Currency(_) => 6,                        // vbCurrency
                     Variant::Float(_) => 5,                           // vbDouble
                     Variant::Str(_) => 8,                             // vbString
                     Variant::Boolean(_) => 11,                        // vbBoolean

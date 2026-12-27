@@ -208,9 +208,9 @@ means the documented answer is wrong, not elixcee.
 
 The [roadmap cases](vba/roadmap-cases.json) cover 40 targeted VBA scenarios for
 copy and paste, number and date conversion, error handling, tables, and filters.
-Excel for Mac 16.108 recorded 39 matching cases with the Japanese locale.
-The recorded difference is the Variant subtype from `CCur`; the numeric
-result matches. The [reference outcomes](results/vba-roadmap-2026-12-27.jsonl)
+All 40 cases match the outcomes recorded in Excel for Mac 16.108 with the
+Japanese locale, including the Variant subtype returned by `CCur`. The
+[reference outcomes](results/vba-roadmap-2026-12-27.jsonl)
 are replayed in wheel CI.
 
 ```sh

@@ -97,6 +97,7 @@ pub(super) fn collect_direct_numeric_args(
             }
             Variant::Integer(value) => values.push(value as f64),
             Variant::Float(value) => values.push(value),
+            Variant::Currency(value) => values.push(elixcee_types::currency_to_f64(value)),
             _ => {}
         }
     }
@@ -123,6 +124,7 @@ pub(super) fn append_a_value(value: Variant, values: &mut Vec<f64>) -> Result<()
         Variant::Empty => {}
         Variant::Integer(n) => values.push(n as f64),
         Variant::Float(value) => values.push(value),
+        Variant::Currency(value) => values.push(elixcee_types::currency_to_f64(value)),
         Variant::Boolean(value) => values.push(if value { 1.0 } else { 0.0 }),
         Variant::Str(text) => values.push(text.parse::<f64>().unwrap_or(0.0)),
         Variant::Error(error) => return Err(error),
@@ -786,6 +788,7 @@ pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
         _ if format.is_none() => return Ok(Variant::Error(ExcelError::Value)),
         Variant::Integer(n) => number(n as f64),
         Variant::Float(f) => number(f),
+        Variant::Currency(value) => number(elixcee_types::currency_to_f64(value)),
         Variant::Date(d) => number(d as f64),
         Variant::Empty | Variant::Null => number(0.0),
         Variant::Boolean(b) => Some(if b { "TRUE" } else { "FALSE" }.to_string()),
