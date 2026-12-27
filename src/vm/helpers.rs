@@ -906,7 +906,10 @@ pub(super) fn collect_formula_dependencies(
             collect_formula_dependencies(rhs, index, spill_rects, out);
         }
         UnaryMinus(inner) => collect_formula_dependencies(inner, index, spill_rects, out),
-        FuncCall { args, .. } => {
+        FuncCall { name, args } => {
+            if let Some(range) = crate::formula::parser::index_range_envelope(name, args) {
+                collect_formula_dependencies(&range, index, spill_rects, out);
+            }
             for arg in args {
                 collect_formula_dependencies(arg, index, spill_rects, out);
             }

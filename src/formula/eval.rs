@@ -7,7 +7,7 @@ use std::time::Instant;
 use regex::Regex;
 
 use super::ast::{BinOpKind, FormulaExpr};
-use super::parser::{ARRAY_LITERAL_FN, UNION_FN};
+use super::parser::{ARRAY_LITERAL_FN, INDEX_RANGE_FN, UNION_FN};
 use super::workbook::SHEET_ROW_STRIDE;
 use crate::types::{MAX_ARRAY_ELEMENTS, days_in_month, is_leap, serial_to_ymd};
 use crate::vm::ThinVec;
@@ -388,6 +388,10 @@ fn returns_dynamic_array(name: &str) -> bool {
 fn referenced_area(expr: &FormulaExpr, cells: &CellMap) -> Option<(u32, u32, u32, u32)> {
     match expr {
         FormulaExpr::Range { c1, r1, c2, r2, .. } => Some((*c1, *r1, *c2, *r2)),
+        FormulaExpr::FuncCall { name, args } if name == INDEX_RANGE_FN => {
+            index_range_bounds(args, cells).ok()
+        }
+
         FormulaExpr::FuncCall { name, args }
             if name == "INDEX" && (2..=3).contains(&args.len()) =>
         {
@@ -422,6 +426,69 @@ fn referenced_area(expr: &FormulaExpr, cells: &CellMap) -> Option<(u32, u32, u32
         }
         _ => None,
     }
+}
+
+fn index_range_bounds(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+) -> Result<(u32, u32, u32, u32), ExcelError> {
+    let bounds = |expr: &FormulaExpr| match expr {
+        FormulaExpr::CellRef { col, row, .. } => Ok((*col, *row, *col, *row)),
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => Ok((
+            (*c1).min(*c2),
+            (*r1).min(*r2),
+            (*c1).max(*c2),
+            (*r1).max(*r2),
+        )),
+        _ => Err(ExcelError::Value),
+    };
+    let [start, FormulaExpr::FuncCall { args: index, .. }] = args else {
+        return Err(ExcelError::Value);
+    };
+    let [source, row, rest @ ..] = index.as_slice() else {
+        return Err(ExcelError::Value);
+    };
+    if rest.len() > 2 {
+        return Err(ExcelError::Value);
+    }
+    let (left, top, right, bottom) = bounds(source)?;
+    let offset = |arg: &FormulaExpr| {
+        let value = evaluate(arg, cells).map_err(|_| ExcelError::Value)?;
+        if let Variant::Error(error) = value {
+            return Err(error);
+        }
+        let number = to_float(&value).map_err(|_| ExcelError::Value)?;
+        if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
+            return Err(ExcelError::Value);
+        }
+        Ok(number as u32)
+    };
+    let first = offset(row)?;
+    let (row, col) = match rest.first() {
+        None if top == bottom => (0, first),
+        None => (first, 0),
+        Some(col) => (first, offset(col)?),
+    };
+    if row > bottom - top + 1
+        || col > right - left + 1
+        || (rest.len() == 2 && offset(&rest[1])? != 1)
+    {
+        return Err(ExcelError::Ref);
+    }
+    let (c1, r1, c2, r2) = bounds(start)?;
+    if r1.saturating_sub(1) / SHEET_ROW_STRIDE != top.saturating_sub(1) / SHEET_ROW_STRIDE {
+        return Err(ExcelError::Value);
+    }
+    let selected_c1 = if col == 0 { left } else { left + col - 1 };
+    let selected_c2 = if col == 0 { right } else { selected_c1 };
+    let selected_r1 = if row == 0 { top } else { top + row - 1 };
+    let selected_r2 = if row == 0 { bottom } else { selected_r1 };
+    Ok((
+        c1.min(selected_c1),
+        r1.min(selected_r1),
+        c2.max(selected_c2),
+        r2.max(selected_r2),
+    ))
 }
 
 /// What a formula that is not an array formula shows for an array result.
@@ -729,6 +796,29 @@ pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> 
                     Ok(error) => Variant::Error(error),
                     Err(_) => Variant::Error(ExcelError::Name),
                 });
+            }
+            if name == INDEX_RANGE_FN {
+                let (c1, r1, c2, r2) = match index_range_bounds(args, cells) {
+                    Ok(bounds) => bounds,
+                    Err(error) => return Ok(Variant::Error(error)),
+                };
+                return Ok(Variant::Array(
+                    collect_values(
+                        &FormulaExpr::Range {
+                            c1,
+                            r1,
+                            c2,
+                            r2,
+                            abs_c1: false,
+                            abs_r1: false,
+                            abs_c2: false,
+                            abs_r2: false,
+                            sheet: None,
+                        },
+                        cells,
+                    )?
+                    .into(),
+                ));
             }
             if name == UNION_FN {
                 return Ok(Variant::Array(collect_all(args, cells)?.into()));

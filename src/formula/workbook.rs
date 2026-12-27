@@ -1643,7 +1643,10 @@ fn collect_dependencies(
             collect_dependencies(rhs, host, refs, ranges);
         }
         FormulaExpr::UnaryMinus(inner) => collect_dependencies(inner, host, refs, ranges),
-        FormulaExpr::FuncCall { args, .. } => {
+        FormulaExpr::FuncCall { name, args } => {
+            if let Some(range) = crate::formula::parser::index_range_envelope(name, args) {
+                collect_dependencies(&range, host, refs, ranges);
+            }
             for arg in args {
                 collect_dependencies(arg, host, refs, ranges);
             }
