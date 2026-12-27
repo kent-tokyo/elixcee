@@ -256,6 +256,45 @@ fn write_all_zip_entries(entries: &HashMap<String, Vec<u8>>) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+#[test]
+fn literal_xml_newlines_and_escaped_carriage_returns_survive_save() {
+    use elixcee::reader::CellValueRef;
+
+    let mut entries = read_all_zip_entries(&build_fixture_xlsx());
+    entries.insert(
+        "xl/worksheets/sheet1.xml".into(),
+        concat!(
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<sheetData><row r=\"1\">",
+            "<c r=\"A1\" t=\"s\"><v>0</v></c>",
+            "<c r=\"B1\" t=\"inlineStr\"><is><t>A\r\nB\rC&#13;D_x000D_E</t></is></c>",
+            "<c r=\"C1\" t=\"str\"><v>A\r\nB\rC&#13;D_x000D_E</v></c>",
+            "</row></sheetData></worksheet>",
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+    entries.insert(
+        "xl/sharedStrings.xml".into(),
+        b"<sst><si><t>A\r\nB\rC&#13;D_x000D_E</t></si></sst>".to_vec(),
+    );
+    let original = tmp_path("line-endings-src.xlsx");
+    let output = tmp_path("line-endings-out.xlsx");
+    std::fs::write(&original, write_all_zip_entries(&entries)).unwrap();
+
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&original).unwrap();
+    save_workbook(&vm, &output).unwrap();
+
+    for path in [&original, &output] {
+        let values = reader::read_values(path, None).unwrap();
+        let expected = (1..=3).map(|col| (1, col, CellValueRef::Str("A\nB\nC\rD\rE")));
+        assert!(values.iter().eq(expected), "{path:?}");
+    }
+    std::fs::remove_file(original).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
 fn is_writer_owned(name: &str) -> bool {
     matches!(
         name,
