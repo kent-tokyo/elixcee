@@ -89,6 +89,7 @@ impl Vm {
             pending_number_formats: self.pending_number_formats.clone(),
             pending_style_attrs: self.pending_style_attrs.clone(),
             pending_style_copies: self.pending_style_copies.clone(),
+            rich_text_cells: self.rich_text_cells.clone(),
         }
     }
 
@@ -203,6 +204,15 @@ impl Vm {
                     .collect()
             },
             sort_permutation: None,
+            rich_text: self
+                .rich_text_cells
+                .get(sheet)
+                .map_or_else(HashMap::new, |rich| {
+                    positions
+                        .iter()
+                        .filter_map(|pos| Some((*pos, rich.get(pos)?.clone())))
+                        .collect()
+                }),
             asts: asts
                 .filter(|map| !map.is_empty())
                 .map(|map| {
@@ -244,6 +254,7 @@ impl Vm {
             cells,
             opaque_errors,
             sort_permutation,
+            rich_text,
             asts,
             spill_rects,
             active_sheet,
@@ -278,6 +289,16 @@ impl Vm {
             // The sheet is gone (deleted since): nothing to put back.
             None => Vec::new(),
         };
+        let mut current_rich_text = HashMap::new();
+        if !rich_text.is_empty() || self.rich_text_cells.contains_key(&sheet) {
+            let map = self.rich_text_cells.entry(sheet.clone()).or_default();
+            for position in &positions {
+                if let Some(current) = map.remove(position) {
+                    current_rich_text.insert(*position, current);
+                }
+            }
+            map.extend(rich_text);
+        }
         let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
         let mut restored: HashMap<_, _> = asts.into_iter().collect();
         let mut asts = Vec::new();
@@ -319,6 +340,7 @@ impl Vm {
             cells,
             opaque_errors: current_errors,
             sort_permutation: inverse_sort,
+            rich_text: current_rich_text,
             asts,
             spill_rects,
             active_sheet,
@@ -344,6 +366,7 @@ impl Vm {
         self.pending_number_formats = state.pending_number_formats;
         self.pending_style_attrs = state.pending_style_attrs;
         self.pending_style_copies = state.pending_style_copies;
+        self.rich_text_cells = state.rich_text_cells;
         self.cell_tile_cache = Arc::new(Mutex::new(HashMap::new()));
         self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }

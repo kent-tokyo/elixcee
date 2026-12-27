@@ -109,12 +109,12 @@ impl Vm {
             (workbook.sheets, workbook.date1904, workbook.defined_names);
         self.loaded_sheet_shells = workbook.sheet_shells;
         self.set_loaded_outlines(workbook.sheet_outlines);
-        self.set_loaded_inline_rich_text(workbook.sheet_inline_rich);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
         self.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
+        self.set_loaded_rich_strings(workbook.sheet_rich_strings);
         self.set_loaded_opaque_errors(workbook.opaque_errors);
         self.set_loaded_array_formulas(workbook.array_formulas);
         if reader::lacks_ooxml_parts(path) {
