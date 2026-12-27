@@ -1058,24 +1058,22 @@ fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
     let frac_places = point.map_or(0, |p| {
         mant_toks[p + 1..].iter().filter(|t| is_digit(t)).count()
     });
+    let exponent_step = int_places as i32;
     let (mut mantissa, mut exponent) = if value == 0.0 {
         (0.0, 0i32)
     } else {
         let e = value.abs().log10().floor() as i32;
         // Engineering-style grouping when several integer placeholders exist
         // (`##0.0E+0`): the exponent is a multiple of their count.
-        let step = int_places as i32;
-        let e = if step > 1 {
-            e.div_euclid(step) * step
-        } else {
-            e
-        };
+        let e = e.div_euclid(exponent_step) * exponent_step;
         (value / 10f64.powi(e), e)
     };
-    let (i, f) = round_digits(mantissa, frac_places);
-    if i.len() > int_places && value != 0.0 {
-        exponent += 1;
-        mantissa /= 10.0;
+    let (rounded_integer, _) = round_digits(mantissa, frac_places);
+    if rounded_integer.len() > int_places && value != 0.0 {
+        // Carry into the next exponent group when the rounded mantissa
+        // no longer fits the integer placeholders.
+        exponent += exponent_step;
+        mantissa /= 10f64.powi(exponent_step);
     }
     let mant_text = render_number(mant_toks, mantissa);
     let exp_digits = exp_toks.iter().filter(|t| is_digit(t)).count().max(1);
@@ -1086,7 +1084,6 @@ fn render_scientific(toks: &[Tok], exp_at: usize, value: f64) -> String {
     } else {
         ""
     };
-    let _ = f;
     format!(
         "{mant_text}E{sign}{:0width$}",
         exponent.abs(),
@@ -1411,6 +1408,11 @@ mod tests {
             (1234.5, "0.0E+00", "1.2E+03"),
             (0.000123, "0.00E+00", "1.23E-04"),
             (12345.0, "##0.0E+0", "12.3E+3"),
+            (0.1, "00.00E+0", "10.00E-2"),
+            (0.9999999999, "00.00E+0", "01.00E+0"),
+            (-99999.99999, "00.00E+0", "-10.00E+4"),
+            (999.99, "##0.0E+0", "1.0E+3"),
+            (9.999, "0.00E+00", "1.00E+01"),
             (1.25, "# ?/?", "1 1/4"),
             (0.75, "?/4", "3/4"),
             (1.0, "0.00 \"kg\"", "1.00 kg"),
