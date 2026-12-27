@@ -28,6 +28,21 @@ fn matches(got: Option<&Variant>, kind: &str, want: &str) -> bool {
     }
 }
 
+fn parity_value(value: &Variant) -> serde_json::Value {
+    use serde_json::json;
+    match value {
+        Variant::Empty | Variant::Null => serde_json::Value::Null,
+        Variant::Integer(value) | Variant::Date(value) => json!(value),
+        Variant::Float(value) if value.is_finite() => json!(value),
+        Variant::Float(value) => json!({"nonfinite": value.to_string()}),
+        Variant::Boolean(value) => json!(value),
+        Variant::Str(value) => json!(value.as_str()),
+        Variant::Error(error) => json!({"error": error.as_str()}),
+        Variant::Array(values) => json!(values.iter().map(parity_value).collect::<Vec<_>>()),
+        other => panic!("Unexpected worksheet result for parity comparison: {other:?}"),
+    }
+}
+
 /// Every formula of a probe that counts as evidence: its row, whether elixcee
 /// agrees with Excel, and a line describing the difference.
 fn compare(
@@ -48,6 +63,16 @@ fn compare(
 
     let json = std::fs::read_to_string(format!("{DIR}/{values}")).unwrap();
     let excel: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let known_mismatches: std::collections::HashSet<_> =
+        include_str!("../compat/oracle-excel-mac/accuracy/known-mismatches.txt")
+            .lines()
+            .filter_map(|line| {
+                let (file, address) = line.split_once(' ')?;
+                (file == workbook).then_some(address)
+            })
+            .collect();
+    let mut regressions = Vec::new();
+    let emit_parity = std::env::var_os("ELIXCEE_EMIT_ACCURACY_PARITY").is_some();
     let mut results = Vec::new();
     for (address, expected) in &excel {
         let row: u32 = address[1..].parse().unwrap();
@@ -60,12 +85,31 @@ fn compare(
             continue;
         }
         let got = cells.get(&(row, 26)).map(|cell| &cell.value);
+        let matched = matches(got, kind, want);
+        if !matched && !known_mismatches.contains(address.as_str()) {
+            regressions.push(format!("{address} ={formula}: {got:?}, Excel {want}"));
+        }
+        if emit_parity {
+            let observation = serde_json::json!({
+                "workbook": workbook,
+                "sheet": sheet,
+                "address": address,
+                "value": got.map(parity_value),
+                "matches_excel": matched,
+            });
+            println!("ELIXCEE_PARITY {observation}");
+        }
         results.push((
             row,
-            matches(got, kind, want),
+            matched,
             format!("{address} ={formula} => {got:?}, Excel {want}"),
         ));
     }
+    assert!(
+        regressions.is_empty(),
+        "New Excel mismatches in {workbook}:\n{}",
+        regressions.join("\n")
+    );
     results.sort_by_key(|r| r.0);
     results
 }
