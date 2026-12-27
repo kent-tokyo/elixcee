@@ -160,43 +160,10 @@ impl Parser {
                 };
                 Ok(Stmt::RangeCopy { src: addr, dst })
             }
-            "paste" => Ok(Stmt::RangePaste {
+            "paste" | "pastespecial" => Ok(Stmt::RangePaste {
                 dest_addr: addr,
-                transpose: None,
+                args: self.parse_bare_call_args()?,
             }),
-            "pastespecial" => {
-                // Optional kwargs; only Transpose:= is modeled (Milestone
-                // B6b) — others (Paste:=, Operation:=, SkipBlanks:=, ...)
-                // are evaluated and discarded, same convention as
-                // `Stmt::SetAppProp` for unmodeled Application properties.
-                let mut transpose = None;
-                while *self.peek() != Tok::Newline && *self.peek() != Tok::Eof {
-                    if !matches!(self.peek(), Tok::Ident(_)) {
-                        self.advance();
-                        continue;
-                    }
-                    let kw_name = self.consume_ident()?;
-                    if *self.peek() != Tok::ColonEq {
-                        continue;
-                    }
-                    self.advance(); // :=
-                    match kw_name.as_str() {
-                        "transpose" => {
-                            transpose = Some(self.parse_expr()?);
-                        }
-                        _ => {
-                            self.parse_expr()?;
-                        }
-                    }
-                    if *self.peek() == Tok::Comma {
-                        self.advance();
-                    }
-                }
-                Ok(Stmt::RangePaste {
-                    dest_addr: addr,
-                    transpose,
-                })
-            }
             "sort" => {
                 // Key1:=, Order1:=, Key2:=, ..., Header:=, Orientation:=,
                 // MatchCase:= -- evaluated by the VM (`vm/range_sort.rs`).

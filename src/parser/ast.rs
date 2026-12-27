@@ -579,14 +579,10 @@ pub enum Stmt {
         target: CollectionTarget,
         index: Expr,
     },
-    /// `Range(dest_addr).Paste` / `Range(dest_addr).PasteSpecial
-    /// [Transpose:=<expr>]` (Milestone B6b) — pastes the VM's clipboard
-    /// contents into `dest_addr`. Real VBA only exposes `Transpose:=` on
-    /// `.PasteSpecial`, not plain `.Paste`, so the parser only ever
-    /// produces `Some(_)` for a `.PasteSpecial` statement.
+    /// `Range(dest_addr).Paste` or `PasteSpecial` with optional arguments.
     RangePaste {
         dest_addr: String,
-        transpose: Option<Expr>,
+        args: Vec<Expr>,
     },
     /// `Worksheets(sheet).Paste Destination:=Range(dest_addr)` (Milestone
     /// B6b). No `Transpose:=` here, matching real VBA's `Worksheet.Paste`.

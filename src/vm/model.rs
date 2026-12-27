@@ -298,6 +298,50 @@ impl RuntimeFailureKind {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteContent {
+    #[default]
+    All,
+    Values,
+    Formulas,
+    Formats,
+    ColumnWidths,
+    FormulasAndNumberFormats,
+    ValuesAndNumberFormats,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteOperation {
+    #[default]
+    None,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct PasteOptions {
+    pub(super) content: PasteContent,
+    pub(super) operation: PasteOperation,
+    pub(super) skip_blanks: bool,
+    pub(super) transpose: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct CopiedCell {
+    pub(super) formula: Option<(u32, u32, String)>,
+    pub(super) style_index: Option<u32>,
+    pub(super) number_format: Option<String>,
+    pub(super) pending_number_format: Option<String>,
+    pub(super) style_attributes: Option<StyleAttrEdit>,
+    pub(super) rich: Option<rich_text::RichTextCell>,
+    pub(super) array_formula: bool,
+    pub(super) opaque_error: bool,
+}
+
+pub(super) type CopiedCells = HashMap<(u32, u32), CopiedCell>;
+
 /// The VM's clipboard state, populated by `.Copy` and consumed by
 /// `.Paste`/`.PasteSpecial` (Milestone B6b). Values are snapshotted at copy
 /// time (`cells`), not re-read from the source range at paste time — this
@@ -330,6 +374,9 @@ pub(super) struct ClipboardState {
     /// `Areas.Count`s, matching per-area shapes) rather than only
     /// diagnosed — see `do_paste`.
     pub(super) area_cells: Vec<Vec<Vec<Variant>>>,
+    /// Formula and style metadata keyed by offset within each copied area.
+    pub(super) metadata: Vec<CopiedCells>,
+    pub(super) column_widths: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
