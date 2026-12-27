@@ -824,7 +824,12 @@ fn row_reader_opens_case_duplicate_sheets_and_non_utf8_paths() {
         let name = std::ffi::OsStr::from_bytes(b"\x94\x84\x8f\xe3.xlsx");
         let odd = temp_path("odd").with_file_name(name);
         assert!(odd.to_str().is_none());
-        write_zip(&odd, &parts);
+        if let Err(error) = std::fs::copy(&path, &odd) {
+            // APFS can reject an invalid UTF-8 name before the reader can
+            // open it. The case-sensitive sheet assertions above still run.
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+            return;
+        }
         assert_eq!(sheet_names(&odd).unwrap(), ["Data", "data"]);
         let rows: Vec<_> = RowReader::open(&odd, None, RowReaderOptions::default())
             .unwrap()
