@@ -242,6 +242,11 @@ impl Vm {
             | ("collection", ObjectRef::Collection(_))
             | ("scripting.dictionary", ObjectRef::Dictionary(_))
             | ("dictionary", ObjectRef::Dictionary(_)) => true,
+            (expected, reference @ ObjectRef::Class(_))
+                if let Some(id) = host_object::host_id(reference) =>
+            {
+                self.host_type_name(id).eq_ignore_ascii_case(expected)
+            }
             (expected, ObjectRef::Class(id)) => {
                 self.class_instances.get(id).is_some_and(|instance| {
                     instance.class_name == expected
@@ -773,6 +778,9 @@ impl Vm {
         if let Some(key) = self.sheet_key_for_code_name(name) {
             return Ok(ObjectRef::Worksheet(key));
         }
+        if let Some(reference) = self.host_global(name) {
+            return Ok(reference);
+        }
         // Same as `Set ws = ActiveSheet` / `Set wb = ThisWorkbook`, so the
         // built-in objects can be passed as arguments too.
         match name {
@@ -913,6 +921,9 @@ impl Vm {
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
+            reference @ ObjectRef::Class(_) if let Some(id) = host_object::host_id(&reference) => {
+                self.host_type_name(id)
+            }
             ObjectRef::Class(id) => self
                 .class_instances
                 .get(&id)
@@ -943,6 +954,7 @@ impl Vm {
                 }
                 self.selection_object(name)
                     .or_else(|| self.sheet_key_for_code_name(name).map(ObjectRef::Worksheet))
+                    .or_else(|| self.host_global(name))
             })
     }
 

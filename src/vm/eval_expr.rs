@@ -791,9 +791,10 @@ impl Vm {
             // `.Value = .Value + 1`. Resolved against the innermost active
             // With target, at whatever depth in the AST it appears.
             Expr::WithDot(fields) => match self.current_with()? {
-                WithValue::Object(reference) => {
-                    self.object_member_value(reference, &fields.join("."), &[])
-                }
+                WithValue::Object(reference) => match host_object::host_id(&reference) {
+                    Some(id) => self.host_path_value(id, fields),
+                    None => self.object_member_value(reference, &fields.join("."), &[]),
+                },
                 WithValue::Range(r) => {
                     let path = fields.join(".");
                     if fields.first().map(String::as_str) == Some("value") {
@@ -922,6 +923,11 @@ impl Vm {
                 )))
             }
             Expr::CollectionItem { target, index } => {
+                if let CollectionTarget::Variable(name) = target
+                    && let Some(id) = self.host_variable(name)
+                {
+                    return self.host_value(id, "item", std::slice::from_ref(index.as_ref()));
+                }
                 if let Some(range) = self.collection_target_range_ref(target)? {
                     let item =
                         self.range_default_item(&range, std::slice::from_ref(index.as_ref()))?;
@@ -950,6 +956,9 @@ impl Vm {
                 args,
             } => {
                 let reference = self.object_target_ref(target)?;
+                if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
+                    return self.host_value(id, method, args);
+                }
                 if let Some(ObjectRef::Dictionary(id)) = reference.as_ref() {
                     return match method.as_str() {
                         "exists" if args.len() == 1 => {
@@ -1005,6 +1014,9 @@ impl Vm {
                 let object = self.object_variable_ref(var);
                 if matches!(object, Some(ObjectRef::Nothing)) {
                     return Err(OBJECT_NOT_SET.to_string());
+                }
+                if let Some(id) = object.as_ref().and_then(host_object::host_id) {
+                    return self.host_value(id, field, &[]);
                 }
                 let class_id = if var == "me" {
                     self.current_class_instance_id()
@@ -1124,6 +1136,9 @@ impl Vm {
                 // `x = <var>.Areas.Count` (Milestone B7c item 3) — same
                 // object-variable disambiguation as above.
                 self.require_live_object(var)?;
+                if let Some(id) = self.host_variable(var) {
+                    return self.host_path_value(id, fields);
+                }
                 if let Some(ObjectRef::Worksheet(key)) = self.object_variable_ref(var)
                     && fields.as_slice() == ["listobjects", "count"]
                 {

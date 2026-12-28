@@ -394,6 +394,11 @@ impl Vm {
                 {
                     return self.call_func_object_expr(&function, std::slice::from_ref(index));
                 }
+                if let CollectionTarget::Variable(name) = target
+                    && let Some(id) = self.host_variable(name)
+                {
+                    return self.host_nav(id, "item", std::slice::from_ref(index.as_ref()));
+                }
                 if let Some(range) = self.collection_target_range_ref(target)? {
                     return self
                         .range_default_item(&range, std::slice::from_ref(index.as_ref()))
@@ -463,6 +468,9 @@ impl Vm {
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object member '{}' requires an object", member))?;
+                if let Some(id) = host_object::host_id(&reference) {
+                    return self.host_nav(id, member, &[]);
+                }
                 if let ObjectRef::Worksheet(key) = &reference
                     && member == "usedrange"
                 {
@@ -550,6 +558,9 @@ impl Vm {
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object method '{}' requires an object", method))?;
+                if let Some(id) = host_object::host_id(&reference) {
+                    return self.host_nav(id, method, args);
+                }
                 if let ObjectRef::Worksheet(key) = &reference {
                     return match method.as_str() {
                         "range" => {

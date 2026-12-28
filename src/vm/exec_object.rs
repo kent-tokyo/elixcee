@@ -11,6 +11,9 @@ impl Vm {
                 args,
             } => {
                 let reference = self.object_target_ref(target)?;
+                if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
+                    return self.host_call(id, method, args);
+                }
                 if let Some(workbook @ (ObjectRef::Workbook | ObjectRef::HostWorkbook(_))) =
                     reference
                 {
@@ -342,7 +345,15 @@ impl Vm {
                 args,
                 value,
             } => {
-                let Some(ObjectRef::Class(id)) = self.object_target_ref(target)? else {
+                let reference = self.object_target_ref(target)?;
+                if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
+                    let object = self.eval_object_expr(value)?;
+                    let object = host_object::host_id(&object)
+                        .ok_or_else(|| format!("'{member}' requires a host object"))?;
+                    let value = host_object::HostValue::Object(object);
+                    return self.host_set(id, member, args, value);
+                }
+                let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
                         "Object member '{}' requires a class instance",
                         member

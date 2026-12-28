@@ -87,6 +87,9 @@ mod exec_range;
 mod exec_sheet;
 mod helpers;
 mod history;
+pub(crate) mod host_object;
+#[cfg(test)]
+mod host_object_tests;
 mod model;
 mod object_eval;
 mod recalc;
@@ -687,6 +690,8 @@ pub struct Vm {
     /// The loaded workbook's cell formats, parsed on the first formatting
     /// read (see `formatting.rs`).
     loaded_formats: Option<Arc<formatting::LoadedFormats>>,
+    /// Prototype host application (see `host_object.rs`).
+    host: Option<host_object::SharedHost>,
     /// Each sheet's selection (`Range.Select`), keyed like `sheets`. A
     /// sheet without one has A1 selected. `ActiveCell` is the top-left cell
     /// of the active sheet's selection.
@@ -1275,6 +1280,7 @@ impl Vm {
             dir_base: None,
             dir_listing: None,
             loaded_formats: None,
+            host: None,
             selections: HashMap::new(),
             on_time_queue: Vec::new(),
             class_display_names: HashMap::new(),

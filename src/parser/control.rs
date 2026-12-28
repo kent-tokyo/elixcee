@@ -61,6 +61,9 @@ impl Parser {
     }
 
     pub(super) fn parse_for_each_source(&mut self) -> Result<ForEachSource, String> {
+        if self.at_host_chain() {
+            return Ok(ForEachSource::Expr(self.parse_expr()?));
+        }
         if self.is_ident("range") {
             let start = self.pos;
             let slots = self.range_addr_slots.len();

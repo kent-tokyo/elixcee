@@ -6,6 +6,7 @@ mod call_stmt;
 mod control;
 mod declarations;
 mod expr;
+mod host_chain;
 mod lexer;
 #[cfg(test)]
 mod limit_tests;
@@ -70,6 +71,8 @@ struct Parser {
     operators: usize,
     /// Recursive steps left (see `MAX_VBA_BASE_STEPS`).
     steps_left: usize,
+    /// Whether `parse_for_host` asked for host object chains.
+    host_mode: bool,
     /// `ElseIf` rungs open in the current ladder.
     elseifs: usize,
     /// Set once a limit is hit. Every later step fails at once, so that
@@ -95,6 +98,7 @@ impl Parser {
             operators: 0,
             steps_left,
             elseifs: 0,
+            host_mode: false,
             too_complex: None,
         }
     }
@@ -523,6 +527,17 @@ pub struct ParseErrorWithSpan {
 /// gave up. Existing callers should keep using `parse` — this is additive,
 /// for the `--json` CLI contract's location reporting.
 pub fn parse_with_span(input: &str) -> Result<Program, ParseErrorWithSpan> {
+    parse_in_mode(input, false)
+}
+
+/// Prototype: like `parse`, also accepting multi-step object chains for a
+/// host application (see `host_chain.rs`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_for_host(input: &str) -> Result<Program, String> {
+    parse_in_mode(input, true).map_err(|e| e.message)
+}
+
+fn parse_in_mode(input: &str, host_mode: bool) -> Result<Program, ParseErrorWithSpan> {
     if input.len() > MAX_VBA_SOURCE_BYTES {
         return Err(ParseErrorWithSpan {
             message: format!(
@@ -551,6 +566,7 @@ pub fn parse_with_span(input: &str) -> Result<Program, ParseErrorWithSpan> {
         });
     }
     let mut parser = Parser::new(tokens, spans);
+    parser.host_mode = host_mode;
     let mut program = parser.parse_program().map_err(|message| {
         let span = parser.peek_span();
         ParseErrorWithSpan { message, span }
