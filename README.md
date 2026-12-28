@@ -100,9 +100,15 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
+elixcee report <workbook.xlsm> [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
+
+`report` says whether a workbook can run without Excel and lists what stands
+in the way: macros it cannot parse or call, dialogs, UserForms, other
+applications' objects, unknown worksheet functions, and parts only Excel acts
+on. It reads the file only; no macro is run.
 
 `validate` finds the structural problems that make Excel offer to repair a
 file, whichever library wrote it ([docs](docs/validate.md)). `repair` fixes
