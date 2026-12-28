@@ -144,9 +144,12 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
-**Password-protected workbooks**: build with the `decrypt` feature, then
+**Password-protected workbooks**: with a release CLI binary (or a build with the
+`decrypt` feature),
 `ELIXCEE_PASSWORD=... elixcee decrypt locked.xlsx plain.xlsx` (or give the
-password on stdin), or call `elixcee::reader::decrypt_workbook`. AES-encrypted
+password on stdin). From Python, `elixcee.decrypt_workbook(data, password)`
+returns the plain file's bytes; from Rust, enable `decrypt` and call
+`elixcee::reader::decrypt_workbook`. AES-encrypted
 `.xlsx`/`.xlsm` only; the integrity checksum is not verified.
 
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
