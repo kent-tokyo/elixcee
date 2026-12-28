@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
 ### Added
 - Read Apple Numbers (`.numbers`) documents: values, dates, durations and
   merged ranges, one worksheet per table.
@@ -20,9 +22,38 @@ All notable changes to this project are documented in this file, following the [
   still does not write encrypted files.
 - MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
   `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
+- `formula_locale` on `elixcee.load_workbook` and `elixcee.Vm`, a
+  `Vm.formula_locale` property, and the CLI `--formula-locale` option.
+- `rust-version` in the manifests: 1.95 for `elixcee`, `elixcee-wasm` and
+  `elixcee-mcp`, 1.85 for `elixcee-types`.
+
+### Changed
+- `elixcee-wasm` 0.1.19 and `elixcee-mcp` 0.1.9 track `elixcee` 1.7.0;
+  `elixcee-types` stays at 0.7.0.
 
 ### Fixed
-- A formula function given an error value now returns that error: `SUMSQ`, `DEVSQ`, `GEOMEAN` and others returned `NaN`, and `GCD`, `STDEVPA` and others returned `#VALUE!`.
+- Saving keeps `<pageSetup>` that refers to printer settings, and a worksheet's
+  `<extLst>` (x14 conditional formats and data validations, sparklines,
+  slicers).
+- Saving keeps form controls, embedded objects, and drawings whose links point
+  at a file or a cell.
+- Reading an HTML table saved as `.xls` no longer panics when a bare `&` is
+  followed by multibyte text.
+- `validate` and `repair` no longer panic on a part name with `%` before
+  multibyte text.
+- Formula results now match Excel for odd-coupon bonds, annuities with very
+  small rates, `INDEX` on one row and `INDEX:INDEX` ranges, array use of
+  `LEN`/`ABS`/`ISNUMBER`/`SEARCH`, `ROWS(OFFSET)`, `LARGE`/`SMALL` with a
+  fractional k, `LINEST` without an intercept, ja-JP `CHAR(128..159)` and
+  text-constant defined names.
+- A formula function given an error value now returns that error: `SUMSQ`,
+  `DEVSQ`, `GEOMEAN` and others returned `NaN`, and `GCD`, `STDEVPA` and others
+  returned `#VALUE!`.
+- VBA: Excel error numbers for `WorksheetFunction` failures, `Sqr` of a
+  negative number and missing sheets; `vbObjectError`; relative references in
+  multi-cell `Formula`/`FormulaR1C1`; `FillDown`, `ClearFormats`; reading
+  `Application` settings; ja-JP month, weekday and era names; `CStr` precision;
+  by-value parenthesized arguments; `.Offset(...).Value` in `With`.
 - VBA `Format` with a named number format (`currency`, `fixed`, `standard`,
   `percent`, `scientific`, `yes/no`, `true/false`, `on/off`) returned the bare
   number instead of applying the format.
