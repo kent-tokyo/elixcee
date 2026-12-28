@@ -22,7 +22,7 @@ pub(super) fn save_xlsx_impl(
     // synthetic "Zebra"/"Alpha" fixture that round-tripped as "Alpha"/
     // "Zebra". `sheet_order` is `Vm`'s parallel, insertion-ordered sheet
     // list; see its doc comment for how it's kept in sync with `sheets`.
-    let sheet_names = vm.sheet_order.clone();
+    let sheet_names = vm.xl.sheet_order.clone();
 
     // Shared strings get their indices as the worksheets are written (sheet
     // by sheet, row-major), so each string cell is looked up once. The
@@ -30,7 +30,7 @@ pub(super) fn save_xlsx_impl(
     let mut str_index = StrIndex::default();
     let mut source_shared_strings_xml: Option<String> = None;
 
-    let passthrough_source = vm.loaded_workbook_path.as_deref().filter(|p| {
+    let passthrough_source = vm.xl.loaded_workbook_path.as_deref().filter(|p| {
         let l = p.to_lowercase();
         [".xlsx", ".xlsm", ".xltx", ".xltm"]
             .iter()
@@ -104,32 +104,32 @@ pub(super) fn save_xlsx_impl(
     // Every part name in the source package, so freshly created comments/VML
     // parts never reuse a name (even one this save drops).
     let mut source_part_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let allow_sheet_rename = vm.ooxml_structural_edit_dirty && vm.sheet_rename_only;
-    let has_chart_series_edits = !vm.chart_series_edits.is_empty();
-    let has_chart_creations = !vm.chart_creations.is_empty();
-    let has_chart_series_line_color_edits = !vm.chart_series_line_color_edits.is_empty();
-    let has_chart_series_fill_color_edits = !vm.chart_series_fill_color_edits.is_empty();
-    let has_chart_title_edits = !vm.chart_title_edits.is_empty();
-    let has_chart_legend_position_edits = !vm.chart_legend_position_edits.is_empty();
-    let has_chart_style_edits = !vm.chart_style_edits.is_empty();
-    let has_chart_axis_title_edits = !vm.chart_axis_title_edits.is_empty();
-    let has_chart_legend_overlay_edits = !vm.chart_legend_overlay_edits.is_empty();
-    let has_chart_data_labels_edits = !vm.chart_data_labels_edits.is_empty();
-    let has_pivot_source_edits = !vm.pivot_source_edits.is_empty();
-    let has_drawing_anchor_edits = !vm.drawing_anchor_edits.is_empty();
-    let has_drawing_shape_name_edits = !vm.drawing_shape_name_edits.is_empty();
-    let has_drawing_shape_description_edits = !vm.drawing_shape_description_edits.is_empty();
-    let has_drawing_shape_title_edits = !vm.drawing_shape_title_edits.is_empty();
-    let has_drawing_shape_text_edits = !vm.drawing_shape_text_edits.is_empty();
-    let has_drawing_shape_text_run_edits = !vm.drawing_shape_text_run_edits.is_empty();
-    let has_drawing_shape_hidden_edits = !vm.drawing_shape_hidden_edits.is_empty();
-    let has_drawing_shape_rotation_edits = !vm.drawing_shape_rotation_edits.is_empty();
-    let has_drawing_shape_flip_edits = !vm.drawing_shape_flip_edits.is_empty();
-    let has_drawing_shape_fill_edits = !vm.drawing_shape_fill_edits.is_empty();
-    let has_drawing_shape_line_edits = !vm.drawing_shape_line_edits.is_empty();
-    let has_drawing_shape_line_width_edits = !vm.drawing_shape_line_width_edits.is_empty();
-    let has_drawing_shape_line_dash_edits = !vm.drawing_shape_line_dash_edits.is_empty();
-    let has_drawing_shape_geometry_edits = !vm.drawing_shape_geometry_edits.is_empty();
+    let allow_sheet_rename = vm.xl.ooxml_structural_edit_dirty && vm.xl.sheet_rename_only;
+    let has_chart_series_edits = !vm.xl.chart_series_edits.is_empty();
+    let has_chart_creations = !vm.xl.chart_creations.is_empty();
+    let has_chart_series_line_color_edits = !vm.xl.chart_series_line_color_edits.is_empty();
+    let has_chart_series_fill_color_edits = !vm.xl.chart_series_fill_color_edits.is_empty();
+    let has_chart_title_edits = !vm.xl.chart_title_edits.is_empty();
+    let has_chart_legend_position_edits = !vm.xl.chart_legend_position_edits.is_empty();
+    let has_chart_style_edits = !vm.xl.chart_style_edits.is_empty();
+    let has_chart_axis_title_edits = !vm.xl.chart_axis_title_edits.is_empty();
+    let has_chart_legend_overlay_edits = !vm.xl.chart_legend_overlay_edits.is_empty();
+    let has_chart_data_labels_edits = !vm.xl.chart_data_labels_edits.is_empty();
+    let has_pivot_source_edits = !vm.xl.pivot_source_edits.is_empty();
+    let has_drawing_anchor_edits = !vm.xl.drawing_anchor_edits.is_empty();
+    let has_drawing_shape_name_edits = !vm.xl.drawing_shape_name_edits.is_empty();
+    let has_drawing_shape_description_edits = !vm.xl.drawing_shape_description_edits.is_empty();
+    let has_drawing_shape_title_edits = !vm.xl.drawing_shape_title_edits.is_empty();
+    let has_drawing_shape_text_edits = !vm.xl.drawing_shape_text_edits.is_empty();
+    let has_drawing_shape_text_run_edits = !vm.xl.drawing_shape_text_run_edits.is_empty();
+    let has_drawing_shape_hidden_edits = !vm.xl.drawing_shape_hidden_edits.is_empty();
+    let has_drawing_shape_rotation_edits = !vm.xl.drawing_shape_rotation_edits.is_empty();
+    let has_drawing_shape_flip_edits = !vm.xl.drawing_shape_flip_edits.is_empty();
+    let has_drawing_shape_fill_edits = !vm.xl.drawing_shape_fill_edits.is_empty();
+    let has_drawing_shape_line_edits = !vm.xl.drawing_shape_line_edits.is_empty();
+    let has_drawing_shape_line_width_edits = !vm.xl.drawing_shape_line_width_edits.is_empty();
+    let has_drawing_shape_line_dash_edits = !vm.xl.drawing_shape_line_dash_edits.is_empty();
+    let has_drawing_shape_geometry_edits = !vm.xl.drawing_shape_geometry_edits.is_empty();
     // Keep writer-owned static package parts regenerated. A source raw copy can
     // carry source-only defaults or relationship-id ordering that is valid in
     // isolation but diverges from the writer's carried relationship contract.
@@ -140,17 +140,19 @@ pub(super) fn save_xlsx_impl(
         let source_file = std::fs::File::open(source_path).map_err(|e| e.to_string())?;
         let mut source_archive = zip::ZipArchive::new(source_file).map_err(|e| e.to_string())?;
         reader::validate_raw_zip_archive(&mut source_archive)?;
-        let mut raw_entries =
-            reader::read_raw_zip_entries_with_shells(&mut source_archive, &vm.loaded_sheet_shells)?;
+        let mut raw_entries = reader::read_raw_zip_entries_with_shells(
+            &mut source_archive,
+            &vm.xl.loaded_sheet_shells,
+        )?;
         source_archive_for_save = Some(source_archive);
-        for chart_part in vm.chart_series_edits.keys() {
+        for chart_part in vm.xl.chart_series_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart series edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart in &vm.chart_creations {
+        for chart in &vm.xl.chart_creations {
             if !raw_entries.contains_key(&chart.drawing_part) {
                 return Err(format!(
                     "chart creation rejected: source workbook has no {}",
@@ -165,161 +167,161 @@ pub(super) fn save_xlsx_impl(
                 ));
             }
         }
-        for chart_part in vm.chart_series_line_color_edits.keys() {
+        for chart_part in vm.xl.chart_series_line_color_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart series line color edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_series_fill_color_edits.keys() {
+        for chart_part in vm.xl.chart_series_fill_color_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart series fill color edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_title_edits.keys() {
+        for chart_part in vm.xl.chart_title_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart title edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_legend_position_edits.keys() {
+        for chart_part in vm.xl.chart_legend_position_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart legend position edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_style_edits.keys() {
+        for chart_part in vm.xl.chart_style_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart style edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_axis_title_edits.keys() {
+        for chart_part in vm.xl.chart_axis_title_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart axis title edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_legend_overlay_edits.keys() {
+        for chart_part in vm.xl.chart_legend_overlay_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart legend overlay edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for chart_part in vm.chart_data_labels_edits.keys() {
+        for chart_part in vm.xl.chart_data_labels_edits.keys() {
             if !raw_entries.contains_key(chart_part) {
                 return Err(format!(
                     "chart data-labels edit rejected: source workbook has no {chart_part}"
                 ));
             }
         }
-        for cache_part in vm.pivot_source_edits.keys() {
+        for cache_part in vm.xl.pivot_source_edits.keys() {
             if !raw_entries.contains_key(cache_part) {
                 return Err(format!(
                     "Pivot source edit rejected: source workbook has no {cache_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_anchor_edits.keys() {
+        for drawing_part in vm.xl.drawing_anchor_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing anchor edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_name_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_name_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_description_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_description_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_title_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_title_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_text_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_text_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape text edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_text_run_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_text_run_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape text run edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_hidden_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_hidden_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing hidden edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_rotation_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_rotation_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape rotation edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_flip_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_flip_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape flip edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_fill_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_fill_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape fill edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_line_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_line_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape line edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_line_width_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_line_width_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape line-width edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_line_dash_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_line_dash_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape line-dash edit rejected: source workbook has no {drawing_part}"
                 ));
             }
         }
-        for drawing_part in vm.drawing_shape_geometry_edits.keys() {
+        for drawing_part in vm.xl.drawing_shape_geometry_edits.keys() {
             if !raw_entries.contains_key(drawing_part) {
                 return Err(format!(
                     "drawing shape geometry edit rejected: source workbook has no {drawing_part}"
@@ -334,7 +336,7 @@ pub(super) fn save_xlsx_impl(
             entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             source_shared_strings_xml = Some(reader::decode_xml_part(bytes)?);
         }
-        if vm.ooxml_structural_edit_dirty
+        if vm.xl.ooxml_structural_edit_dirty
             && has_unrewritable_structural_ooxml_refs(&raw_entries, allow_sheet_rename)
         {
             return Err(
@@ -371,12 +373,12 @@ pub(super) fn save_xlsx_impl(
         // filter to targets present `&passthrough`) automatically treat a pruned part as
         // gone, with no separate cleanup pass needed.
         let prunable_parts =
-            deleted_sheet_prunable_parts(&raw_entries, &vm.worksheet_origins, &sheet_names);
+            deleted_sheet_prunable_parts(&raw_entries, &vm.xl.worksheet_origins, &sheet_names);
 
         // Worksheet XML is writer-owned after its opaque fragments have been
         // captured. Move it out only after the deletion graph has consumed the
         // raw entry names, avoiding a second copy while preserving that analysis.
-        for (sheet_key, origin) in &vm.worksheet_origins {
+        for (sheet_key, origin) in &vm.xl.worksheet_origins {
             if let Some(part) = &origin.original_part_name
                 && let Some(bytes) = raw_entries.remove(part)
                 && let Ok(text) = reader::decode_xml_part(bytes)
@@ -390,6 +392,7 @@ pub(super) fn save_xlsx_impl(
         // (surgical patch, not reserialize -- see `TableDef::pending_edits`'s doc
         // comment). Keyed by part path since each table part is 1:1 with one `TableDef`.
         let table_edits: std::collections::HashMap<&str, &[reader::TableEditOp]> = vm
+            .xl
             .tables
             .values()
             .flatten()
@@ -404,7 +407,7 @@ pub(super) fn save_xlsx_impl(
             reader::validate_raw_zip_archive(&mut archive)?;
             Some(archive)
         };
-        let drop_external_links = vm.external_links_policy == reader::ExternalLinksPolicy::Drop;
+        let drop_external_links = vm.xl.external_links_policy == reader::ExternalLinksPolicy::Drop;
         let passthrough_names: std::collections::HashSet<String> = raw_entries
             .keys()
             .filter(|name| !is_writer_owned_part(name))
@@ -512,34 +515,34 @@ pub(super) fn save_xlsx_impl(
                     format!("chart part is not UTF-8 and cannot be safely rewritten: {name}")
                 })?;
                 if allow_sheet_rename {
-                    chart = rewrite_chart_sheet_refs(&chart, &vm.sheet_renames_since_load)?;
+                    chart = rewrite_chart_sheet_refs(&chart, &vm.xl.sheet_renames_since_load)?;
                 }
-                if let Some(edits) = vm.chart_series_edits.get(&name) {
+                if let Some(edits) = vm.xl.chart_series_edits.get(&name) {
                     chart = rewrite_chart_series_formulas(&chart, edits)?;
                     chart = rewrite_chart_series_caches(&chart, edits)?;
                 }
-                if let Some(edits) = vm.chart_series_line_color_edits.get(&name) {
+                if let Some(edits) = vm.xl.chart_series_line_color_edits.get(&name) {
                     chart = rewrite_chart_series_line_colors(&chart, edits)?;
                 }
-                if let Some(edits) = vm.chart_series_fill_color_edits.get(&name) {
+                if let Some(edits) = vm.xl.chart_series_fill_color_edits.get(&name) {
                     chart = rewrite_chart_series_fill_colors(&chart, edits)?;
                 }
-                if let Some(edit) = vm.chart_title_edits.get(&name) {
+                if let Some(edit) = vm.xl.chart_title_edits.get(&name) {
                     chart = rewrite_chart_title(&chart, &edit.text)?;
                 }
-                if let Some(edit) = vm.chart_legend_position_edits.get(&name) {
+                if let Some(edit) = vm.xl.chart_legend_position_edits.get(&name) {
                     chart = rewrite_chart_legend_position(&chart, &edit.position)?;
                 }
-                if let Some(edit) = vm.chart_style_edits.get(&name) {
+                if let Some(edit) = vm.xl.chart_style_edits.get(&name) {
                     chart = rewrite_chart_style(&chart, edit.style)?;
                 }
-                if let Some(edits) = vm.chart_axis_title_edits.get(&name) {
+                if let Some(edits) = vm.xl.chart_axis_title_edits.get(&name) {
                     chart = rewrite_chart_axis_titles(&chart, edits)?;
                 }
-                if let Some(edit) = vm.chart_legend_overlay_edits.get(&name) {
+                if let Some(edit) = vm.xl.chart_legend_overlay_edits.get(&name) {
                     chart = rewrite_chart_legend_overlay(&chart, edit.overlay)?;
                 }
-                if let Some(edit) = vm.chart_data_labels_edits.get(&name) {
+                if let Some(edit) = vm.xl.chart_data_labels_edits.get(&name) {
                     if let Some(show_value) = edit.show_value {
                         chart = rewrite_chart_data_labels_show_value(&chart, show_value)?;
                     }
@@ -604,9 +607,10 @@ pub(super) fn save_xlsx_impl(
                     format!("pivot cache part is not UTF-8 and cannot be safely rewritten: {name}")
                 })?;
                 if allow_sheet_rename {
-                    pivot = rewrite_pivot_cache_sheet_refs(&pivot, &vm.sheet_renames_since_load)?;
+                    pivot =
+                        rewrite_pivot_cache_sheet_refs(&pivot, &vm.xl.sheet_renames_since_load)?;
                 }
-                if let Some(edit) = vm.pivot_source_edits.get(&name) {
+                if let Some(edit) = vm.xl.pivot_source_edits.get(&name) {
                     if edit.sheet.is_some() || edit.reference.is_some() {
                         pivot = rewrite_pivot_worksheet_source(&pivot, edit)?;
                     }
@@ -634,23 +638,24 @@ pub(super) fn save_xlsx_impl(
                 || has_drawing_shape_line_dash_edits
                 || has_drawing_shape_geometry_edits)
                 && (vm
+                    .xl
                     .chart_creations
                     .iter()
                     .any(|chart| chart.drawing_part == name)
-                    || vm.drawing_anchor_edits.contains_key(&name)
-                    || vm.drawing_shape_name_edits.contains_key(&name)
-                    || vm.drawing_shape_description_edits.contains_key(&name)
-                    || vm.drawing_shape_title_edits.contains_key(&name)
-                    || vm.drawing_shape_text_edits.contains_key(&name)
-                    || vm.drawing_shape_text_run_edits.contains_key(&name)
-                    || vm.drawing_shape_hidden_edits.contains_key(&name)
-                    || vm.drawing_shape_rotation_edits.contains_key(&name)
-                    || vm.drawing_shape_flip_edits.contains_key(&name)
-                    || vm.drawing_shape_fill_edits.contains_key(&name)
-                    || vm.drawing_shape_line_edits.contains_key(&name)
-                    || vm.drawing_shape_line_width_edits.contains_key(&name)
-                    || vm.drawing_shape_line_dash_edits.contains_key(&name)
-                    || vm.drawing_shape_geometry_edits.contains_key(&name))
+                    || vm.xl.drawing_anchor_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_name_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_description_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_title_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_text_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_text_run_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_hidden_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_rotation_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_flip_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_fill_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_line_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_line_width_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_line_dash_edits.contains_key(&name)
+                    || vm.xl.drawing_shape_geometry_edits.contains_key(&name))
                 && name.starts_with("xl/drawings/")
                 && name.ends_with(".xml")
                 && !name.contains("/_rels/")
@@ -665,37 +670,38 @@ pub(super) fn save_xlsx_impl(
                 let drawing = String::from_utf8(bytes).map_err(|_| {
                     format!("drawing part is not UTF-8 and cannot be safely rewritten: {name}")
                 })?;
-                let drawing = if let Some(edits) = vm.drawing_anchor_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_anchor_edits.get(&name) {
                     rewrite_drawing_anchors(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_name_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_name_edits.get(&name) {
                     rewrite_drawing_shape_attribute(&drawing, edits, "name")?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_description_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_description_edits.get(&name)
+                {
                     rewrite_drawing_shape_attribute(&drawing, edits, "descr")?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_title_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_title_edits.get(&name) {
                     rewrite_drawing_shape_attribute(&drawing, edits, "title")?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_text_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_text_edits.get(&name) {
                     rewrite_drawing_shape_text(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_text_run_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_text_run_edits.get(&name) {
                     rewrite_drawing_shape_text_runs(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_hidden_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_hidden_edits.get(&name) {
                     let edits = edits
                         .iter()
                         .map(|(&index, &hidden)| {
@@ -706,43 +712,44 @@ pub(super) fn save_xlsx_impl(
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_rotation_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_rotation_edits.get(&name) {
                     rewrite_drawing_shape_rotation(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_flip_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_flip_edits.get(&name) {
                     rewrite_drawing_shape_flip(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_fill_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_fill_edits.get(&name) {
                     rewrite_drawing_shape_fill(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_line_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_line_edits.get(&name) {
                     rewrite_drawing_shape_line_color(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_line_width_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_line_width_edits.get(&name) {
                     rewrite_drawing_shape_line_width(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_line_dash_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_line_dash_edits.get(&name) {
                     rewrite_drawing_shape_line_dash(&drawing, edits)?
                 } else {
                     drawing
                 };
-                let drawing = if let Some(edits) = vm.drawing_shape_geometry_edits.get(&name) {
+                let drawing = if let Some(edits) = vm.xl.drawing_shape_geometry_edits.get(&name) {
                     rewrite_drawing_shape_geometry(&drawing, edits)?
                 } else {
                     drawing
                 };
                 let mut drawing = drawing;
                 for (global_index, chart) in vm
+                    .xl
                     .chart_creations
                     .iter()
                     .enumerate()
@@ -753,7 +760,7 @@ pub(super) fn save_xlsx_impl(
                     let rels = source_relationship_parts
                         .get(&rels_name)
                         .ok_or_else(|| format!("drawing relationships are missing: {rels_name}"))?;
-                    let same_drawing_before = vm.chart_creations[..global_index]
+                    let same_drawing_before = vm.xl.chart_creations[..global_index]
                         .iter()
                         .filter(|previous| previous.drawing_part == chart.drawing_part)
                         .count();
@@ -819,20 +826,20 @@ pub(super) fn save_xlsx_impl(
                     || has_drawing_shape_line_width_edits
                     || has_drawing_shape_line_dash_edits
                     || has_drawing_shape_geometry_edits)
-                    && (vm.chart_creations.iter().any(|chart| chart.drawing_part == name)
-                        || vm.drawing_anchor_edits.contains_key(&name)
-                        || vm.drawing_shape_name_edits.contains_key(&name)
-                        || vm.drawing_shape_description_edits.contains_key(&name)
-                        || vm.drawing_shape_title_edits.contains_key(&name)
-                        || vm.drawing_shape_text_edits.contains_key(&name)
-                        || vm.drawing_shape_text_run_edits.contains_key(&name)
-                        || vm.drawing_shape_hidden_edits.contains_key(&name)
-                        || vm.drawing_shape_rotation_edits.contains_key(&name)
-                        || vm.drawing_shape_flip_edits.contains_key(&name)
-                        || vm.drawing_shape_fill_edits.contains_key(&name)
-                        || vm.drawing_shape_line_edits.contains_key(&name)
-                        || vm.drawing_shape_line_width_edits.contains_key(&name)
-                        || vm.drawing_shape_line_dash_edits.contains_key(&name))
+                    && (vm.xl.chart_creations.iter().any(|chart| chart.drawing_part == name)
+                        || vm.xl.drawing_anchor_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_name_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_description_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_title_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_text_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_text_run_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_hidden_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_rotation_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_flip_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_fill_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_line_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_line_width_edits.contains_key(&name)
+                        || vm.xl.drawing_shape_line_dash_edits.contains_key(&name))
                     && name.starts_with("xl/drawings/")
                     && name.ends_with(".xml"))
                 || (name.starts_with("xl/worksheets/") && !name.contains("/_rels/"))
@@ -884,7 +891,7 @@ pub(super) fn save_xlsx_impl(
         // Add newly-created charts after the source pass so their parts and the
         // patched Drawing relationship XML are written through the same
         // passthrough channel as other surgical OOXML edits.
-        for (index, chart) in vm.chart_creations.iter().enumerate() {
+        for (index, chart) in vm.xl.chart_creations.iter().enumerate() {
             let chart_part = format!("xl/charts/chart-new-{}.xml", index + 1);
             passthrough.push((
                 chart_part.clone(),
@@ -911,7 +918,7 @@ pub(super) fn save_xlsx_impl(
             let rels = source_relationship_parts
                 .get(&rels_name)
                 .ok_or_else(|| format!("drawing relationships are missing: {rels_name}"))?;
-            let same_drawing_before = vm.chart_creations[..index]
+            let same_drawing_before = vm.xl.chart_creations[..index]
                 .iter()
                 .filter(|previous| previous.drawing_part == chart.drawing_part)
                 .count();
@@ -953,7 +960,7 @@ pub(super) fn save_xlsx_impl(
     // Document properties set through the API: regenerate docProps/core.xml
     // from the source's values plus the edits, and make sure the package
     // declares it.
-    if !vm.document_property_edits.is_empty() {
+    if !vm.xl.document_property_edits.is_empty() {
         const CORE: &str = "docProps/core.xml";
         let source_core = match passthrough.iter().position(|(name, _)| name == CORE) {
             Some(i) => Some(passthrough.remove(i).1),
@@ -968,7 +975,7 @@ pub(super) fn save_xlsx_impl(
         let mut props = source_core
             .map(|bytes| vm::doc_props::parse_core_properties(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default();
-        vm::doc_props::apply_edits(&mut props, &vm.document_property_edits);
+        vm::doc_props::apply_edits(&mut props, &vm.xl.document_property_edits);
         passthrough.push((
             CORE.to_string(),
             vm::doc_props::core_properties_xml(&props).into_bytes(),
@@ -997,7 +1004,7 @@ pub(super) fn save_xlsx_impl(
 
     let worksheet_plans = plan_worksheet_output(
         &sheet_names,
-        &vm.worksheet_origins,
+        &vm.xl.worksheet_origins,
         &reserved_sheet_part_numbers,
     );
 
@@ -1022,7 +1029,7 @@ pub(super) fn save_xlsx_impl(
     let mut next_fresh_table_n = reserved_table_part_numbers.into_iter().max().unwrap_or(0);
     let mut new_table_parts_by_sheet: HashMap<String, Vec<String>> = HashMap::new();
     for plan in &worksheet_plans {
-        let Some(tables) = vm.tables.get(&plan.sheet_key) else {
+        let Some(tables) = vm.xl.tables.get(&plan.sheet_key) else {
             continue;
         };
         for table in tables.iter().filter(|t| t.source_part.is_empty()) {
@@ -1067,7 +1074,7 @@ pub(super) fn save_xlsx_impl(
     // minted the same way as a new table's above. Location-only links need none.
     let mut new_hyperlinks_by_sheet: HashMap<String, Vec<String>> = HashMap::new();
     for plan in &worksheet_plans {
-        let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) else {
+        let Some(edits) = vm.xl.hyperlink_edits.get(&plan.sheet_key) else {
             continue;
         };
         let mut cells: Vec<_> = edits.iter().collect();
@@ -1158,7 +1165,7 @@ pub(super) fn save_xlsx_impl(
             .expect("unbounded range")
     };
     for plan in &worksheet_plans {
-        let Some(edits) = vm.comment_edits.get(&plan.sheet_key) else {
+        let Some(edits) = vm.xl.comment_edits.get(&plan.sheet_key) else {
             continue;
         };
         if edits.is_empty() {
@@ -1283,10 +1290,12 @@ pub(super) fn save_xlsx_impl(
     let mut sheet_chart_count = 0;
     for plan in &worksheet_plans {
         let images = vm
+            .xl
             .new_images
             .get(&plan.sheet_key)
             .map_or(&[][..], Vec::as_slice);
         let charts = vm
+            .xl
             .new_charts
             .get(&plan.sheet_key)
             .map_or(&[][..], Vec::as_slice);
@@ -1435,6 +1444,7 @@ pub(super) fn save_xlsx_impl(
                 || new_legacy_drawing_by_sheet.contains_key(&plan.sheet_key)
                 || new_drawing_by_sheet.contains_key(&plan.sheet_key)
                 || vm
+                    .xl
                     .hyperlink_edits
                     .get(&plan.sheet_key)
                     .is_some_and(|edits| {
@@ -1529,7 +1539,7 @@ pub(super) fn save_xlsx_impl(
     let book_views = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "bookViews"));
-    let workbook_protection = match &vm.workbook_protection {
+    let workbook_protection = match &vm.xl.workbook_protection {
         Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
         None => workbook_source_xml
             .as_deref()
@@ -1538,7 +1548,7 @@ pub(super) fn save_xlsx_impl(
     let calc_pr = workbook_source_xml
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "calcPr"));
-    let external_references = if vm.external_links_policy == reader::ExternalLinksPolicy::Drop {
+    let external_references = if vm.xl.external_links_policy == reader::ExternalLinksPolicy::Drop {
         None
     } else {
         workbook_source_xml
@@ -1554,7 +1564,7 @@ pub(super) fn save_xlsx_impl(
         .as_deref()
         .and_then(|xml| reader::extract_raw_element(xml, "pivotCaches"))
         .and_then(|owner| {
-            if vm.ooxml_structural_edit_dirty && !allow_sheet_rename {
+            if vm.xl.ooxml_structural_edit_dirty && !allow_sheet_rename {
                 return None;
             }
             let rels = source_workbook_rels_xml.as_deref()?;
@@ -1580,14 +1590,14 @@ pub(super) fn save_xlsx_impl(
     let defined_names_raw = match workbook_source_xml.as_deref() {
         Some(xml) => reader::extract_raw_element(xml, "definedNames").map(|xml| xml.to_owned()),
         // An .xls source: write the names it was loaded with.
-        None => binary_source_defined_names_xml(&vm.binary_source_defined_names),
+        None => binary_source_defined_names_xml(&vm.xl.binary_source_defined_names),
     };
-    let defined_names = if vm.sheet_renames_since_load.is_empty() {
+    let defined_names = if vm.xl.sheet_renames_since_load.is_empty() {
         defined_names_raw
     } else {
         defined_names_raw
             .as_deref()
-            .and_then(|xml| rewrite_defined_names_xml(xml, &vm.sheet_renames_since_load))
+            .and_then(|xml| rewrite_defined_names_xml(xml, &vm.xl.sheet_renames_since_load))
     };
     // Chart sheets, dialog sheets and Excel 4.0 macro sheets are not loaded
     // into the Vm, but their parts are carried through: put their `<sheet>`
@@ -1601,7 +1611,7 @@ pub(super) fn save_xlsx_impl(
             wb,
             rels,
             &worksheet_plans,
-            &vm.worksheet_origins,
+            &vm.xl.worksheet_origins,
             &carried_rels,
             worksheet_plans.len() + 3 + usize::from(has_vba),
         ),
@@ -1614,13 +1624,13 @@ pub(super) fn save_xlsx_impl(
                 .into_iter()
                 .map(|name| {
                     let key = name.to_lowercase();
-                    match vm.sheet_renames_since_load.get(&key) {
+                    match vm.xl.sheet_renames_since_load.get(&key) {
                         Some(current) => current.to_lowercase(),
                         None => key,
                     }
                 })
                 .collect(),
-            None => vm.binary_source_sheet_order.clone(),
+            None => vm.xl.binary_source_sheet_order.clone(),
         };
         // Positions in the written `<sheets>`, which counts the carried
         // chart, dialog and macro sheets.
@@ -1633,9 +1643,10 @@ pub(super) fn save_xlsx_impl(
             })
             .collect();
         let deleted: Vec<&str> = vm
+            .xl
             .worksheet_origins
             .keys()
-            .filter(|key| !vm.sheet_order.contains(*key))
+            .filter(|key| !vm.xl.sheet_order.contains(*key))
             .map(String::as_str)
             .collect();
         remap_defined_names_xml(
@@ -1643,7 +1654,7 @@ pub(super) fn save_xlsx_impl(
             &source_keys,
             &new_positions,
             &deleted,
-            &vm.defined_name_structural_edits,
+            &vm.xl.defined_name_structural_edits,
         )
     });
     // Names a macro added (`Names.Add`, `Range.Name`) and `PageSetup.PrintArea`
@@ -1655,7 +1666,7 @@ pub(super) fn save_xlsx_impl(
             .position(|entry| *entry == SheetsEntry::Worksheet(plan))
     };
     let mut name_edits: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
-    for added in &vm.added_names {
+    for added in &vm.xl.added_names {
         let local = match &added.local_sheet {
             Some(key) => match sheet_index(key) {
                 Some(i) => Some(i),
@@ -1665,7 +1676,7 @@ pub(super) fn save_xlsx_impl(
         };
         name_edits.push((added.name.clone(), local, Some(added.refers_to.clone())));
     }
-    for removed in &vm.removed_names {
+    for removed in &vm.xl.removed_names {
         let local = match &removed.local_sheet {
             Some(key) => match sheet_index(key) {
                 Some(i) => Some(i),
@@ -1687,7 +1698,7 @@ pub(super) fn save_xlsx_impl(
     };
     let workbook_fragments = OpaqueWorkbookFragments {
         root_attrs: workbook_root_attrs.as_deref(),
-        sheet_states: Some(&vm.sheet_states),
+        sheet_states: Some(&vm.xl.sheet_states),
         workbook_pr: workbook_pr.as_deref(),
         workbook_protection: workbook_protection.as_deref(),
         book_views: book_views.as_deref(),
@@ -1739,7 +1750,7 @@ pub(super) fn save_xlsx_impl(
             let chained_source: &[u8] = new_styles_bytes.as_deref().unwrap_or(styles_source);
             let chained_indices: &StyleIndexMap = effective_style_indices
                 .as_ref()
-                .unwrap_or(&vm.cell_style_indices);
+                .unwrap_or(&vm.xl.cell_style_indices);
             if let Some((new_xml, indices)) =
                 resolve_pending_style_attrs(vm, chained_source, chained_indices)?
             {
@@ -1754,7 +1765,7 @@ pub(super) fn save_xlsx_impl(
         {
             let chained_indices: &StyleIndexMap = effective_style_indices
                 .as_ref()
-                .unwrap_or(&vm.cell_style_indices);
+                .unwrap_or(&vm.xl.cell_style_indices);
             if let Some(indices) = resolve_pending_style_copies(vm, chained_indices) {
                 effective_style_indices = Some(indices);
             }
@@ -1769,8 +1780,8 @@ pub(super) fn save_xlsx_impl(
             if let Some((new_xml, rows, cols)) = resolve_pending_row_column_styles(
                 vm,
                 chained_source,
-                &vm.row_styles,
-                &vm.column_styles,
+                &vm.xl.row_styles,
+                &vm.xl.column_styles,
             )? {
                 new_styles_bytes = Some(new_xml.into_bytes());
                 effective_row_styles = Some(rows);
@@ -1783,6 +1794,7 @@ pub(super) fn save_xlsx_impl(
         let mut dxfs = Vec::new();
         for plan in &worksheet_plans {
             for (i, rule) in vm
+                .xl
                 .new_conditional_formats
                 .get(&plan.sheet_key)
                 .into_iter()
@@ -1853,7 +1865,7 @@ pub(super) fn save_xlsx_impl(
             Some(top_left) => sheet_views_with_freeze(sheet_views.as_deref(), top_left),
             None => sheet_views,
         };
-        let sheet_views = match vm.sheet_view_edits.get(&plan.sheet_key) {
+        let sheet_views = match vm.xl.sheet_view_edits.get(&plan.sheet_key) {
             Some(edits) if !edits.is_empty() => Some(vm::sheet_view::sheet_views_with(
                 sheet_views.as_deref(),
                 edits,
@@ -1865,7 +1877,8 @@ pub(super) fn save_xlsx_impl(
         // Outline levels: the Vm's when it holds them (it read or edited them),
         // else the source's own, re-read from its XML.
         let source_outline;
-        let outline: Option<&vm::outline::SheetOutline> = match vm.outlines.get(&plan.sheet_key) {
+        let outline: Option<&vm::outline::SheetOutline> = match vm.xl.outlines.get(&plan.sheet_key)
+        {
             Some(outline) => {
                 // `outlineLevelRow/Col` size Excel's outline bar; keep them in step.
                 if !outline.is_empty() || sheet_format_pr.is_some() {
@@ -1892,20 +1905,20 @@ pub(super) fn save_xlsx_impl(
             }
         };
         let auto_filter = source_xml.and_then(|xml| reader::extract_raw_element(xml, "autoFilter"));
-        let sheet_protection = match vm.sheet_protections.get(&plan.sheet_key) {
+        let sheet_protection = match vm.xl.sheet_protections.get(&plan.sheet_key) {
             Some(spec) => spec.as_ref().map(|spec| spec.to_xml()),
             None => source_xml.and_then(|xml| reader::extract_raw_element(xml, "sheetProtection")),
         };
         let phonetic_pr = source_xml.and_then(|xml| reader::extract_raw_element(xml, "phoneticPr"));
-        let mut conditional_formatting = if vm.conditional_formats_cleared.contains(&plan.sheet_key)
-        {
-            Vec::new()
-        } else {
-            source_xml
-                .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
-                .unwrap_or_default()
-        };
-        if let Some(rules) = vm.new_conditional_formats.get(&plan.sheet_key) {
+        let mut conditional_formatting =
+            if vm.xl.conditional_formats_cleared.contains(&plan.sheet_key) {
+                Vec::new()
+            } else {
+                source_xml
+                    .map(|xml| reader::extract_all_raw_elements(xml, "conditionalFormatting"))
+                    .unwrap_or_default()
+            };
+        if let Some(rules) = vm.xl.new_conditional_formats.get(&plan.sheet_key) {
             let mut priority = conditional_formatting
                 .iter()
                 .flat_map(|block| attr_values(block, "priority"))
@@ -1937,7 +1950,7 @@ pub(super) fn save_xlsx_impl(
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
         let header_footer =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "headerFooter"));
-        let (row_breaks, col_breaks) = match vm.page_breaks.get(&plan.sheet_key) {
+        let (row_breaks, col_breaks) = match vm.xl.page_breaks.get(&plan.sheet_key) {
             Some(breaks) => (breaks.to_xml(false), breaks.to_xml(true)),
             None => (
                 source_xml.and_then(|xml| reader::extract_raw_element(xml, "rowBreaks")),
@@ -1965,7 +1978,8 @@ pub(super) fn save_xlsx_impl(
         let sheet_pr = vm::page_setup::sheet_pr_with(
             sheet_pr.as_deref(),
             fit_to_page,
-            vm.tab_colors
+            vm.xl
+                .tab_colors
                 .get(&plan.sheet_key)
                 .map(|color| color.as_deref()),
         );
@@ -1979,14 +1993,14 @@ pub(super) fn save_xlsx_impl(
         let rels_survived =
             plan.is_existing && originally_survived_rels.contains(&plan.output_rels_name);
         let relationship_owners_safe =
-            rels_survived && (!vm.ooxml_structural_edit_dirty || allow_sheet_rename);
+            rels_survived && (!vm.xl.ooxml_structural_edit_dirty || allow_sheet_rename);
         let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
         // Location-only hyperlinks are always kept; r:id-bearing ones only when
         // rels_survived (see extract_hyperlinks' own doc comment).
         let mut hyperlinks = source_xml
             .map(|xml| reader::extract_hyperlinks(xml, rels_survived))
             .unwrap_or_default();
-        if let Some(edits) = vm.hyperlink_edits.get(&plan.sheet_key) {
+        if let Some(edits) = vm.xl.hyperlink_edits.get(&plan.sheet_key) {
             // A cell touched by `set_hyperlink`/`remove_hyperlink` drops every
             // source link whose `ref` range contains it.
             hyperlinks.retain(|element| {

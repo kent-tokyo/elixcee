@@ -14,13 +14,13 @@ impl Vm {
     /// Excel recalculates after every write. Reads of plain values never
     /// trigger a recalculation.
     pub(crate) fn settle_formulas_in(&mut self, sheet: &str, rect: Rect) -> Result<(), String> {
-        if self.recalc_pending.is_empty()
-            || !self.formula_cells_present
+        if self.xl.recalc_pending.is_empty()
+            || !self.xl.formula_cells_present
             || self.calc_mode != CalculationMode::Automatic
         {
             return Ok(());
         }
-        let Some(cells) = self.sheets.get(sheet) else {
+        let Some(cells) = self.xl.sheets.get(sheet) else {
             return Ok(());
         };
         let area = rect.rows() as u64 * rect.cols() as u64;
@@ -56,6 +56,7 @@ impl Vm {
     /// Fails once the host has canceled or the deadline has passed.
     fn check_recalc_interrupted(&self) -> Result<(), String> {
         if self
+            .vba
             .cancellation
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -73,49 +74,49 @@ impl Vm {
 
     /// The locale worksheet functions currently use.
     pub fn formula_locale(&self) -> formula::FormulaLocale {
-        self.formula_locale
+        self.vba.formula_locale
     }
 
     /// Selects the locale for worksheet functions. Call
     /// [`recalculate_all`](Self::recalculate_all) to refresh cached results.
     pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {
-        if self.formula_locale != locale {
-            self.formula_locale = locale;
+        if self.vba.formula_locale != locale {
+            self.vba.formula_locale = locale;
             self.invalidate_formula_results();
         }
     }
 
     pub fn recalculate_all(&mut self) -> Result<(), String> {
-        formula::with_locale(self.formula_locale, || self.recalculate_with_locale())
+        formula::with_locale(self.vba.formula_locale, || self.recalculate_with_locale())
     }
 
     fn recalculate_with_locale(&mut self) -> Result<(), String> {
         self.check_recalc_interrupted()?;
         let active = self.active_sheet.clone();
         let _hidden = self.hidden_rows_guard(&active);
-        self.next_append_rows.remove(&active);
-        let mut effective_named_ranges = self.loaded_named_ranges.clone();
+        self.xl.next_append_rows.remove(&active);
+        let mut effective_named_ranges = self.xl.loaded_named_ranges.clone();
         effective_named_ranges.extend(self.named_ranges.clone());
         let (structured_ranges, structured_named_ranges) = self.structured_formula_ranges();
         effective_named_ranges.extend(structured_named_ranges);
         let force_workbook_rebuild =
-            !self.workbook_formula_tracking_valid || self.workbook_formula_structure_dirty;
+            !self.xl.workbook_formula_tracking_valid || self.xl.workbook_formula_structure_dirty;
         if formula::recalculate_workbook(
-            &mut self.sheets,
+            &mut self.xl.sheets,
             &effective_named_ranges,
-            &self.scoped_named_ranges,
+            &self.xl.scoped_named_ranges,
             &structured_ranges,
-            Some(&self.workbook_formula_dirty),
+            Some(&self.xl.workbook_formula_dirty),
             force_workbook_rebuild,
-            Some(&self.sheet_order),
-            Some(&mut self.workbook_plan),
+            Some(&self.xl.sheet_order),
+            Some(&mut self.xl.workbook_plan),
         )? {
-            self.formula_plan.clear();
-            self.formula_dirty_cells.clear();
-            self.workbook_formula_dirty.clear();
-            self.workbook_formula_tracking_valid = true;
-            self.workbook_formula_structure_dirty = false;
-            self.recalc_pending.clear();
+            self.xl.formula_plan.clear();
+            self.xl.formula_dirty_cells.clear();
+            self.xl.workbook_formula_dirty.clear();
+            self.xl.workbook_formula_tracking_valid = true;
+            self.xl.workbook_formula_structure_dirty = false;
+            self.xl.recalc_pending.clear();
             return Ok(());
         }
         // `cells_mut()` intentionally exposes the public cell map for
@@ -125,8 +126,8 @@ impl Vm {
         // source text no longer match the live sheet. Otherwise the empty
         // dirty set below incorrectly turns the recalculation into a no-op
         // and leaves the cached value from the previous formula behind.
-        let plan_stale = !self.workbook_formula_tracking_valid
-            && self.formula_plan.get(&active).is_some_and(|plan| {
+        let plan_stale = !self.xl.workbook_formula_tracking_valid
+            && self.xl.formula_plan.get(&active).is_some_and(|plan| {
                 let live: HashMap<(u32, u32), &str> = self
                     .cells()
                     .iter()
@@ -137,7 +138,7 @@ impl Vm {
                 if live.len() != plan.cells.len() {
                     return true;
                 }
-                let cache = self.formula_ast_cache.get(&active);
+                let cache = self.xl.formula_ast_cache.get(&active);
                 plan.cells.iter().any(|(row, col, expr)| {
                     let Some(source) = live.get(&(*row, *col)) else {
                         return true;
@@ -157,22 +158,27 @@ impl Vm {
                 })
             });
         if plan_stale {
-            self.formula_plan.remove(&active);
-            self.recalc_pending.insert(active.to_string());
-            self.formula_dirty_cells.remove(&active);
+            self.xl.formula_plan.remove(&active);
+            self.xl.recalc_pending.insert(active.to_string());
+            self.xl.formula_dirty_cells.remove(&active);
         }
         let sheet_number = self
+            .xl
             .sheet_order
             .iter()
             .position(|name| name == &active)
             .map_or(1, |index| index + 1);
         // Taken out rather than cloned: it goes back once the loop succeeds.
         // After an error the next recalculation rebuilds it in full.
-        if let Some(mut plan) = self.formula_plan.remove(&active) {
+        if let Some(mut plan) = self.xl.formula_plan.remove(&active) {
             plan.tracked_edits = 0;
-            let dirty = self.formula_dirty_cells.remove(&active).unwrap_or_default();
+            let dirty = self
+                .xl
+                .formula_dirty_cells
+                .remove(&active)
+                .unwrap_or_default();
             if dirty.is_empty() {
-                self.formula_plan.insert(active, plan);
+                self.xl.formula_plan.insert(active, plan);
                 return Ok(());
             }
             let mut dirty_indices = vec![false; plan.cells.len()];
@@ -191,7 +197,7 @@ impl Vm {
                 let (row, col, ref expr) = plan.cells[idx];
                 let intersects = self.cells().intersects_implicitly((row, col));
                 let value = formula::with_deadline(self.deadline, || {
-                    formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                    formula::with_sheet_context(sheet_number, self.xl.sheet_order.len(), || {
                         formula::with_caller_cell(row, col, || {
                             formula::with_implicit_intersection(intersects, || {
                                 formula::evaluate_formula_lazy(expr, self.cells(), &extent)
@@ -200,6 +206,7 @@ impl Vm {
                     })
                 })?;
                 if let Some(cell) = self
+                    .xl
                     .sheets
                     .get_mut(&active)
                     .and_then(|m| m.get_mut(&(row, col)))
@@ -208,7 +215,7 @@ impl Vm {
                     formula::range_cache::note_write(row, col);
                 }
             }
-            self.formula_plan.insert(active, plan);
+            self.xl.formula_plan.insert(active, plan);
             return Ok(());
         }
         // Collect all formula cells and parse them. A formula containing a
@@ -222,8 +229,8 @@ impl Vm {
         // all of them failed to parse at all).
         let formula_cells: Vec<(u32, u32, std::sync::Arc<formula::FormulaExpr>)> = {
             let empty = CellMap::new();
-            let cells = self.sheets.get(&active).unwrap_or(&empty);
-            let cache = self.formula_ast_cache.entry(active.clone()).or_default();
+            let cells = self.xl.sheets.get(&active).unwrap_or(&empty);
+            let cache = self.xl.formula_ast_cache.entry(active.clone()).or_default();
             cache.retain(|position, _| {
                 cells
                     .get(position)
@@ -251,7 +258,7 @@ impl Vm {
         };
 
         // Sort by dependency order so that A2=A1+1 evaluates after A1
-        let order = topo_sort_formulas(&formula_cells, self.spill_rects.get(&active))?;
+        let order = topo_sort_formulas(&formula_cells, self.xl.spill_rects.get(&active))?;
 
         let mut reverse: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
         let mut range_dependents = Vec::new();
@@ -276,7 +283,7 @@ impl Vm {
             let (row, col, ref expr) = formula_cells[idx];
             let intersects = self.cells().intersects_implicitly((row, col));
             let value = formula::with_deadline(self.deadline, || {
-                formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+                formula::with_sheet_context(sheet_number, self.xl.sheet_order.len(), || {
                     formula::with_caller_cell(row, col, || {
                         formula::with_implicit_intersection(intersects, || {
                             formula::evaluate_formula_lazy(expr, self.cells(), &extent)
@@ -285,6 +292,7 @@ impl Vm {
                 })
             })?;
             if let Some(cell) = self
+                .xl
                 .sheets
                 .get_mut(&active)
                 .and_then(|m| m.get_mut(&(row, col)))
@@ -293,7 +301,7 @@ impl Vm {
                 formula::range_cache::note_write(row, col);
             }
         }
-        self.formula_dirty_cells.remove(&active);
+        self.xl.formula_dirty_cells.remove(&active);
         let position_to_index = formula_cells
             .iter()
             .enumerate()
@@ -302,7 +310,7 @@ impl Vm {
         let value_edit_safe = formula_cells
             .iter()
             .all(|(_, _, expr)| reads_only_its_references(expr));
-        self.formula_plan.insert(
+        self.xl.formula_plan.insert(
             active.clone(),
             FormulaPlan {
                 cells: formula_cells,
@@ -324,11 +332,11 @@ impl Vm {
     pub fn recalculate_all_with_spills(&mut self) -> Result<(), String> {
         let original_active = self.active_sheet.clone();
         let before = self.capture_edit_history();
-        let sheets = self.sheet_order.clone();
+        let sheets = self.xl.sheet_order.clone();
         let result = (|| {
             for sheet in sheets {
                 self.check_recalc_interrupted()?;
-                if !self.sheets.contains_key(&sheet) {
+                if !self.xl.sheets.contains_key(&sheet) {
                     continue;
                 }
                 self.active_sheet = sheet;
@@ -361,7 +369,7 @@ impl Vm {
             let shape = parsed
                 .as_ref()
                 .and_then(|expr| {
-                    formula::with_locale(self.formula_locale, || {
+                    formula::with_locale(self.vba.formula_locale, || {
                         formula_spill_shape(expr, self.cells(), value)
                     })
                 })
@@ -396,7 +404,7 @@ impl Vm {
     ) -> Result<SpillRect, String> {
         let shape = formula
             .and_then(|expr| {
-                formula::with_locale(self.formula_locale, || {
+                formula::with_locale(self.vba.formula_locale, || {
                     formula_spill_shape(expr, self.cells(), value)
                 })
             })
@@ -431,7 +439,7 @@ impl Vm {
 
     pub(super) fn plan_spill_rect(&self, rect: SpillRect) -> Result<(), String> {
         let shape = rect.shape;
-        let Some(cells) = self.sheets.get(&self.active_sheet) else {
+        let Some(cells) = self.xl.sheets.get(&self.active_sheet) else {
             return Ok(());
         };
         for row_offset in 0..shape.rows {
@@ -443,6 +451,7 @@ impl Vm {
                     continue;
                 }
                 let owned_by_same_anchor = self
+                    .xl
                     .spill_rects
                     .get(&self.active_sheet)
                     .and_then(|anchors| anchors.get(&(rect.origin_row, rect.origin_col)))
@@ -509,7 +518,7 @@ impl Vm {
         let active = self.active_sheet.clone();
         let mut changed = Vec::with_capacity(shape.cell_count().max(1));
         self.clear_spill_for_anchor(&active, (origin_row, origin_col), &mut changed);
-        let Some(cells) = self.sheets.get_mut(&active) else {
+        let Some(cells) = self.xl.sheets.get_mut(&active) else {
             return Err(format!("unknown active sheet '{}'", active));
         };
         if shape.is_empty() {
@@ -547,23 +556,26 @@ impl Vm {
                 }
             }
         }
-        self.next_append_rows.remove(&active);
-        self.workbook_formula_dirty
+        self.xl.next_append_rows.remove(&active);
+        self.xl
+            .workbook_formula_dirty
             .entry(active.clone())
             .or_default()
             .extend(changed.iter().copied());
-        self.workbook_formula_tracking_valid = true;
+        self.xl.workbook_formula_tracking_valid = true;
         self.mark_formula_dependents(&active, &changed);
-        self.cell_tile_cache
+        self.xl
+            .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
             .remove(&active);
         if shape.is_empty() {
-            if let Some(anchors) = self.spill_rects.get_mut(&active) {
+            if let Some(anchors) = self.xl.spill_rects.get_mut(&active) {
                 anchors.remove(&(origin_row, origin_col));
             }
         } else {
-            self.spill_rects
+            self.xl
+                .spill_rects
                 .entry(active)
                 .or_default()
                 .insert((origin_row, origin_col), rect);

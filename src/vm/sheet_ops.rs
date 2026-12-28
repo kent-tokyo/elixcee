@@ -35,7 +35,7 @@ impl Vm {
                 self.reject_host_structure_edit(key, "copying or moving a sheet")?;
                 if method == "move" {
                     // `index` counts the sheet itself while it is still in place.
-                    let from = self.sheet_order.iter().position(|k| k == key);
+                    let from = self.xl.sheet_order.iter().position(|k| k == key);
                     let index = match from {
                         Some(from) if from < index => index - 1,
                         _ => index,
@@ -46,17 +46,17 @@ impl Vm {
                 let display = self.sheet_display_name(key);
                 let mut n = 2;
                 let mut name = format!("{display} ({n})");
-                while self.sheets.contains_key(&name.to_lowercase()) {
+                while self.xl.sheets.contains_key(&name.to_lowercase()) {
                     n += 1;
                     name = format!("{display} ({n})");
                 }
                 self.copy_sheet(key, &name)?;
                 let new_key = name.to_lowercase();
-                if let Some(setup) = self.page_setups.get(key).cloned() {
-                    self.page_setups.insert(new_key.clone(), setup);
+                if let Some(setup) = self.xl.page_setups.get(key).cloned() {
+                    self.xl.page_setups.insert(new_key.clone(), setup);
                 }
-                if let Some(color) = self.tab_colors.get(key).cloned() {
-                    self.tab_colors.insert(new_key.clone(), color);
+                if let Some(color) = self.xl.tab_colors.get(key).cloned() {
+                    self.xl.tab_colors.insert(new_key.clone(), color);
                 }
                 self.move_sheet(&name, index)?;
                 // The copy becomes the active sheet, as in Excel.
@@ -95,6 +95,7 @@ impl Vm {
                 return Err(format!("Worksheet.{what}: {slot} must be a Worksheet"));
             };
             let at = self
+                .xl
                 .sheet_order
                 .iter()
                 .position(|k| *k == target)
@@ -126,13 +127,13 @@ impl Vm {
                 }
             }
         };
-        self.tab_colors.insert(key.to_string(), argb);
+        self.xl.tab_colors.insert(key.to_string(), argb);
         Ok(())
     }
 
     /// `ws.Tab.Color` (False when the tab has no colour) / `.ColorIndex`.
     pub(super) fn tab_read(&self, key: &str, property: &str) -> Result<Variant, String> {
-        let argb = self.tab_colors.get(key).cloned().flatten();
+        let argb = self.xl.tab_colors.get(key).cloned().flatten();
         match (property, argb) {
             ("color", None) => Ok(Variant::Boolean(false)),
             ("colorindex", None) => Ok(Variant::Integer(-4142)),

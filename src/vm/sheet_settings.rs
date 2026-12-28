@@ -22,7 +22,7 @@ impl Vm {
         if !PAGE_SETUP_PROPERTIES.contains(&property.as_str()) {
             return Err(format!("unknown page setup property '{property}'"));
         }
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         self.page_setup_set(key, &property, value)
@@ -30,7 +30,7 @@ impl Vm {
 
     /// The page-setup properties set on `key`, for `restore_page_setup_snapshot`.
     pub fn page_setup_snapshot(&self, key: &str) -> Option<BTreeMap<String, Variant>> {
-        self.page_setups.get(key).cloned()
+        self.xl.page_setups.get(key).cloned()
     }
 
     /// Puts back what `page_setup_snapshot` returned.
@@ -41,10 +41,10 @@ impl Vm {
     ) {
         match snapshot {
             Some(props) => {
-                self.page_setups.insert(key.to_string(), props);
+                self.xl.page_setups.insert(key.to_string(), props);
             }
             None => {
-                self.page_setups.remove(key);
+                self.xl.page_setups.remove(key);
             }
         }
     }
@@ -62,21 +62,21 @@ impl Vm {
         key: &str,
         color: Option<&str>,
     ) -> Result<Option<String>, String> {
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         let argb = match color {
             None => None,
             Some(text) => Some(normalize_argb(text)?),
         };
-        self.tab_colors.insert(key.to_string(), argb.clone());
+        self.xl.tab_colors.insert(key.to_string(), argb.clone());
         Ok(argb)
     }
 
     /// The tab colour of `key` as `AARRGGBB`: the value set in this session,
     /// else the loaded file's own `<tabColor rgb>`, else `None`.
     pub fn tab_color_on_sheet(&self, key: &str) -> Result<Option<String>, String> {
-        if let Some(color) = self.tab_colors.get(key) {
+        if let Some(color) = self.xl.tab_colors.get(key) {
             return Ok(color.clone());
         }
         let Some(xml) = self.loaded_sheet_xml(key)? else {
@@ -93,13 +93,14 @@ impl Vm {
         let key = self.resolve_sheet_key(Some(name))?;
         if state != SheetState::Visible {
             let visible = self
+                .xl
                 .sheets
                 .keys()
                 .filter(|k| {
-                    self.sheet_states.get(*k).copied().unwrap_or_default() == SheetState::Visible
+                    self.xl.sheet_states.get(*k).copied().unwrap_or_default() == SheetState::Visible
                 })
                 .count();
-            if self.sheet_states.get(&key).copied().unwrap_or_default() == SheetState::Visible
+            if self.xl.sheet_states.get(&key).copied().unwrap_or_default() == SheetState::Visible
                 && visible == 1
             {
                 return Err("a workbook must keep at least one visible sheet".to_string());
@@ -109,9 +110,9 @@ impl Vm {
                     "cannot hide the active sheet '{name}'; activate another sheet first"
                 ));
             }
-            self.sheet_states.insert(key, state);
+            self.xl.sheet_states.insert(key, state);
         } else {
-            self.sheet_states.remove(&key);
+            self.xl.sheet_states.remove(&key);
         }
         Ok(())
     }
@@ -139,7 +140,8 @@ impl Vm {
             return Err(format!("defined name '{name}' needs a formula"));
         }
         self.add_defined_name(name, local.clone(), refers_to)?;
-        self.removed_names
+        self.xl
+            .removed_names
             .retain(|n| !(n.name.eq_ignore_ascii_case(name) && n.local_sheet == local));
         Ok(())
     }
@@ -156,10 +158,11 @@ impl Vm {
             None => None,
         };
         let name = name.trim();
-        let before = self.added_names.len();
-        self.added_names
+        let before = self.xl.added_names.len();
+        self.xl
+            .added_names
             .retain(|n| !(n.name.eq_ignore_ascii_case(name) && n.local_sheet == local));
-        let mut found = self.added_names.len() != before;
+        let mut found = self.xl.added_names.len() != before;
         if !found {
             found = self.loaded_defined_name_exists(name, local.as_deref())?;
         }
@@ -168,11 +171,12 @@ impl Vm {
                 self.named_ranges.remove(&name.to_lowercase());
             }
             if !self
+                .xl
                 .removed_names
                 .iter()
                 .any(|n| n.name.eq_ignore_ascii_case(name) && n.local_sheet == local)
             {
-                self.removed_names.push(AddedName {
+                self.xl.removed_names.push(AddedName {
                     name: name.to_string(),
                     local_sheet: local,
                     refers_to: String::new(),
@@ -183,7 +187,7 @@ impl Vm {
     }
 
     fn loaded_defined_name_exists(&self, name: &str, local: Option<&str>) -> Result<bool, String> {
-        let Some(path) = self.loaded_workbook_path.as_deref() else {
+        let Some(path) = self.xl.loaded_workbook_path.as_deref() else {
             return Ok(false);
         };
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {
@@ -195,6 +199,7 @@ impl Vm {
             None => None,
             Some(key) => {
                 let wanted = self
+                    .xl
                     .worksheet_origins
                     .get(key)
                     .and_then(|origin| origin.original_display_name.as_deref())
@@ -213,10 +218,11 @@ impl Vm {
 
     /// The raw XML of the loaded workbook's part for sheet `key`, if any.
     pub(super) fn loaded_sheet_xml(&self, key: &str) -> Result<Option<String>, String> {
-        let Some(path) = self.loaded_workbook_path.as_deref() else {
+        let Some(path) = self.xl.loaded_workbook_path.as_deref() else {
             return Ok(None);
         };
         let Some(part) = self
+            .xl
             .worksheet_origins
             .get(key)
             .and_then(|origin| origin.original_part_name.as_deref())
@@ -281,10 +287,10 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_defined_name("Rate", None, "=Sheet1!$B$1").unwrap();
         vm.set_defined_name("rate", None, "Sheet1!$B$2").unwrap();
-        assert_eq!(vm.added_names.len(), 1);
-        assert_eq!(vm.added_names[0].refers_to, "Sheet1!$B$2");
+        assert_eq!(vm.xl.added_names.len(), 1);
+        assert_eq!(vm.xl.added_names[0].refers_to, "Sheet1!$B$2");
         assert!(vm.remove_defined_name("RATE", None).unwrap());
-        assert!(vm.added_names.is_empty());
+        assert!(vm.xl.added_names.is_empty());
         assert!(!vm.remove_defined_name("Missing", None).unwrap());
         assert!(vm.set_defined_name("_xlnm.Print_Area", None, "A1").is_err());
         assert!(vm.set_defined_name("x", None, "=").is_err());

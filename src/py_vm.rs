@@ -680,7 +680,7 @@ impl PyVm {
         let snapshot = PyDict::new(py);
         snapshot.set_item("schema_version", 1u32)?;
         snapshot.set_item("active_sheet", self.inner.active_sheet.as_str())?;
-        snapshot.set_item("sheet_order", self.inner.sheet_order.clone())?;
+        snapshot.set_item("sheet_order", self.inner.xl.sheet_order.clone())?;
         snapshot.set_item("defined_names", self.inner.named_ranges.clone())?;
         let merged_ranges = PyDict::new(py);
         let cell_address = |row: u32, mut col: u32| {
@@ -696,6 +696,7 @@ impl PyVm {
         for name in self.inner.sheet_names() {
             let ranges: Vec<String> = self
                 .inner
+                .xl
                 .merged_ranges
                 .get(&name)
                 .into_iter()
@@ -720,7 +721,7 @@ impl PyVm {
             letters.into_iter().collect::<String>()
         };
         for name in self.inner.sheet_names() {
-            let visibility = self.inner.sheet_visibility.get(&name);
+            let visibility = self.inner.xl.sheet_visibility.get(&name);
             let rows: Vec<String> = visibility
                 .map(|value| {
                     value
@@ -798,7 +799,7 @@ impl PyVm {
             let dependencies = PyList::empty(py);
             for edge in crate::formula::formula_dependencies(
                 self.inner.sheets(),
-                Some(&self.inner.sheet_order),
+                Some(&self.inner.xl.sheet_order),
             ) {
                 let item = PyDict::new(py);
                 item.set_item("sheet", &edge.source_sheet)?;
@@ -823,7 +824,7 @@ impl PyVm {
             let diagnostics = PyList::empty(py);
             for diagnostic in crate::formula::formula_dependency_diagnostics(
                 self.inner.sheets(),
-                Some(&self.inner.sheet_order),
+                Some(&self.inner.xl.sheet_order),
             ) {
                 let item = PyDict::new(py);
                 item.set_item("sheet", &diagnostic.source_sheet)?;
@@ -840,12 +841,12 @@ impl PyVm {
                 "has_formula_cycle",
                 crate::formula::workbook_has_formula_cycle_with_sheet_order(
                     self.inner.sheets(),
-                    &self.inner.sheet_order,
+                    &self.inner.xl.sheet_order,
                 ),
             )?;
             let (inputs, outputs) = crate::formula::formula_io_candidates(
                 self.inner.sheets(),
-                Some(&self.inner.sheet_order),
+                Some(&self.inner.xl.sheet_order),
             );
             for (key, candidates) in [("input_candidates", inputs), ("output_candidates", outputs)]
             {
@@ -2442,6 +2443,7 @@ impl PyVm {
         let key = self.sheet_key(sheet)?;
         Ok(self
             .inner
+            .xl
             .merged_ranges
             .get(&key)
             .map(|ranges| ranges.iter().map(merge_rect_to_a1).collect())
@@ -2474,7 +2476,7 @@ impl PyVm {
     pub(super) fn tables(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
         let key = self.sheet_key(sheet)?;
         let list = PyList::empty(py);
-        for t in self.inner.tables.get(&key).into_iter().flatten() {
+        for t in self.inner.xl.tables.get(&key).into_iter().flatten() {
             let dict = PyDict::new(py);
             dict.set_item("name", &t.name)?;
             dict.set_item("display_name", &t.display_name)?;
@@ -3288,7 +3290,14 @@ impl PyVm {
     ) -> PyResult<Py<PyAny>> {
         let key = self.sheet_key(sheet)?;
         let list = PyList::empty(py);
-        for r in self.inner.data_validations.get(&key).into_iter().flatten() {
+        for r in self
+            .inner
+            .xl
+            .data_validations
+            .get(&key)
+            .into_iter()
+            .flatten()
+        {
             let dict = PyDict::new(py);
             dict.set_item("validation_type", &r.validation_type)?;
             dict.set_item("operator", r.operator.as_deref())?;
@@ -3810,7 +3819,7 @@ impl PyVm {
     #[pyo3(signature = (sheet = None))]
     pub(super) fn autofilter(&self, py: Python<'_>, sheet: Option<&str>) -> PyResult<Py<PyAny>> {
         let key = self.sheet_key(sheet)?;
-        let Some(af) = self.inner.autofilters.get(&key) else {
+        let Some(af) = self.inner.xl.autofilters.get(&key) else {
             return Ok(py.None());
         };
         let dict = PyDict::new(py);

@@ -306,18 +306,24 @@ impl Vm {
         &mut self,
         module_name: &Option<String>,
     ) -> (Option<String>, OptionCompare) {
-        let previous = (self.current_module_scope.clone(), self.option_compare);
-        self.current_module_scope = module_name.clone();
+        let previous = (
+            self.vba.current_module_scope.clone(),
+            self.vba.option_compare,
+        );
+        self.vba.current_module_scope = module_name.clone();
         if let Some(module) = module_name.as_deref()
-            && let Some(mode) = self.option_compare_by_module.get(&module.to_lowercase())
+            && let Some(mode) = self
+                .vba
+                .option_compare_by_module
+                .get(&module.to_lowercase())
         {
-            self.option_compare = *mode;
+            self.vba.option_compare = *mode;
         }
         previous
     }
 
     pub(super) fn leave_module_scope(&mut self, previous: (Option<String>, OptionCompare)) {
-        (self.current_module_scope, self.option_compare) = previous;
+        (self.vba.current_module_scope, self.vba.option_compare) = previous;
     }
 
     pub(super) fn param_values(&self, params: &[String]) -> Vec<Option<Variant>> {
@@ -330,7 +336,7 @@ impl Vm {
     pub(super) fn param_objects(&self, params: &[String]) -> Vec<Option<ObjectRef>> {
         params
             .iter()
-            .map(|name| self.object_variables.get(name).cloned())
+            .map(|name| self.vba.object_variables.get(name).cloned())
             .collect()
     }
 

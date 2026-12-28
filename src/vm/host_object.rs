@@ -126,7 +126,7 @@ impl Vm {
     /// the host. Parse the macro with `parser::parse_for_host`.
     #[cfg(feature = "host")]
     pub fn set_host(&mut self, host: Box<dyn VbaHost>) {
-        self.host = Some(Arc::new(Mutex::new(host)));
+        self.vba.host = Some(Arc::new(Mutex::new(host)));
     }
 
     /// Runs the Sub `name` with host values as its arguments, for events the
@@ -156,26 +156,26 @@ impl Vm {
     }
 
     fn with_host<T>(&self, f: impl FnOnce(&mut dyn VbaHost) -> T) -> Result<T, String> {
-        let host = self.host.as_ref().ok_or("No host application")?;
+        let host = self.vba.host.as_ref().ok_or("No host application")?;
         let mut guard = host.lock().map_err(|_| "Host application failed")?;
         Ok(f(guard.as_mut()))
     }
 
     pub(super) fn host_global(&self, name: &str) -> Option<ObjectRef> {
-        self.host.as_ref()?;
+        self.vba.host.as_ref()?;
         let id = self.with_host(|host| host.global(name)).ok()??;
         host_object(id).ok()
     }
 
     pub(super) fn host_constant(&self, name: &str) -> Option<Variant> {
-        self.host.as_ref()?;
+        self.vba.host.as_ref()?;
         self.with_host(|host| host.constant(name)).ok()?
     }
 
     /// Turns a host failure into a VM error, keeping its `Err.Number`.
     fn host_error(&mut self, error: HostError) -> String {
         if let Some(number) = error.number {
-            self.pending_raised_error = Some(RaisedError {
+            self.vba.pending_raised_error = Some(RaisedError {
                 number,
                 description: error.message.clone(),
                 source: String::new(),
@@ -188,7 +188,7 @@ impl Vm {
 
     /// The host object held by the variable or global `name`.
     pub(super) fn host_variable(&self, name: &str) -> Option<u64> {
-        self.host.as_ref()?;
+        self.vba.host.as_ref()?;
         host_id(&self.object_variable_ref(name)?)
     }
 
@@ -322,7 +322,7 @@ impl Vm {
     /// Whether evaluating `expr` asks the host: a host object variable, or a
     /// member reached from one.
     pub(super) fn is_host_expr(&self, expr: &Expr) -> bool {
-        if self.host.is_none() {
+        if self.vba.host.is_none() {
             return false;
         }
         match expr {
@@ -338,7 +338,7 @@ impl Vm {
             } => self.host_variable(name).is_some(),
             Expr::ArrayRecordGet { name, .. } => self.host_variable(name).is_some(),
             Expr::FuncCall { name, .. } => {
-                !self.user_funcs.contains_key(name) && self.host_variable(name).is_some()
+                !self.vba.user_funcs.contains_key(name) && self.host_variable(name).is_some()
             }
             Expr::ObjectRead { .. } => self.host_chain(expr).is_some(),
             _ => false,
@@ -401,7 +401,7 @@ impl Vm {
     /// `expr` as an object chain, when it reads a member of a host object
     /// (`pg.Shapes`, `app.ActivePage.Shapes`), so `For Each` can walk it.
     pub(super) fn host_chain(&self, expr: &Expr) -> Option<ObjectExpr> {
-        self.host.as_ref()?;
+        self.vba.host.as_ref()?;
         let chain = match expr {
             Expr::RecordGet { var, field } => ObjectExpr::Nav {
                 base: Box::new(ObjectExpr::Var(var.clone())),

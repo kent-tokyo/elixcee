@@ -314,7 +314,7 @@ pub(super) fn load_workbook(
 
         let mut vm = Vm::new();
         vm.error_on_msgbox = on_msgbox == "error";
-        vm.external_links_policy = external_links;
+        vm.xl.external_links_policy = external_links;
         vm.set_formula_locale(formula_locale);
         vm.set_workbook_date1904(
             reader::xlsx_date1904_for_path(path)
@@ -326,8 +326,8 @@ pub(super) fn load_workbook(
         if reader::lacks_ooxml_parts(path) {
             vm.queue_loaded_number_formats_for_save();
         }
-        vm.loaded_workbook_path = Some(path.to_string());
-        vm.loaded_sheet_shells = workbook.sheet_shells;
+        vm.xl.loaded_workbook_path = Some(path.to_string());
+        vm.xl.loaded_sheet_shells = workbook.sheet_shells;
         vm.set_loaded_outlines(workbook.sheet_outlines);
         vm.set_loaded_rich_strings(workbook.sheet_rich_strings);
         vm.load_sheet_code_names(path)

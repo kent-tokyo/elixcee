@@ -2,259 +2,6 @@
 
 use super::*;
 
-pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> {
-    match func {
-        "sum" => {
-            let nums = flat_nums(vals);
-            Ok(as_int_if_whole(nums.iter().sum::<f64>()))
-        }
-        "max" => {
-            let nums = flat_nums(vals);
-            nums.iter()
-                .cloned()
-                .reduce(f64::max)
-                .map(as_int_if_whole)
-                .ok_or_else(|| "WorksheetFunction.Max: no values".into())
-        }
-        "min" => {
-            let nums = flat_nums(vals);
-            nums.iter()
-                .cloned()
-                .reduce(f64::min)
-                .map(as_int_if_whole)
-                .ok_or_else(|| "WorksheetFunction.Min: no values".into())
-        }
-        "average" => {
-            let nums = flat_nums(vals);
-            if nums.is_empty() {
-                return Err("WorksheetFunction.Average: no values".into());
-            }
-            Ok(as_int_if_whole(
-                nums.iter().sum::<f64>() / nums.len() as f64,
-            ))
-        }
-        "count" => {
-            let n = flat_iter(vals)
-                .filter(|v| matches!(v, Variant::Integer(_) | Variant::Float(_)))
-                .count();
-            Ok(Variant::Integer(n as i64))
-        }
-        "counta" => {
-            let n = flat_iter(vals)
-                .filter(|v| !matches!(v, Variant::Empty))
-                .count();
-            Ok(Variant::Integer(n as i64))
-        }
-        "countblank" => {
-            let n = flat_iter(vals)
-                .filter(|v| matches!(v, Variant::Empty))
-                .count();
-            Ok(Variant::Integer(n as i64))
-        }
-        "countif" => {
-            if vals.len() < 2 {
-                return Err("WorksheetFunction.CountIf requires 2 arguments".into());
-            }
-            // the same rules as the COUNTIF/SUMIF formulas: operators,
-            // "=x", text comparisons and wildcards
-            let matches = formula::criteria_matcher(&vals[1]);
-            let n = flat_iter(&vals[..1]).filter(|v| matches(v)).count();
-            Ok(Variant::Integer(n as i64))
-        }
-        "sumif" => {
-            // SumIf(range, criteria [, sum_range])
-            if vals.len() < 2 {
-                return Err("WorksheetFunction.SumIf requires at least 2 arguments".into());
-            }
-            let matches = formula::criteria_matcher(&vals[1]);
-            let sum_range = if vals.len() >= 3 {
-                &vals[2..3]
-            } else {
-                &vals[..1]
-            };
-            let total: f64 = flat_iter(&vals[..1])
-                .zip(flat_iter(sum_range))
-                .filter(|(cv, _)| matches(cv))
-                .filter_map(|(_, sv)| to_f64_excel(sv).ok())
-                .sum();
-            Ok(as_int_if_whole(total))
-        }
-        "textjoin" => {
-            if vals.len() < 3 {
-                return Err("WorksheetFunction.TextJoin requires at least 3 arguments".into());
-            }
-            let delimiter = vba_to_str(&vals[0]);
-            let ignore_empty = is_truthy(&vals[1]);
-            let parts = flat_all(&vals[2..])
-                .into_iter()
-                .map(|value| vba_to_str(&value))
-                .filter(|value| !ignore_empty || !value.is_empty())
-                .collect::<Vec<_>>();
-            Ok(Variant::Str(parts.join(&delimiter).into()))
-        }
-        "xlookup" => {
-            if !(3..=6).contains(&vals.len()) {
-                return Err("WorksheetFunction.XLookup requires 3 to 6 arguments".into());
-            }
-            let key = &vals[0];
-            let lookup = flat_all(std::slice::from_ref(&vals[1]));
-            let result = flat_all(std::slice::from_ref(&vals[2]));
-            if lookup.len() != result.len() {
-                return Err(
-                    "WorksheetFunction.XLookup lookup and return arrays differ in size".into(),
-                );
-            }
-            let not_found = vals.get(3).cloned();
-            let match_mode = vals.get(4).map(to_f64_excel).transpose()?.unwrap_or(0.0);
-            let search_mode = vals.get(5).map(to_f64_excel).transpose()?.unwrap_or(1.0);
-            if !(match_mode == 0.0 || match_mode == 2.0)
-                || !matches!(search_mode, 1.0 | -1.0 | 2.0 | -2.0)
-            {
-                return Err("WorksheetFunction.XLookup supports exact/wildcard match and search_mode 1/-1/2/-2".into());
-            }
-            if matches!(search_mode, 2.0 | -2.0) {
-                if match_mode == 2.0 {
-                    return Err("WorksheetFunction.XLookup wildcard match is incompatible with binary search".into());
-                }
-                let index = crate::formula::eval::xlookup_binary_index(
-                    &lookup,
-                    key,
-                    search_mode == 2.0,
-                    0,
-                )?;
-                return Ok(index
-                    .and_then(|i| result.get(i).cloned())
-                    .or(not_found)
-                    .unwrap_or(Variant::Error(ExcelError::NA)));
-            }
-            let indices: Box<dyn Iterator<Item = usize>> = if search_mode == -1.0 {
-                Box::new((0..lookup.len()).rev())
-            } else {
-                Box::new(0..lookup.len())
-            };
-            for index in indices {
-                if (match_mode == 0.0 && vba_eq(&lookup[index], key))
-                    || (match_mode == 2.0
-                        && crate::formula::eval::wildcard_match(
-                            &vba_to_str(&lookup[index]),
-                            &vba_to_str(key),
-                        ))
-                {
-                    return Ok(result[index].clone());
-                }
-            }
-            Ok(not_found.unwrap_or(Variant::Error(ExcelError::NA)))
-        }
-        "xmatch" => {
-            if !(2..=4).contains(&vals.len()) {
-                return Err("WorksheetFunction.XMatch requires 2 to 4 arguments".into());
-            }
-            let key = &vals[0];
-            let lookup = flat_all(std::slice::from_ref(&vals[1]));
-            let match_mode = vals.get(2).map(to_f64_excel).transpose()?.unwrap_or(0.0);
-            let search_mode = vals.get(3).map(to_f64_excel).transpose()?.unwrap_or(1.0);
-            if !(match_mode == 0.0 || match_mode == 2.0)
-                || !matches!(search_mode, 1.0 | -1.0 | 2.0 | -2.0)
-            {
-                return Err("WorksheetFunction.XMatch supports exact/wildcard match and search_mode 1/-1/2/-2".into());
-            }
-            if matches!(search_mode, 2.0 | -2.0) {
-                if match_mode == 2.0 {
-                    return Err("WorksheetFunction.XMatch wildcard match is incompatible with binary search".into());
-                }
-                let index = crate::formula::eval::xlookup_binary_index(
-                    &lookup,
-                    key,
-                    search_mode == 2.0,
-                    0,
-                )?;
-                return Ok(index
-                    .map(|i| Variant::Integer(i as i64 + 1))
-                    .unwrap_or(Variant::Error(ExcelError::NA)));
-            }
-            let indices: Box<dyn Iterator<Item = usize>> = if search_mode == -1.0 {
-                Box::new((0..lookup.len()).rev())
-            } else {
-                Box::new(0..lookup.len())
-            };
-            for index in indices {
-                if (match_mode == 0.0 && vba_eq(&lookup[index], key))
-                    || (match_mode == 2.0
-                        && crate::formula::eval::wildcard_match(
-                            &vba_to_str(&lookup[index]),
-                            &vba_to_str(key),
-                        ))
-                {
-                    return Ok(Variant::Integer(index as i64 + 1));
-                }
-            }
-            Ok(Variant::Error(ExcelError::NA))
-        }
-        "round" => {
-            if vals.is_empty() {
-                return Err("WorksheetFunction.Round requires arguments".into());
-            }
-            let f = to_f64_excel(&vals[0])?;
-            let digits = if vals.len() >= 2 {
-                to_f64_excel(&vals[1])? as i32
-            } else {
-                0
-            };
-            let factor = 10f64.powi(digits);
-            Ok(as_int_if_whole((f * factor).round() / factor))
-        }
-        "abs" => {
-            let f = to_f64_excel(vals.first().ok_or("Abs: no arg")?)?;
-            Ok(as_int_if_whole(f.abs()))
-        }
-        "sqrt" => {
-            let f = to_f64_excel(vals.first().ok_or("Sqrt: no arg")?)?;
-            Ok(Variant::Float(f.sqrt()))
-        }
-        "power" => {
-            if vals.len() < 2 {
-                return Err("Power requires 2 arguments".into());
-            }
-            Ok(as_int_if_whole(
-                to_f64_excel(&vals[0])?.powf(to_f64_excel(&vals[1])?),
-            ))
-        }
-        "log" => {
-            let x = to_f64_excel(vals.first().ok_or("Log: no arg")?)?;
-            let base = if vals.len() >= 2 {
-                to_f64_excel(&vals[1])?
-            } else {
-                std::f64::consts::E
-            };
-            Ok(Variant::Float(x.log(base)))
-        }
-        "match" => {
-            // Match(lookup_val, lookup_array, [match_type]) — returns 1-based position
-            if vals.len() < 2 {
-                return Err("Match: requires at least 2 arguments".into());
-            }
-            let target = &vals[0];
-            let pos = flat_iter(&vals[1..2])
-                .position(|v| vba_eq(v, target))
-                .map(|i| Variant::Integer(i as i64 + 1))
-                .unwrap_or(Variant::Error(ExcelError::NA));
-            Ok(pos)
-        }
-        "index" => {
-            // Index(array, row_num [, col_num])
-            if vals.len() < 2 {
-                return Err("Index: requires at least 2 arguments".into());
-            }
-            let idx = (to_f64_excel(&vals[1])? as usize).saturating_sub(1);
-            Ok(flat_iter(&vals[0..1])
-                .nth(idx)
-                .cloned()
-                .unwrap_or(Variant::Error(ExcelError::Ref)))
-        }
-        _ => Err(format!("WorksheetFunction.{} is not implemented", func)),
-    }
-}
-
 /// `true` iff `name` is a recognized built-in VBA function or
 /// `WorksheetFunction.*` method (via the `wsf_` prefix). Used by the
 /// `check` subcommand to consult the *real* dispatch table instead of a
@@ -1477,4 +1224,71 @@ pub(super) fn structured_token_part(name: &str) -> String {
         }
     }
     out
+}
+
+pub(super) fn vba_to_str(v: &Variant) -> String {
+    match v {
+        Variant::Str(s) => s.clone().into(),
+        Variant::Integer(n) => n.to_string(),
+        Variant::Float(f) => f.to_string(),
+        Variant::Currency(_) => v.to_string(),
+        Variant::Boolean(b) => {
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Variant::Date(s) => serial_to_display(*s),
+        Variant::Error(e) => e.as_str().to_string(),
+        // "Any expression that is Empty is also treated as a zero-length
+        // string"; a lone Null concatenates the same way (the both-Null
+        // case is decided earlier, in `null_rule`).
+        Variant::Empty | Variant::Null => String::new(),
+        Variant::Array(a) => a.iter().map(vba_to_str).collect::<Vec<_>>().join(", "),
+        Variant::VbaArray(a) => a
+            .elements
+            .iter()
+            .map(vba_to_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Variant::Record(_) => "[Record]".into(),
+    }
+}
+
+pub(super) fn flat_nums(vals: &[Variant]) -> Vec<f64> {
+    let mut out = vec![];
+    for v in vals {
+        match v {
+            Variant::Array(a) => out.extend(a.iter().filter_map(|x| to_f64_excel(x).ok())),
+            Variant::VbaArray(a) => {
+                out.extend(a.elements.iter().filter_map(|x| to_f64_excel(x).ok()))
+            }
+            _ => {
+                if let Ok(f) = to_f64_excel(v) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`flat_all`] without copying the values.
+pub(super) fn flat_iter(vals: &[Variant]) -> impl Iterator<Item = &Variant> {
+    vals.iter().flat_map(|v| match v {
+        Variant::Array(a) => a.as_slice(),
+        Variant::VbaArray(a) => a.elements.as_slice(),
+        other => std::slice::from_ref(other),
+    })
+}
+
+pub(super) fn flat_all(vals: &[Variant]) -> Vec<Variant> {
+    vals.iter()
+        .flat_map(|v| match v {
+            Variant::Array(a) => a.clone(),
+            Variant::VbaArray(a) => a.elements.clone().into(),
+            other => vec![other.clone()].into(),
+        })
+        .collect()
 }

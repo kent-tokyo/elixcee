@@ -65,15 +65,7 @@ impl Vm {
                             // default value and the single-cell Range object.
                             self.assign_object_variable(
                                 var.clone(),
-                                ObjectRef::Range(RangeRef::single(
-                                    self.active_sheet.clone(),
-                                    Rect {
-                                        start_row: r,
-                                        start_col: c,
-                                        end_row: r,
-                                        end_col: c,
-                                    },
-                                )),
+                                ObjectRef::Range(self.active_cell_range(r, c)),
                             )?;
                             for s in body {
                                 self.exec_stmt(s)?;
@@ -114,20 +106,11 @@ impl Vm {
                     }
                 }
                 ForEachSource::Worksheets => {
-                    let workbook = self.active_workbook_ref();
-                    let values = self.workbook_sheet_objects(&workbook)?;
+                    let values = self.excel_sheets_to_visit(None)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::WorkbookWorksheets(name) => {
-                    let workbook = match name.as_str() {
-                        "thisworkbook" => ObjectRef::Workbook,
-                        "activeworkbook" => self.active_workbook_ref(),
-                        _ => match self.object_variable_ref(name) {
-                            Some(reference) => reference,
-                            None => return Err(format!("Object variable '{}' is not set", name)),
-                        },
-                    };
-                    let values = self.workbook_sheet_objects(&workbook)?;
+                    let values = self.excel_sheets_to_visit(Some(name))?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) if self.host_chain(source).is_some() => {
@@ -145,17 +128,7 @@ impl Vm {
                     ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
                         if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
                 {
-                    let values = match self.expr_to_object(source)? {
-                        ObjectRef::Range(range) => range_cell_objects(&range)?,
-                        ObjectRef::Table(table) => self
-                            .table_for_each_items(&table)?
-                            .into_iter()
-                            .map(CollectionValue::Object)
-                            .collect(),
-                        _ => {
-                            return Err("For Each over this object is not supported".to_string());
-                        }
-                    };
+                    let values = self.excel_items_to_visit(source)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
@@ -169,6 +142,7 @@ impl Vm {
                 ForEachSource::DictionaryKeys(dictionary_var) => {
                     let id = self.dictionary_id(dictionary_var)?;
                     let keys = self
+                        .vba
                         .dictionaries
                         .get(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -185,6 +159,7 @@ impl Vm {
                 ForEachSource::DictionaryItems(dictionary_var) => {
                     let id = self.dictionary_id(dictionary_var)?;
                     let values = self
+                        .vba
                         .dictionaries
                         .get(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -257,40 +232,42 @@ impl Vm {
                 'outer: for (matchers, body) in cases {
                     for m in matchers {
                         let hit = match m {
-                            CaseMatch::Value(v) => {
-                                vba_eq_with_compare(&val, &self.eval_expr(v)?, self.option_compare)
-                            }
+                            CaseMatch::Value(v) => vba_eq_with_compare(
+                                &val,
+                                &self.eval_expr(v)?,
+                                self.vba.option_compare,
+                            ),
                             CaseMatch::Range(lo, hi) => {
                                 let l = self.eval_expr(lo)?;
                                 let h = self.eval_expr(hi)?;
-                                vba_cmp_with_compare(&val, &l, self.option_compare)?
+                                vba_cmp_with_compare(&val, &l, self.vba.option_compare)?
                                     != std::cmp::Ordering::Less
-                                    && vba_cmp_with_compare(&val, &h, self.option_compare)?
+                                    && vba_cmp_with_compare(&val, &h, self.vba.option_compare)?
                                         != std::cmp::Ordering::Greater
                             }
                             CaseMatch::IsOp(op, rhs) => {
                                 let r = self.eval_expr(rhs)?;
                                 match op {
                                     VbaBinOp::Eq => {
-                                        vba_eq_with_compare(&val, &r, self.option_compare)
+                                        vba_eq_with_compare(&val, &r, self.vba.option_compare)
                                     }
                                     VbaBinOp::Ne => {
-                                        !vba_eq_with_compare(&val, &r, self.option_compare)
+                                        !vba_eq_with_compare(&val, &r, self.vba.option_compare)
                                     }
                                     VbaBinOp::Lt => {
-                                        vba_cmp_with_compare(&val, &r, self.option_compare)?
+                                        vba_cmp_with_compare(&val, &r, self.vba.option_compare)?
                                             == std::cmp::Ordering::Less
                                     }
                                     VbaBinOp::Le => {
-                                        vba_cmp_with_compare(&val, &r, self.option_compare)?
+                                        vba_cmp_with_compare(&val, &r, self.vba.option_compare)?
                                             != std::cmp::Ordering::Greater
                                     }
                                     VbaBinOp::Gt => {
-                                        vba_cmp_with_compare(&val, &r, self.option_compare)?
+                                        vba_cmp_with_compare(&val, &r, self.vba.option_compare)?
                                             == std::cmp::Ordering::Greater
                                     }
                                     VbaBinOp::Ge => {
-                                        vba_cmp_with_compare(&val, &r, self.option_compare)?
+                                        vba_cmp_with_compare(&val, &r, self.vba.option_compare)?
                                             != std::cmp::Ordering::Less
                                     }
                                     _ => false,
@@ -355,7 +332,7 @@ impl Vm {
                     Some(h) => to_i64_rounded(&self.eval_expr(h)?)?,
                     None => 0,
                 };
-                self.pending_raised_error = Some(RaisedError {
+                self.vba.pending_raised_error = Some(RaisedError {
                     number,
                     description: description.clone(),
                     source,
@@ -366,7 +343,7 @@ impl Vm {
             }
             Stmt::Label(_) => {} // no-op during normal execution
             Stmt::GoTo(label) => {
-                self.pending_goto = Some(label.clone());
+                self.vba.pending_goto = Some(label.clone());
             }
             Stmt::Resume { next, label } => {
                 self.exit_flag = Some(ExitKind::Resume {
@@ -380,11 +357,11 @@ impl Vm {
     }
 
     pub(super) fn clear_vba_error(&mut self) {
-        self.err_number = 0;
-        self.err_description.clear();
-        self.err_source.clear();
-        self.err_help_file.clear();
-        self.err_help_context = 0;
+        self.vba.err_number = 0;
+        self.vba.err_description.clear();
+        self.vba.err_source.clear();
+        self.vba.err_help_file.clear();
+        self.vba.err_help_context = 0;
     }
 
     /// Stores a `For` counter, keeping the name already stored.
