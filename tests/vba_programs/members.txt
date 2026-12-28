@@ -1,0 +1,23 @@
+0: OK 13,3
+1: ERR 'sum' expects at least 1 argument(s), got 0 []
+2: ERR 'sum' expects at least 1 argument(s), got 3 []
+3: ERR Class member 'partner' not found []
+4: PARSE Property Set requires an object expression
+5: ERR Property Set 'partner' requires 'thing' []
+6: ERR Class member 'twice' not found []
+7: ERR Class member 'name' not found []
+8: ERR Object Property Get 'partner' requires Set []
+9: ERR Object method 'item' requires a class-module instance []
+10: ERR Dictionary method 'item' is not implemented []
+11: ERR Dictionary 'd' Item requires exactly one key []
+12: ERR 'x' is not an array []
+13: ERR Subscript out of range []
+14: ERR Range.Formula takes no arguments []
+15: PARSE expected RParen, got ColonEq
+16: PARSE expected newline, got Ident("is")
+17: OK 2
+18: ERR 't' is not an array []
+19: ERR Subscript out of range []
+20: ERR Object array 't' requires 'thing' []
+21: ERR 'nothingyet' is not an object array []
+22: OK changed
