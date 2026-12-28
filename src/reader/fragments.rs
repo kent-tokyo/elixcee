@@ -177,6 +177,49 @@ pub(crate) fn extract_raw_element(xml: &str, local_name: &str) -> Option<String>
     }
 }
 
+/// The `<extLst>` that is a direct child of `<worksheet>`: the last element,
+/// not one inside a rule or a table of rules.
+pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
+    let body = xml[..xml.rfind("</worksheet>")?].trim_end();
+    if !body.ends_with("</extLst>") {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut end = body.len();
+    while let Some(at) = body[..end].rfind('<') {
+        let tag = &body[at..];
+        if tag.starts_with("</extLst>") {
+            depth += 1;
+        } else if tag.starts_with("<extLst>") || tag.starts_with("<extLst ") {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(tag.to_string());
+            }
+        }
+        end = at;
+    }
+    None
+}
+
+/// `ext_lst` without the `<ext>` that holds `<x14:{holder}>`.
+pub(crate) fn without_ext(ext_lst: &str, holder: &str) -> String {
+    let Some(found) = ext_lst.find(&format!(":{holder}")) else {
+        return ext_lst.to_string();
+    };
+    let Some(start) = ext_lst[..found].rfind("<ext ") else {
+        return ext_lst.to_string();
+    };
+    let close = format!(":{holder}>");
+    let Some(holder_end) = ext_lst.rfind(&close) else {
+        return ext_lst.to_string();
+    };
+    let Some(end) = ext_lst[holder_end..].find("</ext>") else {
+        return ext_lst.to_string();
+    };
+    let end = holder_end + end + "</ext>".len();
+    format!("{}{}", &ext_lst[..start], &ext_lst[end..])
+}
+
 /// Extracts every raw, byte-for-byte `<local_name ..>...</local_name>`/`<local_name ../>`
 /// top-level element in `xml` matched by local name (namespace prefix ignored), in document
 /// order — unlike `extract_raw_element` above (first occurrence only), this is for elements
@@ -375,16 +418,9 @@ pub(crate) fn extract_defined_name_elements(xml: &str) -> Vec<(String, (usize, u
     out
 }
 
-/// True iff `element_xml`'s own root tag (as returned by `extract_raw_element` -- the
-/// element's opening `<` at byte 0) carries an `r:id` attribute. Used to gate restoring a
-/// single element that COULD be relationship-backed but usually isn't (`<pageSetup>`,
-/// unlike e.g. `<pageMargins>`, genuinely has an optional `r:id` per the real
-/// `CT_PageSetup` XSD, referencing a `printerSettings` part): a plain `<pageSetup>` with
-/// no `r:id` is always safe to restore verbatim (no relationship dependency at all); one
-/// WITH `r:id` needs the same `rels_survived` gate 0.10.0-D's other relationship-backed
-/// elements use, which isn't wired up here yet -- no real fixture has ever shown that
-/// shape (see `fixtures/pristine/INVENTORY.md`'s "confirmed absent" list). `attr_get(&attrs,
-/// "id")`, same precise (not string-match) technique as `extract_hyperlinks` above.
+/// True iff `element_xml`'s own root tag (as returned by `extract_raw_element`) carries an
+/// `r:id` attribute. `<pageSetup>` can: it then names a `printerSettings` part, and is only
+/// restored when the sheet's `.rels` survived.
 pub(crate) fn root_tag_has_rid(element_xml: &str) -> bool {
     let Some((tag_start, tag_close_rel, full_name)) = find_next_open_tag(element_xml, 0) else {
         return false;

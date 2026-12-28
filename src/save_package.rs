@@ -512,9 +512,8 @@ pub(super) struct OpaqueWorksheetFragments<'a> {
     /// than emitted as `<hyperlinks/>`.
     pub(super) hyperlinks: &'a [String],
     pub(super) page_margins: Option<&'a str>,
-    /// Only ever `Some` for a `<pageSetup>` with NO `r:id` -- unlike `page_margins` above,
-    /// `CT_PageSetup` genuinely can be relationship-backed, so the caller (`save_xlsx_impl`)
-    /// filters those out via `reader::root_tag_has_rid` before this is ever populated.
+    /// A `<pageSetup>` with an `r:id` (a printerSettings part) is only passed
+    /// when the sheet's `.rels` survived, like the elements further down.
     pub(super) page_setup: Option<&'a str>,
     /// `<printOptions>`, `<headerFooter>`, `<rowBreaks>`, `<colBreaks>`: no
     /// relationship, restored verbatim (or as `PageSetup` edits rewrote them).
@@ -533,4 +532,7 @@ pub(super) struct OpaqueWorksheetFragments<'a> {
     pub(super) table_parts: Option<&'a str>,
     pub(super) drawing: Option<&'a str>,
     pub(super) legacy_drawing: Option<&'a str>,
+    /// The worksheet's own `<extLst>`: x14 conditional formats and data
+    /// validations, sparklines, slicer lists.
+    pub(super) ext_lst: Option<&'a str>,
 }

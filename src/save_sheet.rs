@@ -529,6 +529,10 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
         out.xml_str(tp)?;
         out.xml_char('\n')?;
     }
+    if let Some(ext) = fragments.ext_lst {
+        out.xml_str(ext)?;
+        out.xml_char('\n')?;
+    }
 
     out.xml_str("</worksheet>\n")?;
     Ok(())
