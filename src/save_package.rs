@@ -532,6 +532,9 @@ pub(super) struct OpaqueWorksheetFragments<'a> {
     pub(super) table_parts: Option<&'a str>,
     pub(super) drawing: Option<&'a str>,
     pub(super) legacy_drawing: Option<&'a str>,
+    /// `<oleObjects>` and `<controls>` (form buttons, embedded files), kept
+    /// on the same terms as `legacy_drawing`, whose shapes they use.
+    pub(super) objects: Option<&'a str>,
     /// The worksheet's own `<extLst>`: x14 conditional formats and data
     /// validations, sparklines, slicer lists.
     pub(super) ext_lst: Option<&'a str>,

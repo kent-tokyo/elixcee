@@ -48,6 +48,21 @@ pub(crate) fn workbook_rels_decls_with_ids(xml: &str) -> Vec<(String, String, St
     rels
 }
 
+/// Ids of the relationships in `xml` that point outside the package.
+pub(crate) fn external_relationship_ids(xml: &str) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    let mut iter = XmlIter::new(xml);
+    while let Some(ev) = iter.next_ev() {
+        if let Ev::Open(_, ref attrs) | Ev::SelfClose(_, ref attrs) = ev
+            && attr_get(attrs, "TargetMode") == Some("External")
+            && let Some(id) = attr_get(attrs, "Id")
+        {
+            ids.insert(id.to_string());
+        }
+    }
+    ids
+}
+
 // ── XLSX reader ───────────────────────────────────────────────────────────────
 
 /// Resolves a worksheet relationship target relative to `xl/` and rejects targets that

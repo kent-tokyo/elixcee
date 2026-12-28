@@ -201,6 +201,37 @@ pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
     None
 }
 
+/// A worksheet's `<oleObjects>` or `<controls>`, with the
+/// `<mc:AlternateContent>` Excel wraps it in.
+pub(crate) fn worksheet_objects(xml: &str, local_name: &str) -> Option<String> {
+    let at = xml.find(&format!("<{local_name}>"))?;
+    let before = xml[..at].trim_end();
+    let wrapped = before
+        .rfind('<')
+        .is_some_and(|tag| before[tag..].starts_with("<mc:Choice"));
+    if !wrapped {
+        let close = format!("</{local_name}>");
+        let end = at + xml[at..].find(&close)? + close.len();
+        return Some(xml[at..end].to_string());
+    }
+    let start = before.rfind("<mc:AlternateContent")?;
+    let mut depth = 0usize;
+    let mut from = start;
+    while let Some(next) = xml[from..].find('<') {
+        let tag = from + next;
+        if xml[tag..].starts_with("<mc:AlternateContent") {
+            depth += 1;
+        } else if xml[tag..].starts_with("</mc:AlternateContent>") {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(xml[start..tag + "</mc:AlternateContent>".len()].to_string());
+            }
+        }
+        from = tag + 1;
+    }
+    None
+}
+
 /// `ext_lst` without the `<ext>` that holds `<x14:{holder}>`.
 pub(crate) fn without_ext(ext_lst: &str, holder: &str) -> String {
     let Some(found) = ext_lst.find(&format!(":{holder}")) else {
