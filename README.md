@@ -1,8 +1,8 @@
 # elixcee
 
 [![CI](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml/badge.svg)](https://github.com/kent-tokyo/elixcee/actions/workflows/ci.yml)
-[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.6.0/elixcee/)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.6.0)
+[![Docs](https://docs.rs/elixcee/badge.svg)](https://docs.rs/elixcee/1.7.0/elixcee/)
+[![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](https://github.com/kent-tokyo/elixcee/releases/tag/v1.7.0)
 [![codecov](https://codecov.io/gh/kent-tokyo/elixcee/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/elixcee)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/kent-tokyo/elixcee)
 
@@ -11,7 +11,7 @@ files, recalculate supported formulas, and run or diagnose data-processing VBA
 without Microsoft Excel. A CLI, reusable Rust/WASM runtime crates, and an
 experimental JavaScript/WASM package are also included.
 
-The current release is `1.6.0`. The browser playground demonstrates range
+The current release is `1.7.0`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
 worksheet-backed Pivot summaries, sheet operations, formula recalculation, and
 bounded VBA execution.
@@ -144,9 +144,12 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
-**Password-protected workbooks**: build with the `decrypt` feature, then
+**Password-protected workbooks**: with a release CLI binary (or a build with the
+`decrypt` feature),
 `ELIXCEE_PASSWORD=... elixcee decrypt locked.xlsx plain.xlsx` (or give the
-password on stdin), or call `elixcee::reader::decrypt_workbook`. AES-encrypted
+password on stdin). From Python, `elixcee.decrypt_workbook(data, password)`
+returns the plain file's bytes; from Rust, enable `decrypt` and call
+`elixcee::reader::decrypt_workbook`. AES-encrypted
 `.xlsx`/`.xlsm` only; the integrity checksum is not verified.
 
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,

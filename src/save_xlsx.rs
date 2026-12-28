@@ -2094,6 +2094,28 @@ pub(super) fn save_xlsx_impl(
             ))
         };
         let table_parts = merged_table_parts;
+        // Buttons and embedded objects draw through the sheet's own legacy
+        // drawing, so they stay only while that does.
+        let objects: String = source_xml
+            .filter(|_| relationship_owners_safe && legacy_drawing.is_some())
+            .map(|xml| {
+                ["oleObjects", "controls"]
+                    .iter()
+                    .filter_map(|name| reader::worksheet_objects(xml, name))
+                    .filter(|owner| {
+                        rels_xml.is_some_and(|rels| {
+                            relationship_owner_graph_is_connected(
+                                owner,
+                                rels,
+                                &plan.output_rels_name,
+                                &source_relationship_parts,
+                                &surviving_source_parts,
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // The sheet's own <extLst>. Its ranges aren't moved by row/column
         // edits, so an edited workbook drops it, and x14 rules the macro
         // cleared or replaced don't come back.
@@ -2132,6 +2154,7 @@ pub(super) fn save_xlsx_impl(
             drawing: drawing.as_deref(),
             legacy_drawing: legacy_drawing.as_deref(),
             ext_lst: sheet_ext_lst.as_deref(),
+            objects: (!objects.is_empty()).then_some(objects.as_str()),
         };
 
         // Large worksheets are compressed on helper threads while their XML

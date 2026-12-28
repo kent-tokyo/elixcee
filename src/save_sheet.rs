@@ -525,6 +525,10 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
         out.xml_char('\n')?;
     }
 
+    if let Some(objects) = fragments.objects {
+        out.xml_str(objects)?;
+        out.xml_char('\n')?;
+    }
     if let Some(tp) = fragments.table_parts {
         out.xml_str(tp)?;
         out.xml_char('\n')?;

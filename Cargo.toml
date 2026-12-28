@@ -1,6 +1,6 @@
 [package]
 name = "elixcee"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["kent-tokyo <kent-tokyo@users.noreply.github.com>"]
@@ -38,9 +38,9 @@ name = "elixcee"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-python = ["dep:pyo3", "pyo3/extension-module"]
+python = ["dep:pyo3", "pyo3/extension-module", "decrypt"]
 # Open password-protected .xlsx/.xlsm (`reader::decrypt_workbook`,
-# `elixcee decrypt`).
+# `elixcee decrypt`). Part of `python` and of the release CLI binaries.
 decrypt = ["dep:aes", "dep:sha1", "dep:sha2"]
 # Decode non-UTF-8 text: Shift_JIS/GBK/Big5/EUC-KR CSV and HTML, and Excel
 # 5.0/95 `.xls` text in those code pages. `.xls` and `.xlsb` themselves are

@@ -2181,6 +2181,10 @@ def read_values(
     """
     ...
 
+def decrypt_workbook(data: bytes, password: str) -> bytes:
+    """Decrypt a password-protected ``.xlsx``/``.xlsm`` and return the plain package."""
+    ...
+
 def hello() -> str:
     """Return a greeting string (smoke-test helper)."""
     ...
