@@ -332,6 +332,9 @@ pub(super) fn relationship_owner_graph_is_connected(
                 return false;
             }
         }
+        // A link in a drawing may point at a file or an address: there is
+        // no part to keep for it.
+        let external = reader::external_relationship_ids(rels_xml);
         let mut ids = vec![];
         if let Some(owner_xml) = owner {
             let mut remainder = owner_xml;
@@ -350,7 +353,8 @@ pub(super) fn relationship_owner_graph_is_connected(
             let Some(target) = by_id.get(&id) else {
                 return false;
             };
-            if target.starts_with("http://") || target.starts_with("https://") {
+            // `#Sheet1!A1` is a place in this workbook, not a part.
+            if external.contains(&id) || target.starts_with('#') {
                 continue;
             }
             // `resolve_part_target` also handles package-absolute targets
