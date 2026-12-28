@@ -1811,7 +1811,7 @@ pub struct CommentSpec {
 /// `Vm::suspended_frames`.
 #[derive(Clone, Default)]
 pub(super) struct LocalFrame {
-    pub(super) variables: HashMap<String, Variant>,
+    pub(super) variables: VariableMap,
     pub(super) currency_locals: HashSet<String>,
     pub(super) object_variables: HashMap<String, ObjectRef>,
     pub(super) object_variable_types: HashMap<String, String>,

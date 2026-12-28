@@ -372,11 +372,15 @@ fn parse_whole_line_spec(addr: &str) -> Option<(Axis, u32, u32)> {
     Some((a.0, a.1, b.1 - a.1 + 1))
 }
 
+/// The map behind [`Vm::variables`]. Its hasher is randomly seeded and much
+/// cheaper than the standard one, as every variable access hashes its name.
+pub type VariableMap = HashMap<String, Variant, foldhash::fast::RandomState>;
+
 #[derive(Clone)]
 pub struct Vm {
     /// Currently active sheet name (lowercase).
     pub active_sheet: String,
-    pub variables: HashMap<String, Variant>,
+    pub variables: VariableMap,
     pub calc_mode: CalculationMode,
     /// Whether explicit event dispatch is enabled. This mirrors
     /// `Application.EnableEvents`; events are never inferred from ordinary
@@ -463,7 +467,7 @@ impl Vm {
     pub fn new() -> Self {
         Vm {
             active_sheet: "sheet1".into(),
-            variables: HashMap::new(),
+            variables: HashMap::default(),
             calc_mode: CalculationMode::Automatic,
             enable_events: true,
             error_on_msgbox: false,
