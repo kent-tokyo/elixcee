@@ -58,6 +58,9 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
+        if let Some(id) = host_object::host_id(&object) {
+            return self.host_nav(id, member, args);
+        }
         match object {
             ObjectRef::Range(range) => self.range_nav(range, member, args),
             ObjectRef::Worksheet(key) => self.worksheet_nav(key, member, args),
@@ -611,6 +614,9 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<Variant, String> {
+        if let Some(id) = host_object::host_id(&object) {
+            return self.host_value(id, member, args);
+        }
         match object {
             ObjectRef::Range(range) => self.range_property(range, member, args),
             ObjectRef::Worksheet(key) => match member {
@@ -876,6 +882,10 @@ impl Vm {
         value: &Expr,
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
+        if let Some(id) = host_object::host_id(&object) {
+            let value = host_object::HostValue::Value(self.eval_expr(value)?);
+            return self.host_set(id, property, &[], value);
+        }
         match object {
             ObjectRef::Range(range) => match property {
                 "numberformat" => {
@@ -953,6 +963,9 @@ impl Vm {
         args: &[Expr],
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
+        if let Some(id) = host_object::host_id(&object) {
+            return self.host_call(id, method, args);
+        }
         let range = match object {
             ObjectRef::Range(range) => range,
             ObjectRef::Worksheet(key) => {

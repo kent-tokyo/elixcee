@@ -574,6 +574,36 @@ impl Vm {
             .collect()
     }
 
+    /// Calls a Sub with values that have no caller variables to write back.
+    pub(super) fn call_sub_with_values(
+        &mut self,
+        sub: &SubDef,
+        values: Vec<RuntimeArg>,
+    ) -> Result<(), String> {
+        if values.len() != sub.params.len() {
+            return Err(format!(
+                "'{}' takes {} argument(s), got {}",
+                sub.name,
+                sub.params.len(),
+                values.len()
+            ));
+        }
+        let bound = BoundArgs {
+            scalar_targets: vec![None; values.len()],
+            object_targets: vec![None; values.len()],
+            missing: HashSet::new(),
+            values,
+        };
+        self.run_object_bound(
+            sub.into(),
+            &sub.module_name,
+            &sub.body,
+            bound,
+            ProcedureKind::Sub,
+        )?
+        .0
+    }
+
     pub(super) fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
         self.call_sub_def_with_bindings(
             sub,
@@ -852,6 +882,7 @@ impl Vm {
             .iter()
             .flatten()
             .any(|type_name| self.is_object_type_name(Some(type_name)))
+            || args.iter().any(|arg| self.is_host_expr(arg))
         {
             return self.call_sub_def_exprs_with_objects(sub, args);
         }
@@ -934,6 +965,7 @@ impl Vm {
             .iter()
             .flatten()
             .any(|type_name| self.is_object_type_name(Some(type_name)))
+            || args.iter().any(|arg| self.is_host_expr(arg))
         {
             return self.call_func_def_exprs_with_objects(func, args);
         }

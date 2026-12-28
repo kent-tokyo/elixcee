@@ -302,6 +302,9 @@ impl Vm {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
                 // `fc.Font.Bold = True` on a FormatCondition variable.
+                if let Some(id) = self.host_variable(var) {
+                    return self.host_path_set(id, fields, host_object::HostValue::Value(v));
+                }
                 if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
                     return self.rule_property_set(rule, &fields.join("."), &v);
                 }
@@ -368,6 +371,10 @@ impl Vm {
             } => {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
+                if let Some(id) = self.host_element(name, indices)? {
+                    let value = host_object::HostValue::Value(v);
+                    return self.host_set(id, field, &[], value);
+                }
                 if let Some(key) = self.module_variable_key(name) {
                     let index_values = self.eval_array_indices(indices)?;
                     let array = self
@@ -434,6 +441,10 @@ impl Vm {
                 let object = self.object_variable_ref(var);
                 if matches!(object, Some(ObjectRef::Nothing)) {
                     return Err(OBJECT_NOT_SET.to_string());
+                }
+                if let Some(id) = object.as_ref().and_then(host_object::host_id) {
+                    let value = host_object::HostValue::Value(self.eval_expr(value)?);
+                    return self.host_set(id, field, &[], value);
                 }
                 let class_id = if var == "me" {
                     self.current_class_instance_id()

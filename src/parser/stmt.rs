@@ -115,6 +115,9 @@ impl Parser {
         if *self.peek_at(1) == Tok::Eq {
             return self.parse_ident_stmt();
         }
+        if self.at_host_chain() {
+            return self.parse_host_stmt();
+        }
 
         match first.as_str() {
             "exit" => self.parse_exit(),
@@ -575,6 +578,17 @@ impl Parser {
             });
         }
         self.expect_tok(Tok::Eq)?;
+        if self.at_host_chain() {
+            let (base, member, args) = self.parse_host_chain()?;
+            return Ok(Stmt::Set {
+                var,
+                value: ObjectExpr::Nav {
+                    base: Box::new(base),
+                    member,
+                    args,
+                },
+            });
+        }
         let rhs_name = match self.peek() {
             Tok::Ident(name) => name.clone(),
             _ => "<expression>".to_string(),

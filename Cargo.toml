@@ -42,6 +42,11 @@ python = ["dep:pyo3", "pyo3/extension-module"]
 # 5.0/95 `.xls` text in those code pages. `.xls` and `.xlsb` themselves are
 # read natively in every build; the name is kept for compatibility.
 legacy-formats = ["dep:encoding_rs"]
+# Experimental: drive another application's objects from VBA (`vm::host`).
+host = []
+
+[package.metadata.docs.rs]
+features = ["host"]
 
 [dependencies]
 elixcee-types = { path = "crates/elixcee-types", version = "0.6.0" }
