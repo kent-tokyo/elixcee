@@ -794,8 +794,21 @@ fn array_valued_arguments() {
         "A1:A3&\"\"",
     ] {
         for name in [
-            "SUMSQ", "PRODUCT", "AVERAGEA", "MAXA", "MINA", "DEVSQ", "AVEDEV", "GEOMEAN",
-            "HARMEAN", "MEDIAN", "VARA", "STDEVPA", "GCD", "LCM", "MULTINOMIAL",
+            "SUMSQ",
+            "PRODUCT",
+            "AVERAGEA",
+            "MAXA",
+            "MINA",
+            "DEVSQ",
+            "AVEDEV",
+            "GEOMEAN",
+            "HARMEAN",
+            "MEDIAN",
+            "VARA",
+            "STDEVPA",
+            "GCD",
+            "LCM",
+            "MULTINOMIAL",
         ] {
             formulas.push(format!("={name}({array})"));
         }

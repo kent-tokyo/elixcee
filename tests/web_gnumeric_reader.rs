@@ -97,7 +97,12 @@ fn gnumeric_cell_types_and_shared_formulas() {
         cell(0, 4, r#"ValueType="50""#, "#nonsense"),
         cell(0, 5, r#"ValueType="60""#, "word"),
         cell(0, 6, r#"ValueType="80""#, "ignored"),
-        cell(1, 1, r#"ExprID="1""#, r#"=$A1+B$1+"C3"&amp;'D 4'!E5+LOG10(F6)"#),
+        cell(
+            1,
+            1,
+            r#"ExprID="1""#,
+            r#"=$A1+B$1+"C3"&amp;'D 4'!E5+LOG10(F6)"#,
+        ),
         cell(3, 2, r#"ExprID="1""#, ""),
         cell(4, 0, "", "plain"),
         cell(0, 0, r#"ValueType="30""#, "not a number"),
@@ -119,6 +124,9 @@ fn gnumeric_cell_types_and_shared_formulas() {
     assert_eq!(text(cells.get(&(5, 1))), "plain");
     let formula = &sheets[0].formulas[&(4, 3)];
     // Two rows down and one column right; `$` parts, text and names stay.
-    assert!(formula.starts_with("$A3+C$1+\"C3\"&'D 4'!F7+LOG10(G8)"), "{formula}");
+    assert!(
+        formula.starts_with("$A3+C$1+\"C3\"&'D 4'!F7+LOG10(G8)"),
+        "{formula}"
+    );
     std::fs::remove_file(path).unwrap();
 }

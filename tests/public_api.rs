@@ -575,8 +575,14 @@ fn visual_foxpro_binary_fields_are_read() {
     for col in 5..=7 {
         assert_eq!(vm.get_cell(2, col), Variant::Empty, "column {col}");
     }
-    run(&mut vm, "Range(\"Z100\").Value = Format(Range(\"D2\").Value, \"yyyy-mm-dd hh:nn\")");
-    assert_eq!(vm.get_cell(100, 26), Variant::Str("2024-03-15 12:00".into()));
+    run(
+        &mut vm,
+        "Range(\"Z100\").Value = Format(Range(\"D2\").Value, \"yyyy-mm-dd hh:nn\")",
+    );
+    assert_eq!(
+        vm.get_cell(100, 26),
+        Variant::Str("2024-03-15 12:00".into())
+    );
 }
 
 #[cfg(feature = "legacy-formats")]
@@ -598,7 +604,11 @@ fn every_dbase_language_byte_picks_its_code_page() {
         std::fs::write(&path, dbf(0x03, language, &[("C", b'C', bytes)])).unwrap();
         let mut vm = Vm::new();
         vm.load_workbook_file(&path).unwrap();
-        assert_eq!(vm.get_cell(2, 1), Variant::Str(want.into()), "{language:#x}");
+        assert_eq!(
+            vm.get_cell(2, 1),
+            Variant::Str(want.into()),
+            "{language:#x}"
+        );
     }
 }
 
@@ -620,38 +630,115 @@ fn chart_requests_are_validated() {
         assert!(error.contains(why), "{kind}: {error} (wanted {why})");
     };
     let options = ChartOptions::default;
-    refused("cloud", plain(), (1, 4), None, options(), "chart_type must be");
-    refused("stock", plain(), (1, 4), None, options(), "stock chart needs");
+    refused(
+        "cloud",
+        plain(),
+        (1, 4),
+        None,
+        options(),
+        "chart_type must be",
+    );
+    refused(
+        "stock",
+        plain(),
+        (1, 4),
+        None,
+        options(),
+        "stock chart needs",
+    );
     let styled = |change: fn(&mut SeriesStyle)| {
         let mut style = SeriesStyle::default();
         change(&mut style);
         vec![series(style)]
     };
-    refused("bar", styled(|s| s.fill = Some("red".into())), (1, 4), None, options(), "RRGGBB");
-    refused("bar", styled(|s| s.marker = Some("heart".into())), (1, 4), None, options(), "marker");
-    refused("bar", styled(|s| s.trendline = Some("wavy".into())), (1, 4), None, options(), "trendline");
-    refused("pie", styled(|s| s.kind = Some("line".into())), (1, 4), None, options(), "combined");
-    refused("pie", styled(|s| s.secondary = true), (1, 4), None, options(), "second axis");
+    refused(
+        "bar",
+        styled(|s| s.fill = Some("red".into())),
+        (1, 4),
+        None,
+        options(),
+        "RRGGBB",
+    );
+    refused(
+        "bar",
+        styled(|s| s.marker = Some("heart".into())),
+        (1, 4),
+        None,
+        options(),
+        "marker",
+    );
+    refused(
+        "bar",
+        styled(|s| s.trendline = Some("wavy".into())),
+        (1, 4),
+        None,
+        options(),
+        "trendline",
+    );
+    refused(
+        "pie",
+        styled(|s| s.kind = Some("line".into())),
+        (1, 4),
+        None,
+        options(),
+        "combined",
+    );
+    refused(
+        "pie",
+        styled(|s| s.secondary = true),
+        (1, 4),
+        None,
+        options(),
+        "second axis",
+    );
     let mut sizes = plain();
     sizes[0].sizes = "a\nb".into();
     refused("bubble", sizes, (1, 4), None, options(), "formulas must be");
     for (axis, why) in [
-        (AxisStyle { min: Some(f64::NAN), ..Default::default() }, "finite"),
-        (AxisStyle { number_format: Some("0".repeat(300)), ..Default::default() }, "too long"),
+        (
+            AxisStyle {
+                min: Some(f64::NAN),
+                ..Default::default()
+            },
+            "finite",
+        ),
+        (
+            AxisStyle {
+                number_format: Some("0".repeat(300)),
+                ..Default::default()
+            },
+            "too long",
+        ),
     ] {
-        let options = ChartOptions { y_axis: axis, ..Default::default() };
+        let options = ChartOptions {
+            y_axis: axis,
+            ..Default::default()
+        };
         refused("bar", plain(), (1, 4), None, options, why);
     }
     refused("bar", plain(), (0, 4), None, options(), "anchor");
-    let grouped = ChartOptions { grouping: Some("heap".into()), ..Default::default() };
+    let grouped = ChartOptions {
+        grouping: Some("heap".into()),
+        ..Default::default()
+    };
     refused("bar", plain(), (1, 4), None, grouped, "grouping");
-    let legend = ChartOptions { legend: Some("middle".into()), ..Default::default() };
+    let legend = ChartOptions {
+        legend: Some("middle".into()),
+        ..Default::default()
+    };
     refused("bar", plain(), (1, 4), None, legend, "legend position");
     refused("bar", Vec::new(), (1, 4), None, options(), "1..=255 series");
     let mut empty = plain();
     empty[0].values.clear();
     refused("bar", empty, (1, 4), None, options(), "formulas must be");
-    refused("bar", plain(), (1, 4), Some("a\u{1}".into()), options(), "titles must be");
+    refused(
+        "bar",
+        plain(),
+        (1, 4),
+        Some("a\u{1}".into()),
+        options(),
+        "titles must be",
+    );
 
     // Edits of a chart part need a loaded workbook.
     let part = "xl/charts/chart1.xml";
@@ -660,8 +747,15 @@ fn chart_requests_are_validated() {
     assert!(vm.set_drawing_shape_name(drawing, 0, "n").is_err());
 
     let dir = Dir::new("chart");
-    vm.add_chart_on_sheet(&sheet, "bar", plain(), (1, 4), Some("Sales".into()), options())
-        .unwrap();
+    vm.add_chart_on_sheet(
+        &sheet,
+        "bar",
+        plain(),
+        (1, 4),
+        Some("Sales".into()),
+        options(),
+    )
+    .unwrap();
     let path = dir.path("c.xlsx");
     save_workbook_verified(&vm, &path).unwrap();
     let mut vm = Vm::new();
@@ -678,15 +772,33 @@ fn chart_requests_are_validated() {
         assert!(vm.set_drawing_shape_text_run(drawing, 0, 0, text).is_err());
         assert!(vm.set_chart_data_labels_separator(part, text).is_err());
         assert!(vm.set_chart_series_name_formula(part, 0, text).is_err());
-        assert!(vm.set_chart_series_formulas(part, 0, Some(text), None).is_err());
+        assert!(
+            vm.set_chart_series_formulas(part, 0, Some(text), None)
+                .is_err()
+        );
         assert!(vm.add_chart_series(part, text, text, None).is_err());
     }
     assert!(vm.set_chart_series_formulas(part, 0, None, None).is_err());
-    assert!(vm.add_chart(drawing, "cloud", "A1", "A1", None, 1, 1, 5, 5).is_err());
-    assert!(vm.add_chart(drawing, "bar", bad, "A1", None, 1, 1, 5, 5).is_err());
-    assert!(vm.add_chart(drawing, "bar", "A1", "A1", None, 5, 5, 1, 1).is_err());
-    assert!(vm.add_chart(drawing, "bar", "A1", "A1", None, 1, 1, 90_000, 5).is_err());
-    assert!(vm.add_chart(drawing, "bar", "A1", "A1", Some(bad), 1, 1, 5, 5).is_err());
+    assert!(
+        vm.add_chart(drawing, "cloud", "A1", "A1", None, 1, 1, 5, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", bad, "A1", None, 1, 1, 5, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", None, 5, 5, 1, 1)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", None, 1, 1, 90_000, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", Some(bad), 1, 1, 5, 5)
+            .is_err()
+    );
     assert!(vm.set_chart_series_line_color(part, 0, "red").is_err());
     assert!(vm.set_chart_series_fill_color(part, 0, "red").is_err());
     assert!(vm.set_drawing_shape_fill(drawing, 0, "red").is_err());
@@ -694,8 +806,20 @@ fn chart_requests_are_validated() {
     assert!(vm.set_drawing_anchor(drawing, 0, 0, 1, 2, 2).is_err());
     assert!(vm.set_chart_legend_position(part, "middle").is_err());
     let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
-    assert!(vm.set_pivot_worksheet_source(cache, Some(""), None).is_err());
-    assert!(vm.set_pivot_worksheet_source(cache, Some("a\u{1}"), None).is_err());
-    assert!(vm.set_pivot_worksheet_source(cache, Some("nope"), None).is_err());
-    assert!(vm.set_pivot_worksheet_source(cache, None, Some("zz")).is_err());
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some(""), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some("a\u{1}"), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some("nope"), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, None, Some("zz"))
+            .is_err()
+    );
 }

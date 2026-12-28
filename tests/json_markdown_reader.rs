@@ -1,4 +1,6 @@
-use elixcee::reader::{SheetCell, read_workbook, ReadLimits, ReadOptions, read_workbook_with_options};
+use elixcee::reader::{
+    ReadLimits, ReadOptions, SheetCell, read_workbook, read_workbook_with_options,
+};
 
 fn write(name: &str, content: &str) -> String {
     let directory = std::env::temp_dir().join(format!("elixcee-json-md-{}", std::process::id()));
@@ -86,7 +88,10 @@ fn every_escape_and_value_kind_of_json_is_read() {
         cells[&(1, 4)],
         SheetCell::Str(r#"[1,"a\n\t\r\"\\\u0001"]"#.into())
     );
-    assert_eq!(cells[&(1, 5)], SheetCell::Str(r#"{"k":true,"j":null}"#.into()));
+    assert_eq!(
+        cells[&(1, 5)],
+        SheetCell::Str(r#"{"k":true,"j":null}"#.into())
+    );
 
     let record = written("one.json", br#"{"a":1,"b":"x"}"#);
     let sheets = read_workbook(&record).unwrap();
