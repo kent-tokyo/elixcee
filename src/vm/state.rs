@@ -9,6 +9,8 @@ use super::*;
 /// State of the VBA language runtime. Nothing here knows about worksheets.
 #[derive(Clone)]
 pub(super) struct VbaState {
+    /// Locale for number, date and currency text conversions.
+    pub(super) formula_locale: formula::FormulaLocale,
     pub(super) currency_locals: HashSet<String>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
@@ -227,6 +229,7 @@ pub(super) struct VbaState {
 impl VbaState {
     pub(super) fn new() -> Self {
         Self {
+            formula_locale: formula::FormulaLocale::default(),
             currency_locals: HashSet::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
@@ -339,7 +342,6 @@ pub(crate) struct ExcelState {
     pub(super) sheet_code_names: HashMap<String, String>,
     /// Whether `sheet_code_names` reflects the loaded workbook yet.
     pub(super) sheet_code_names_loaded: bool,
-    pub(super) formula_locale: formula::FormulaLocale,
     /// Workbooks the host made available to `Workbooks.Open` (see
     /// `vm/workbooks.rs`).
     pub(crate) host_workbooks: Vec<HostWorkbook>,
@@ -822,7 +824,6 @@ impl ExcelState {
             last_find: None,
             sheet_code_names: HashMap::new(),
             sheet_code_names_loaded: false,
-            formula_locale: formula::FormulaLocale::default(),
             host_workbooks: Vec::new(),
             this_active_sheet: None,
             auto_event_program: None,

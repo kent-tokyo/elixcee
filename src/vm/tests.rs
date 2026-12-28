@@ -911,7 +911,7 @@ End Sub
     )
     .unwrap();
     let mut vm = Vm::new();
-    vm.xl.formula_locale = formula::FormulaLocale::JaJp;
+    vm.vba.formula_locale = formula::FormulaLocale::JaJp;
     vm.run_sub(&program, "MySub").unwrap();
     assert_eq!(vm.get_cell(1, 1), Variant::Float(1234.5));
     assert_eq!(vm.get_cell(2, 1), Variant::Float(-1234.5));

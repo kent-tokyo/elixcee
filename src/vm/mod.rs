@@ -14,6 +14,7 @@ use crate::parser::ast::{
 };
 use crate::parser::{self, EntrypointResolution};
 
+mod arrays;
 mod binding;
 mod borders;
 pub mod doc_props;
@@ -81,6 +82,10 @@ mod chart_api;
 mod class_members;
 mod class_objects;
 mod eval_expr;
+mod events;
+mod excel_eval;
+mod excel_hooks;
+mod excel_objects;
 mod exec;
 mod exec_control;
 mod exec_declare;
@@ -117,8 +122,11 @@ pub use model::*;
 
 use spill::*;
 
+use arrays::*;
 use binding::*;
+use excel_eval::*;
 pub use vba_values::*;
+use worksheet_function::*;
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can
 /// opt out with `Vm::max_instructions = None` when the source is trusted.
@@ -639,18 +647,6 @@ impl Vm {
         }
     }
 
-    /// Refuses a write to more cells than the workbook may hold, before the
-    /// cell-by-cell loop starts.
-    fn check_area_cells(&self, area: Rect) -> Result<(), String> {
-        let cells = u64::from(area.rows()) * u64::from(area.cols());
-        match self.max_cells {
-            Some(limit) if cells > limit as u64 => Err(format!(
-                "BUDGET: VBA cell limit exceeded ({cells} cells in one range; maximum is {limit})"
-            )),
-            _ => Ok(()),
-        }
-    }
-
     pub(crate) fn check_variant_budget(&self, value: &Variant) -> Result<(), String> {
         // Without a limit there is nothing to find: do not walk the array.
         if self.max_string_bytes.is_none() && self.max_array_elements.is_none() {
@@ -721,19 +717,6 @@ impl Vm {
     fn check_variable_budget(&self) -> Result<(), String> {
         for value in self.variables.values() {
             self.check_variant_budget(value)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_cell_budget(&self) -> Result<(), String> {
-        if let Some(limit) = self.max_cells {
-            let count: usize = self.xl.sheets.values().map(CellMap::len).sum();
-            if count > limit {
-                return Err(format!(
-                    "BUDGET: VBA cell count limit exceeded ({}; maximum is {})",
-                    count, limit
-                ));
-            }
         }
         Ok(())
     }

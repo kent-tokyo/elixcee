@@ -3,6 +3,35 @@
 use super::*;
 
 impl Vm {
+    /// `d.Count`, `d.Keys`, `d.Items` as values.
+    pub(super) fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
+        let dictionary = self.vba.dictionaries.get(&id).ok_or(OBJECT_NOT_SET)?;
+        match member {
+            "count" => Ok(Variant::Integer(dictionary.entries.len() as i64)),
+            "comparemode" => Ok(Variant::Integer(dictionary.compare_mode)),
+            "keys" => Ok(Variant::Array(
+                dictionary
+                    .entries
+                    .iter()
+                    .map(|entry| Variant::Str(Self::dictionary_display_key(&entry.key).into()))
+                    .collect(),
+            )),
+            "items" => dictionary
+                .entries
+                .iter()
+                .map(|entry| match &entry.value {
+                    CollectionValue::Scalar(value) => Ok(value.clone()),
+                    CollectionValue::Object(_) => Err(
+                        "Dictionary.Items: object-valued items can't be read as an array; use For Each k In d.Keys"
+                            .to_string(),
+                    ),
+                })
+                .collect::<Result<ThinVec<_>, _>>()
+                .map(Variant::Array),
+            other => Err(format!("Dictionary property '{}' is not implemented", other)),
+        }
+    }
+
     pub(super) fn collection_target_id(&self, target: &CollectionTarget) -> Result<u64, String> {
         match target {
             CollectionTarget::Variable(var) => self.collection_id(var),

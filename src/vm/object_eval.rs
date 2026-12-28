@@ -1,5 +1,6 @@
 //! Object expression evaluation, Find, SpecialCells, copy and paste.
 
+use super::host_io::InputBoxAnswer;
 use super::*;
 
 struct PasteBlock<'a> {
@@ -52,6 +53,174 @@ fn pasted_arithmetic(dest: &Variant, source: &Variant, operation: PasteOperation
 }
 
 impl Vm {
+    /// `Set r = Application.InputBox(..., Type:=8)`: the answer (or the
+    /// Default) is a reference such as `B2:C5`, `$A$1` or `Data!A1:A9`.
+    /// Cancel, or no answer and no Default, is Excel's "Object required".
+    pub(super) fn eval_input_box_range(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
+        let (request, answer) = self.input_box_answer(args, true)?;
+        if request.input_type & 8 == 0 {
+            return Err(
+                "Object required: Application.InputBox returns a Range only with Type:=8"
+                    .to_string(),
+            );
+        }
+        let text = match answer {
+            InputBoxAnswer::Text(text) => text,
+            InputBoxAnswer::Value(value) => vba_to_str(&value),
+            InputBoxAnswer::Cancel => {
+                return Err("Object required: Application.InputBox was cancelled".to_string());
+            }
+        };
+        self.input_box_range_ref(&text).map(ObjectRef::Range)
+    }
+
+    /// Parses `[Sheet!]A1[:B2][,C3]` (sheet optionally quoted) against the
+    /// active sheet.
+    pub(super) fn input_box_range_ref(&mut self, text: &str) -> Result<RangeRef, String> {
+        let text = text.trim().trim_start_matches('=');
+        let (sheet, addr) = match text.rfind('!') {
+            Some(index) => {
+                let sheet = text[..index].trim();
+                let sheet = sheet
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .map(|s| s.replace("''", "'"))
+                    .unwrap_or_else(|| sheet.to_string());
+                let key = sheet.to_lowercase();
+                self.require_sheet_exists(&sheet, &key)?;
+                (key, &text[index + 1..])
+            }
+            None => (self.active_sheet.clone(), text),
+        };
+        let addr = addr.replace('$', "");
+        let areas = parse_multi_area_addr(&addr)
+            .or_else(|| whole_line_areas(&addr))
+            .ok_or_else(|| {
+                format!("Application.InputBox: '{text}' is not a valid range reference")
+            })?;
+        Ok(RangeRef { sheet, areas })
+    }
+
+    /// `Selection` / `ActiveCell` on the active sheet.
+    pub(super) fn selection_object(&self, name: &str) -> Option<ObjectRef> {
+        let selection = || {
+            self.xl
+                .selections
+                .get(&self.active_sheet)
+                .cloned()
+                .unwrap_or_else(|| {
+                    RangeRef::single(
+                        self.active_sheet.clone(),
+                        Rect {
+                            start_row: 1,
+                            start_col: 1,
+                            end_row: 1,
+                            end_col: 1,
+                        },
+                    )
+                })
+        };
+        match name {
+            "selection" => Some(ObjectRef::Range(selection())),
+            "activecell" => {
+                let range = selection();
+                let first = *range.areas.first()?;
+                Some(ObjectRef::Range(RangeRef::single(
+                    range.sheet,
+                    Rect {
+                        end_row: first.start_row,
+                        end_col: first.start_col,
+                        ..first
+                    },
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Range.Select` / `Range.Activate`: activates the range's sheet and
+    /// makes the range its selection.
+    pub(super) fn select_range(&mut self, range: RangeRef) -> Result<(), String> {
+        self.exec_stmt_inner(&Stmt::SheetActivate {
+            sheet: Vm::sheet_key_expr(&range.sheet),
+        })?;
+        self.xl.selections.insert(range.sheet.clone(), range);
+        Ok(())
+    }
+
+    /// Resolves a `.Cells(r, c)` / `.Range("addr")` qualifier inside a With
+    /// body to the `(sheet_key, row, col)` it addresses.
+    ///
+    /// For a Worksheet target these are that sheet's own cells — the fix
+    /// for `With ws` + `.Cells(i, 1)`, which used to silently write to the
+    /// *active* sheet instead. For a Range target they keep their
+    /// pre-existing meaning (an independent reference on the active sheet,
+    /// pinned by `with_range_nested_range_reference_still_works`); real
+    /// VBA's `Range.Range`/`Range.Cells` are relative to the base range's
+    /// top-left, which elixcee does not model — see this project's
+    /// disclosure list.
+    pub(super) fn resolve_with_qualified_range(
+        &mut self,
+        member: &WithMember,
+    ) -> Result<Option<RangeRef>, String> {
+        let with_value = self.current_with()?;
+        let sheet = match &with_value {
+            WithValue::Sheet(key) => key.clone(),
+            // Every non-Worksheet target keeps the pre-existing behavior: a
+            // `.Cells(...)`/`.Range(...)` qualifier inside a With body was
+            // always an independent, absolute reference on the active sheet
+            // (that's what the parse-time rewrite emitted for it, whatever
+            // the target was). Notably that includes `With Sheet1`, where
+            // `Sheet1` is a worksheet *code name* elixcee doesn't model —
+            // the active sheet is the closest available reading.
+            WithValue::Range(_)
+            | WithValue::Format(..)
+            | WithValue::Collection(_)
+            | WithValue::Dictionary(_)
+            | WithValue::Class(_, _)
+            | WithValue::Record(_)
+            | WithValue::Object(_)
+            | WithValue::Unmodeled => self.active_sheet.clone(),
+        };
+        Ok(match member {
+            WithMember::Cells { row, col, .. } => {
+                if let WithValue::Range(base) = &with_value {
+                    Some(self.relative_cell_ref(base, row, col)?)
+                } else {
+                    let r = to_cell_index(self.eval_expr(row)?, "row")?;
+                    let c = to_cell_index(self.eval_expr(col)?, "col")?;
+                    Some(RangeRef::single(
+                        sheet,
+                        Rect {
+                            start_row: r,
+                            start_col: c,
+                            end_row: r,
+                            end_col: c,
+                        },
+                    ))
+                }
+            }
+            WithMember::Range { addr, .. } => {
+                if let WithValue::Range(base) = &with_value {
+                    Some(self.relative_address_ref(base, addr)?)
+                } else {
+                    let ((start_row, start_col), (end_row, end_col)) = parse_range_addr(addr)
+                        .ok_or_else(|| format!("Invalid range address '{}'", addr))?;
+                    Some(RangeRef::single(
+                        sheet,
+                        Rect {
+                            start_row,
+                            start_col,
+                            end_row,
+                            end_col,
+                        },
+                    ))
+                }
+            }
+            WithMember::Fields(_) => None,
+        })
+    }
+
     /// Duplicates `source_name`'s cells, merges, hidden-row/col state, cell
     /// styles, cell number formats, whole-tab visibility state, and row
     /// heights/column widths into a brand-new sheet named `new_name`, appended

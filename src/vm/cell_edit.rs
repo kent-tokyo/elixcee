@@ -418,7 +418,7 @@ impl Vm {
             .iter()
             .position(|name| name == &self.active_sheet)
             .map_or(1, |index| index + 1);
-        formula::with_locale(self.xl.formula_locale, || {
+        formula::with_locale(self.vba.formula_locale, || {
             formula::with_deadline(self.deadline, || {
                 formula::with_sheet_context(sheet_number, self.xl.sheet_order.len(), || {
                     formula::with_caller_cell(row, col, || {

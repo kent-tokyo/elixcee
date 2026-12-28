@@ -19,38 +19,6 @@ pub(super) const MAX_COL: u32 = 16_384;
 const TEMP_PREFIX: &str = "__elixcee_chain_";
 
 impl Vm {
-    /// Evaluates positional/named arguments against `names` (the member's
-    /// parameter names in order). `None` marks an omitted argument.
-    pub(super) fn chain_args(
-        &mut self,
-        args: &[Expr],
-        names: &[&str],
-        what: &str,
-    ) -> Result<Vec<Option<Variant>>, String> {
-        let mut out = vec![None; names.len()];
-        let mut position = 0;
-        for arg in args {
-            match arg {
-                Expr::NamedArg { name, value } => {
-                    let index = names
-                        .iter()
-                        .position(|candidate| candidate == name)
-                        .ok_or_else(|| format!("{}: unknown argument '{}'", what, name))?;
-                    out[index] = Some(self.eval_expr(value)?);
-                }
-                Expr::OmittedArg => position += 1,
-                other => {
-                    if position >= names.len() {
-                        return Err(format!("{}: too many arguments", what));
-                    }
-                    out[position] = Some(self.eval_expr(other)?);
-                    position += 1;
-                }
-            }
-        }
-        Ok(out)
-    }
-
     /// One navigation step from `object`.
     pub(super) fn object_nav(
         &mut self,
@@ -680,35 +648,6 @@ impl Vm {
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
             _ => Err(format!("Object property '{}' is not implemented", member)),
-        }
-    }
-
-    /// `d.Count`, `d.Keys`, `d.Items` as values.
-    pub(super) fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
-        let dictionary = self.vba.dictionaries.get(&id).ok_or(OBJECT_NOT_SET)?;
-        match member {
-            "count" => Ok(Variant::Integer(dictionary.entries.len() as i64)),
-            "comparemode" => Ok(Variant::Integer(dictionary.compare_mode)),
-            "keys" => Ok(Variant::Array(
-                dictionary
-                    .entries
-                    .iter()
-                    .map(|entry| Variant::Str(Self::dictionary_display_key(&entry.key).into()))
-                    .collect(),
-            )),
-            "items" => dictionary
-                .entries
-                .iter()
-                .map(|entry| match &entry.value {
-                    CollectionValue::Scalar(value) => Ok(value.clone()),
-                    CollectionValue::Object(_) => Err(
-                        "Dictionary.Items: object-valued items can't be read as an array; use For Each k In d.Keys"
-                            .to_string(),
-                    ),
-                })
-                .collect::<Result<ThinVec<_>, _>>()
-                .map(Variant::Array),
-            other => Err(format!("Dictionary property '{}' is not implemented", other)),
         }
     }
 

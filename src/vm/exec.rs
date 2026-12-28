@@ -298,9 +298,7 @@ impl Vm {
             }
             Stmt::SetAppProp { prop, value } => {
                 let v = self.eval_expr(value)?;
-                if prop == "cutcopymode" && !is_truthy(&v) {
-                    self.xl.clipboard = None;
-                }
+                self.excel_app_property_set(prop, &v);
                 if prop == "enableevents" {
                     self.enable_events = is_truthy(&v);
                 }

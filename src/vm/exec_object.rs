@@ -14,24 +14,12 @@ impl Vm {
                 if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
                     return self.host_call(id, method, args);
                 }
-                if let Some(workbook @ (ObjectRef::Workbook | ObjectRef::HostWorkbook(_))) =
-                    reference
+                if let Some(object) = &reference
+                    && object.is_excel()
                 {
-                    if matches!(workbook, ObjectRef::Workbook)
-                        && !matches!(
-                            method.as_str(),
-                            "close" | "activate" | "save" | "saveas" | "savecopyas"
-                        )
-                    {
-                        // Unchanged: other ThisWorkbook methods are not modeled.
-                        let reason = object_method_noop_reason(target, method);
-                        return self.skip_unsupported(&reason);
-                    }
-                    return self.workbook_method(workbook, method, args);
+                    return self.excel_method(object.clone(), target, method, args);
                 }
-                if let Some(ObjectRef::Worksheet(key)) = reference {
-                    self.worksheet_method(&key, method, args)?;
-                } else if let Some(ObjectRef::Dictionary(id)) = reference {
+                if let Some(ObjectRef::Dictionary(id)) = reference {
                     if method == "removeall" && args.is_empty() {
                         self.vba
                             .dictionaries
@@ -40,50 +28,6 @@ impl Vm {
                             .clear();
                     } else {
                         return Err(format!("Dictionary method '{}' is not implemented", method));
-                    }
-                } else if let Some(ObjectRef::Rule(rule)) = reference {
-                    return self.rule_method(rule, method, args);
-                } else if let Some(ObjectRef::Sort(sort)) = reference {
-                    return self.sort_method(sort, method, args);
-                } else if let Some(ObjectRef::Table(table)) = reference {
-                    return self.table_method(table, method, args);
-                } else if let Some(ObjectRef::AutoFilter(filter)) = reference {
-                    return self.autofilter_method(filter, method, args);
-                } else if let Some(ObjectRef::Range(range)) = reference {
-                    if method == "sort" {
-                        return self.range_sort(range, args);
-                    }
-                    if method == "autofilter" {
-                        return self.range_autofilter(range, args);
-                    } else if method == "advancedfilter" {
-                        return self.range_advanced_filter(range, args);
-                    } else if matches!(method.as_str(), "merge" | "unmerge") {
-                        self.range_merge_method(&range, method, args)?;
-                    } else if matches!(method.as_str(), "clear" | "clearcontents") {
-                        if !args.is_empty() {
-                            return Err(format!("Range.{} expects no arguments", method));
-                        }
-                        let area = *range.single_rect().ok_or_else(|| {
-                            format!("Range.{}: multi-area range cannot be cleared", method)
-                        })?;
-                        self.clear_range_on_sheet(&range.sheet, area, method == "clearcontents")?;
-                    } else {
-                        // `r.Delete`, `r.Insert Shift:=xlDown`, `r.Copy dst`,
-                        // `r.Select`, ...: the same methods a chained
-                        // `Range("A1").Offset(1).Delete` runs.
-                        let result = self.range_object_method(range, method, args);
-                        if result.is_err()
-                            && matches!(target, ObjectTarget::CurrentWith)
-                            && args.is_empty()
-                        {
-                            // An unmodeled `.Method` inside `With r` stays a
-                            // reported no-op, as before.
-                            return self.skip_unsupported(&format!(
-                                "Range method '{}' is not implemented",
-                                method
-                            ));
-                        }
-                        return result;
                     }
                 } else if let Some(ObjectRef::Class(id)) = reference {
                     let static_type = self.object_target_static_type(target);
@@ -291,10 +235,7 @@ impl Vm {
                     // `Set ws = ActiveSheet` silently did nothing.
                     match name.as_str() {
                         "activesheet" => {
-                            self.assign_object_variable(
-                                var.clone(),
-                                ObjectRef::Worksheet(self.active_sheet.clone()),
-                            )?;
+                            self.assign_object_variable(var.clone(), self.active_sheet_ref())?;
                             return Ok(());
                         }
                         "thisworkbook" => {

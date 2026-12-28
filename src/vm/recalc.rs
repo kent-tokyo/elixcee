@@ -75,14 +75,14 @@ impl Vm {
     /// Selects the locale for worksheet functions. Call
     /// [`recalculate_all`](Self::recalculate_all) to refresh cached results.
     pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {
-        if self.xl.formula_locale != locale {
-            self.xl.formula_locale = locale;
+        if self.vba.formula_locale != locale {
+            self.vba.formula_locale = locale;
             self.invalidate_formula_results();
         }
     }
 
     pub fn recalculate_all(&mut self) -> Result<(), String> {
-        formula::with_locale(self.xl.formula_locale, || self.recalculate_with_locale())
+        formula::with_locale(self.vba.formula_locale, || self.recalculate_with_locale())
     }
 
     fn recalculate_with_locale(&mut self) -> Result<(), String> {
@@ -364,7 +364,7 @@ impl Vm {
             let shape = parsed
                 .as_ref()
                 .and_then(|expr| {
-                    formula::with_locale(self.xl.formula_locale, || {
+                    formula::with_locale(self.vba.formula_locale, || {
                         formula_spill_shape(expr, self.cells(), value)
                     })
                 })
@@ -399,7 +399,7 @@ impl Vm {
     ) -> Result<SpillRect, String> {
         let shape = formula
             .and_then(|expr| {
-                formula::with_locale(self.xl.formula_locale, || {
+                formula::with_locale(self.vba.formula_locale, || {
                     formula_spill_shape(expr, self.cells(), value)
                 })
             })

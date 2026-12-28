@@ -36,7 +36,7 @@ impl Vm {
         match target {
             ObjectTarget::Variable(var) => {
                 if var == "activesheet" {
-                    return Ok(Some(ObjectRef::Worksheet(self.active_sheet.clone())));
+                    return Ok(Some(self.active_sheet_ref()));
                 }
                 if var == "thisworkbook" {
                     return Ok(Some(ObjectRef::Workbook));
@@ -455,7 +455,7 @@ impl Vm {
         }
         let value =
             if !self.vba.currency_locals.is_empty() && self.vba.currency_locals.contains(name) {
-                coerce_currency(&value, self.xl.formula_locale)?
+                coerce_currency(&value, self.vba.formula_locale)?
             } else {
                 value
             };
@@ -647,7 +647,7 @@ impl Vm {
             let value = coerce_declared_argument(
                 value,
                 constant.type_name.as_deref(),
-                self.xl.formula_locale,
+                self.vba.formula_locale,
             )?;
             self.check_variant_budget(&value)?;
             self.vba
@@ -820,84 +820,9 @@ impl Vm {
         // Same as `Set ws = ActiveSheet` / `Set wb = ThisWorkbook`, so the
         // built-in objects can be passed as arguments too.
         match name {
-            "activesheet" => Ok(ObjectRef::Worksheet(self.active_sheet.clone())),
+            "activesheet" => Ok(self.active_sheet_ref()),
             "thisworkbook" | "activeworkbook" => Ok(ObjectRef::Workbook),
             _ => Err(format!("Object variable '{}' is not set", name)),
-        }
-    }
-
-    /// `Selection` / `ActiveCell` on the active sheet.
-    pub(super) fn selection_object(&self, name: &str) -> Option<ObjectRef> {
-        let selection = || {
-            self.xl
-                .selections
-                .get(&self.active_sheet)
-                .cloned()
-                .unwrap_or_else(|| {
-                    RangeRef::single(
-                        self.active_sheet.clone(),
-                        Rect {
-                            start_row: 1,
-                            start_col: 1,
-                            end_row: 1,
-                            end_col: 1,
-                        },
-                    )
-                })
-        };
-        match name {
-            "selection" => Some(ObjectRef::Range(selection())),
-            "activecell" => {
-                let range = selection();
-                let first = *range.areas.first()?;
-                Some(ObjectRef::Range(RangeRef::single(
-                    range.sheet,
-                    Rect {
-                        end_row: first.start_row,
-                        end_col: first.start_col,
-                        ..first
-                    },
-                )))
-            }
-            _ => None,
-        }
-    }
-
-    /// `Range.Select` / `Range.Activate`: activates the range's sheet and
-    /// makes the range its selection.
-    pub(super) fn select_range(&mut self, range: RangeRef) -> Result<(), String> {
-        self.exec_stmt_inner(&Stmt::SheetActivate {
-            sheet: Vm::sheet_key_expr(&range.sheet),
-        })?;
-        self.xl.selections.insert(range.sheet.clone(), range);
-        Ok(())
-    }
-
-    /// `ThisWorkbook.Name` / `.Path` / `.FullName`. Path is the folder of the
-    /// file given to `--file` / `load_workbook` (absolute), or `""` when no
-    /// file was loaded, like an unsaved workbook in Excel.
-    pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
-        let path = self.xl.loaded_workbook_path.as_deref().map(|path| {
-            std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
-        });
-        let name = self.xl.loaded_workbook_name.clone().unwrap_or_default();
-        match field {
-            "name" => Ok(Variant::Str(name.into())),
-            "path" => Ok(Variant::Str(
-                (path
-                    .as_ref()
-                    .and_then(|path| path.parent())
-                    .map(|dir| dir.display().to_string())
-                    .unwrap_or_default())
-                .into(),
-            )),
-            "fullname" => Ok(Variant::Str(
-                path.map(|path| path.display().to_string())
-                    .unwrap_or(name)
-                    .into(),
-            )),
-            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string().into())),
-            _ => Err(format!("Workbook property '{}' is not implemented", field)),
         }
     }
 
@@ -913,7 +838,7 @@ impl Vm {
                         return Ok(None);
                     }
                     match name.as_str() {
-                        "activesheet" => ObjectRef::Worksheet(self.active_sheet.clone()),
+                        "activesheet" => self.active_sheet_ref(),
                         "thisworkbook" => ObjectRef::Workbook,
                         "activeworkbook" => self.active_workbook_ref(),
                         "activecell" | "selection" => {

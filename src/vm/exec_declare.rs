@@ -308,50 +308,8 @@ impl Vm {
                 if let Some(id) = self.host_variable(var) {
                     return self.host_path_set(id, fields, host_object::HostValue::Value(v));
                 }
-                if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
-                    return self.rule_property_set(rule, &fields.join("."), &v);
-                }
-                // `ws.PageSetup.Zoom = 80`, `r.Borders.LineStyle = 1`: a
-                // navigation member on a Range/Worksheet/Table variable.
-                if let Some(
-                    reference @ (ObjectRef::Range(_)
-                    | ObjectRef::Worksheet(_)
-                    | ObjectRef::Table(_)),
-                ) = self.object_variable_ref(var)
-                    && fields.len() >= 2
-                    && crate::parser::TABLE_NAV_MEMBERS.contains(&fields[0].as_str())
-                {
-                    let target = self.object_nav(reference, &fields[0], &[])?;
-                    let path = fields[1..].join(".");
-                    return match target {
-                        ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v),
-                        ObjectRef::Range(range) if FORMAT_PROPERTIES.contains(&path.as_str()) => {
-                            self.range_format_write(&range, &path, &v)
-                        }
-                        _ => self.skip_unsupported(&format!(
-                            "property '{}.{}' is not implemented",
-                            fields[0], path
-                        )),
-                    };
-                }
-                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
-                    return self.skip_unsupported(&format!(
-                        "Worksheet property '{}' is not implemented",
-                        fields.join(".")
-                    ));
-                }
-                // `r.Font.Bold = True` on a Range variable.
-                if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
-                    let path = fields.join(".");
-                    if FORMAT_PROPERTIES.contains(&path.as_str()) {
-                        return self.range_format_write(&range, &path, &v);
-                    }
-                    // Other Range properties (`Borders.LineStyle`, ...): no
-                    // effect, but reported.
-                    return self.skip_unsupported(&format!(
-                        "Range property '{}' is not implemented",
-                        path
-                    ));
+                if let Some(done) = self.excel_variable_write_nested(var, fields, &v) {
+                    return done;
                 }
                 if let Some(key) = self.module_variable_key(var)
                     && let Some(target) = self.vba.module_variables.get_mut(&key)
@@ -483,54 +441,10 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                if let Some(ObjectRef::Worksheet(key)) = object.clone() {
-                    self.set_worksheet_property(&Vm::sheet_key_expr(&key), field, value)?;
-                    return Ok(());
-                }
-                if let Some(ObjectRef::Table(table)) = object.clone() {
-                    return self.table_property_set(table, field, value);
-                }
-                if let Some(ObjectRef::Rule(rule)) = object.clone() {
-                    let value = self.eval_expr(value)?;
-                    return self.rule_property_set(rule, field, &value);
-                }
-                if let Some(ObjectRef::Sort(sort)) = object.clone() {
-                    let value = self.eval_expr(value)?;
-                    return self.sort_property_set(sort, field, &value);
-                }
-                if let Some(ObjectRef::Range(r)) = object.clone() {
-                    if matches!(field.as_str(), "value" | "value2" | "formula") {
-                        let v = self.eval_expr(value)?;
-                        self.write_range_ref_value(&r, field == "formula", &v)?;
-                        return Ok(());
-                    }
-                    if field == "mergecells" {
-                        let v = self.eval_expr(value)?;
-                        return self.range_merge_cells_write(&r, &v);
-                    }
-                    if field == "numberformat" || FORMAT_PROPERTIES.contains(&field.as_str()) {
-                        let v = self.eval_expr(value)?;
-                        if field == "numberformat" {
-                            let code = vba_to_str(&v);
-                            for area in &r.areas {
-                                self.set_number_format_on_sheet(
-                                    &r.sheet,
-                                    area.start_row,
-                                    area.start_col,
-                                    area.end_row,
-                                    area.end_col,
-                                    &code,
-                                );
-                            }
-                            return Ok(());
-                        }
-                        return self.range_format_write(&r, field, &v);
-                    }
-                    // Any other property: no effect, but reported.
-                    return self.skip_unsupported(&format!(
-                        "Range property '{}' is not implemented",
-                        field
-                    ));
+                if let Some(object) = &object
+                    && object.takes_excel_properties()
+                {
+                    return self.excel_variable_write(object.clone(), field, value);
                 }
                 if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     if field != "comparemode" {

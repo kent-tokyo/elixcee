@@ -3,6 +3,31 @@
 use super::*;
 
 impl Vm {
+    /// Refuses a write to more cells than the workbook may hold, before the
+    /// cell-by-cell loop starts.
+    pub(super) fn check_area_cells(&self, area: Rect) -> Result<(), String> {
+        let cells = u64::from(area.rows()) * u64::from(area.cols());
+        match self.max_cells {
+            Some(limit) if cells > limit as u64 => Err(format!(
+                "BUDGET: VBA cell limit exceeded ({cells} cells in one range; maximum is {limit})"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn check_cell_budget(&self) -> Result<(), String> {
+        if let Some(limit) = self.max_cells {
+            let count: usize = self.xl.sheets.values().map(CellMap::len).sum();
+            if count > limit {
+                return Err(format!(
+                    "BUDGET: VBA cell count limit exceeded ({}; maximum is {})",
+                    count, limit
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Sheet names as the workbook shows them (original casing), in tab order.
     pub fn sheet_titles(&self) -> Vec<String> {
         self.xl

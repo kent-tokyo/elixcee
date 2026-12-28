@@ -92,7 +92,7 @@ impl Vm {
                 // was `1`, not real VBA's `0`.
                 let v = vals.first().ok_or("CByte/CInt/CLng requires 1 argument")?;
                 let rounded =
-                    coerce_vba_numeric(v, self.xl.formula_locale)?.round_ties_even() as i64;
+                    coerce_vba_numeric(v, self.vba.formula_locale)?.round_ties_even() as i64;
                 let (type_name, lower, upper) = match name {
                     "cbyte" => ("Byte", 0, 255),
                     "cint" => ("Integer", i16::MIN as i64, i16::MAX as i64),
@@ -118,7 +118,7 @@ impl Vm {
                     Variant::Str(s) => match s.trim().to_lowercase().as_str() {
                         "true" => true,
                         "false" => false,
-                        _ => coerce_vba_numeric(v, self.xl.formula_locale)? != 0.0,
+                        _ => coerce_vba_numeric(v, self.vba.formula_locale)? != 0.0,
                     },
                     other => to_f64(other)? != 0.0,
                 };
@@ -167,7 +167,7 @@ impl Vm {
             }
             "ccur" => coerce_currency(
                 vals.first().ok_or("CCur requires 1 argument")?,
-                self.xl.formula_locale,
+                self.vba.formula_locale,
             ),
             "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
             "atn" | "sin" | "cos" | "tan" => {
@@ -182,13 +182,13 @@ impl Vm {
             "clnglng" => {
                 let v = vals.first().ok_or("CLngLng requires 1 argument")?;
                 Ok(Variant::Integer(
-                    coerce_vba_numeric(v, self.xl.formula_locale)?.round_ties_even() as i64,
+                    coerce_vba_numeric(v, self.vba.formula_locale)?.round_ties_even() as i64,
                 ))
             }
             "cdbl" | "csng" => {
                 let f = coerce_vba_numeric(
                     vals.first().ok_or("CDbl requires 1 argument")?,
-                    self.xl.formula_locale,
+                    self.vba.formula_locale,
                 )?;
                 Ok(Variant::Float(f))
             }
@@ -196,7 +196,7 @@ impl Vm {
                 let value = vals.first().ok_or("CStr requires 1 argument")?;
                 let mut text = value.to_string();
                 if matches!(value, Variant::Date(_))
-                    && self.xl.formula_locale == formula::FormulaLocale::JaJp
+                    && self.vba.formula_locale == formula::FormulaLocale::JaJp
                 {
                     text = text.replace('-', "/");
                 }
@@ -351,7 +351,9 @@ impl Vm {
                         | Variant::Currency(_)
                         | Variant::Empty,
                     ) => true,
-                    Some(Variant::Str(s)) => parse_vba_numeric(s, self.xl.formula_locale).is_some(),
+                    Some(Variant::Str(s)) => {
+                        parse_vba_numeric(s, self.vba.formula_locale).is_some()
+                    }
                     _ => false,
                 };
                 Ok(Variant::Boolean(is_numeric))
@@ -1115,20 +1117,6 @@ impl Vm {
                 vals.first(),
                 Some(Variant::Array(_) | Variant::VbaArray(_))
             ))),
-            // ── Range object (used as WSF arg) ───────────────────────────────
-            "range" => {
-                if let Some(Variant::Str(addr)) = vals.first() {
-                    let areas = self
-                        .resolve_multi_area_addr(addr)
-                        .ok_or_else(|| format!("Range: invalid address '{}'", addr))?;
-                    self.read_range_ref_value(&RangeRef {
-                        sheet: self.active_sheet.clone(),
-                        areas,
-                    })
-                } else {
-                    Err("Range: requires a string address argument".into())
-                }
-            }
             // `If MsgBox("...", vbYesNo) = vbYes Then`: nobody is there to
             // click, so the dialog's default button is the answer.
             "msgbox" => {
@@ -1153,11 +1141,9 @@ impl Vm {
             // stays blocked.
             "freefile" => Ok(Variant::Integer(1)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
-            name if name.starts_with("wsf_") => {
-                let func = &name[4..];
-                eval_wsf(func, &vals)
-            }
-            _ => Err(format!("Unknown VBA function: '{}'", name)),
+            _ => self
+                .eval_excel_builtin(name, &vals)
+                .unwrap_or_else(|| Err(format!("Unknown VBA function: '{}'", name))),
         }
     }
 }

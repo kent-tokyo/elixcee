@@ -31,6 +31,70 @@ impl ProcedureKind<'_> {
 }
 
 impl Vm {
+    /// Evaluates positional/named arguments against `names` (the member's
+    /// parameter names in order). `None` marks an omitted argument.
+    pub(super) fn chain_args(
+        &mut self,
+        args: &[Expr],
+        names: &[&str],
+        what: &str,
+    ) -> Result<Vec<Option<Variant>>, String> {
+        let mut out = vec![None; names.len()];
+        let mut position = 0;
+        for arg in args {
+            match arg {
+                Expr::NamedArg { name, value } => {
+                    let index = names
+                        .iter()
+                        .position(|candidate| candidate == name)
+                        .ok_or_else(|| format!("{}: unknown argument '{}'", what, name))?;
+                    out[index] = Some(self.eval_expr(value)?);
+                }
+                Expr::OmittedArg => position += 1,
+                other => {
+                    if position >= names.len() {
+                        return Err(format!("{}: too many arguments", what));
+                    }
+                    out[position] = Some(self.eval_expr(other)?);
+                    position += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `Application.Run "Macro", args...`: calls a Sub or Function by name.
+    /// A `Module1.` or `'Book.xlsm'!` prefix on the name is ignored.
+    pub(super) fn application_run(&mut self, args: &[Expr]) -> Result<Variant, String> {
+        let (target, rest) = args
+            .split_first()
+            .ok_or_else(|| "Application.Run requires a macro name".to_string())?;
+        let target = vba_to_str(&self.eval_expr(target)?);
+        let name = target
+            .rsplit('!')
+            .next()
+            .unwrap_or(&target)
+            .rsplit('.')
+            .next()
+            .unwrap_or(&target)
+            .trim()
+            .to_lowercase();
+        if name.is_empty() {
+            return Err("Application.Run requires a macro name".to_string());
+        }
+        if self.vba.user_funcs.contains_key(&name) {
+            return self.eval_expr(&Expr::FuncCall {
+                name,
+                args: rest.to_vec(),
+            });
+        }
+        self.exec_stmt_inner(&Stmt::CallSub {
+            name,
+            args: rest.to_vec(),
+        })?;
+        Ok(Variant::Empty)
+    }
+
     pub(super) fn argument_failure(
         &mut self,
         procedure: &str,
@@ -55,7 +119,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<Variant, String> {
-        coerce_declared_argument(value, type_name, self.xl.formula_locale).map_err(|message| {
+        coerce_declared_argument(value, type_name, self.vba.formula_locale).map_err(|message| {
             self.argument_failure(
                 procedure,
                 position,
@@ -552,7 +616,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<(), String> {
-        let value = coerce_declared_argument(value, type_name, self.xl.formula_locale)?;
+        let value = coerce_declared_argument(value, type_name, self.vba.formula_locale)?;
         self.assign_byref_target(target, value)
     }
 

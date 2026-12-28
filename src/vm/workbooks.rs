@@ -64,6 +64,34 @@ fn names_match(candidate: &str, requested: &str) -> bool {
 }
 
 impl Vm {
+    /// `ThisWorkbook.Name` / `.Path` / `.FullName`. Path is the folder of the
+    /// file given to `--file` / `load_workbook` (absolute), or `""` when no
+    /// file was loaded, like an unsaved workbook in Excel.
+    pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
+        let path = self.xl.loaded_workbook_path.as_deref().map(|path| {
+            std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
+        });
+        let name = self.xl.loaded_workbook_name.clone().unwrap_or_default();
+        match field {
+            "name" => Ok(Variant::Str(name.into())),
+            "path" => Ok(Variant::Str(
+                (path
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default())
+                .into(),
+            )),
+            "fullname" => Ok(Variant::Str(
+                path.map(|path| path.display().to_string())
+                    .unwrap_or(name)
+                    .into(),
+            )),
+            "pathseparator" => Ok(Variant::Str(std::path::MAIN_SEPARATOR.to_string().into())),
+            _ => Err(format!("Workbook property '{}' is not implemented", field)),
+        }
+    }
+
     /// Make the workbook at `path` available to the macro as
     /// `Workbooks("<file name>")` and `Workbooks.Open(".../<file name>")`.
     /// Only cell values are loaded (a formula cell keeps its cached value).

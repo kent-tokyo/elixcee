@@ -65,15 +65,7 @@ impl Vm {
                             // default value and the single-cell Range object.
                             self.assign_object_variable(
                                 var.clone(),
-                                ObjectRef::Range(RangeRef::single(
-                                    self.active_sheet.clone(),
-                                    Rect {
-                                        start_row: r,
-                                        start_col: c,
-                                        end_row: r,
-                                        end_col: c,
-                                    },
-                                )),
+                                ObjectRef::Range(self.active_cell_range(r, c)),
                             )?;
                             for s in body {
                                 self.exec_stmt(s)?;
@@ -114,20 +106,11 @@ impl Vm {
                     }
                 }
                 ForEachSource::Worksheets => {
-                    let workbook = self.active_workbook_ref();
-                    let values = self.workbook_sheet_objects(&workbook)?;
+                    let values = self.excel_sheets_to_visit(None)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::WorkbookWorksheets(name) => {
-                    let workbook = match name.as_str() {
-                        "thisworkbook" => ObjectRef::Workbook,
-                        "activeworkbook" => self.active_workbook_ref(),
-                        _ => match self.object_variable_ref(name) {
-                            Some(reference) => reference,
-                            None => return Err(format!("Object variable '{}' is not set", name)),
-                        },
-                    };
-                    let values = self.workbook_sheet_objects(&workbook)?;
+                    let values = self.excel_sheets_to_visit(Some(name))?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) if self.host_chain(source).is_some() => {
@@ -145,17 +128,7 @@ impl Vm {
                     ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
                         if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
                 {
-                    let values = match self.expr_to_object(source)? {
-                        ObjectRef::Range(range) => range_cell_objects(&range)?,
-                        ObjectRef::Table(table) => self
-                            .table_for_each_items(&table)?
-                            .into_iter()
-                            .map(CollectionValue::Object)
-                            .collect(),
-                        _ => {
-                            return Err("For Each over this object is not supported".to_string());
-                        }
-                    };
+                    let values = self.excel_items_to_visit(source)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
