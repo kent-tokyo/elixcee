@@ -404,3 +404,200 @@ fn dynamic_array_formulas_spill_on_recalculation() {
         );
     }
 }
+
+/// One cell of every value kind, plus formulas with each kind of result.
+const EVERY_KIND: &str = "Range(\"A1:H1\").Value = Array(\"n\", \"f\", \"s\", \"b\", \"d\", \"e\", \"r\", \"x\")\n\
+Range(\"A2\").Value = 7\n\
+Range(\"B2\").Value = 1.5\n\
+Range(\"C2\").Value = \"a;b \"\"q\"\" <&>\" & vbLf & \"line\"\n\
+Range(\"D2\").Value = True\n\
+Range(\"E2\").Value = DateSerial(2024, 3, 15)\n\
+Range(\"F2\").Value = CVErr(2000)\n\
+Range(\"F3\").Value = CVErr(2007)\n\
+Range(\"F4\").Value = CVErr(2015)\n\
+Range(\"F5\").Value = CVErr(2023)\n\
+Range(\"F6\").Value = CVErr(2029)\n\
+Range(\"F7\").Value = CVErr(2036)\n\
+Range(\"F8\").Value = CVErr(2042)\n\
+Range(\"E3\").Value = DateSerial(2024, 3, 15) + 0.5\n\
+Range(\"E3\").NumberFormat = \"yyyy-mm-dd hh:mm\"\n\
+Range(\"G2\").Formula = \"=A2*2\"\n\
+Range(\"G3\").Formula = \"=A2>1\"\n\
+Range(\"G4\").Formula = \"=1/0\"\n\
+Range(\"G5\").Formula = \"=C2&\"\"!\"\"\"\n\
+Range(\"G6\").Formula = \"=\"\"\"\"\"\n\
+Range(\"H4:H5\").Merge\n\
+Range(\"B4:C4\").Merge\n\
+Range(\"B4\").Value = False";
+
+#[test]
+fn every_value_kind_is_written_to_every_format() {
+    let dir = Dir::new("formats");
+    let mut vm = Vm::new();
+    run(&mut vm, EVERY_KIND);
+    vm.recalculate_all().unwrap();
+    for name in [
+        "a.csv", "a.tsv", "a.html", "a.xml", "a.json", "a.jsonl", "a.md", "a.dbf", "a.slk",
+        "a.dif", "a.xls", "a.xlsb", "a.ods", "a.xlsx",
+    ] {
+        let path = dir.path(name);
+        save_workbook_verified(&vm, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut again = Vm::new();
+        again
+            .load_workbook_file(&path)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        // JSON, JSON Lines and dBASE keep records, not a grid of the same shape.
+        if ["a.json", "a.jsonl", "a.dbf"].contains(&name) {
+            continue;
+        }
+        run(&mut again, "Range(\"Z100\").Value = Range(\"A2\").Value");
+        assert_eq!(again.get_cell(100, 26), Variant::Integer(7), "{name}");
+    }
+    let html = std::fs::read_to_string(dir.path("a.html")).unwrap();
+    assert!(html.contains("colspan=\"2\"") && html.contains("rowspan=\"2\""));
+    assert!(html.contains("&lt;&amp;&gt;<br>line"));
+    let xml = std::fs::read_to_string(dir.path("a.xml")).unwrap();
+    assert!(xml.contains("ss:MergeAcross=\"1\"") && xml.contains("ss:MergeDown=\"1\""));
+    assert!(xml.contains("ss:Type=\"DateTime\">2024-03-15T12:00:00.000"));
+    let dif = std::fs::read_to_string(dir.path("a.dif")).unwrap();
+    assert!(dif.contains("0,0\r\nNA\r\n") && dif.contains("0,0\r\nERROR\r\n"));
+    // The same error comes back from each binary format.
+    for name in ["a.xls", "a.xlsb"] {
+        let mut again = Vm::new();
+        again.load_workbook_file(&dir.path(name)).unwrap();
+        for row in 2..=8 {
+            let want = vm.get_cell(row, 6);
+            assert!(matches!(want, Variant::Error(_)), "F{row}: {want:?}");
+            assert_eq!(again.get_cell(row, 6), want, "{name} F{row}");
+        }
+    }
+}
+
+#[test]
+fn text_formats_keep_dates_of_a_1904_workbook() {
+    let dir = Dir::new("1904");
+    let mut vm = Vm::new();
+    run(
+        &mut vm,
+        "Range(\"A1\").Value = 100\nRange(\"A1\").NumberFormat = \"yyyy-mm-dd\"\n\
+         Range(\"A2\").Value = 100.5\nRange(\"A2\").NumberFormat = \"yyyy-mm-dd hh:mm\"",
+    );
+    let path = dir.path("a.xlsx");
+    save_workbook_verified(&vm, &path).unwrap();
+    // Mark the saved package as using the 1904 date system.
+    let marked = dir.path("b.xlsx");
+    let mut source = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&marked).unwrap());
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "xl/workbook.xml" {
+            let text = String::from_utf8(bytes).unwrap();
+            let text = if text.contains("<workbookPr") {
+                text.replacen("<workbookPr", "<workbookPr date1904=\"1\"", 1)
+            } else {
+                text.replacen("<sheets>", "<workbookPr date1904=\"1\"/><sheets>", 1)
+            };
+            bytes = text.into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut out, &bytes).unwrap();
+    }
+    out.finish().unwrap();
+    let mut again = Vm::new();
+    again.load_workbook_file(&marked).unwrap();
+    assert!(again.workbook_date1904());
+    let csv = dir.path("c.csv");
+    save_workbook_verified(&again, &csv).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    // Serial 100 counts from 1904-01-01 here.
+    assert!(text.contains("1904-04-10"), "{text}");
+}
+
+/// A dBASE table with one record.
+fn dbf(version: u8, language: u8, fields: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    let header = 32 + 32 * fields.len() + 1;
+    let record = 1 + fields.iter().map(|f| f.2.len()).sum::<usize>();
+    let mut out = vec![0u8; 32];
+    out[0] = version;
+    out[4] = 1;
+    out[8..10].copy_from_slice(&(header as u16).to_le_bytes());
+    out[10..12].copy_from_slice(&(record as u16).to_le_bytes());
+    out[29] = language;
+    for (name, kind, value) in fields {
+        let mut field = [0u8; 32];
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        field[11] = *kind;
+        field[16] = value.len() as u8;
+        out.extend_from_slice(&field);
+    }
+    out.push(0x0D);
+    out.push(b' ');
+    for (_, _, value) in fields {
+        out.extend_from_slice(value);
+    }
+    out.push(0x1A);
+    out
+}
+
+#[test]
+fn visual_foxpro_binary_fields_are_read() {
+    let dir = Dir::new("foxpro");
+    let integer = 42i32.to_le_bytes();
+    let double = 2.5f64.to_le_bytes();
+    let money = 123_400i64.to_le_bytes();
+    // Julian day 2460385 is 2024-03-15; half a day after midnight.
+    let mut moment = 2_460_385i32.to_le_bytes().to_vec();
+    moment.extend(43_200_000u32.to_le_bytes());
+    let table = dbf(
+        0x30,
+        0x03,
+        &[
+            ("I", b'I', &integer),
+            ("B", b'B', &double),
+            ("Y", b'Y', &money),
+            ("T", b'T', &moment),
+            ("M", b'M', b"    "),
+            ("L", b'L', b"?"),
+            ("N", b'N', b"  no"),
+        ],
+    );
+    let path = dir.path("v.dbf");
+    std::fs::write(&path, table).unwrap();
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&path).unwrap();
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(42));
+    assert_eq!(vm.get_cell(2, 2), Variant::Float(2.5));
+    assert_eq!(vm.get_cell(2, 3), Variant::Float(12.34));
+    for col in 5..=7 {
+        assert_eq!(vm.get_cell(2, col), Variant::Empty, "column {col}");
+    }
+    run(&mut vm, "Range(\"Z100\").Value = Format(Range(\"D2\").Value, \"yyyy-mm-dd hh:nn\")");
+    assert_eq!(vm.get_cell(100, 26), Variant::Str("2024-03-15 12:00".into()));
+}
+
+#[cfg(feature = "legacy-formats")]
+#[test]
+fn every_dbase_language_byte_picks_its_code_page() {
+    let dir = Dir::new("codepage");
+    for (language, bytes, want) in [
+        (0x13u8, &b"\x93\xfa"[..], "日"),
+        (0x4D, b"\xc8\xd5", "日"),
+        (0x4E, b"\xc0\xcf", "일"),
+        (0x4F, b"\xa4\xe9", "日"),
+        (0x57, b"\xe9", "é"),
+        (0xC8, b"\xe8", "č"),
+        (0xC9, b"\xc0", "А"),
+        (0xCA, b"\xf0", "ğ"),
+        (0xCB, b"\xe1", "α"),
+    ] {
+        let path = dir.path(&format!("{language:02x}.dbf"));
+        std::fs::write(&path, dbf(0x03, language, &[("C", b'C', bytes)])).unwrap();
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&path).unwrap();
+        assert_eq!(vm.get_cell(2, 1), Variant::Str(want.into()), "{language:#x}");
+    }
+}
