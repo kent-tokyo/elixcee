@@ -491,3 +491,31 @@ fn formatting_written_by_a_macro_is_saved_and_read_back_after_reload() {
     assert_eq!(b1["value"], "True|14|65535|25|False", "{json}");
     let _ = fs::remove_dir_all(directory);
 }
+
+#[test]
+fn formula_locale_option_applies_to_recalculation_and_is_reported() {
+    let suffix = std::process::id();
+    let directory = std::env::temp_dir().join(format!("elixcee-cli-locale-{suffix}"));
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("main.bas");
+    fs::write(
+        &source,
+        "Sub Main()\n    Range(\"A1\").Formula = \"=DOLLAR(3999)\"\nEnd Sub\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_elixcee"))
+            .args([source.to_str().unwrap(), "Main", "--json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let default = run(&[]);
+    assert_eq!(default["cells"][0]["value"], "$3,999.00");
+    assert!(default.get("formula_locale").is_none());
+    let japanese = run(&["--formula-locale", "ja-JP"]);
+    assert_eq!(japanese["cells"][0]["value"], "¥3,999");
+    assert_eq!(japanese["formula_locale"], "ja-JP");
+    fs::remove_dir_all(directory).unwrap();
+}

@@ -223,7 +223,12 @@ class Vm:
     All row/column coordinates are **1-based** (matching VBA's ``Cells(row, col)``).
     """
 
-    def __init__(self, on_msgbox: str = "skip", timeout_ms: int | None = None) -> None:
+    def __init__(
+        self,
+        on_msgbox: str = "skip",
+        timeout_ms: int | None = None,
+        formula_locale: Literal["en-US", "ja-JP"] = "en-US",
+    ) -> None:
         """Create a new VM.
 
         Parameters
@@ -234,6 +239,8 @@ class Vm:
         timeout_ms:
             Optional maximum execution time in milliseconds. Raises
             :exc:`TimeoutError` when the deadline is exceeded.
+        formula_locale:
+            ``"en-US"`` (default) or ``"ja-JP"``.
         """
         ...
 
@@ -450,6 +457,11 @@ class Vm:
         formulas:
             Mapping of ``(row, col)`` → formula string (e.g. ``"=SUM(A1:A3)"``).
         """
+        ...
+
+    @property
+    def formula_locale(self) -> Literal["en-US", "ja-JP"]:
+        """The locale worksheet functions and VBA conversions currently use."""
         ...
 
     def set_formula_locale(self, locale: Literal["en-US", "ja-JP"]) -> None:
@@ -2109,6 +2121,7 @@ def load_workbook(
     timeout_ms: Optional[int] = None,
     cancellation: Optional[ReadCancellation] = None,
     external_links: str = "preserve",
+    formula_locale: Literal["en-US", "ja-JP"] = "en-US",
 ) -> Vm:
     """Load a workbook (``.xlsx``, ``.xls``, ``.ods``, ``.csv``, ...) into a new :class:`Vm`.
 

@@ -71,6 +71,11 @@ impl Vm {
         Ok(())
     }
 
+    /// The locale worksheet functions currently use.
+    pub fn formula_locale(&self) -> formula::FormulaLocale {
+        self.formula_locale
+    }
+
     /// Selects the locale for worksheet functions. Call
     /// [`recalculate_all`](Self::recalculate_all) to refresh cached results.
     pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {

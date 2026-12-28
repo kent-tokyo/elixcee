@@ -11,6 +11,7 @@ use std::{
 use elixcee::{
     check, diagnose, diagnoseworkbook,
     diagnostics::{self, ElixceeError},
+    formula::FormulaLocale,
     parser, reader, repair, save_workbook_verified, snapshot, testworkbook, validate,
     vm::{DebugAssertPolicy, Variant, Vm, serial_to_display},
 };
@@ -97,6 +98,8 @@ fn usage() -> ! {
            --file <path>    Load cell data from spreadsheet (.xlsx, .xls, .ods, .csv, ...)\n\
            --sheet <name>   Active sheet name (default: first sheet in --file)\n\
            --external-links <preserve|reject>  External-link policy (default: preserve; never fetches URLs)\n\
+         --formula-locale <en-US|ja-JP>  Locale for worksheet functions and VBA\n\
+         \x20                  text conversions (default: en-US)\n\
            --output <path>  Save result cells to spreadsheet (.xlsx / .xlsm / .ods)\n\
            --trace <id>     Enable bounded redaction-safe execution trace\n\
            --cancel-file <path>  Cancel the run when this host-owned file exists\n\
@@ -1436,6 +1439,7 @@ fn main() {
     let mut fail_on_unsupported = false;
     let mut host_workbooks: Vec<String> = Vec::new();
     let mut allow_dir: Option<String> = None;
+    let mut formula_locale: Option<FormulaLocale> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1509,6 +1513,13 @@ fn main() {
                         .unwrap_or_else(|| die("--allow-dir requires a directory")),
                 );
             }
+            "--formula-locale" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .unwrap_or_else(|| die("--formula-locale requires en-US or ja-JP"));
+                formula_locale = Some(value.parse().unwrap_or_else(|e: String| die(&e)));
+            }
             "--fail-on-unsupported" => {
                 fail_on_unsupported = true;
             }
@@ -1547,6 +1558,7 @@ fn main() {
     vm.debug_assert_policy = debug_assert_policy;
     vm.fail_on_unsupported = fail_on_unsupported;
     vm.input_box_responses = inputs.into();
+    vm.set_formula_locale(formula_locale.unwrap_or_default());
     if let Some(dir) = allow_dir.as_deref()
         && let Err(err) = vm.allow_dir(dir)
     {
@@ -1709,8 +1721,12 @@ fn main() {
         } else {
             format!(",\"trace\":{}", trace_events_to_json(&trace))
         };
+        // Reported only when asked for, so existing output is unchanged.
+        let locale_field = formula_locale.map_or_else(String::new, |locale| {
+            format!(",\"formula_locale\":\"{}\"", locale.as_str())
+        });
         println!(
-            "{{\"schema_version\":1,\"ok\":true,\"termination_class\":\"success\",\"entrypoint\":{entrypoint},\"duration_ms\":{duration_ms:.3},\"cells\":{cells},\"messages\":{messages},\"skipped\":{skipped}{trace_field}}}",
+            "{{\"schema_version\":1,\"ok\":true,\"termination_class\":\"success\",\"entrypoint\":{entrypoint},\"duration_ms\":{duration_ms:.3},\"cells\":{cells},\"messages\":{messages},\"skipped\":{skipped}{trace_field}{locale_field}}}",
             entrypoint = diagnostics::json_string(&macro_name),
             duration_ms = duration_ms,
             cells = cells_to_json(&vm),

@@ -63,7 +63,10 @@ vm.save_workbook("output.xlsx")
 
 For Japanese Excel results from `TEXT` and `DOLLAR`, call
 `vm.set_formula_locale("ja-JP")` before `vm.recalculate()`. The setting
-applies to that VM. Newly loaded workbooks use `en-US` until configured.
+applies to that VM and is not saved in the file. Choose it when loading with
+`elixcee.load_workbook("input.xlsx", formula_locale="ja-JP")` (or
+`elixcee.Vm(formula_locale="ja-JP")`), read it back with `vm.formula_locale`,
+and pass `--formula-locale ja-JP` to the CLI. The default is `en-US`.
 
 Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
