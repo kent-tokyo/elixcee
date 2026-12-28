@@ -148,10 +148,14 @@ SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk`, `.dif`, Apple Numbers
 `.gnumeric`, `.json`, JSON Lines `.jsonl`/`.ndjson` and Markdown tables `.md`.
 Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.xls`/`.ods`/`.ots`/`.fods`,
 `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm`, SpreadsheetML `.xml`,
-`.json`, `.jsonl`/`.ndjson` and `.md`;
+`.json`, `.jsonl`/`.ndjson`, `.md`, dBASE `.dbf`, SYLK `.slk` and `.dif`,
+plus `.xlt` templates;
 CSV, TSV, HTML, SpreadsheetML, JSON and Markdown output hold cached values only
 (CSV, TSV, HTML and JSON Lines the active sheet), and `elixcee convert` converts between any of these
-formats. JSON is one object with an array of rows per sheet; JSON Lines is one object per
+formats. The `.dbf`, `.slk` and `.dif` outputs hold the active sheet's values: `.dbf`
+takes field names from the first row and uses Windows-1252 or Shift_JIS with the
+`legacy-formats` feature, and SYLK, DIF and other `.dbf` text is UTF-8, which
+some applications only read when told the encoding. JSON is one object with an array of rows per sheet; JSON Lines is one object per
 row, keyed by the first row. OpenDocument output keeps values, formulas, merged ranges and number, date
 and time formats.
 `.xlsb` and `.xls` output keeps values, formulas, number formats, merged ranges

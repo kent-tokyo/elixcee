@@ -750,11 +750,15 @@ impl Server {
                     | "json"
                     | "jsonl"
                     | "md"
+                    | "xlt"
+                    | "dbf"
+                    | "slk"
+                    | "dif"
             )
         ) {
             return Err(
-                "save_workbook writes .xlsx, .xlsm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, \
-                 .html, .xml, .json, .jsonl or .md files"
+                "save_workbook writes .xlsx, .xlsm, .xlsb, .xls, .xlt, .ods, .ots, .fods, .csv, \
+                 .tsv, .html, .xml, .json, .jsonl, .md, .dbf, .slk or .dif files"
                     .into(),
             );
         }
@@ -926,7 +930,7 @@ impl Server {
             tools.push(json!({
                 "name": "save_workbook",
                 "title": "Save workbook",
-                "description": "Save an open workbook to .xlsx, .xlsm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, .html, .xml, .json, .jsonl or .md (the text formats hold values only). The file is \
+                "description": "Save an open workbook to .xlsx, .xlsm, .xlsb, .xls, .xlt, .ods, .ots, .fods, .csv, .tsv, .html, .xml, .json, .jsonl, .md, .dbf, .slk or .dif (the last ten hold values only). The file is \
                     checked by reading it back before it replaces anything. An existing file is \
                     only replaced when overwrite is true.",
                 "inputSchema": {

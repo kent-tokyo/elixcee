@@ -245,12 +245,15 @@ fn error_code(text: &str) -> u8 {
 }
 
 /// The globals substream up to the sheet list.
-fn globals_head(book: &Book<'_>) -> Result<Vec<u8>, String> {
+fn globals_head(book: &Book<'_>, template: bool) -> Result<Vec<u8>, String> {
     if book.formats.len() + usize::from(DEFAULT_XF) >= MAX_XF {
         return Err("too many number formats for .xls".to_string());
     }
     let mut out = Vec::new();
     bof(&mut out, 0x0005);
+    if template {
+        record(&mut out, 0x0060, &[]);
+    }
     record(&mut out, 0x0042, &words(&[1200])); // UTF-16
     // Window position and size, flags, active and first tab, selected tabs,
     // tab bar ratio.
@@ -308,7 +311,7 @@ fn globals_head(book: &Book<'_>) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
+pub(super) fn workbook_bytes(book: &Book<'_>, template: bool) -> Result<Vec<u8>, String> {
     for sheet in &book.sheets {
         check_size(sheet)?;
     }
@@ -357,7 +360,7 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
     table.flush(&mut tail);
     record(&mut tail, EOF, &[]);
 
-    let mut out = globals_head(book)?;
+    let mut out = globals_head(book, template)?;
     // Each BOUNDSHEET holds its sheet's position, after all the globals.
     let list_length: usize = names
         .iter()

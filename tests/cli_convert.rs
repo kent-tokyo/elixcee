@@ -113,7 +113,7 @@ fn every_text_output_reads_back_with_the_same_values() {
     let source = read_workbook(&path("in.csv")).unwrap();
     for name in [
         "o.csv", "o.tsv", "o.html", "o.xml", "o.ods", "o.fods", "o.xlsx", "o.xlsb", "o.xls",
-        "o.json", "o.md", "o.jsonl",
+        "o.json", "o.md", "o.jsonl", "o.xlt",
     ] {
         let out = run(&[&path("in.csv"), &path(name)]);
         assert!(
@@ -127,5 +127,40 @@ fn every_text_output_reads_back_with_the_same_values() {
     assert_eq!(source[0].cells[&(2, 3)], SheetCell::Str("007".into()));
     let out = run(&[&path("in.csv"), &path("o.pdf")]);
     assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn table_formats_keep_types_and_non_ascii_text() {
+    use elixcee::reader::{SheetCell, read_workbook};
+    let directory =
+        std::env::temp_dir().join(format!("elixcee-cli-convert-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    std::fs::write(
+        path("in.csv"),
+        "name,qty,ok,day,a long heading,a long heading\r\n\"品;\"\"名\"\"\",1.5,TRUE,2026-01-02,x,1\r\nb,-20,FALSE,2026-12-31,,2\r\n",
+    )
+    .unwrap();
+    let source = read_workbook(&path("in.csv")).unwrap();
+    for name in ["o.dbf", "o.slk", "o.dif"] {
+        let out = run(&[&path("in.csv"), &path(name)]);
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cells = read_workbook(&path(name)).unwrap().remove(0).cells;
+        for position in [(2, 1), (2, 2), (2, 3), (3, 2), (3, 6)] {
+            assert_eq!(cells[&position], source[0].cells[&position], "{name}");
+        }
+        if name == "o.dbf" {
+            // Field names are cut to 10 bytes and kept distinct.
+            assert_eq!(cells[&(1, 6)], SheetCell::Str("a long h_2".into()));
+        }
+        if name != "o.dif" {
+            assert_eq!(cells[&(2, 4)], source[0].cells[&(2, 4)], "{name}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&directory);
 }

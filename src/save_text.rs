@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 use crate::reader::SheetCell;
 
+mod tables;
+
 /// The largest rectangle (rows × columns) a text output spells out.
 const MAX_GRID: u64 = 50_000_000;
 
@@ -20,6 +22,9 @@ pub(super) enum TextFormat {
     Json,
     JsonLines,
     Markdown,
+    Dbf,
+    Slk,
+    Dif,
 }
 
 impl TextFormat {
@@ -36,6 +41,9 @@ impl TextFormat {
             "json" => Self::Json,
             "jsonl" | "ndjson" => Self::JsonLines,
             "md" | "markdown" => Self::Markdown,
+            "dbf" => Self::Dbf,
+            "slk" => Self::Slk,
+            "dif" => Self::Dif,
             _ => return None,
         })
     }
@@ -53,6 +61,12 @@ pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<
         TextFormat::Json => json(vm)?,
         TextFormat::JsonLines => json_lines(&Sheet::collect(vm, &vm.active_sheet)?),
         TextFormat::Markdown => markdown(vm)?,
+        TextFormat::Slk => tables::slk(&Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::Dif => tables::dif(&Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::Dbf => {
+            let data = tables::dbf(&Sheet::collect(vm, &vm.active_sheet)?)?;
+            return replace_output(path, &data);
+        }
     };
     replace_output(path, text.as_bytes())
 }

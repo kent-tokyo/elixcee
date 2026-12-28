@@ -11,8 +11,10 @@ All notable changes to this project are documented in this file, following the [
   `.gnumeric` workbooks.
 - Read and write `.json`, JSON Lines (`.jsonl`, `.ndjson`) and Markdown tables
   (`.md`, `.markdown`). Output holds cached values.
+- Write dBASE `.dbf`, SYLK `.slk`, `.dif` (values of the active sheet) and
+  Excel 97-2003 `.xlt` templates.
 - MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
-  `.jsonl` and `.md`.
+  `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
 
 ## [1.6.0] - 2026-12-28
 

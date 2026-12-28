@@ -19,13 +19,19 @@ fn objects_share_a_header_row_and_nested_values_stay_as_text() {
     let cells = &sheets[0].cells;
     assert_eq!(cells[&(1, 3)], SheetCell::Str("c".into()));
     assert_eq!(cells[&(2, 2)], SheetCell::Str("007".into()));
-    assert_eq!(cells[&(3, 3)], SheetCell::Str(r#"{"d":[true,null]}"#.into()));
+    assert_eq!(
+        cells[&(3, 3)],
+        SheetCell::Str(r#"{"d":[true,null]}"#.into())
+    );
     assert!(!cells.contains_key(&(3, 1)));
 }
 
 #[test]
 fn json_lines_and_markdown_tables_load() {
-    let path = write("rows.ndjson", "[1,\"x\"]\n\n[2,\"\\u00e9\\ud83d\\ude00\"]\n");
+    let path = write(
+        "rows.ndjson",
+        "[1,\"x\"]\n\n[2,\"\\u00e9\\ud83d\\ude00\"]\n",
+    );
     let cells = read_workbook(&path).unwrap().remove(0).cells;
     assert_eq!(cells[&(2, 2)], SheetCell::Str("é😀".into()));
 

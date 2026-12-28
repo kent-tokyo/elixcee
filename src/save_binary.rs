@@ -23,13 +23,16 @@ fn has_extension(path: &str, extension: &str) -> bool {
 }
 
 pub(super) fn is_binary_workbook_path(path: &str) -> bool {
-    has_extension(path, "xlsb") || has_extension(path, "xls")
+    ["xlsb", "xls", "xlt"]
+        .iter()
+        .any(|known| has_extension(path, known))
 }
 
 pub(super) fn save_binary_impl(vm: &Vm, path: &str) -> Result<(), String> {
     let book = Book::from_vm(vm)?;
-    let data = if has_extension(path, "xls") {
-        xls::workbook_bytes(&book)?
+    let template = has_extension(path, "xlt");
+    let data = if template || has_extension(path, "xls") {
+        xls::workbook_bytes(&book, template)?
     } else {
         xlsb::workbook_bytes(&book)?
     };
