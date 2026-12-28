@@ -348,3 +348,41 @@ fn declared_host_types() {
     assert_eq!(var(&vm, "k"), "Shape");
     assert_eq!(var(&vm, "j"), "Shape");
 }
+
+/// A host that implements only the two required methods.
+struct Minimal;
+
+impl VbaHost for Minimal {
+    fn global(&mut self, name: &str) -> Option<u64> {
+        (name == "application").then_some(APP)
+    }
+
+    fn get(&mut self, _: u64, member: &str, _: &[HostValue]) -> Result<HostValue, HostError> {
+        match member {
+            "page" => Ok(HostValue::Object(PAGE)),
+            _ => Err("no such member".into()),
+        }
+    }
+}
+
+#[test]
+fn default_methods_report_that_nothing_is_supported() {
+    for (body, expected) in [
+        ("Application.Page.Name = 1", "'name' can't be set"),
+        ("For Each s In Application.Page\nNext", "not a collection"),
+        ("Set p = Application.Page\nMsgBox TypeName(p)", ""),
+        ("x = Application.Missing", "no such member"),
+    ] {
+        let program = parse_for_host(&format!("Sub T()\n{body}\nEnd Sub\n")).unwrap();
+        let mut vm = Vm::new();
+        vm.print_msgbox = false;
+        vm.set_host(Box::new(Minimal));
+        match vm.run_sub(&program, "T") {
+            Ok(()) => {
+                assert!(expected.is_empty(), "{body} ran");
+                assert_eq!(vm.take_messages(), vec!["Object".to_string()]);
+            }
+            Err(error) => assert!(!expected.is_empty() && error.contains(expected), "{error}"),
+        }
+    }
+}

@@ -1,0 +1,32 @@
+0: OK ,leaf
+1: PARSE expected newline, got Ident("thing")
+2: ERR Scalar field 'count' cannot be assigned with Set []
+3: ERR Class member 'missing' not found []
+4: ERR Object field 'child' requires 'thing' []
+5: ERR Object variable or With block variable not set []
+6: ERR Object variable or With block variable not set []
+7: ERR Object variable or With block variable not set []
+8: OK 8,thing
+9: ERR Class member 'twin' not found []
+10: ERR Object method 'add' is not implemented []
+11: ERR Class member 'area' not found []
+12: PARSE expected newline, got Ident("thing")
+13: PARSE expected newline, got Ident("thing")
+14: ERR 'a' is not an array []
+15: ERR Object parameter requires an object variable or object item []
+16: ERR Object argument requires 'thing' []
+17: OK $A$1:$B$2 | $A$1 | $C$3
+18: OK sheet1 | sheet1 | sheet1
+19: OK Workbook | Workbook
+20: PARSE expected Dot, got RParen
+21: OK Dictionary,Collection,Empty,True,False
+22: OK $C$3,5,$B$2,$C$3
+23: ERR Range.Item index is out of bounds []
+24: ERR Range default member expects one or two arguments, got 3 []
+25: OK $XFE$1048577
+26: OK $XFE$1048577
+27: OK 
+28: ERR Class member 'twin' not found []
+29: OK False | True
+30: ERR Class member 'unknown' not found []
+31: ERR Class member 'unknown' not found []

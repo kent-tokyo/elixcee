@@ -6,20 +6,20 @@ impl Vm {
     /// Drain and return every MsgBox message recorded since the last call
     /// (or since `run_sub` started, since `run_sub` clears the log first).
     pub fn take_messages(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.msgbox_log)
+        std::mem::take(&mut self.vba.msgbox_log)
     }
 
     /// Statements the last run reached but does not model, so they had no
     /// effect, in first-reached order. Empty means no effect was dropped.
     /// Kept until the next run starts.
     pub fn skipped_statements(&self) -> &[SkippedStatement] {
-        &self.skipped
+        &self.vba.skipped
     }
 
     /// Distinct skipped statements that did not fit in
     /// `skipped_statements()` (more than `MAX_SKIPPED_STATEMENTS`).
     pub fn skipped_overflow(&self) -> u64 {
-        self.skipped_overflow
+        self.vba.skipped_overflow
     }
 
     /// Handle a statement the runtime does not model: refuse it when it is a
@@ -27,28 +27,29 @@ impl Vm {
     /// otherwise record it as skipped.
     pub(super) fn skip_unsupported(&mut self, reason: &str) -> Result<(), String> {
         if self.reject_blocked_external_effects && is_blocked_external_effect(reason) {
-            self.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+            self.vba.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
             return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
         }
         if self.fail_on_unsupported {
-            self.last_runtime_failure = Some(RuntimeFailureKind::UnsupportedConstruct);
+            self.vba.last_runtime_failure = Some(RuntimeFailureKind::UnsupportedConstruct);
             return Err(format!("{}{}", UNSUPPORTED_PREFIX, reason));
         }
-        let span = self.current_span;
+        let span = self.vba.current_span;
         if let Some(entry) = self
+            .vba
             .skipped
             .iter_mut()
             .find(|e| e.span == span && e.reason == reason)
         {
             entry.count += 1;
-        } else if self.skipped.len() < MAX_SKIPPED_STATEMENTS {
-            self.skipped.push(SkippedStatement {
+        } else if self.vba.skipped.len() < MAX_SKIPPED_STATEMENTS {
+            self.vba.skipped.push(SkippedStatement {
                 reason: reason.to_string(),
                 span,
                 count: 1,
             });
         } else {
-            self.skipped_overflow += 1;
+            self.vba.skipped_overflow += 1;
         }
         Ok(())
     }
@@ -56,9 +57,9 @@ impl Vm {
     /// Drain `Debug.Print` records. Each record represents one statement and
     /// joins its comma-separated fields with a tab. No stdout is written.
     pub fn take_debug_output(&mut self) -> Vec<String> {
-        self.debug_output_bytes = 0;
-        self.debug_output_truncated = false;
-        std::mem::take(&mut self.debug_output)
+        self.vba.debug_output_bytes = 0;
+        self.vba.debug_output_truncated = false;
+        std::mem::take(&mut self.vba.debug_output)
     }
 
     /// Enable a bounded execution trace. The caller supplies stable identity
@@ -70,13 +71,13 @@ impl Vm {
         source_hash: impl Into<String>,
         max_events: usize,
     ) {
-        self.trace_events.clear();
-        self.trace_execution_id = Some(execution_id.into());
-        self.trace_source_hash = Some(source_hash.into());
-        self.trace_max_events = max_events.max(1);
-        self.trace_max_bytes = DEFAULT_MAX_TRACE_BYTES;
-        self.trace_bytes = 0;
-        self.trace_truncated = false;
+        self.vba.trace_events.clear();
+        self.vba.trace_execution_id = Some(execution_id.into());
+        self.vba.trace_source_hash = Some(source_hash.into());
+        self.vba.trace_max_events = max_events.max(1);
+        self.vba.trace_max_bytes = DEFAULT_MAX_TRACE_BYTES;
+        self.vba.trace_bytes = 0;
+        self.vba.trace_truncated = false;
     }
 
     /// Enable tracing with independent event and byte budgets. The byte
@@ -89,29 +90,29 @@ impl Vm {
         max_events: usize,
         max_bytes: usize,
     ) {
-        self.trace_events.clear();
-        self.trace_execution_id = Some(execution_id.into());
-        self.trace_source_hash = Some(source_hash.into());
-        self.trace_max_events = max_events.max(1);
-        self.trace_max_bytes = max_bytes.max(1);
-        self.trace_bytes = 0;
-        self.trace_truncated = false;
+        self.vba.trace_events.clear();
+        self.vba.trace_execution_id = Some(execution_id.into());
+        self.vba.trace_source_hash = Some(source_hash.into());
+        self.vba.trace_max_events = max_events.max(1);
+        self.vba.trace_max_bytes = max_bytes.max(1);
+        self.vba.trace_bytes = 0;
+        self.vba.trace_truncated = false;
     }
 
     /// Disable tracing and discard records collected so far.
     pub fn disable_trace(&mut self) {
-        self.trace_events.clear();
-        self.trace_execution_id = None;
-        self.trace_source_hash = None;
-        self.trace_bytes = 0;
-        self.trace_truncated = false;
+        self.vba.trace_events.clear();
+        self.vba.trace_execution_id = None;
+        self.vba.trace_source_hash = None;
+        self.vba.trace_bytes = 0;
+        self.vba.trace_truncated = false;
     }
 
     /// Drain the opt-in execution trace.
     pub fn take_trace(&mut self) -> Vec<TraceEvent> {
-        self.trace_truncated = false;
-        self.trace_bytes = 0;
-        std::mem::take(&mut self.trace_events)
+        self.vba.trace_truncated = false;
+        self.vba.trace_bytes = 0;
+        std::mem::take(&mut self.vba.trace_events)
     }
 
     /// Record a host-controlled phase boundary in the opt-in trace. The
@@ -125,45 +126,48 @@ impl Vm {
     /// Whether [`Self::record_trace`] keeps anything, so that hot paths can
     /// skip building its text.
     pub(super) fn tracing(&self) -> bool {
-        self.trace_execution_id.is_some() && !self.trace_truncated
+        self.vba.trace_execution_id.is_some() && !self.vba.trace_truncated
     }
 
     pub(super) fn record_trace(&mut self, kind: &str, span: Option<SourceSpan>, detail: String) {
         let (Some(execution_id), Some(source_hash)) = (
-            self.trace_execution_id.clone(),
-            self.trace_source_hash.clone(),
+            self.vba.trace_execution_id.clone(),
+            self.vba.trace_source_hash.clone(),
         ) else {
             return;
         };
-        if self.trace_truncated {
+        if self.vba.trace_truncated {
             return;
         }
-        if self.trace_events.len() >= self.trace_max_events {
+        if self.vba.trace_events.len() >= self.vba.trace_max_events {
             let truncated = TraceEvent {
-                sequence: self.trace_events.len() as u64,
+                sequence: self.vba.trace_events.len() as u64,
                 execution_id,
                 source_hash,
                 kind: "truncated".to_string(),
                 procedure: self
+                    .vba
                     .call_stack
                     .last()
                     .map(|frame| frame.procedure_name.clone()),
                 span,
                 detail: "trace event limit reached".to_string(),
             };
-            self.trace_bytes = self
+            self.vba.trace_bytes = self
+                .vba
                 .trace_bytes
                 .saturating_add(Self::trace_event_size(&truncated));
-            self.trace_events.push(truncated);
-            self.trace_truncated = true;
+            self.vba.trace_events.push(truncated);
+            self.vba.trace_truncated = true;
             return;
         }
         let event = TraceEvent {
-            sequence: self.trace_events.len() as u64,
+            sequence: self.vba.trace_events.len() as u64,
             execution_id,
             source_hash,
             kind: kind.to_string(),
             procedure: self
+                .vba
                 .call_stack
                 .last()
                 .map(|frame| frame.procedure_name.clone()),
@@ -171,12 +175,12 @@ impl Vm {
             detail,
         };
         let event_bytes = Self::trace_event_size(&event);
-        if self.trace_bytes.saturating_add(event_bytes) > self.trace_max_bytes {
-            self.trace_truncated = true;
+        if self.vba.trace_bytes.saturating_add(event_bytes) > self.vba.trace_max_bytes {
+            self.vba.trace_truncated = true;
             return;
         }
-        self.trace_bytes = self.trace_bytes.saturating_add(event_bytes);
-        self.trace_events.push(event);
+        self.vba.trace_bytes = self.vba.trace_bytes.saturating_add(event_bytes);
+        self.vba.trace_events.push(event);
     }
 
     pub(super) fn trace_event_size(event: &TraceEvent) -> usize {
@@ -189,45 +193,46 @@ impl Vm {
     }
 
     pub(super) fn record_debug_output(&mut self, record: String) {
-        if self.debug_output_truncated {
+        if self.vba.debug_output_truncated {
             return;
         }
         let record_bytes = record.len();
-        if self.debug_output.len() >= MAX_DEBUG_OUTPUT_RECORDS
-            || self.debug_output_bytes.saturating_add(record_bytes) > MAX_DEBUG_OUTPUT_BYTES
+        if self.vba.debug_output.len() >= MAX_DEBUG_OUTPUT_RECORDS
+            || self.vba.debug_output_bytes.saturating_add(record_bytes) > MAX_DEBUG_OUTPUT_BYTES
         {
-            self.debug_output
+            self.vba
+                .debug_output
                 .push("[Debug.Print output truncated]".to_string());
-            self.debug_output_truncated = true;
+            self.vba.debug_output_truncated = true;
             return;
         }
-        self.debug_output_bytes = self.debug_output_bytes.saturating_add(record_bytes);
-        self.debug_output.push(record);
+        self.vba.debug_output_bytes = self.vba.debug_output_bytes.saturating_add(record_bytes);
+        self.vba.debug_output.push(record);
     }
 
     /// Span of the statement that was executing the last time `exec_stmt`
     /// ran — i.e. where a runtime error happened, if `run_sub` just
     /// returned one. `None` if no statement has executed yet.
     pub fn current_span(&self) -> Option<SourceSpan> {
-        self.current_span
+        self.vba.current_span
     }
 
     /// Drain the structured category for the most recent uncaught execution
     /// failure. The plain `String` returned by `run_sub` remains unchanged.
     pub fn take_runtime_failure(&mut self) -> Option<RuntimeFailureKind> {
-        self.last_runtime_failure.take()
+        self.vba.last_runtime_failure.take()
     }
 
     /// Drain structured evidence for the most recent user-procedure argument
     /// binding failure, if any.
     pub fn take_argument_failure(&mut self) -> Option<ArgumentFailure> {
-        self.last_argument_failure.take()
+        self.vba.last_argument_failure.take()
     }
 
     /// Drain the structured `Err` state captured by the most recent failed
     /// run, if any.
     pub fn take_error_evidence(&mut self) -> Option<ErrorEvidence> {
-        self.last_error_evidence.take()
+        self.vba.last_error_evidence.take()
     }
 
     /// Set the VBA-compatible event switch. Event handlers are opt-in in the

@@ -14,13 +14,16 @@ fn flat_coordinate_sort_preserves_sparse_and_overlapping_row_metadata() {
     for (r, c, value) in [(1_048_576, 16_384, 9), (3, 27, 27), (3, 1, 1)] {
         vm.write_rect(&name, (r, c), &[vec![Variant::Integer(value)]]);
     }
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .insert(key.clone(), HashMap::from([((3, 2), 0), ((19, 26), 0)]));
-    vm.row_heights
+    vm.xl
+        .row_heights
         .insert(key.clone(), HashMap::from([(9, 20.0), (17, 30.5)]));
-    vm.row_styles
+    vm.xl
+        .row_styles
         .insert(key.clone(), HashMap::from([(9, 0), (15, 0)]));
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         key,
         SheetVisibility {
             hidden_rows: vec![Interval { start: 9, end: 11 }],

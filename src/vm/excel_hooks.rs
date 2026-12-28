@@ -1,0 +1,57 @@
+//! What the language runtime asks of the spreadsheet model outside
+//! expression evaluation (see `excel_eval.rs` for that half).
+
+use super::*;
+
+impl Vm {
+    /// Before a single-module run: also marks which sheets need calculating.
+    pub(super) fn excel_before_run(&mut self) {
+        self.excel_before_load();
+        self.xl.formula_cells_present = self
+            .xl
+            .sheets
+            .values()
+            .any(|cells| cells.values().any(|cell| cell.formula.is_some()));
+        if self.xl.formula_cells_present {
+            self.xl
+                .recalc_pending
+                .extend(self.xl.sheet_order.iter().cloned());
+        }
+    }
+
+    /// Before any module of a run is loaded.
+    pub(super) fn excel_before_load(&mut self) {
+        self.xl.next_append_rows.clear();
+        // Best effort: a source file that vanished after load only loses
+        // code-name lookups, not the run.
+        let _ = self.ensure_sheet_code_names_loaded();
+    }
+
+    /// Right before the entrypoint starts.
+    pub(super) fn excel_before_entry(&mut self) {
+        self.xl.on_time_queue.clear();
+    }
+
+    /// After the entrypoint returned without an error.
+    pub(super) fn excel_after_entry(&mut self) -> Result<(), String> {
+        self.run_on_time_queue()?;
+        self.return_to_this_workbook();
+        Ok(())
+    }
+
+    /// The spreadsheet's part of `Application.<property> = value`.
+    pub(super) fn excel_app_property_set(&mut self, property: &str, value: &Variant) {
+        if property == "cutcopymode" && !is_truthy(value) {
+            self.xl.clipboard = None;
+        }
+    }
+
+    pub(super) fn active_sheet_ref(&self) -> ObjectRef {
+        ObjectRef::Worksheet(self.active_sheet.clone())
+    }
+
+    /// One cell of the active sheet.
+    pub(super) fn active_cell_range(&self, row: u32, col: u32) -> RangeRef {
+        RangeRef::single(self.active_sheet.clone(), Rect::cell(row, col))
+    }
+}

@@ -158,7 +158,8 @@ impl Vm {
                 "{name} must be a date such as '2024-03-15T09:30:00Z', got {text:?}"
             ));
         }
-        self.document_property_edits
+        self.xl
+            .document_property_edits
             .insert(name.to_string(), value.map(str::to_string));
         Ok(())
     }
@@ -166,14 +167,14 @@ impl Vm {
     /// The core properties the saved file will have: the loaded file's,
     /// with this session's edits applied.
     pub fn document_properties(&self) -> Result<BTreeMap<String, String>, String> {
-        let mut props = match self.loaded_workbook_path.as_deref() {
+        let mut props = match self.xl.loaded_workbook_path.as_deref() {
             Some(path) => match reader::read_raw_zip_entry_if_present(path, "docProps/core.xml")? {
                 Some(bytes) => parse_core_properties(&String::from_utf8_lossy(&bytes)),
                 None => BTreeMap::new(),
             },
             None => BTreeMap::new(),
         };
-        apply_edits(&mut props, &self.document_property_edits);
+        apply_edits(&mut props, &self.xl.document_property_edits);
         Ok(props)
     }
 }

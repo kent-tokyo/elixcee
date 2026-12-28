@@ -311,7 +311,8 @@ impl Vm {
             }
             RuleRef::Names(sheet) => match member {
                 "count" => Ok(Variant::Integer(
-                    self.added_names
+                    self.xl
+                        .added_names
                         .iter()
                         .filter(|n| n.local_sheet == sheet)
                         .count() as i64,
@@ -459,7 +460,8 @@ impl Vm {
             (RuleRef::FormatCondition { sheet, index }, "modify") => {
                 self.added_condition(&sheet, index)?;
                 let kind = self.condition_kind_from_args(args)?;
-                self.new_conditional_formats
+                self.xl
+                    .new_conditional_formats
                     .get_mut(&sheet)
                     .expect("checked")[index]
                     .kind = kind;
@@ -482,7 +484,8 @@ impl Vm {
             (area.start_row, area.start_col),
             (area.start_row, area.start_col),
         );
-        self.data_validations
+        self.xl
+            .data_validations
             .get(&range.sheet)?
             .iter()
             .rposition(|rule| rule.sqref.iter().any(|r| overlaps(*r, cell)))
@@ -495,7 +498,7 @@ impl Vm {
                     .to_string(),
             );
         };
-        let rule = &self.data_validations[&range.sheet][index];
+        let rule = &self.xl.data_validations[&range.sheet][index];
         let text = |value: &Option<String>| Variant::Str(value.clone().unwrap_or_default().into());
         Ok(match member {
             "type" => Variant::Integer(validation_type_constant(&rule.validation_type)),
@@ -548,6 +551,7 @@ impl Vm {
         )?;
         let rects = merge_rects(range);
         if self
+            .xl
             .data_validations
             .get(&range.sheet)
             .is_some_and(|rules| rules.iter().any(|r| any_overlap(&r.sqref, &rects)))
@@ -582,7 +586,7 @@ impl Vm {
 
     fn validation_delete(&mut self, range: &RangeRef) {
         let rects = merge_rects(range);
-        let Some(rules) = self.data_validations.get_mut(&range.sheet) else {
+        let Some(rules) = self.xl.data_validations.get_mut(&range.sheet) else {
             return;
         };
         let mut changed = false;
@@ -595,7 +599,7 @@ impl Vm {
         }
         rules.retain(|rule| !rule.sqref.is_empty());
         if changed {
-            self.data_validations_touched.insert(range.sheet.clone());
+            self.xl.data_validations_touched.insert(range.sheet.clone());
         }
     }
 
@@ -612,7 +616,7 @@ impl Vm {
             );
         };
         let sheet = range.sheet.clone();
-        let rule = &mut self.data_validations.get_mut(&sheet).expect("indexed")[index];
+        let rule = &mut self.xl.data_validations.get_mut(&sheet).expect("indexed")[index];
         let text = || Some(vba_to_str(value)).filter(|s| !s.is_empty());
         match property {
             "ignoreblank" => rule.allow_blank = is_truthy(value),
@@ -634,17 +638,18 @@ impl Vm {
                 ));
             }
         }
-        let rule = &mut self.data_validations.get_mut(&sheet).expect("indexed")[index];
+        let rule = &mut self.xl.data_validations.get_mut(&sheet).expect("indexed")[index];
         rule.raw_span = crate::build_data_validation_span(&spec_of(rule), &rule.sqref);
         rule.dirty = false;
-        self.data_validations_touched.insert(sheet);
+        self.xl.data_validations_touched.insert(sheet);
         Ok(())
     }
 
     // ---- FormatConditions -------------------------------------------
 
     fn added_condition(&self, sheet: &str, index: usize) -> Result<&ConditionalFormatRule, String> {
-        self.new_conditional_formats
+        self.xl
+            .new_conditional_formats
             .get(sheet)
             .and_then(|rules| rules.get(index))
             .ok_or_else(|| "FormatCondition no longer exists".to_string())
@@ -655,11 +660,13 @@ impl Vm {
     fn format_condition_slots(&self, range: &RangeRef) -> Vec<Result<usize, ()>> {
         let rects = merge_rects(range);
         let all = self
+            .xl
             .conditional_format_ranges
             .get(&range.sheet)
             .map(Vec::as_slice)
             .unwrap_or_default();
         let added = self
+            .xl
             .new_conditional_formats
             .get(&range.sheet)
             .map_or(0, Vec::len);
@@ -697,19 +704,26 @@ impl Vm {
         sheet: &str,
         edit: impl FnOnce(&mut Vec<ConditionalFormatRule>),
     ) {
-        let added_before = self.new_conditional_formats.get(sheet).map_or(0, Vec::len);
+        let added_before = self
+            .xl
+            .new_conditional_formats
+            .get(sheet)
+            .map_or(0, Vec::len);
         let loaded = self
+            .xl
             .conditional_format_ranges
             .get(sheet)
             .map_or(0, Vec::len)
             .saturating_sub(added_before);
         let rules = self
+            .xl
             .new_conditional_formats
             .entry(sheet.to_string())
             .or_default();
         edit(rules);
         let added: Vec<Vec<MergeRect>> = rules.iter().map(|r| r.sqref.clone()).collect();
         let ranges = self
+            .xl
             .conditional_format_ranges
             .entry(sheet.to_string())
             .or_default();
@@ -725,7 +739,7 @@ impl Vm {
             stop_if_true: false,
         };
         self.add_conditional_format_on_sheet(&range.sheet, rule);
-        let index = self.new_conditional_formats[&range.sheet].len() - 1;
+        let index = self.xl.new_conditional_formats[&range.sheet].len() - 1;
         ObjectRef::Rule(RuleRef::FormatCondition {
             sheet: range.sheet.clone(),
             index,
@@ -853,6 +867,7 @@ impl Vm {
         let slots = self.format_condition_slots(range);
         if slots.iter().any(Result::is_err) {
             let all = self
+                .xl
                 .conditional_format_ranges
                 .get(&range.sheet)
                 .map_or(0, Vec::len);
@@ -888,6 +903,7 @@ impl Vm {
         self.added_condition(sheet, index)?;
         let color = || formatting::vba_to_argb(value);
         let rule = &mut self
+            .xl
             .new_conditional_formats
             .get_mut(sheet)
             .expect("checked")[index];
@@ -990,7 +1006,7 @@ mod tests {
         .unwrap();
         assert_eq!(text(&vm, 1, 4), "Yes,No|3|2|Pick|True");
         assert_eq!(text(&vm, 2, 4), "5");
-        let rules = &vm.data_validations["sheet1"];
+        let rules = &vm.xl.data_validations["sheet1"];
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].formula1.as_deref(), Some("\"Yes,No\""));
         assert_eq!(rules[0].error_style.as_deref(), Some("warning"));
@@ -1038,7 +1054,7 @@ mod tests {
         .unwrap();
         assert_eq!(text(&vm, 1, 4), "2|FormatCondition|=$A1<0|255");
         assert_eq!(text(&vm, 2, 4), "0");
-        let rules = &vm.new_conditional_formats["sheet1"];
+        let rules = &vm.xl.new_conditional_formats["sheet1"];
         assert_eq!(rules.len(), 3);
         assert!(matches!(
             &rules[0].kind,
@@ -1059,7 +1075,7 @@ mod tests {
                 bottom: true
             }
         );
-        assert_eq!(vm.conditional_format_ranges["sheet1"].len(), 3);
+        assert_eq!(vm.xl.conditional_format_ranges["sheet1"].len(), 3);
     }
 
     #[test]

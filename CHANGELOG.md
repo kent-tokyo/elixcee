@@ -18,6 +18,11 @@ All notable changes to this project are documented in this file, following the [
 - MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
   `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
 
+### Fixed
+- VBA `Format` with a named number format (`currency`, `fixed`, `standard`,
+  `percent`, `scientific`, `yes/no`, `true/false`, `on/off`) returned the bare
+  number instead of applying the format.
+
 ## [1.6.0] - 2026-12-28
 
 ### Breaking

@@ -88,8 +88,8 @@ impl<'a> Book<'a> {
     fn from_vm(vm: &'a Vm) -> Result<Self, String> {
         let mut formats: Vec<String> = Vec::new();
         let mut format_ids: HashMap<String, u16> = HashMap::new();
-        let mut sheets = Vec::with_capacity(vm.sheet_order.len());
-        for key in &vm.sheet_order {
+        let mut sheets = Vec::with_capacity(vm.xl.sheet_order.len());
+        for key in &vm.xl.sheet_order {
             let mut cells = BTreeMap::new();
             if let Some(source) = vm.get_sheet_cells(key) {
                 for (position, content) in source.iter() {
@@ -127,6 +127,7 @@ impl<'a> Book<'a> {
                 }
             }
             let merges = vm
+                .xl
                 .merged_ranges
                 .get(key)
                 .map(|ranges| {
@@ -144,7 +145,7 @@ impl<'a> Book<'a> {
                 .unwrap_or_default();
             sheets.push(Sheet {
                 name: vm.sheet_display_name(key),
-                state: match vm.sheet_states.get(key).map(|state| state.as_str()) {
+                state: match vm.xl.sheet_states.get(key).map(|state| state.as_str()) {
                     Some("hidden") => 1,
                     Some("veryHidden") => 2,
                     _ => 0,

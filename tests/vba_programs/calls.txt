@@ -1,0 +1,32 @@
+0: OK ,6,1
+1: ERR ByRef argument 1 of 'inc' must be a scalar variable, record field, or array element []
+2: OK 9
+3: OK 
+4: OK 1,100
+5: OK 2
+6: OK 1
+7: OK 7
+8: OK 
+9: ERR 'p' is not a record []
+10: ERR Subscript out of range []
+11: ERR Subscript out of range []
+12: OK 3
+13: ERR 'two' expects 2 argument(s), got 1 []
+14: ERR 'two' expects 2 argument(s), got 3 []
+15: ERR unknown named argument 'm' [16]
+16: OK 123,129,527
+17: OK 0,6
+18: OK 
+19: ERR 'make().name' is not supported: assign the result to a variable first []
+20: ERR GoTo: label 'nowhere' not found []
+21: ERR On Error GoTo: label 'nowhere' not found []
+22: ERR Resume: label 'nowhere' not found []
+23: PARSE expected newline, got Comma
+24: PARSE expected newline, got Comma
+25: ERR Undefined variable: 'answer' []
+26: OK 2,1
+27: OK 1
+28: ERR 't' is not a record []
+29: OK 11,3
+30: ERR 'bump' expects 1 argument(s), got 0 []
+31: ERR Property 'Get missing' not found []

@@ -8,14 +8,14 @@ impl Vm {
             return Ok(());
         }
         self.charge_instruction()?;
-        self.current_span = Some(spanned.span);
+        self.vba.current_span = Some(spanned.span);
         if self.tracing() {
             self.record_trace("statement", Some(spanned.span), "started".to_string());
         }
         // Most statements run with nothing passed ByRef to a shared name:
         // then there is nothing to refresh or write back afterwards.
-        if self.byref_aliases.iter().all(HashMap::is_empty)
-            && self.object_byref_aliases.iter().all(HashMap::is_empty)
+        if self.vba.byref_aliases.iter().all(HashMap::is_empty)
+            && self.vba.object_byref_aliases.iter().all(HashMap::is_empty)
         {
             let result = self.run_stmt(spanned);
             return self.finish_stmt(spanned, result);
@@ -23,17 +23,20 @@ impl Vm {
         self.sync_object_byref_aliases_from_targets();
         self.sync_byref_aliases_from_targets();
         let object_alias_values_before: HashMap<String, ObjectRef> = self
+            .vba
             .object_byref_aliases
             .iter()
             .flat_map(|frame| frame.keys())
             .filter_map(|parameter| {
-                self.object_variables
+                self.vba
+                    .object_variables
                     .get(parameter)
                     .cloned()
                     .map(|value| (parameter.clone(), value))
             })
             .collect();
         let alias_values_before: HashMap<String, Variant> = self
+            .vba
             .byref_aliases
             .iter()
             .flat_map(|frame| frame.keys())
@@ -68,7 +71,7 @@ impl Vm {
         }
         .and_then(|()| self.check_cell_budget());
         if result.is_ok()
-            && let Some(error) = self.deferred_gc_error.take()
+            && let Some(error) = self.vba.deferred_gc_error.take()
         {
             result = Err(error);
         }
@@ -112,15 +115,17 @@ impl Vm {
     ) -> Result<bool, String> {
         let class_id = self.current_class_instance_id();
         let class_has_sub = class_id.is_some_and(|id| {
-            self.class_instances
+            self.vba
+                .class_instances
                 .get(&id)
-                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
                 .is_some_and(|definition| definition.methods.contains_key(name))
         });
         let class_has_func = class_id.is_some_and(|id| {
-            self.class_instances
+            self.vba
+                .class_instances
                 .get(&id)
-                .and_then(|instance| self.class_defs.get(&instance.class_name))
+                .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
                 .is_some_and(|definition| definition.functions.contains_key(name))
         });
         if class_has_sub {
@@ -128,9 +133,9 @@ impl Vm {
         } else if class_has_func {
             let _ =
                 self.call_class_func_expr(class_id.expect("checked above"), name, args, None)?;
-        } else if let Some(func) = self.user_funcs.get(name).cloned() {
+        } else if let Some(func) = self.vba.user_funcs.get(name).cloned() {
             let _ = self.call_func_def_exprs(&func, args)?;
-        } else if let Some(sub) = self.user_subs.get(name).cloned() {
+        } else if let Some(sub) = self.vba.user_subs.get(name).cloned() {
             self.call_sub_def_exprs(&sub, args)?;
         } else {
             return Ok(false);
@@ -273,7 +278,7 @@ impl Vm {
             }
             Stmt::BareCall { name, args } => {
                 // `DoEvents`: nothing else is waiting to run.
-                if name == "doevents" && args.is_empty() && !self.user_subs.contains_key(name) {
+                if name == "doevents" && args.is_empty() && !self.vba.user_subs.contains_key(name) {
                     return Ok(());
                 }
                 if self.call_procedure_statement(name, args)? {
@@ -293,9 +298,7 @@ impl Vm {
             }
             Stmt::SetAppProp { prop, value } => {
                 let v = self.eval_expr(value)?;
-                if prop == "cutcopymode" && !is_truthy(&v) {
-                    self.clipboard = None;
-                }
+                self.excel_app_property_set(prop, &v);
                 if prop == "enableevents" {
                     self.enable_events = is_truthy(&v);
                 }
@@ -319,9 +322,9 @@ impl Vm {
                 // reflect every MsgBox the macro attempted to show, even
                 // ones that are then treated as a blocking error.
                 self.charge_retained(&msg)?;
-                self.msgbox_log.push(msg.to_string());
+                self.vba.msgbox_log.push(msg.to_string());
                 if self.error_on_msgbox {
-                    self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
+                    self.vba.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
                     return Err(format!("MsgBox: {}", msg));
                 }
                 if self.print_msgbox {

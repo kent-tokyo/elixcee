@@ -198,17 +198,17 @@ impl Vm {
         key: &str,
         spec: Option<SheetProtectionSpec>,
     ) -> Result<(), String> {
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
-        self.sheet_protections.insert(key.to_string(), spec);
+        self.xl.sheet_protections.insert(key.to_string(), spec);
         Ok(())
     }
 
     /// The protection sheet `key` will be saved with: set in this session,
     /// else the loaded file's own `<sheetProtection>`, else `None`.
     pub fn sheet_protection(&self, key: &str) -> Result<Option<SheetProtectionSpec>, String> {
-        if let Some(spec) = self.sheet_protections.get(key) {
+        if let Some(spec) = self.xl.sheet_protections.get(key) {
             return Ok(spec.clone());
         }
         let Some(xml) = self.loaded_sheet_xml(key)? else {
@@ -220,16 +220,16 @@ impl Vm {
 
     /// Protects (`Some`) or unprotects (`None`) the workbook structure.
     pub fn set_workbook_protection(&mut self, spec: Option<WorkbookProtectionSpec>) {
-        self.workbook_protection = Some(spec);
+        self.xl.workbook_protection = Some(spec);
     }
 
     /// The workbook protection that will be saved: set in this session, else
     /// the loaded file's `<workbookProtection>`, else `None`.
     pub fn workbook_protection(&self) -> Result<Option<WorkbookProtectionSpec>, String> {
-        if let Some(spec) = &self.workbook_protection {
+        if let Some(spec) = &self.xl.workbook_protection {
             return Ok(spec.clone());
         }
-        let Some(path) = self.loaded_workbook_path.as_deref() else {
+        let Some(path) = self.xl.loaded_workbook_path.as_deref() else {
             return Ok(None);
         };
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")? else {

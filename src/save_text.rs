@@ -147,7 +147,7 @@ fn number_text(cell: &SheetCell) -> Option<String> {
 }
 
 fn html(vm: &Vm, sheet: &Sheet) -> String {
-    let merges = vm.merged_ranges.get(&vm.active_sheet);
+    let merges = vm.xl.merged_ranges.get(&vm.active_sheet);
     let merges: &[_] = merges.map_or(&[], Vec::as_slice);
     let mut anchors = HashMap::new();
     let mut covered = std::collections::HashSet::new();
@@ -283,7 +283,7 @@ fn json_string(text: &str, out: &mut String) {
 /// Every sheet, each as an array of rows.
 fn json(vm: &Vm) -> Result<String, String> {
     let mut out = String::from("{");
-    for (n, key) in vm.sheet_order.iter().enumerate() {
+    for (n, key) in vm.xl.sheet_order.iter().enumerate() {
         let sheet = Sheet::collect(vm, key)?;
         out.push_str(if n == 0 { "\n" } else { ",\n" });
         json_string(&vm.sheet_display_name(key), &mut out);
@@ -343,7 +343,7 @@ fn json_lines(sheet: &Sheet) -> String {
 /// Every sheet as a table under its name, the first row as the header.
 fn markdown(vm: &Vm) -> Result<String, String> {
     let mut out = String::new();
-    for key in &vm.sheet_order {
+    for key in &vm.xl.sheet_order {
         let sheet = Sheet::collect(vm, key)?;
         if !out.is_empty() {
             out.push('\n');
@@ -380,7 +380,7 @@ fn markdown(vm: &Vm) -> Result<String, String> {
 fn spreadsheetml(vm: &Vm) -> Result<String, String> {
     let mut styles: Vec<String> = Vec::new();
     let mut body = String::new();
-    for key in &vm.sheet_order {
+    for key in &vm.xl.sheet_order {
         let sheet = Sheet::collect(vm, key)?;
         let name = attribute_escape(&vm.sheet_display_name(key));
         body.push_str(&format!("<Worksheet ss:Name=\"{name}\">\n<Table>\n"));
@@ -388,7 +388,7 @@ fn spreadsheetml(vm: &Vm) -> Result<String, String> {
         let mut positions: std::collections::BTreeSet<(u32, u32)> =
             sheet.cells.keys().copied().collect();
         for &((top, left), (bottom, right)) in
-            vm.merged_ranges.get(key).map_or(&[][..], Vec::as_slice)
+            vm.xl.merged_ranges.get(key).map_or(&[][..], Vec::as_slice)
         {
             anchors.insert((top, left), (bottom - top, right - left));
             positions.insert((top, left));

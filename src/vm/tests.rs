@@ -52,7 +52,7 @@ fn set_cell_formula_rejects_coordinates_outside_the_excel_grid() {
 #[test]
 fn set_cell_formula_rejects_a_protected_sheet() {
     let mut vm = Vm::new();
-    vm.protected_sheets.insert("sheet1".to_string());
+    vm.xl.protected_sheets.insert("sheet1".to_string());
 
     let err = vm.set_cell_formula(1, 1, "=1").unwrap_err();
 
@@ -911,7 +911,7 @@ End Sub
     )
     .unwrap();
     let mut vm = Vm::new();
-    vm.formula_locale = formula::FormulaLocale::JaJp;
+    vm.vba.formula_locale = formula::FormulaLocale::JaJp;
     vm.run_sub(&program, "MySub").unwrap();
     assert_eq!(vm.get_cell(1, 1), Variant::Float(1234.5));
     assert_eq!(vm.get_cell(2, 1), Variant::Float(-1234.5));
@@ -1709,7 +1709,8 @@ fn byref_module_record_field_preserves_module_scope() {
     vm.run_sub(&program, "mysub").unwrap();
     assert_eq!(vm.variables["result"], Variant::Integer(5));
     assert_eq!(
-        vm.module_variables
+        vm.vba
+            .module_variables
             .get(&(None, "point".to_string()))
             .and_then(|value| match value {
                 Variant::Record(fields) => fields.get("x"),
@@ -1729,7 +1730,7 @@ fn byref_module_record_array_field_preserves_module_scope() {
     vm.run_sub(&program, "mysub").unwrap();
     assert_eq!(vm.variables["result"], Variant::Integer(5));
     assert!(matches!(
-        vm.module_variables.get(&(None, "points".to_string())),
+        vm.vba.module_variables.get(&(None, "points".to_string())),
         Some(Variant::VbaArray(array))
             if matches!(array.elements.first(), Some(Variant::Record(_)))
     ));
@@ -2665,7 +2666,7 @@ fn explicit_event_dispatch_honors_enable_events_and_reentry_guard() {
     vm.set_enable_events(false);
     assert!(!vm.run_event(&program, "Workbook_Open").unwrap());
     vm.set_enable_events(true);
-    vm.event_dispatch_depth = 1;
+    vm.vba.event_dispatch_depth = 1;
     assert!(!vm.run_event(&program, "Workbook_Open").unwrap());
 }
 
@@ -3327,7 +3328,7 @@ fn test_range_hidden_needs_whole_rows_or_columns() {
     let vm = run("Sub MySub()\n    Range(\"A1\").EntireRow.Hidden = True\n    x = 1\nEnd Sub\n");
     assert_eq!(vm.variables["x"], Variant::Integer(1));
     assert!(interval_list_contains(
-        &vm.sheet_visibility["sheet1"].hidden_rows,
+        &vm.xl.sheet_visibility["sheet1"].hidden_rows,
         1
     ));
     // As in Excel, a plain cell range can't be hidden.
@@ -3429,7 +3430,7 @@ fn test_range_autofilter_hides_rows_not_matching_the_criteria() {
              Cells(5,1).Value = \"Dan\"\n    Cells(5,2).Value = 25\n    \
              Range(\"A1:B5\").AutoFilter Field:=2, Criteria1:=\"25\"\nEnd Sub\n",
     );
-    let hidden = &vm.sheet_visibility.get("sheet1").unwrap().hidden_rows;
+    let hidden = &vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows;
     assert!(
         hidden.contains(&Interval { start: 3, end: 3 }),
         "row 3 (Alice/40) must be hidden: {hidden:?}"
@@ -3457,7 +3458,8 @@ fn test_range_autofilter_bare_form_hides_nothing() {
              Range(\"A1:A2\").AutoFilter\nEnd Sub\n",
     );
     assert!(
-        vm.sheet_visibility
+        vm.xl
+            .sheet_visibility
             .get("sheet1")
             .map(|v| v.hidden_rows.is_empty())
             .unwrap_or(true),
@@ -3477,7 +3479,8 @@ fn test_range_autofilter_composes_multiple_fields_and_reveals_rows() {
     );
     assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![3, 4]);
     assert_eq!(
-        vm.autofilters
+        vm.xl
+            .autofilters
             .get("sheet1")
             .map(|filter| filter.columns.len()),
         Some(2)
@@ -3505,11 +3508,13 @@ fn test_range_clear() {
 #[test]
 fn clear_contents_preserves_cell_metadata_but_clear_removes_it() {
     let mut vm = Vm::new();
-    vm.cell_number_formats
+    vm.xl
+        .cell_number_formats
         .entry("sheet1".to_string())
         .or_default()
         .insert((1, 1), "0.00".to_string());
-    vm.comment_cells
+    vm.xl
+        .comment_cells
         .entry("sheet1".to_string())
         .or_default()
         .insert((1, 1));
@@ -3518,12 +3523,12 @@ fn clear_contents_preserves_cell_metadata_but_clear_removes_it() {
         parser::parse("Sub MySub()\n    Range(\"A1\").ClearContents\nEnd Sub\n").unwrap();
     vm.run_sub(&contents, "MySub").unwrap();
     assert_eq!(vm.get_cell_number_format(1, 1), Some("0.00"));
-    assert!(vm.comment_cells["sheet1"].contains(&(1, 1)));
+    assert!(vm.xl.comment_cells["sheet1"].contains(&(1, 1)));
 
     let clear = parser::parse("Sub MySub()\n    Range(\"A1\").Clear\nEnd Sub\n").unwrap();
     vm.run_sub(&clear, "MySub").unwrap();
     assert_eq!(vm.get_cell_number_format(1, 1), None);
-    assert!(!vm.comment_cells["sheet1"].contains(&(1, 1)));
+    assert!(!vm.xl.comment_cells["sheet1"].contains(&(1, 1)));
 }
 
 #[test]
@@ -3553,7 +3558,8 @@ fn range_object_clear_uses_captured_sheet_and_shared_undo_path() {
     assert_eq!(vm.active_sheet, "sheet1");
     assert_eq!(vm.get_cell(1, 1), Variant::Empty);
     assert_eq!(
-        vm.sheets
+        vm.xl
+            .sheets
             .get("sheet2")
             .and_then(|cells| cells.get(&(1, 1)))
             .map(|cell| cell.value.clone()),
@@ -3561,7 +3567,8 @@ fn range_object_clear_uses_captured_sheet_and_shared_undo_path() {
     );
     assert!(vm.undo_edit());
     assert_eq!(
-        vm.sheets
+        vm.xl
+            .sheets
             .get("sheet2")
             .and_then(|cells| cells.get(&(1, 1)))
             .map(|cell| cell.value.clone()),
@@ -3804,8 +3811,8 @@ fn test_sheets_add() {
     // `sheet_names()`'s alphabetical sort) must have grown by exactly
     // one entry too, and the new sheet must land at the end -- it
     // wasn't present at `Vm::new()` time.
-    assert_eq!(vm.sheet_order.len(), 2);
-    assert!(!vm.sheet_order[..1].contains(&vm.sheet_order[1]));
+    assert_eq!(vm.xl.sheet_order.len(), 2);
+    assert!(!vm.xl.sheet_order[..1].contains(&vm.xl.sheet_order[1]));
 }
 
 #[test]
@@ -3824,7 +3831,7 @@ fn sheets_add_after_deleting_a_middle_sheet_does_not_collide_with_a_later_surviv
              Sheets.Add\n\
              End Sub\n");
     assert_eq!(
-        vm.sheet_order,
+        vm.xl.sheet_order,
         vec!["sheet1", "sheet3", "sheet4"],
         "the post-delete Add must land on a fresh name, not silently no-op on \
              the sheet3 collision"
@@ -3847,7 +3854,7 @@ fn test_sheets_delete() {
     );
     assert!(!vm.sheet_names().contains(&"sheet2".to_string()));
     assert!(
-        !vm.sheet_order.contains(&"sheet2".to_string()),
+        !vm.xl.sheet_order.contains(&"sheet2".to_string()),
         "sheet_order must drop a deleted sheet too, or the writer would still emit it"
     );
 }
@@ -3860,33 +3867,35 @@ fn delete_sheet_removes_a_non_active_sheet() {
     vm.ensure_sheet("Extra");
     vm.delete_sheet("Extra").unwrap();
     assert!(!vm.sheet_names().contains(&"extra".to_string()));
-    assert!(!vm.sheet_order.contains(&"extra".to_string()));
+    assert!(!vm.xl.sheet_order.contains(&"extra".to_string()));
 }
 
 #[test]
 fn delete_sheet_cleans_all_ten_non_identity_per_sheet_maps() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Extra");
-    vm.merged_ranges
+    vm.xl
+        .merged_ranges
         .insert("extra".to_string(), vec![((1, 2), (1, 4))]);
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         "extra".to_string(),
         SheetVisibility {
             hidden_rows: vec![Interval { start: 5, end: 5 }],
             hidden_columns: vec![],
         },
     );
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .insert("extra".to_string(), HashMap::from([((1, 1), 3u32)]));
-    vm.cell_number_formats.insert(
+    vm.xl.cell_number_formats.insert(
         "extra".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_number_formats.insert(
+    vm.xl.pending_number_formats.insert(
         "extra".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_style_attrs.insert(
+    vm.xl.pending_style_attrs.insert(
         "extra".to_string(),
         HashMap::from([(
             (1, 1),
@@ -3899,46 +3908,51 @@ fn delete_sheet_cleans_all_ten_non_identity_per_sheet_maps() {
             },
         )]),
     );
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("extra".to_string(), SheetState::Hidden);
-    vm.row_heights
+    vm.xl
+        .row_heights
         .insert("extra".to_string(), HashMap::from([(5u32, 30.0)]));
-    vm.column_widths
+    vm.xl
+        .column_widths
         .insert("extra".to_string(), vec![(2, 4, 12.5)]);
-    vm.pending_style_copies
+    vm.xl
+        .pending_style_copies
         .insert("extra".to_string(), HashMap::from([((1, 1), (2, 2))]));
-    assert!(vm.worksheet_origins.contains_key("extra"));
+    assert!(vm.xl.worksheet_origins.contains_key("extra"));
 
     vm.delete_sheet("Extra").unwrap();
 
-    assert!(!vm.merged_ranges.contains_key("extra"));
-    assert!(!vm.sheet_visibility.contains_key("extra"));
-    assert!(!vm.cell_style_indices.contains_key("extra"));
-    assert!(!vm.cell_number_formats.contains_key("extra"));
-    assert!(!vm.pending_number_formats.contains_key("extra"));
-    assert!(!vm.pending_style_attrs.contains_key("extra"));
-    assert!(!vm.pending_style_copies.contains_key("extra"));
-    assert!(!vm.sheet_states.contains_key("extra"));
-    assert!(!vm.row_heights.contains_key("extra"));
-    assert!(!vm.column_widths.contains_key("extra"));
+    assert!(!vm.xl.merged_ranges.contains_key("extra"));
+    assert!(!vm.xl.sheet_visibility.contains_key("extra"));
+    assert!(!vm.xl.cell_style_indices.contains_key("extra"));
+    assert!(!vm.xl.cell_number_formats.contains_key("extra"));
+    assert!(!vm.xl.pending_number_formats.contains_key("extra"));
+    assert!(!vm.xl.pending_style_attrs.contains_key("extra"));
+    assert!(!vm.xl.pending_style_copies.contains_key("extra"));
+    assert!(!vm.xl.sheet_states.contains_key("extra"));
+    assert!(!vm.xl.row_heights.contains_key("extra"));
+    assert!(!vm.xl.column_widths.contains_key("extra"));
     // worksheet_origins deliberately survives -- deleted_sheet_prunable_parts and
     // no_sheet_was_deleted (src/lib.rs) both detect the deletion by diffing this
     // map against the current sheet list; clearing it would blind both checks.
-    assert!(vm.worksheet_origins.contains_key("extra"));
+    assert!(vm.xl.worksheet_origins.contains_key("extra"));
 }
 
 #[test]
 fn deleting_the_only_sheet_fails_and_touches_no_map() {
     let mut vm = Vm::new(); // "sheet1" is active by default
-    vm.merged_ranges
+    vm.xl
+        .merged_ranges
         .insert("sheet1".to_string(), vec![((1, 2), (1, 4))]);
 
     // Excel refuses to delete a workbook's last sheet.
     let err = vm.remove_sheet("sheet1", "Sheet1").unwrap_err();
     assert!(err.contains("at least one sheet"), "{err}");
 
-    assert!(vm.sheets.contains_key("sheet1"));
-    assert!(vm.merged_ranges.contains_key("sheet1"));
+    assert!(vm.xl.sheets.contains_key("sheet1"));
+    assert!(vm.xl.merged_ranges.contains_key("sheet1"));
 }
 
 #[test]
@@ -3948,12 +3962,12 @@ fn deleting_the_active_sheet_activates_its_neighbour() {
     vm.ensure_sheet("Sheet3");
     vm.active_sheet = "sheet2".to_string();
     vm.remove_sheet("sheet2", "Sheet2").unwrap();
-    assert!(!vm.sheets.contains_key("sheet2"));
+    assert!(!vm.xl.sheets.contains_key("sheet2"));
     assert_eq!(vm.active_sheet, "sheet3");
     // The last tab hands over to its left neighbour.
     vm.remove_sheet("sheet3", "Sheet3").unwrap();
     assert_eq!(vm.active_sheet, "sheet1");
-    assert_eq!(vm.sheet_order, ["sheet1"]);
+    assert_eq!(vm.xl.sheet_order, ["sheet1"]);
 }
 
 #[test]
@@ -3971,14 +3985,14 @@ fn ensure_sheet_at_inserts_at_the_requested_position() {
     let mut vm = Vm::new(); // starts with just "sheet1"
     vm.ensure_sheet("Second");
     vm.ensure_sheet_at("First", Some(0));
-    assert_eq!(vm.sheet_order, vec!["first", "sheet1", "second"]);
+    assert_eq!(vm.xl.sheet_order, vec!["first", "sheet1", "second"]);
 }
 
 #[test]
 fn ensure_sheet_at_clamps_an_out_of_range_index_instead_of_panicking() {
     let mut vm = Vm::new();
     vm.ensure_sheet_at("Later", Some(999));
-    assert_eq!(vm.sheet_order, vec!["sheet1", "later"]);
+    assert_eq!(vm.xl.sheet_order, vec!["sheet1", "later"]);
 }
 
 #[test]
@@ -3986,7 +4000,7 @@ fn ensure_sheet_at_ignores_the_index_when_the_sheet_already_exists() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Second");
     vm.ensure_sheet_at("Second", Some(0)); // already exists -- must not move it
-    assert_eq!(vm.sheet_order, vec!["sheet1", "second"]);
+    assert_eq!(vm.xl.sheet_order, vec!["sheet1", "second"]);
 }
 
 // ── P1 core 3: Vm::rename_sheet / Vm::move_sheet ─────────────────────────
@@ -4001,26 +4015,28 @@ fn rename_sheet_updates_all_fourteen_per_sheet_maps() {
             value: Variant::Integer(42),
         },
     );
-    vm.merged_ranges
+    vm.xl
+        .merged_ranges
         .insert("sheet1".to_string(), vec![((1, 2), (1, 4))]);
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         "sheet1".to_string(),
         SheetVisibility {
             hidden_rows: vec![Interval { start: 5, end: 5 }],
             hidden_columns: vec![],
         },
     );
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .insert("sheet1".to_string(), HashMap::from([((1, 1), 3u32)]));
-    vm.cell_number_formats.insert(
+    vm.xl.cell_number_formats.insert(
         "sheet1".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_number_formats.insert(
+    vm.xl.pending_number_formats.insert(
         "sheet1".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_style_attrs.insert(
+    vm.xl.pending_style_attrs.insert(
         "sheet1".to_string(),
         HashMap::from([(
             (1, 1),
@@ -4033,43 +4049,47 @@ fn rename_sheet_updates_all_fourteen_per_sheet_maps() {
             },
         )]),
     );
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("sheet1".to_string(), SheetState::Hidden);
-    vm.row_heights
+    vm.xl
+        .row_heights
         .insert("sheet1".to_string(), HashMap::from([(5u32, 30.0)]));
-    vm.column_widths
+    vm.xl
+        .column_widths
         .insert("sheet1".to_string(), vec![(2, 4, 12.5)]);
-    vm.pending_style_copies
+    vm.xl
+        .pending_style_copies
         .insert("sheet1".to_string(), HashMap::from([((1, 1), (2, 2))]));
 
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
 
-    assert!(vm.sheets.contains_key("renamed"));
-    assert!(!vm.sheets.contains_key("sheet1"));
-    assert!(vm.merged_ranges.contains_key("renamed"));
-    assert!(!vm.merged_ranges.contains_key("sheet1"));
-    assert!(vm.sheet_visibility.contains_key("renamed"));
-    assert!(!vm.sheet_visibility.contains_key("sheet1"));
-    assert!(vm.cell_style_indices.contains_key("renamed"));
-    assert!(!vm.cell_style_indices.contains_key("sheet1"));
-    assert!(vm.cell_number_formats.contains_key("renamed"));
-    assert!(!vm.cell_number_formats.contains_key("sheet1"));
-    assert!(vm.pending_number_formats.contains_key("renamed"));
-    assert!(!vm.pending_number_formats.contains_key("sheet1"));
-    assert!(vm.pending_style_attrs.contains_key("renamed"));
-    assert!(!vm.pending_style_attrs.contains_key("sheet1"));
-    assert!(vm.pending_style_copies.contains_key("renamed"));
-    assert!(!vm.pending_style_copies.contains_key("sheet1"));
-    assert_eq!(vm.sheet_states.get("renamed"), Some(&SheetState::Hidden));
-    assert!(!vm.sheet_states.contains_key("sheet1"));
+    assert!(vm.xl.sheets.contains_key("renamed"));
+    assert!(!vm.xl.sheets.contains_key("sheet1"));
+    assert!(vm.xl.merged_ranges.contains_key("renamed"));
+    assert!(!vm.xl.merged_ranges.contains_key("sheet1"));
+    assert!(vm.xl.sheet_visibility.contains_key("renamed"));
+    assert!(!vm.xl.sheet_visibility.contains_key("sheet1"));
+    assert!(vm.xl.cell_style_indices.contains_key("renamed"));
+    assert!(!vm.xl.cell_style_indices.contains_key("sheet1"));
+    assert!(vm.xl.cell_number_formats.contains_key("renamed"));
+    assert!(!vm.xl.cell_number_formats.contains_key("sheet1"));
+    assert!(vm.xl.pending_number_formats.contains_key("renamed"));
+    assert!(!vm.xl.pending_number_formats.contains_key("sheet1"));
+    assert!(vm.xl.pending_style_attrs.contains_key("renamed"));
+    assert!(!vm.xl.pending_style_attrs.contains_key("sheet1"));
+    assert!(vm.xl.pending_style_copies.contains_key("renamed"));
+    assert!(!vm.xl.pending_style_copies.contains_key("sheet1"));
+    assert_eq!(vm.xl.sheet_states.get("renamed"), Some(&SheetState::Hidden));
+    assert!(!vm.xl.sheet_states.contains_key("sheet1"));
     assert_eq!(vm.row_height_on_sheet("renamed", 5), Some(30.0));
     assert_eq!(vm.row_height_on_sheet("sheet1", 5), None);
     assert_eq!(vm.column_width_on_sheet("renamed", 3), Some(12.5));
     assert_eq!(vm.column_width_on_sheet("sheet1", 3), None);
-    assert!(vm.worksheet_origins.contains_key("renamed"));
-    assert!(!vm.worksheet_origins.contains_key("sheet1"));
-    assert!(vm.sheet_order.contains(&"renamed".to_string()));
-    assert!(!vm.sheet_order.contains(&"sheet1".to_string()));
+    assert!(vm.xl.worksheet_origins.contains_key("renamed"));
+    assert!(!vm.xl.worksheet_origins.contains_key("sheet1"));
+    assert!(vm.xl.sheet_order.contains(&"renamed".to_string()));
+    assert!(!vm.xl.sheet_order.contains(&"sheet1".to_string()));
 }
 
 #[test]
@@ -4077,9 +4097,9 @@ fn rename_sheet_preserves_tab_position_in_sheet_order() {
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
     vm.ensure_sheet("C");
-    assert_eq!(vm.sheet_order, vec!["sheet1", "b", "c"]);
+    assert_eq!(vm.xl.sheet_order, vec!["sheet1", "b", "c"]);
     vm.rename_sheet("B", "Renamed").unwrap();
-    assert_eq!(vm.sheet_order, vec!["sheet1", "renamed", "c"]);
+    assert_eq!(vm.xl.sheet_order, vec!["sheet1", "renamed", "c"]);
 }
 
 #[test]
@@ -4104,7 +4124,8 @@ fn rename_sheet_sets_worksheet_origins_display_name_to_the_new_name() {
     let mut vm = Vm::new();
     vm.rename_sheet("Sheet1", "NewName").unwrap();
     assert_eq!(
-        vm.worksheet_origins
+        vm.xl
+            .worksheet_origins
             .get("newname")
             .and_then(|o| o.original_display_name.clone()),
         Some("NewName".to_string())
@@ -4116,7 +4137,8 @@ fn rename_sheet_allows_case_only_rename_of_the_same_sheet() {
     let mut vm = Vm::new();
     vm.rename_sheet("Sheet1", "SHEET1").unwrap();
     assert_eq!(
-        vm.worksheet_origins
+        vm.xl
+            .worksheet_origins
             .get("sheet1")
             .and_then(|o| o.original_display_name.clone()),
         Some("SHEET1".to_string())
@@ -4148,7 +4170,7 @@ fn rename_sheet_errors_on_empty_or_whitespace_new_name() {
 #[test]
 fn rename_sheet_errors_if_sheet_is_protected() {
     let mut vm = Vm::new();
-    vm.protected_sheets.insert("sheet1".to_string());
+    vm.xl.protected_sheets.insert("sheet1".to_string());
     let err = vm.rename_sheet("Sheet1", "New").unwrap_err();
     assert!(err.contains("protected"), "unexpected error: {err}");
 }
@@ -4158,15 +4180,16 @@ fn move_sheet_reorders_sheet_order_without_touching_other_maps() {
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
     vm.ensure_sheet("C");
-    vm.merged_ranges
+    vm.xl
+        .merged_ranges
         .insert("sheet1".to_string(), vec![((1, 1), (1, 1))]);
     let active_before = vm.active_sheet.clone();
 
     vm.move_sheet("C", 0).unwrap();
 
-    assert_eq!(vm.sheet_order, vec!["c", "sheet1", "b"]);
+    assert_eq!(vm.xl.sheet_order, vec!["c", "sheet1", "b"]);
     assert_eq!(vm.active_sheet, active_before);
-    assert!(vm.merged_ranges.contains_key("sheet1"));
+    assert!(vm.xl.merged_ranges.contains_key("sheet1"));
 }
 
 #[test]
@@ -4174,7 +4197,7 @@ fn move_sheet_clamps_out_of_range_index_to_the_end() {
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
     vm.move_sheet("Sheet1", 999).unwrap();
-    assert_eq!(vm.sheet_order, vec!["b", "sheet1"]);
+    assert_eq!(vm.xl.sheet_order, vec!["b", "sheet1"]);
 }
 
 #[test]
@@ -4188,9 +4211,9 @@ fn move_sheet_errors_if_sheet_not_found() {
 fn move_sheet_does_not_check_protected_sheets() {
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
-    vm.protected_sheets.insert("sheet1".to_string());
+    vm.xl.protected_sheets.insert("sheet1".to_string());
     vm.move_sheet("Sheet1", 1).unwrap();
-    assert_eq!(vm.sheet_order, vec!["b", "sheet1"]);
+    assert_eq!(vm.xl.sheet_order, vec!["b", "sheet1"]);
 }
 
 #[test]
@@ -4201,10 +4224,10 @@ fn rename_sheet_no_longer_flags_defined_names_as_stale_but_tracks_the_rename() {
     // rename so `save_xlsx_impl` can rewrite that text surgically -- see
     // `internal_docs/defined-names-rename-preservation-scoping.md`.
     let mut vm = Vm::new();
-    assert!(vm.sheet_renames_since_load.is_empty());
+    assert!(vm.xl.sheet_renames_since_load.is_empty());
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
     assert_eq!(
-        vm.sheet_renames_since_load.get("sheet1"),
+        vm.xl.sheet_renames_since_load.get("sheet1"),
         Some(&"Renamed".to_string())
     );
 }
@@ -4214,9 +4237,9 @@ fn rename_sheet_twice_collapses_to_one_entry_mapping_original_to_final_name() {
     let mut vm = Vm::new();
     vm.rename_sheet("Sheet1", "Middle").unwrap();
     vm.rename_sheet("Middle", "Final").unwrap();
-    assert_eq!(vm.sheet_renames_since_load.len(), 1);
+    assert_eq!(vm.xl.sheet_renames_since_load.len(), 1);
     assert_eq!(
-        vm.sheet_renames_since_load.get("sheet1"),
+        vm.xl.sheet_renames_since_load.get("sheet1"),
         Some(&"Final".to_string())
     );
 }
@@ -4227,13 +4250,13 @@ fn rename_sheet_tracks_each_distinct_sheet_separately() {
     vm.ensure_sheet("B");
     vm.rename_sheet("Sheet1", "First").unwrap();
     vm.rename_sheet("B", "Second").unwrap();
-    assert_eq!(vm.sheet_renames_since_load.len(), 2);
+    assert_eq!(vm.xl.sheet_renames_since_load.len(), 2);
     assert_eq!(
-        vm.sheet_renames_since_load.get("sheet1"),
+        vm.xl.sheet_renames_since_load.get("sheet1"),
         Some(&"First".to_string())
     );
     assert_eq!(
-        vm.sheet_renames_since_load.get("b"),
+        vm.xl.sheet_renames_since_load.get("b"),
         Some(&"Second".to_string())
     );
 }
@@ -4338,26 +4361,28 @@ fn copy_sheet_duplicates_all_twelve_per_sheet_maps() {
             value: Variant::Integer(42),
         },
     );
-    vm.merged_ranges
+    vm.xl
+        .merged_ranges
         .insert("sheet1".to_string(), vec![((1, 2), (1, 4))]);
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         "sheet1".to_string(),
         SheetVisibility {
             hidden_rows: vec![Interval { start: 5, end: 5 }],
             hidden_columns: vec![],
         },
     );
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .insert("sheet1".to_string(), HashMap::from([((1, 1), 3u32)]));
-    vm.cell_number_formats.insert(
+    vm.xl.cell_number_formats.insert(
         "sheet1".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_number_formats.insert(
+    vm.xl.pending_number_formats.insert(
         "sheet1".to_string(),
         HashMap::from([((1, 1), "0.00".to_string())]),
     );
-    vm.pending_style_attrs.insert(
+    vm.xl.pending_style_attrs.insert(
         "sheet1".to_string(),
         HashMap::from([(
             (1, 1),
@@ -4370,52 +4395,62 @@ fn copy_sheet_duplicates_all_twelve_per_sheet_maps() {
             },
         )]),
     );
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("sheet1".to_string(), SheetState::VeryHidden);
-    vm.row_heights
+    vm.xl
+        .row_heights
         .insert("sheet1".to_string(), HashMap::from([(5u32, 30.0)]));
-    vm.column_widths
+    vm.xl
+        .column_widths
         .insert("sheet1".to_string(), vec![(2, 4, 12.5)]);
-    vm.pending_style_copies
+    vm.xl
+        .pending_style_copies
         .insert("sheet1".to_string(), HashMap::from([((1, 1), (9, 9))]));
 
     vm.copy_sheet("Sheet1", "Copy").unwrap();
 
     // The source is untouched...
-    assert!(vm.sheets.contains_key("sheet1"));
-    assert!(vm.merged_ranges.contains_key("sheet1"));
-    assert!(vm.sheet_visibility.contains_key("sheet1"));
-    assert!(vm.cell_style_indices.contains_key("sheet1"));
-    assert!(vm.cell_number_formats.contains_key("sheet1"));
-    assert!(vm.pending_number_formats.contains_key("sheet1"));
-    assert!(vm.pending_style_attrs.contains_key("sheet1"));
-    assert!(vm.pending_style_copies.contains_key("sheet1"));
-    assert_eq!(vm.sheet_states.get("sheet1"), Some(&SheetState::VeryHidden));
+    assert!(vm.xl.sheets.contains_key("sheet1"));
+    assert!(vm.xl.merged_ranges.contains_key("sheet1"));
+    assert!(vm.xl.sheet_visibility.contains_key("sheet1"));
+    assert!(vm.xl.cell_style_indices.contains_key("sheet1"));
+    assert!(vm.xl.cell_number_formats.contains_key("sheet1"));
+    assert!(vm.xl.pending_number_formats.contains_key("sheet1"));
+    assert!(vm.xl.pending_style_attrs.contains_key("sheet1"));
+    assert!(vm.xl.pending_style_copies.contains_key("sheet1"));
+    assert_eq!(
+        vm.xl.sheet_states.get("sheet1"),
+        Some(&SheetState::VeryHidden)
+    );
     assert_eq!(vm.row_height_on_sheet("sheet1", 5), Some(30.0));
     assert_eq!(vm.column_width_on_sheet("sheet1", 3), Some(12.5));
     // ...and the copy has all the same state, independently keyed.
-    assert_eq!(vm.sheets["copy"][&(1, 1)].value, Variant::Integer(42));
-    assert_eq!(vm.merged_ranges["copy"], vec![((1, 2), (1, 4))]);
+    assert_eq!(vm.xl.sheets["copy"][&(1, 1)].value, Variant::Integer(42));
+    assert_eq!(vm.xl.merged_ranges["copy"], vec![((1, 2), (1, 4))]);
     assert_eq!(
-        vm.sheet_visibility["copy"].hidden_rows,
+        vm.xl.sheet_visibility["copy"].hidden_rows,
         vec![Interval { start: 5, end: 5 }]
     );
-    assert_eq!(vm.cell_style_indices["copy"][&(1, 1)], 3);
-    assert_eq!(vm.cell_number_formats["copy"][&(1, 1)], "0.00");
-    assert_eq!(vm.pending_number_formats["copy"][&(1, 1)], "0.00");
+    assert_eq!(vm.xl.cell_style_indices["copy"][&(1, 1)], 3);
+    assert_eq!(vm.xl.cell_number_formats["copy"][&(1, 1)], "0.00");
+    assert_eq!(vm.xl.pending_number_formats["copy"][&(1, 1)], "0.00");
     assert_eq!(
-        vm.pending_style_attrs["copy"][&(1, 1)]
+        vm.xl.pending_style_attrs["copy"][&(1, 1)]
             .font
             .as_ref()
             .unwrap()
             .bold,
         Some(true)
     );
-    assert_eq!(vm.pending_style_copies["copy"][&(1, 1)], (9, 9));
-    assert_eq!(vm.sheet_states.get("copy"), Some(&SheetState::VeryHidden));
+    assert_eq!(vm.xl.pending_style_copies["copy"][&(1, 1)], (9, 9));
+    assert_eq!(
+        vm.xl.sheet_states.get("copy"),
+        Some(&SheetState::VeryHidden)
+    );
     assert_eq!(vm.row_height_on_sheet("copy", 5), Some(30.0));
     assert_eq!(vm.column_width_on_sheet("copy", 3), Some(12.5));
-    assert!(vm.worksheet_origins.contains_key("copy"));
+    assert!(vm.xl.worksheet_origins.contains_key("copy"));
 }
 
 #[test]
@@ -4424,7 +4459,7 @@ fn copy_sheet_leaves_the_copy_visible_when_the_source_has_no_sheet_states_entry(
     // case, an ordinary visible sheet) must not fabricate one on the copy.
     let mut vm = Vm::new();
     vm.copy_sheet("Sheet1", "Copy").unwrap();
-    assert!(!vm.sheet_states.contains_key("copy"));
+    assert!(!vm.xl.sheet_states.contains_key("copy"));
     assert_eq!(vm.sheet_state("Copy").unwrap(), SheetState::Visible);
 }
 
@@ -4455,7 +4490,7 @@ fn copy_sheet_is_independent_of_the_source_after_the_copy() {
 fn copy_sheet_sets_original_display_name_and_no_other_origin_fields() {
     let mut vm = Vm::new();
     vm.copy_sheet("Sheet1", "MyCopy").unwrap();
-    let origin = &vm.worksheet_origins["mycopy"];
+    let origin = &vm.xl.worksheet_origins["mycopy"];
     assert_eq!(origin.original_display_name, Some("MyCopy".to_string()));
     assert_eq!(origin.original_sheet_id, None);
     assert_eq!(origin.original_workbook_rel_id, None);
@@ -4467,16 +4502,16 @@ fn copy_sheet_appends_at_the_end_of_sheet_order_and_does_not_touch_active_sheet(
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
     vm.copy_sheet("Sheet1", "Copy").unwrap(); // source is NOT the last sheet
-    assert_eq!(vm.sheet_order, vec!["sheet1", "b", "copy"]);
+    assert_eq!(vm.xl.sheet_order, vec!["sheet1", "b", "copy"]);
     assert_eq!(vm.active_sheet, "sheet1");
 }
 
 #[test]
 fn copy_sheet_does_not_copy_protection_status() {
     let mut vm = Vm::new();
-    vm.protected_sheets.insert("sheet1".to_string());
+    vm.xl.protected_sheets.insert("sheet1".to_string());
     vm.copy_sheet("Sheet1", "Copy").unwrap();
-    assert!(!vm.protected_sheets.contains("copy"));
+    assert!(!vm.xl.protected_sheets.contains("copy"));
 }
 
 #[test]
@@ -4513,9 +4548,11 @@ fn sheet_state_defaults_to_visible_with_no_sheet_states_entry() {
 fn sheet_state_reports_hidden_and_very_hidden() {
     let mut vm = Vm::new();
     vm.ensure_sheet("B");
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("sheet1".to_string(), SheetState::Hidden);
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("b".to_string(), SheetState::VeryHidden);
     assert_eq!(vm.sheet_state("Sheet1").unwrap(), SheetState::Hidden);
     assert_eq!(vm.sheet_state("B").unwrap(), SheetState::VeryHidden);
@@ -4524,7 +4561,8 @@ fn sheet_state_reports_hidden_and_very_hidden() {
 #[test]
 fn sheet_state_is_case_insensitive() {
     let mut vm = Vm::new();
-    vm.sheet_states
+    vm.xl
+        .sheet_states
         .insert("sheet1".to_string(), SheetState::Hidden);
     assert_eq!(vm.sheet_state("SHEET1").unwrap(), SheetState::Hidden);
 }
@@ -4541,7 +4579,8 @@ fn sheet_id_lookup_survives_rename_and_reorder() {
     let mut vm = Vm::new();
     vm.ensure_sheet("First");
     vm.ensure_sheet("Second");
-    vm.worksheet_origins
+    vm.xl
+        .worksheet_origins
         .get_mut("first")
         .unwrap()
         .original_sheet_id = Some("7".to_string());
@@ -4566,13 +4605,15 @@ fn sheet_id_lookup_survives_rename_and_reorder() {
 fn sheet_name_for_id_rejects_duplicate_source_ids() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Second");
-    vm.worksheet_origins
+    vm.xl
+        .worksheet_origins
         .get_mut("second")
         .unwrap()
         .original_sheet_id = Some("7".to_string());
 
     vm.ensure_sheet("First");
-    vm.worksheet_origins
+    vm.xl
+        .worksheet_origins
         .get_mut("first")
         .unwrap()
         .original_sheet_id = Some("7".to_string());
@@ -4654,7 +4695,7 @@ fn populate_from_sheets_threads_sheet_state_into_the_vm() {
     assert_eq!(vm.sheet_state("First").unwrap(), SheetState::Hidden);
     assert_eq!(vm.sheet_state("Second").unwrap(), SheetState::Visible);
     // Sparse: a visible sheet gets no entry at all, not an explicit one.
-    assert!(!vm.sheet_states.contains_key("second"));
+    assert!(!vm.xl.sheet_states.contains_key("second"));
 }
 
 // ── P2: row height / column width (read-only) ───────────────────────────
@@ -4668,7 +4709,8 @@ fn row_height_on_sheet_returns_none_with_no_entry() {
 #[test]
 fn row_height_on_sheet_returns_the_stored_height() {
     let mut vm = Vm::new();
-    vm.row_heights
+    vm.xl
+        .row_heights
         .insert("sheet1".to_string(), HashMap::from([(5u32, 30.5)]));
     assert_eq!(vm.row_height_on_sheet("sheet1", 5), Some(30.5));
     assert_eq!(vm.row_height_on_sheet("sheet1", 6), None);
@@ -4684,7 +4726,8 @@ fn column_width_on_sheet_returns_none_with_no_entry() {
 #[test]
 fn column_width_on_sheet_finds_the_range_containing_the_column() {
     let mut vm = Vm::new();
-    vm.column_widths
+    vm.xl
+        .column_widths
         .insert("sheet1".to_string(), vec![(2, 4, 12.5), (7, 7, 5.0)]);
     assert_eq!(vm.column_width_on_sheet("sheet1", 2), Some(12.5));
     assert_eq!(vm.column_width_on_sheet("sheet1", 3), Some(12.5));
@@ -4753,8 +4796,8 @@ fn populate_from_sheets_threads_row_styles_and_column_styles_into_the_vm() {
     }];
     let mut vm = Vm::new();
     vm.populate_from_sheets(sheets);
-    assert_eq!(vm.row_styles.get("sheet1").unwrap().get(&3), Some(&5));
-    assert_eq!(vm.column_styles.get("sheet1").unwrap(), &vec![(1, 2, 7)]);
+    assert_eq!(vm.xl.row_styles.get("sheet1").unwrap().get(&3), Some(&5));
+    assert_eq!(vm.xl.column_styles.get("sheet1").unwrap(), &vec![(1, 2, 7)]);
 }
 
 #[test]
@@ -4785,8 +4828,8 @@ fn populate_from_sheets_does_not_create_row_heights_or_column_widths_entries_whe
     }];
     let mut vm = Vm::new();
     vm.populate_from_sheets(sheets);
-    assert!(!vm.row_heights.contains_key("sheet1"));
-    assert!(!vm.column_widths.contains_key("sheet1"));
+    assert!(!vm.xl.row_heights.contains_key("sheet1"));
+    assert!(!vm.xl.column_widths.contains_key("sheet1"));
 }
 
 // ── P1 core 3: row/col insert-delete sheet-parameterized siblings ───────
@@ -5303,7 +5346,7 @@ fn move_range_on_sheet_translates_a_merge_fully_inside_the_source() {
     )
     .unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((10, 10), (10, 11))]
     );
 }
@@ -5326,7 +5369,7 @@ fn move_range_on_sheet_leaves_a_merge_fully_outside_the_source_untouched() {
     )
     .unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((1, 1), (1, 2))]
     );
 }
@@ -5357,7 +5400,7 @@ fn move_range_on_sheet_rejects_the_whole_move_on_a_partially_overlapping_merge()
         "unexpected message: {err}"
     );
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((1, 1), (1, 2))]
     );
     assert_eq!(
@@ -5391,7 +5434,7 @@ fn move_range_on_sheet_rejects_a_move_that_would_land_on_an_existing_merge() {
         .unwrap_err();
     assert!(err.contains("overlap"), "unexpected message: {err}");
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((1, 1), (1, 2)), ((10, 10), (10, 11))]
     );
 }
@@ -5402,7 +5445,7 @@ fn insert_rows_on_sheet_shifts_a_merge_below_the_insertion_point() {
     vm.merge_cells("sheet1", 10, 1, 10, 2).unwrap(); // A10:B10
     vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((12, 1), (12, 2))]
     );
 }
@@ -5413,7 +5456,7 @@ fn insert_rows_on_sheet_grows_a_merge_the_insertion_lands_inside() {
     vm.merge_cells("sheet1", 3, 2, 6, 2).unwrap(); // B3:B6
     vm.insert_rows_on_sheet("sheet1", 5, 1).unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((3, 2), (7, 2))]
     );
 }
@@ -5427,7 +5470,7 @@ fn delete_rows_on_sheet_shrinks_a_partially_overlapping_merge() {
     vm.merge_cells("sheet1", 3, 2, 6, 2).unwrap();
     vm.delete_rows_on_sheet("sheet1", 4, 1).unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((3, 2), (5, 2))]
     );
 }
@@ -5437,7 +5480,7 @@ fn delete_rows_on_sheet_drops_a_merge_shrunk_to_a_single_cell() {
     let mut vm = Vm::new();
     vm.merge_cells("sheet1", 3, 2, 4, 2).unwrap(); // B3:B4
     vm.delete_rows_on_sheet("sheet1", 4, 1).unwrap();
-    assert_eq!(vm.merged_ranges.get("sheet1").unwrap(), &Vec::new());
+    assert_eq!(vm.xl.merged_ranges.get("sheet1").unwrap(), &Vec::new());
 }
 
 #[test]
@@ -5445,7 +5488,7 @@ fn delete_rows_on_sheet_drops_a_merge_entirely_covered_by_the_deleted_band() {
     let mut vm = Vm::new();
     vm.merge_cells("sheet1", 3, 2, 4, 2).unwrap(); // B3:B4
     vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
-    assert_eq!(vm.merged_ranges.get("sheet1").unwrap(), &Vec::new());
+    assert_eq!(vm.xl.merged_ranges.get("sheet1").unwrap(), &Vec::new());
 }
 
 #[test]
@@ -5454,7 +5497,7 @@ fn insert_cols_on_sheet_shifts_a_merge_on_the_column_axis_only() {
     vm.merge_cells("sheet1", 1, 5, 2, 5).unwrap(); // E1:E2
     vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((1, 6), (2, 6))]
     );
 }
@@ -5548,12 +5591,13 @@ fn move_range_on_sheet_never_touches_hidden_rows_or_columns() {
 #[test]
 fn insert_rows_on_sheet_shifts_a_style_index_at_or_after_the_insertion_point() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((10, 3), 5);
     vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let styles = vm.cell_style_indices.get("sheet1").unwrap();
+    let styles = vm.xl.cell_style_indices.get("sheet1").unwrap();
     assert!(!styles.contains_key(&(10, 3)));
     assert_eq!(styles.get(&(12, 3)), Some(&5));
 }
@@ -5561,13 +5605,14 @@ fn insert_rows_on_sheet_shifts_a_style_index_at_or_after_the_insertion_point() {
 #[test]
 fn insert_rows_on_sheet_does_not_shift_a_style_index_before_the_insertion_point() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((3, 3), 5);
     vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
     assert_eq!(
-        vm.cell_style_indices.get("sheet1").unwrap().get(&(3, 3)),
+        vm.xl.cell_style_indices.get("sheet1").unwrap().get(&(3, 3)),
         Some(&5)
     );
 }
@@ -5575,13 +5620,15 @@ fn insert_rows_on_sheet_does_not_shift_a_style_index_before_the_insertion_point(
 #[test]
 fn delete_rows_on_sheet_drops_a_style_index_inside_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((6, 3), 5);
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
     assert!(
-        !vm.cell_style_indices
+        !vm.xl
+            .cell_style_indices
             .get("sheet1")
             .unwrap()
             .contains_key(&(6, 3))
@@ -5591,12 +5638,13 @@ fn delete_rows_on_sheet_drops_a_style_index_inside_the_deleted_band() {
 #[test]
 fn delete_rows_on_sheet_shifts_a_number_format_after_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.cell_number_formats
+    vm.xl
+        .cell_number_formats
         .entry("sheet1".to_string())
         .or_default()
         .insert((10, 3), "yyyy-mm-dd".to_string());
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let formats = vm.cell_number_formats.get("sheet1").unwrap();
+    let formats = vm.xl.cell_number_formats.get("sheet1").unwrap();
     assert!(!formats.contains_key(&(10, 3)));
     assert_eq!(formats.get(&(8, 3)), Some(&"yyyy-mm-dd".to_string()));
 }
@@ -5609,7 +5657,7 @@ fn delete_rows_on_sheet_shifts_a_pending_number_format_edit_too() {
     let mut vm = Vm::new();
     vm.set_number_format_on_sheet("sheet1", 10, 3, 10, 3, "yyyy-mm-dd");
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let pending = vm.pending_number_formats.get("sheet1").unwrap();
+    let pending = vm.xl.pending_number_formats.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(10, 3)));
     assert_eq!(pending.get(&(8, 3)), Some(&"yyyy-mm-dd".to_string()));
 }
@@ -5633,7 +5681,7 @@ fn set_style_on_sheet_records_a_font_edit() {
             ..Default::default()
         },
     );
-    let pending = &vm.pending_style_attrs["sheet1"][&(1, 1)];
+    let pending = &vm.xl.pending_style_attrs["sheet1"][&(1, 1)];
     assert_eq!(pending.font.as_ref().unwrap().bold, Some(true));
 }
 
@@ -5654,7 +5702,7 @@ fn set_style_on_sheet_applies_to_every_cell_in_the_range() {
             ..Default::default()
         },
     );
-    let pending = &vm.pending_style_attrs["sheet1"];
+    let pending = &vm.xl.pending_style_attrs["sheet1"];
     for cell in [(1, 1), (1, 2), (2, 1), (2, 2)] {
         assert_eq!(
             pending[&cell].protection.as_ref().unwrap().locked,
@@ -5695,7 +5743,7 @@ fn set_style_on_sheet_merges_across_calls_instead_of_overwriting() {
             ..Default::default()
         },
     );
-    let pending = &vm.pending_style_attrs["sheet1"][&(1, 1)];
+    let pending = &vm.xl.pending_style_attrs["sheet1"][&(1, 1)];
     assert_eq!(pending.font.as_ref().unwrap().bold, Some(true));
     assert_eq!(pending.fill.as_ref().unwrap().color_argb, "FF4472C4");
 }
@@ -5733,7 +5781,7 @@ fn set_style_on_sheet_merges_font_sub_fields_across_calls() {
             ..Default::default()
         },
     );
-    let font = vm.pending_style_attrs["sheet1"][&(1, 1)]
+    let font = vm.xl.pending_style_attrs["sheet1"][&(1, 1)]
         .font
         .as_ref()
         .unwrap();
@@ -5759,7 +5807,7 @@ fn delete_rows_on_sheet_shifts_a_pending_style_attr_edit_too() {
         },
     );
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let pending = vm.pending_style_attrs.get("sheet1").unwrap();
+    let pending = vm.xl.pending_style_attrs.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(10, 3)));
     assert_eq!(pending[&(8, 3)].font.as_ref().unwrap().bold, Some(true));
 }
@@ -5793,7 +5841,7 @@ fn move_range_on_sheet_translates_a_pending_style_attr_edit_too() {
         10,
     )
     .unwrap();
-    let pending = vm.pending_style_attrs.get("sheet1").unwrap();
+    let pending = vm.xl.pending_style_attrs.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(1, 1)));
     assert_eq!(
         pending[&(10, 10)].fill.as_ref().unwrap().color_argb,
@@ -5805,7 +5853,7 @@ fn move_range_on_sheet_translates_a_pending_style_attr_edit_too() {
 fn copy_style_on_sheet_records_a_pending_copy_for_every_cell_in_the_range() {
     let mut vm = Vm::new();
     vm.copy_style_on_sheet("sheet1", (1, 1), 5, 5, 6, 6);
-    let pending = &vm.pending_style_copies["sheet1"];
+    let pending = &vm.xl.pending_style_copies["sheet1"];
     assert_eq!(pending[&(5, 5)], (1, 1));
     assert_eq!(pending[&(5, 6)], (1, 1));
     assert_eq!(pending[&(6, 5)], (1, 1));
@@ -5819,7 +5867,7 @@ fn delete_rows_on_sheet_shifts_a_pending_style_copy_too() {
     // must shift up by 2.
     vm.copy_style_on_sheet("sheet1", (20, 3), 10, 3, 10, 3);
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let pending = vm.pending_style_copies.get("sheet1").unwrap();
+    let pending = vm.xl.pending_style_copies.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(10, 3)));
     assert_eq!(pending[&(8, 3)], (18, 3));
 }
@@ -5832,6 +5880,7 @@ fn delete_rows_on_sheet_drops_a_pending_style_copy_whose_source_was_deleted() {
     vm.copy_style_on_sheet("sheet1", (6, 3), 10, 3, 10, 3);
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
     let still_present = vm
+        .xl
         .pending_style_copies
         .get("sheet1")
         .is_some_and(|p| p.contains_key(&(8, 3)));
@@ -5856,7 +5905,7 @@ fn move_range_on_sheet_translates_a_pending_style_copy_too() {
         10,
     )
     .unwrap();
-    let pending = vm.pending_style_copies.get("sheet1").unwrap();
+    let pending = vm.xl.pending_style_copies.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(1, 1)));
     assert_eq!(pending[&(10, 10)], (50, 50));
 }
@@ -5864,12 +5913,13 @@ fn move_range_on_sheet_translates_a_pending_style_copy_too() {
 #[test]
 fn insert_cols_on_sheet_shifts_the_column_component_only() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((5, 3), 7);
     vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
-    let styles = vm.cell_style_indices.get("sheet1").unwrap();
+    let styles = vm.xl.cell_style_indices.get("sheet1").unwrap();
     assert!(!styles.contains_key(&(5, 3)));
     assert_eq!(styles.get(&(5, 4)), Some(&7));
 }
@@ -5877,7 +5927,8 @@ fn insert_cols_on_sheet_shifts_the_column_component_only() {
 #[test]
 fn move_range_on_sheet_translates_a_style_index_inside_the_source() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((1, 1), 9);
@@ -5894,7 +5945,7 @@ fn move_range_on_sheet_translates_a_style_index_inside_the_source() {
         10,
     )
     .unwrap();
-    let styles = vm.cell_style_indices.get("sheet1").unwrap();
+    let styles = vm.xl.cell_style_indices.get("sheet1").unwrap();
     assert!(!styles.contains_key(&(1, 1)));
     assert_eq!(styles.get(&(10, 10)), Some(&9));
 }
@@ -5916,7 +5967,7 @@ fn move_range_on_sheet_translates_a_pending_number_format_edit_too() {
         10,
     )
     .unwrap();
-    let pending = vm.pending_number_formats.get("sheet1").unwrap();
+    let pending = vm.xl.pending_number_formats.get("sheet1").unwrap();
     assert!(!pending.contains_key(&(1, 1)));
     assert_eq!(pending.get(&(10, 10)), Some(&"0%".to_string()));
 }
@@ -5924,7 +5975,8 @@ fn move_range_on_sheet_translates_a_pending_number_format_edit_too() {
 #[test]
 fn move_range_on_sheet_leaves_a_style_index_outside_the_source_untouched() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((50, 50), 9);
@@ -5942,7 +5994,11 @@ fn move_range_on_sheet_leaves_a_style_index_outside_the_source_untouched() {
     )
     .unwrap();
     assert_eq!(
-        vm.cell_style_indices.get("sheet1").unwrap().get(&(50, 50)),
+        vm.xl
+            .cell_style_indices
+            .get("sheet1")
+            .unwrap()
+            .get(&(50, 50)),
         Some(&9)
     );
 }
@@ -5950,11 +6006,13 @@ fn move_range_on_sheet_leaves_a_style_index_outside_the_source_untouched() {
 #[test]
 fn move_range_on_sheet_moved_style_index_overwrites_a_stationary_one_at_the_destination() {
     let mut vm = Vm::new();
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .entry("sheet1".to_string())
         .or_default()
         .insert((1, 1), 1); // moving
-    vm.cell_style_indices
+    vm.xl
+        .cell_style_indices
         .get_mut("sheet1")
         .unwrap()
         .insert((10, 10), 999); // stationary, in the way
@@ -5972,7 +6030,11 @@ fn move_range_on_sheet_moved_style_index_overwrites_a_stationary_one_at_the_dest
     )
     .unwrap();
     assert_eq!(
-        vm.cell_style_indices.get("sheet1").unwrap().get(&(10, 10)),
+        vm.xl
+            .cell_style_indices
+            .get("sheet1")
+            .unwrap()
+            .get(&(10, 10)),
         Some(&1)
     );
 }
@@ -5982,12 +6044,13 @@ fn move_range_on_sheet_moved_style_index_overwrites_a_stationary_one_at_the_dest
 #[test]
 fn insert_rows_on_sheet_shifts_a_row_height_at_or_after_the_insertion_point() {
     let mut vm = Vm::new();
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(10, 30.5);
     vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
-    let heights = vm.row_heights.get("sheet1").unwrap();
+    let heights = vm.xl.row_heights.get("sheet1").unwrap();
     assert!(!heights.contains_key(&10));
     assert_eq!(heights.get(&12), Some(&30.5));
 }
@@ -5995,35 +6058,41 @@ fn insert_rows_on_sheet_shifts_a_row_height_at_or_after_the_insertion_point() {
 #[test]
 fn delete_rows_on_sheet_drops_a_row_height_inside_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(5, 30.5);
     vm.delete_rows_on_sheet("sheet1", 5, 2).unwrap();
-    assert!(!vm.row_heights.get("sheet1").unwrap().contains_key(&5));
+    assert!(!vm.xl.row_heights.get("sheet1").unwrap().contains_key(&5));
 }
 
 #[test]
 fn insert_cols_on_sheet_never_touches_row_heights() {
     let mut vm = Vm::new();
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(10, 30.5);
     vm.insert_cols_on_sheet("sheet1", 1, 5).unwrap();
-    assert_eq!(vm.row_heights.get("sheet1").unwrap().get(&10), Some(&30.5));
+    assert_eq!(
+        vm.xl.row_heights.get("sheet1").unwrap().get(&10),
+        Some(&30.5)
+    );
 }
 
 #[test]
 fn insert_cols_on_sheet_shifts_a_column_width_at_or_after_the_insertion_point() {
     let mut vm = Vm::new();
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((10, 10, 12.5));
     vm.insert_cols_on_sheet("sheet1", 5, 2).unwrap();
     assert_eq!(
-        vm.column_widths.get("sheet1").unwrap(),
+        vm.xl.column_widths.get("sheet1").unwrap(),
         &vec![(12, 12, 12.5)]
     );
 }
@@ -6031,34 +6100,43 @@ fn insert_cols_on_sheet_shifts_a_column_width_at_or_after_the_insertion_point() 
 #[test]
 fn delete_cols_on_sheet_shrinks_a_column_width_range_partially_overlapping_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((3, 6, 12.5)); // columns C:F
     vm.delete_cols_on_sheet("sheet1", 4, 1).unwrap(); // delete column D only
-    assert_eq!(vm.column_widths.get("sheet1").unwrap(), &vec![(3, 5, 12.5)]);
+    assert_eq!(
+        vm.xl.column_widths.get("sheet1").unwrap(),
+        &vec![(3, 5, 12.5)]
+    );
 }
 
 #[test]
 fn delete_cols_on_sheet_drops_a_column_width_entirely_covered_by_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((3, 4, 12.5));
     vm.delete_cols_on_sheet("sheet1", 1, 10).unwrap();
-    assert_eq!(vm.column_widths.get("sheet1").unwrap(), &Vec::new());
+    assert_eq!(vm.xl.column_widths.get("sheet1").unwrap(), &Vec::new());
 }
 
 #[test]
 fn insert_rows_on_sheet_never_touches_column_widths() {
     let mut vm = Vm::new();
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((3, 4, 12.5));
     vm.insert_rows_on_sheet("sheet1", 1, 5).unwrap();
-    assert_eq!(vm.column_widths.get("sheet1").unwrap(), &vec![(3, 4, 12.5)]);
+    assert_eq!(
+        vm.xl.column_widths.get("sheet1").unwrap(),
+        &vec![(3, 4, 12.5)]
+    );
 }
 
 #[test]
@@ -6067,11 +6145,13 @@ fn move_range_on_sheet_never_touches_row_heights_or_column_widths() {
     // moving through it -- a range move has nothing to do here, same
     // reasoning already established for sheet_visibility (Phase 3).
     let mut vm = Vm::new();
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(5, 30.5);
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((5, 5, 12.5));
@@ -6088,8 +6168,14 @@ fn move_range_on_sheet_never_touches_row_heights_or_column_widths() {
         50,
     )
     .unwrap();
-    assert_eq!(vm.row_heights.get("sheet1").unwrap().get(&5), Some(&30.5));
-    assert_eq!(vm.column_widths.get("sheet1").unwrap(), &vec![(5, 5, 12.5)]);
+    assert_eq!(
+        vm.xl.row_heights.get("sheet1").unwrap().get(&5),
+        Some(&30.5)
+    );
+    assert_eq!(
+        vm.xl.column_widths.get("sheet1").unwrap(),
+        &vec![(5, 5, 12.5)]
+    );
 }
 
 #[test]
@@ -6617,13 +6703,13 @@ fn single_value_edit_keeps_the_plan_and_recalculates_dependents() {
     vm.recalculate_all().unwrap();
 
     vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
-    assert!(vm.formula_plan.contains_key("sheet1"));
+    assert!(vm.xl.formula_plan.contains_key("sheet1"));
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 4), Variant::Integer(10));
 
     // Overwriting a formula changes the graph.
     vm.set_cell_value(1, 3, Variant::Integer(7)).unwrap();
-    assert!(!vm.formula_plan.contains_key("sheet1"));
+    assert!(!vm.xl.formula_plan.contains_key("sheet1"));
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 4), Variant::Integer(14));
 }
@@ -6735,6 +6821,7 @@ fn recalculate_all_with_spills_uses_formula_shape_for_two_dimensional_arrays() {
     assert_eq!(vm.get_cell(3, 2), Variant::Integer(4));
     assert_eq!(vm.get_cell(3, 4), Variant::Integer(6));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(2, 2)))
@@ -6770,6 +6857,7 @@ fn recalculate_all_with_spills_uses_regression_stats_shape() {
         .unwrap();
     vm.recalculate_all_with_spills().unwrap();
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 5)))
@@ -6781,6 +6869,7 @@ fn recalculate_all_with_spills_uses_regression_stats_shape() {
         other => panic!("unexpected LINEST coefficient: {other:?}"),
     }
     let trend_rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 10)))
@@ -6814,6 +6903,7 @@ fn recalculate_all_with_spills_uses_frequency_vertical_shape() {
         .unwrap();
     vm.recalculate_all_with_spills().unwrap();
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 4)))
@@ -6838,6 +6928,7 @@ fn recalculate_all_with_spills_uses_mode_mult_vertical_shape() {
     vm.set_cell_formula(1, 3, "=MODE.MULT(A1:A5)").unwrap();
     vm.recalculate_all_with_spills().unwrap();
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 3)))
@@ -6870,6 +6961,7 @@ fn recalculate_all_with_spills_uses_transpose_shape_for_range_arrays() {
     assert_eq!(vm.get_cell(2, 2), Variant::Integer(10));
     assert_eq!(vm.get_cell(3, 2), Variant::Integer(20));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(2, 2)))
@@ -6889,6 +6981,7 @@ fn recalculate_all_with_spills_uses_textsplit_row_shape() {
     assert_eq!(vm.get_cell(3, 2), Variant::Str("c".into()));
     assert_eq!(vm.get_cell(3, 3), Variant::Str("d".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(2, 2)))
@@ -6919,6 +7012,7 @@ fn recalculate_all_with_spills_uses_groupby_composite_key_shape() {
     assert_eq!(vm.get_cell(3, 5), Variant::Str("b".into()));
     assert_eq!(vm.get_cell(3, 7), Variant::Integer(3));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 5)))
@@ -6944,6 +7038,7 @@ fn recalculate_all_with_spills_uses_groupby_reducer_vector_shape() {
     assert_eq!(vm.get_cell(2, 5), Variant::Integer(5));
     assert_eq!(vm.get_cell(2, 6), Variant::Float(5.0));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 4)))
@@ -6980,6 +7075,7 @@ fn recalculate_all_with_spills_uses_pivotby_multi_value_shape() {
     assert_eq!(vm.get_cell(2, 7), Variant::Integer(1));
     assert_eq!(vm.get_cell(2, 8), Variant::Integer(10));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 6)))
@@ -7016,6 +7112,7 @@ fn recalculate_all_with_spills_uses_pivotby_reducer_vector_shape() {
     assert_eq!(vm.get_cell(1, 8), Variant::Str("y".into()));
     assert_eq!(vm.get_cell(1, 9), Variant::Str("y".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 5)))
@@ -7052,6 +7149,7 @@ fn recalculate_all_with_spills_uses_pivotby_vertical_reducer_shape() {
     assert_eq!(vm.get_cell(2, 5), Variant::Str("a".into()));
     assert_eq!(vm.get_cell(3, 5), Variant::Str("a".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 5)))
@@ -7091,6 +7189,7 @@ fn recalculate_all_with_spills_uses_pivotby_input_header_shape() {
     assert_eq!(vm.get_cell(1, 5), Variant::Str("a".into()));
     assert_eq!(vm.get_cell(2, 5), Variant::Str("b".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 5)))
@@ -7102,6 +7201,7 @@ fn recalculate_all_with_spills_uses_pivotby_input_header_shape() {
     vm.recalculate_all_with_spills().unwrap();
     assert_eq!(vm.get_cell(10, 5), Variant::Str("a".into()));
     let automatic_rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(10, 5)))
@@ -7135,6 +7235,7 @@ fn recalculate_all_with_spills_uses_pivotby_composite_field_shape() {
     assert_eq!(vm.get_cell(1, 8), Variant::Str("x".into()));
     assert_eq!(vm.get_cell(1, 9), Variant::Str("y".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 6)))
@@ -7166,6 +7267,7 @@ fn recalculate_all_with_spills_uses_pivotby_row_subtotal_shape() {
     assert_eq!(vm.get_cell(3, 6), Variant::Str("a".into()));
     assert_eq!(vm.get_cell(3, 7), Variant::Str("Subtotal".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 6)))
@@ -7195,6 +7297,7 @@ fn recalculate_all_with_spills_uses_pivotby_column_subtotal_shape() {
         .unwrap();
     vm.recalculate_all_with_spills().unwrap();
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 6)))
@@ -7214,6 +7317,7 @@ fn recalculate_all_with_spills_propagates_vstack_shapes() {
     assert_eq!(vm.get_cell(3, 1), Variant::Integer(1));
     assert_eq!(vm.get_cell(4, 2), Variant::Integer(4));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 1)))
@@ -7230,6 +7334,7 @@ fn recalculate_all_with_spills_propagates_vstack_shapes() {
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(2));
     assert_eq!(vm.get_cell(2, 2), Variant::Integer(2));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 1)))
@@ -7264,6 +7369,7 @@ fn recalculate_all_with_spills_uses_filter_source_width() {
     assert_eq!(vm.get_cell(2, 4), Variant::Integer(3));
     assert_eq!(vm.get_cell(2, 5), Variant::Str("c".into()));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 4)))
@@ -7283,6 +7389,7 @@ fn recalculate_all_with_spills_restores_generated_filter_column_shape() {
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(4));
     assert_eq!(vm.get_cell(2, 3), Variant::Integer(6));
     let rect = vm
+        .xl
         .spill_rects
         .get("sheet1")
         .and_then(|anchors| anchors.get(&(1, 1)))
@@ -7302,7 +7409,8 @@ fn recalculate_all_with_spills_keeps_one_column_take_and_drop_vertical() {
     assert_eq!(vm.get_cell(1, 3), Variant::Integer(3));
     assert_eq!(vm.get_cell(3, 3), Variant::Integer(5));
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 1)))
             .copied()
@@ -7311,7 +7419,8 @@ fn recalculate_all_with_spills_keeps_one_column_take_and_drop_vertical() {
         ArrayShape::new(3, 1)
     );
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 3)))
             .copied()
@@ -7334,7 +7443,8 @@ fn recalculate_all_with_spills_restores_unique_sort_and_flatten_axes() {
     assert_eq!(vm.get_cell(4, 5), Variant::Integer(4));
     assert_eq!(vm.get_cell(1, 10), Variant::Integer(4));
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 1)))
             .copied()
@@ -7343,7 +7453,8 @@ fn recalculate_all_with_spills_restores_unique_sort_and_flatten_axes() {
         ArrayShape::new(3, 1)
     );
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 7)))
             .copied()
@@ -7381,7 +7492,8 @@ fn recalculate_all_with_spills_restores_index_array_shapes() {
     assert_eq!(vm.get_cell(1, 9), Variant::Integer(3));
     assert_eq!(vm.get_cell(1, 10), Variant::Integer(4));
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 4)))
             .copied()
@@ -7406,7 +7518,8 @@ fn recalculate_all_with_spills_restores_choose_axes_for_two_dimensional_arrays()
     assert_eq!(vm.get_cell(1, 5), Variant::Integer(4));
     assert_eq!(vm.get_cell(1, 7), Variant::Integer(6));
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 1)))
             .copied()
@@ -7415,7 +7528,8 @@ fn recalculate_all_with_spills_restores_choose_axes_for_two_dimensional_arrays()
         ArrayShape::new(2, 2)
     );
     assert_eq!(
-        vm.spill_rects
+        vm.xl
+            .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 5)))
             .copied()
@@ -7463,7 +7577,7 @@ fn recalculate_all_with_spills_rolls_back_prior_sheets_on_later_collision() {
             .map(|cell| &cell.value),
         Some(&Variant::Integer(99))
     );
-    assert!(vm.spill_rects.values().all(HashMap::is_empty));
+    assert!(vm.xl.spill_rects.values().all(HashMap::is_empty));
 }
 
 #[test]
@@ -7527,7 +7641,7 @@ fn formula_ast_cache_refreshes_after_a_direct_formula_text_change() {
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(4));
     assert_eq!(
-        vm.formula_ast_cache["sheet1"][&(1, 1)].0,
+        vm.xl.formula_ast_cache["sheet1"][&(1, 1)].0,
         "=2+2".to_string()
     );
 }
@@ -7536,10 +7650,10 @@ fn formula_ast_cache_refreshes_after_a_direct_formula_text_change() {
 fn formula_ast_cache_drops_entries_when_formula_cells_are_removed() {
     let mut vm = Vm::new();
     vm.set_cell_formula(1, 1, "=1+1").unwrap();
-    assert!(vm.formula_ast_cache["sheet1"].contains_key(&(1, 1)));
+    assert!(vm.xl.formula_ast_cache["sheet1"].contains_key(&(1, 1)));
     vm.cells_mut().remove(&(1, 1));
     vm.recalculate_all().unwrap();
-    assert!(!vm.formula_ast_cache["sheet1"].contains_key(&(1, 1)));
+    assert!(!vm.xl.formula_ast_cache["sheet1"].contains_key(&(1, 1)));
 }
 
 // ── P1 remainder: sort_range_on_sheet (extracted from Stmt::RangeSort) ──
@@ -8951,7 +9065,8 @@ fn run_sub_multi_with_events_selects_change_handler_by_sheet_code_name() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Input");
     vm.set_active_sheet("Input").unwrap();
-    vm.sheet_code_names
+    vm.xl
+        .sheet_code_names
         .insert("input".to_string(), "SheetModule".to_string());
     vm.run_sub_multi_with_events(&modules, "OtherModule.Main")
         .unwrap();
@@ -9198,7 +9313,7 @@ fn xls_defined_names_and_date_system_survive_a_save_as_xlsx() {
     let mut vm = Vm::new();
     vm.load_workbook_file(&fixture("rich.xls")).unwrap();
     assert_eq!(
-        vm.loaded_named_ranges.get("total").map(String::as_str),
+        vm.xl.loaded_named_ranges.get("total").map(String::as_str),
         Some("Main!$B$1")
     );
     let out = std::env::temp_dir().join(format!("elixcee_xls_names_{}.xlsx", std::process::id()));
@@ -9343,7 +9458,7 @@ fn populate_from_sheets_lowercases_a_mixed_case_sheet_name() {
     // survive into a loaded workbook whose real sheets are never named
     // "Sheet1" -- else the writer would carry it through as a genuine
     // extra empty sheet on save.
-    assert!(!vm.sheets.contains_key("sheet1"));
+    assert!(!vm.xl.sheets.contains_key("sheet1"));
 }
 
 #[test]
@@ -9406,7 +9521,7 @@ fn populate_from_sheets_does_not_leak_the_default_sheet1_when_absent() {
 
     let mut vm = Vm::new();
     assert!(
-        vm.sheets.contains_key("sheet1"),
+        vm.xl.sheets.contains_key("sheet1"),
         "sanity: default present before load"
     );
     let names = vm.populate_from_sheets(sheets);
@@ -9416,7 +9531,7 @@ fn populate_from_sheets_does_not_leak_the_default_sheet1_when_absent() {
         vm.sheet_names(),
         vec!["first".to_string(), "second".to_string()]
     );
-    assert!(!vm.sheets.contains_key("sheet1"));
+    assert!(!vm.xl.sheets.contains_key("sheet1"));
 }
 
 #[test]
@@ -9487,7 +9602,7 @@ fn defined_names_errors_if_the_loaded_source_file_is_no_longer_readable() {
     // Simulates the source file having been deleted/moved after loading
     // -- defined_names() re-reads the ZIP on every call rather than
     // caching, so this must surface as a clear error, not a silent [].
-    vm.loaded_workbook_path = Some("/nonexistent/path/does_not_exist.xlsx".to_string());
+    vm.xl.loaded_workbook_path = Some("/nonexistent/path/does_not_exist.xlsx".to_string());
     let err = vm.defined_names().unwrap_err();
     assert!(err.starts_with("cannot read"), "{:?}", err);
 }
@@ -9904,6 +10019,7 @@ fn range_copy_of_a_multi_area_source_populates_clipboard_areas_without_snapshott
     let mut vm = Vm::new();
     vm.run_sub(&prog, "mysub").unwrap();
     let clip = vm
+        .xl
         .clipboard
         .as_ref()
         .expect("Copy should have populated the clipboard");
@@ -10169,7 +10285,7 @@ fn areas_index_out_of_range_is_a_runtime_error() {
 #[test]
 fn specialcells_visible_excludes_a_hidden_row() {
     let mut vm = Vm::new();
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         "sheet1".to_string(),
         SheetVisibility {
             hidden_rows: vec![Interval { start: 2, end: 2 }],
@@ -10217,7 +10333,7 @@ fn specialcells_blanks_coalesces_adjacent_blank_cells() {
              n = blanks.Areas.Count\nEnd Sub\n",
     );
     assert_eq!(vm.variables["n"], Variant::Integer(1));
-    let ObjectRef::Range(blanks) = &vm.object_variables["blanks"] else {
+    let ObjectRef::Range(blanks) = &vm.vba.object_variables["blanks"] else {
         panic!("expected range");
     };
     assert_eq!(blanks.areas[0].start_row, 2);
@@ -10241,16 +10357,18 @@ fn specialcells_validation_format_conditions_and_comments_use_loaded_metadata() 
     same.raw_span.clear();
     let mut different = sample_dv_rule(vec![((2, 1), (2, 1))]);
     different.validation_type = "whole".to_string();
-    vm.data_validations
+    vm.xl
+        .data_validations
         .insert("sheet1".to_string(), vec![same, different]);
-    vm.conditional_format_ranges.insert(
+    vm.xl.conditional_format_ranges.insert(
         "sheet1".to_string(),
         vec![
             vec![((1, 1), (1, 1)), ((3, 1), (3, 1))],
             vec![((2, 1), (2, 1))],
         ],
     );
-    vm.comment_cells
+    vm.xl
+        .comment_cells
         .insert("sheet1".to_string(), HashSet::from([(2, 1), (3, 1)]));
     let prog = parser::parse(
             "Sub MySub()\n    Set allDv = Range(\"A1:A3\").SpecialCells(xlCellTypeAllValidation)\n    \
@@ -10519,7 +10637,7 @@ fn sheets_delete_is_blocked_on_a_protected_sheet() {
 /// way a real `.xlsx`/`.ods` reader would via `populate_from_sheets`.
 fn vm_with_merge(sheet: &str, rect: MergeRect) -> Vm {
     let mut vm = Vm::new();
-    vm.merged_ranges.insert(sheet.to_string(), vec![rect]);
+    vm.xl.merged_ranges.insert(sheet.to_string(), vec![rect]);
     vm
 }
 
@@ -10625,7 +10743,7 @@ fn matching_merge_layouts_on_both_sides_paste_cleanly() {
     // has a merged first row at the same relative position (E1:G1) —
     // identical layouts must not be flagged as a mismatch.
     let mut vm = Vm::new();
-    vm.merged_ranges.insert(
+    vm.xl.merged_ranges.insert(
         "sheet1".to_string(),
         vec![((1, 1), (1, 3)), ((1, 5), (1, 7))],
     );
@@ -10651,7 +10769,7 @@ fn matching_merge_layouts_paste_cleanly_with_transpose() {
     // merge's relative coordinates before comparing — a naive
     // non-transposed comparison would flag this as a mismatch instead.
     let mut vm = Vm::new();
-    vm.merged_ranges.insert(
+    vm.xl.merged_ranges.insert(
         "sheet1".to_string(),
         vec![((1, 2), (1, 3)), ((2, 5), (3, 5))],
     );
@@ -10728,7 +10846,7 @@ fn merge_cells_rejects_a_range_that_overlaps_an_existing_merge() {
     let mut vm = vm_with_merge("sheet1", ((1, 2), (1, 4))); // B1:D1
     let err = vm.merge_cells("sheet1", 1, 3, 2, 5).unwrap_err(); // C1:E2 overlaps
     assert!(err.contains("overlap"), "{:?}", err);
-    assert_eq!(vm.merged_ranges.get("sheet1").unwrap().len(), 1); // rejected merge not added
+    assert_eq!(vm.xl.merged_ranges.get("sheet1").unwrap().len(), 1); // rejected merge not added
 }
 
 #[test]
@@ -10736,7 +10854,7 @@ fn merge_cells_allows_a_non_overlapping_second_merge_on_the_same_sheet() {
     let mut vm = vm_with_merge("sheet1", ((1, 2), (1, 4))); // B1:D1
     vm.merge_cells("sheet1", 3, 1, 3, 2).unwrap(); // A3:B3, no overlap
     assert_eq!(
-        vm.merged_ranges.get("sheet1").unwrap(),
+        vm.xl.merged_ranges.get("sheet1").unwrap(),
         &vec![((1, 2), (1, 4)), ((3, 1), (3, 2))]
     );
 }
@@ -10758,7 +10876,7 @@ fn merge_cells_does_not_touch_existing_cell_values_in_the_covered_range() {
 fn unmerge_cells_removes_an_exact_match() {
     let mut vm = vm_with_merge("sheet1", ((1, 2), (1, 4))); // B1:D1
     vm.unmerge_cells("sheet1", 1, 2, 1, 4).unwrap();
-    assert!(vm.merged_ranges.get("sheet1").unwrap().is_empty());
+    assert!(vm.xl.merged_ranges.get("sheet1").unwrap().is_empty());
 }
 
 #[test]
@@ -10773,7 +10891,7 @@ fn unmerge_cells_errors_on_a_partial_overlap_that_is_not_an_exact_match() {
     let mut vm = vm_with_merge("sheet1", ((1, 2), (1, 4))); // B1:D1
     let err = vm.unmerge_cells("sheet1", 1, 2, 1, 3).unwrap_err(); // B1:C1, not exact
     assert!(err.contains("no merge found"), "{:?}", err);
-    assert_eq!(vm.merged_ranges.get("sheet1").unwrap().len(), 1); // original merge untouched
+    assert_eq!(vm.xl.merged_ranges.get("sheet1").unwrap().len(), 1); // original merge untouched
 }
 
 // ── Milestone B7b: hidden row/column metadata foundation ────────────────
@@ -10909,7 +11027,7 @@ fn hidden_cells_observation_is_none_when_nothing_was_copied() {
 
 fn vm_with_hidden_rows(sheet: &str, hidden_rows: Vec<Interval>) -> Vm {
     let mut vm = Vm::new();
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         sheet.to_string(),
         SheetVisibility {
             hidden_rows,
@@ -10921,7 +11039,7 @@ fn vm_with_hidden_rows(sheet: &str, hidden_rows: Vec<Interval>) -> Vm {
 
 fn vm_with_hidden_columns(sheet: &str, hidden_columns: Vec<Interval>) -> Vm {
     let mut vm = Vm::new();
-    vm.sheet_visibility.insert(
+    vm.xl.sheet_visibility.insert(
         sheet.to_string(),
         SheetVisibility {
             hidden_rows: Vec::new(),
@@ -10950,7 +11068,7 @@ fn set_row_hidden_true_on_an_unhidden_row_adds_a_new_single_unit_interval() {
     let mut vm = Vm::new();
     vm.set_row_hidden_on_sheet("sheet1", 5, true);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![Interval { start: 5, end: 5 }]
     );
 }
@@ -10960,7 +11078,7 @@ fn set_row_hidden_true_on_an_already_hidden_row_is_a_no_op_not_a_duplicate() {
     let mut vm = vm_with_hidden_rows("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_row_hidden_on_sheet("sheet1", 5, true);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![Interval { start: 1, end: 10 }]
     );
 }
@@ -10970,7 +11088,7 @@ fn set_row_hidden_false_removes_a_single_unit_interval_entirely() {
     let mut vm = vm_with_hidden_rows("sheet1", vec![Interval { start: 5, end: 5 }]);
     vm.set_row_hidden_on_sheet("sheet1", 5, false);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![]
     );
 }
@@ -10980,7 +11098,7 @@ fn set_row_hidden_false_splits_a_multi_unit_interval_at_the_start() {
     let mut vm = vm_with_hidden_rows("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_row_hidden_on_sheet("sheet1", 1, false);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![Interval { start: 2, end: 10 }]
     );
 }
@@ -10990,7 +11108,7 @@ fn set_row_hidden_false_splits_a_multi_unit_interval_at_the_end() {
     let mut vm = vm_with_hidden_rows("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_row_hidden_on_sheet("sheet1", 10, false);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![Interval { start: 1, end: 9 }]
     );
 }
@@ -11000,7 +11118,7 @@ fn set_row_hidden_false_splits_a_multi_unit_interval_in_the_middle() {
     let mut vm = vm_with_hidden_rows("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_row_hidden_on_sheet("sheet1", 5, false);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_rows,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_rows,
         vec![
             Interval { start: 1, end: 4 },
             Interval { start: 6, end: 10 }
@@ -11012,7 +11130,7 @@ fn set_row_hidden_false_splits_a_multi_unit_interval_in_the_middle() {
 fn set_row_hidden_false_on_an_already_visible_row_does_not_create_a_stray_sheet_visibility_entry() {
     let mut vm = Vm::new();
     vm.set_row_hidden_on_sheet("sheet1", 5, false);
-    assert!(!vm.sheet_visibility.contains_key("sheet1"));
+    assert!(!vm.xl.sheet_visibility.contains_key("sheet1"));
 }
 
 #[test]
@@ -11020,7 +11138,7 @@ fn set_row_hidden_on_sheet_does_not_affect_a_different_sheet_or_change_active_sh
     let mut vm = Vm::new(); // active sheet is "sheet1"
     vm.set_row_hidden_on_sheet("other", 5, true);
     assert_eq!(vm.active_sheet, "sheet1");
-    assert!(!vm.sheet_visibility.contains_key("sheet1"));
+    assert!(!vm.xl.sheet_visibility.contains_key("sheet1"));
     assert_eq!(vm.hidden_rows_on_sheet("other"), vec![5]);
 }
 
@@ -11038,7 +11156,7 @@ fn set_column_hidden_true_on_an_already_hidden_column_is_a_no_op_not_a_duplicate
     let mut vm = vm_with_hidden_columns("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_column_hidden_on_sheet("sheet1", 5, true);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_columns,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_columns,
         vec![Interval { start: 1, end: 10 }]
     );
 }
@@ -11048,7 +11166,7 @@ fn set_column_hidden_false_splits_a_multi_unit_interval_in_the_middle() {
     let mut vm = vm_with_hidden_columns("sheet1", vec![Interval { start: 1, end: 10 }]);
     vm.set_column_hidden_on_sheet("sheet1", 5, false);
     assert_eq!(
-        vm.sheet_visibility.get("sheet1").unwrap().hidden_columns,
+        vm.xl.sheet_visibility.get("sheet1").unwrap().hidden_columns,
         vec![
             Interval { start: 1, end: 4 },
             Interval { start: 6, end: 10 }
@@ -11061,7 +11179,7 @@ fn set_column_hidden_false_on_an_already_visible_column_does_not_create_a_stray_
  {
     let mut vm = Vm::new();
     vm.set_column_hidden_on_sheet("sheet1", 5, false);
-    assert!(!vm.sheet_visibility.contains_key("sheet1"));
+    assert!(!vm.xl.sheet_visibility.contains_key("sheet1"));
 }
 
 // ── Phase 2C: Mod / \ / ^ / infix And Or Xor Not ─────────────────────────
@@ -11521,14 +11639,17 @@ fn collection_aliases_share_mutations_and_clearing_one_alias_keeps_the_other_liv
     ));
     assert_eq!(vm.variables["seenthrougha"], Variant::Integer(42));
     assert_eq!(vm.variables["stilllive"], Variant::Integer(1));
-    assert_eq!(vm.collections.len(), 1);
+    assert_eq!(vm.vba.collections.len(), 1);
 }
 
 #[test]
 fn dim_as_collection_starts_as_nothing() {
     let vm = run("Sub MySub()\n    Dim items As Collection\n    x = (items Is Nothing)\nEnd Sub\n");
     assert_eq!(vm.variables["x"], Variant::Boolean(true));
-    assert_eq!(vm.object_variables.get("items"), Some(&ObjectRef::Nothing));
+    assert_eq!(
+        vm.vba.object_variables.get("items"),
+        Some(&ObjectRef::Nothing)
+    );
 }
 
 #[test]
@@ -11586,7 +11707,7 @@ fn collection_last_alias_reassignment_reclaims_storage() {
         "    Set items = Nothing\n",
         "End Sub\n",
     ));
-    assert!(vm.collections.is_empty());
+    assert!(vm.vba.collections.is_empty());
 }
 
 #[test]
@@ -11603,8 +11724,8 @@ fn collection_storage_is_isolated_by_vm_fork() {
 
     let id = vm.collection_id("items").unwrap();
     let fork_id = fork.collection_id("items").unwrap();
-    assert_eq!(vm.collections[&id].items.len(), 1);
-    assert_eq!(fork.collections[&fork_id].items.len(), 2);
+    assert_eq!(vm.vba.collections[&id].items.len(), 1);
+    assert_eq!(fork.vba.collections[&fork_id].items.len(), 2);
 }
 
 #[test]
@@ -11657,7 +11778,7 @@ fn collection_can_hold_another_collection_after_the_original_alias_is_cleared() 
         "End Sub\n",
     ));
     assert_eq!(vm.variables["result"], Variant::Integer(2));
-    assert_eq!(vm.collections.len(), 2);
+    assert_eq!(vm.vba.collections.len(), 2);
 }
 
 #[test]
@@ -11825,7 +11946,7 @@ fn class_instance_methods_with_and_collection_preserve_identity() {
     assert_eq!(vm.variables["iterated"], Variant::Integer(15));
     assert_eq!(vm.variables["inside"], Variant::Integer(19));
     assert_eq!(vm.variables["result"], Variant::Integer(19));
-    assert_eq!(vm.class_instances.len(), 1);
+    assert_eq!(vm.vba.class_instances.len(), 1);
 }
 
 #[test]
@@ -11847,8 +11968,8 @@ fn class_instance_is_reclaimed_after_collection_and_alias_release() {
     ];
     let mut vm = Vm::new();
     vm.run_sub_multi(&modules, "Main").unwrap();
-    assert!(vm.class_instances.is_empty());
-    assert!(vm.collections.is_empty());
+    assert!(vm.vba.class_instances.is_empty());
+    assert!(vm.vba.collections.is_empty());
 }
 
 #[test]
@@ -11909,7 +12030,7 @@ fn with_keeps_collection_live_after_its_variable_is_cleared_then_reclaims_it() {
         "End Sub\n",
     ));
     assert_eq!(vm.variables["observed"], Variant::Integer(1));
-    assert!(vm.collections.is_empty());
+    assert!(vm.vba.collections.is_empty());
 }
 
 #[test]
@@ -11921,7 +12042,7 @@ fn unreachable_self_referential_collection_cycle_is_reclaimed() {
         "    Set items = Nothing\n",
         "End Sub\n",
     ));
-    assert!(vm.collections.is_empty());
+    assert!(vm.vba.collections.is_empty());
 }
 
 #[test]
@@ -11983,7 +12104,7 @@ fn run_err(code: &str) -> String {
 #[test]
 fn dim_as_range_registers_an_unset_object_variable() {
     let vm = run("Sub MySub()\n    Dim r As Range\nEnd Sub\n");
-    assert_eq!(vm.object_variables.get("r"), Some(&ObjectRef::Nothing));
+    assert_eq!(vm.vba.object_variables.get("r"), Some(&ObjectRef::Nothing));
 }
 
 #[test]
@@ -12001,7 +12122,7 @@ fn standard_module_object_variable_can_qualify_worksheet_and_range() {
     vm.run_sub(&program, "Main").unwrap();
     assert_eq!(vm.variables["result"], Variant::Integer(7));
     assert!(matches!(
-        vm.module_object_variables.values().next(),
+        vm.vba.module_object_variables.values().next(),
         Some(ObjectRef::Worksheet(_))
     ));
 }
@@ -12173,9 +12294,9 @@ fn set_nothing_clears_only_that_variable_not_an_alias() {
              Dim r2 As Range\n    Set r = Range(\"B1\")\n    Set r2 = r\n    \
              Set r = Nothing\n    x = r2.Value\nEnd Sub\n",
     );
-    assert_eq!(vm.object_variables.get("r"), Some(&ObjectRef::Nothing));
+    assert_eq!(vm.vba.object_variables.get("r"), Some(&ObjectRef::Nothing));
     assert!(matches!(
-        vm.object_variables.get("r2"),
+        vm.vba.object_variables.get("r2"),
         Some(ObjectRef::Range(_))
     ));
     assert_eq!(vm.variables["x"], Variant::Integer(42));
@@ -12200,7 +12321,7 @@ fn a_scalar_variable_never_acquires_object_state() {
     // Nothing-tracking must not leak into the scalar path.
     let vm = run("Sub MySub()\n    Dim x As Long\n    x = 5\n    x = x + 1\nEnd Sub\n");
     assert_eq!(vm.variables["x"], Variant::Integer(6));
-    assert!(!vm.object_variables.contains_key("x"));
+    assert!(!vm.vba.object_variables.contains_key("x"));
 }
 
 #[test]
@@ -12369,7 +12490,7 @@ fn worksheet_and_workbook_core_members_work_through_direct_and_object_references
     .unwrap();
     let mut vm = Vm::new();
     vm.ensure_sheet("Data");
-    vm.loaded_workbook_name = Some("Book.xlsm".to_string());
+    vm.xl.loaded_workbook_name = Some("Book.xlsm".to_string());
     vm.run_sub(&program, "MySub").unwrap();
 
     assert_eq!(vm.variables["directname"], Variant::Str("Data".into()));
@@ -12444,7 +12565,7 @@ fn three_levels_of_nested_with_restore_each_outer_target() {
 fn the_with_stack_is_empty_again_after_a_block_completes() {
     let vm =
         run("Sub MySub()\n    With Range(\"A1\")\n        .Value = 1\n    End With\nEnd Sub\n");
-    assert!(vm.with_stack.is_empty());
+    assert!(vm.vba.with_stack.is_empty());
 }
 
 #[test]
@@ -12455,7 +12576,7 @@ fn the_with_stack_does_not_leak_after_an_exit_sub_inside_a_with_body() {
         "Sub MySub()\n    With Range(\"A1\")\n        .Value = 1\n        Exit Sub\n    \
              End With\nEnd Sub\n",
     );
-    assert!(vm.with_stack.is_empty());
+    assert!(vm.vba.with_stack.is_empty());
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
 }
 
@@ -12467,7 +12588,7 @@ fn the_with_stack_does_not_leak_after_a_runtime_error_inside_a_with_body() {
     .unwrap();
     let mut vm = Vm::new();
     assert!(vm.run_sub(&prog, "mysub").is_err());
-    assert!(vm.with_stack.is_empty());
+    assert!(vm.vba.with_stack.is_empty());
 }
 
 #[test]
@@ -13052,6 +13173,7 @@ fn read_rect_sparse_cache_keeps_empty_tiles_without_value_arrays() {
     vm.write_rect("sheet1", (2, 2), &[vec![Variant::Integer(7)]]);
     let _ = vm.read_rect("sheet1", 1, 1, 64, 64);
     let cache = vm
+        .xl
         .cell_tile_cache
         .lock()
         .expect("cell tile cache mutex poisoned");
@@ -13084,6 +13206,7 @@ fn read_rect_beyond_tile_cache_limit_uses_uncached_path() {
     let rect = vm.read_rect("sheet1", 1, 1, 544, 544);
     assert_eq!(rect[0][0], Variant::Integer(1));
     let cache = vm
+        .xl
         .cell_tile_cache
         .lock()
         .expect("cell tile cache mutex poisoned");
@@ -13106,6 +13229,7 @@ fn read_rect_tile_cache_evicts_the_least_recently_used_tile() {
         258 * CELL_TILE_SIZE,
     );
     let cache = vm
+        .xl
         .cell_tile_cache
         .lock()
         .expect("cell tile cache mutex poisoned");
@@ -13161,7 +13285,7 @@ fn write_rect_into_a_protected_sheet_does_not_error() {
     // injects `protected_sheets` directly, the same way merge/hidden-row
     // tests inject state with no VBA syntax to create it.
     let mut vm = Vm::new();
-    vm.protected_sheets.insert("sheet1".to_string());
+    vm.xl.protected_sheets.insert("sheet1".to_string());
     vm.write_rect("sheet1", (1, 1), &[vec![Variant::Integer(1)]]);
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));
 }
@@ -13351,11 +13475,12 @@ fn sample_table(ref_range: MergeRect) -> TableDef {
 #[test]
 fn insert_rows_on_sheet_shifts_a_tables_ref_below_the_insertion_point() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((10, 1), (13, 3)))]);
     vm.insert_rows_on_sheet("sheet1", 5, 2).unwrap();
     assert_eq!(
-        vm.tables.get("sheet1").unwrap()[0].ref_range,
+        vm.xl.tables.get("sheet1").unwrap()[0].ref_range,
         ((12, 1), (15, 3))
     );
 }
@@ -13369,9 +13494,9 @@ fn insert_rows_on_sheet_shifts_a_tables_nested_auto_filter_ref_too() {
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 3)));
     t.auto_filter_ref = Some(((1, 1), (4, 3)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
-    let shifted = &vm.tables.get("sheet1").unwrap()[0];
+    let shifted = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(shifted.ref_range, ((3, 1), (6, 3)));
     assert_eq!(shifted.auto_filter_ref, Some(((3, 1), (6, 3))));
 }
@@ -13386,9 +13511,9 @@ fn insert_rows_on_sheet_records_a_persistable_edit_for_the_shifted_table() {
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 3)));
     t.auto_filter_ref = Some(((1, 1), (4, 3)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
-    let edits = &vm.tables.get("sheet1").unwrap()[0].pending_edits;
+    let edits = &vm.xl.tables.get("sheet1").unwrap()[0].pending_edits;
     assert!(
         edits
             .iter()
@@ -13404,7 +13529,8 @@ fn insert_rows_on_sheet_records_a_persistable_edit_for_the_shifted_table() {
 #[test]
 fn edit_table_on_sheet_renames_resizes_restyles_and_toggles_totals_row() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.edit_table_on_sheet(
         "sheet1",
@@ -13417,7 +13543,7 @@ fn edit_table_on_sheet_renames_resizes_restyles_and_toggles_totals_row() {
         &[],
     )
     .unwrap();
-    let t = &vm.tables.get("sheet1").unwrap()[0];
+    let t = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(t.display_name, "Renamed");
     assert_eq!(t.ref_range, ((1, 1), (5, 3)));
     assert_eq!(t.style_name.as_deref(), Some("TableStyleLight1"));
@@ -13429,7 +13555,8 @@ fn edit_table_on_sheet_renames_resizes_restyles_and_toggles_totals_row() {
 #[test]
 fn edit_table_on_sheet_rejects_an_unknown_table_name() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     let err = vm
         .edit_table_on_sheet("sheet1", "NoSuchTable", None, None, None, None, &[], &[])
@@ -13440,7 +13567,8 @@ fn edit_table_on_sheet_rejects_an_unknown_table_name() {
 #[test]
 fn edit_table_on_sheet_add_column_appends_and_widens_ref() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.edit_table_on_sheet(
         "sheet1",
@@ -13453,7 +13581,7 @@ fn edit_table_on_sheet_add_column_appends_and_widens_ref() {
         &[],
     )
     .unwrap();
-    let t = &vm.tables.get("sheet1").unwrap()[0];
+    let t = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(t.ref_range, ((1, 1), (4, 4)));
     assert_eq!(t.columns.len(), 1);
     assert_eq!(t.columns[0].name, "Total");
@@ -13471,7 +13599,7 @@ fn edit_table_on_sheet_add_column_appends_and_widens_ref() {
 #[test]
 fn structured_formula_follows_a_table_column_after_column_removal() {
     let mut vm = Vm::new();
-    vm.tables.insert(
+    vm.xl.tables.insert(
         "sheet1".to_string(),
         vec![table_with_columns(&["A", "B", "C"], ((1, 1), (3, 3)))],
     );
@@ -13499,7 +13627,7 @@ fn structured_formula_follows_a_table_column_after_column_removal() {
             },
         );
     }
-    vm.workbook_formula_structure_dirty = true;
+    vm.xl.workbook_formula_structure_dirty = true;
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 5), Variant::Integer(15));
     vm.edit_table_on_sheet(
@@ -13538,7 +13666,7 @@ fn edit_table_on_sheet_remove_column_deletes_cells_and_shifts_the_rest_left() {
     // MIDDLE column "B" -- the tricky case: column C's data must shift into B's old
     // slot, formula and all, not just its resolved value.
     let mut vm = Vm::new();
-    vm.tables.insert(
+    vm.xl.tables.insert(
         "sheet1".to_string(),
         vec![table_with_columns(&["A", "B", "C"], ((1, 1), (2, 3)))],
     );
@@ -13570,7 +13698,7 @@ fn edit_table_on_sheet_remove_column_deletes_cells_and_shifts_the_rest_left() {
         &["B".to_string()],
     )
     .unwrap();
-    let t = &vm.tables.get("sheet1").unwrap()[0];
+    let t = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(t.ref_range, ((1, 1), (2, 2)));
     assert_eq!(
         t.columns
@@ -13601,7 +13729,7 @@ fn edit_table_on_sheet_remove_column_leaves_a_legitimately_blank_cell_alone_mid_
     // empty," which would stop early on a genuinely blank cell inside the table's
     // own data instead of continuing to the table's real right edge.
     let mut vm = Vm::new();
-    vm.tables.insert(
+    vm.xl.tables.insert(
         "sheet1".to_string(),
         vec![table_with_columns(&["A", "B", "C", "D"], ((1, 1), (2, 4)))],
     );
@@ -13639,7 +13767,7 @@ fn edit_table_on_sheet_remove_column_leaves_a_legitimately_blank_cell_alone_mid_
 #[test]
 fn edit_table_on_sheet_rejects_removing_an_unknown_column_without_touching_anything() {
     let mut vm = Vm::new();
-    vm.tables.insert(
+    vm.xl.tables.insert(
         "sheet1".to_string(),
         vec![table_with_columns(&["A", "B"], ((1, 1), (2, 2)))],
     );
@@ -13657,7 +13785,10 @@ fn edit_table_on_sheet_rejects_removing_an_unknown_column_without_touching_anyth
         .unwrap_err();
     assert!(err.contains("NoSuchColumn"));
     // All-or-nothing: the rename in the same call must not have partially applied.
-    assert_eq!(vm.tables.get("sheet1").unwrap()[0].display_name, "Table1");
+    assert_eq!(
+        vm.xl.tables.get("sheet1").unwrap()[0].display_name,
+        "Table1"
+    );
 }
 
 #[test]
@@ -13673,7 +13804,7 @@ fn create_table_on_sheet_derives_columns_from_the_header_row_and_defaults_names(
     );
     vm.create_table_on_sheet("sheet1", ((1, 1), (2, 2)), Some("Table1"), None, None)
         .unwrap();
-    let t = &vm.tables.get("sheet1").unwrap()[0];
+    let t = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(t.name, "Table1");
     // display_name defaults to name when only name is given.
     assert_eq!(t.display_name, "Table1");
@@ -13696,7 +13827,7 @@ fn create_table_on_sheet_defaults_name_from_display_name_when_only_display_name_
     vm.write_rect("sheet1", (1, 1), &[vec![Variant::Str("Col".into())]]);
     vm.create_table_on_sheet("sheet1", ((1, 1), (1, 1)), None, Some("Shown"), None)
         .unwrap();
-    let t = &vm.tables.get("sheet1").unwrap()[0];
+    let t = &vm.xl.tables.get("sheet1").unwrap()[0];
     assert_eq!(t.name, "Shown");
     assert_eq!(t.display_name, "Shown");
 }
@@ -13709,7 +13840,7 @@ fn create_table_on_sheet_rejects_when_neither_name_nor_display_name_is_given() {
         .create_table_on_sheet("sheet1", ((1, 1), (1, 1)), None, None, None)
         .unwrap_err();
     assert!(err.contains("name"));
-    assert!(vm.tables.get("sheet1").is_none_or(|t| t.is_empty()));
+    assert!(vm.xl.tables.get("sheet1").is_none_or(|t| t.is_empty()));
 }
 
 #[test]
@@ -13724,13 +13855,14 @@ fn create_table_on_sheet_rejects_a_blank_header_cell() {
         .create_table_on_sheet("sheet1", ((1, 1), (2, 2)), Some("T"), None, None)
         .unwrap_err();
     assert!(err.contains("blank"));
-    assert!(vm.tables.get("sheet1").is_none_or(|t| t.is_empty()));
+    assert!(vm.xl.tables.get("sheet1").is_none_or(|t| t.is_empty()));
 }
 
 #[test]
 fn create_table_on_sheet_rejects_a_ref_overlapping_an_existing_table() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.write_rect("sheet1", (2, 5), &[vec![Variant::Str("X".into())]]);
     let err = vm
@@ -13738,28 +13870,30 @@ fn create_table_on_sheet_rejects_a_ref_overlapping_an_existing_table() {
         .unwrap_err();
     assert!(err.contains("overlap"));
     // The would-be-overlapping table must not have been added.
-    assert_eq!(vm.tables.get("sheet1").unwrap().len(), 1);
+    assert_eq!(vm.xl.tables.get("sheet1").unwrap().len(), 1);
 }
 
 #[test]
 fn create_table_on_sheet_allows_a_non_overlapping_second_table_on_the_same_sheet() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.write_rect("sheet1", (1, 5), &[vec![Variant::Str("X".into())]]);
     vm.create_table_on_sheet("sheet1", ((1, 5), (1, 5)), Some("T2"), None, None)
         .unwrap();
-    assert_eq!(vm.tables.get("sheet1").unwrap().len(), 2);
+    assert_eq!(vm.xl.tables.get("sheet1").unwrap().len(), 2);
 }
 
 #[test]
 fn insert_cols_on_sheet_shifts_a_tables_ref_on_the_column_axis_only() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 5), (4, 7)))]);
     vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
     assert_eq!(
-        vm.tables.get("sheet1").unwrap()[0].ref_range,
+        vm.xl.tables.get("sheet1").unwrap()[0].ref_range,
         ((1, 6), (4, 8))
     );
 }
@@ -13767,21 +13901,23 @@ fn insert_cols_on_sheet_shifts_a_tables_ref_on_the_column_axis_only() {
 #[test]
 fn delete_rows_on_sheet_drops_a_table_whose_range_collapses_entirely() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((3, 1), (4, 2)))]);
     vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
-    assert!(vm.tables.get("sheet1").unwrap().is_empty());
+    assert!(vm.xl.tables.get("sheet1").unwrap().is_empty());
 }
 
 #[test]
 fn insert_rows_on_sheet_never_shifts_a_table_on_a_different_sheet() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Other");
-    vm.tables
+    vm.xl
+        .tables
         .insert("other".to_string(), vec![sample_table(((10, 1), (13, 3)))]);
     vm.insert_rows_on_sheet("sheet1", 1, 5).unwrap();
     assert_eq!(
-        vm.tables.get("other").unwrap()[0].ref_range,
+        vm.xl.tables.get("other").unwrap()[0].ref_range,
         ((10, 1), (13, 3))
     );
 }
@@ -13814,7 +13950,7 @@ fn populate_from_sheets_threads_tables_into_the_vm() {
     }];
     let mut vm = Vm::new();
     vm.populate_from_sheets(sheets);
-    let tables = vm.tables.get("sheet1").unwrap();
+    let tables = vm.xl.tables.get("sheet1").unwrap();
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].name, "Table1");
 }
@@ -13847,37 +13983,40 @@ fn populate_from_sheets_does_not_create_a_tables_entry_when_a_sheet_has_none() {
     }];
     let mut vm = Vm::new();
     vm.populate_from_sheets(sheets);
-    assert!(!vm.tables.contains_key("sheet1"));
+    assert!(!vm.xl.tables.contains_key("sheet1"));
 }
 
 #[test]
 fn rename_sheet_rekeys_tables() {
     let mut vm = Vm::new(); // "sheet1" is active by default
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
-    assert!(!vm.tables.contains_key("sheet1"));
-    assert_eq!(vm.tables.get("renamed").unwrap().len(), 1);
+    assert!(!vm.xl.tables.contains_key("sheet1"));
+    assert_eq!(vm.xl.tables.get("renamed").unwrap().len(), 1);
 }
 
 #[test]
 fn delete_sheet_clears_tables_on_a_non_active_sheet() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Extra");
-    vm.tables
+    vm.xl
+        .tables
         .insert("extra".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.delete_sheet("Extra").unwrap();
-    assert!(!vm.tables.contains_key("extra"));
+    assert!(!vm.xl.tables.contains_key("extra"));
 }
 
 #[test]
 fn copy_sheet_copies_tables_and_leaves_the_source_untouched() {
     let mut vm = Vm::new();
-    vm.tables
+    vm.xl
+        .tables
         .insert("sheet1".to_string(), vec![sample_table(((1, 1), (4, 3)))]);
     vm.copy_sheet("Sheet1", "Copy").unwrap();
-    assert_eq!(vm.tables.get("copy").unwrap().len(), 1);
-    assert_eq!(vm.tables.get("sheet1").unwrap().len(), 1);
+    assert_eq!(vm.xl.tables.get("copy").unwrap().len(), 1);
+    assert_eq!(vm.xl.tables.get("sheet1").unwrap().len(), 1);
 }
 
 // ── 0.16.0-C: data validation (add/remove/structural-edit shift) ────────
@@ -13942,8 +14081,8 @@ fn add_data_validation_on_sheet_returns_the_new_rules_index() {
     );
     assert_eq!(idx0, 0);
     assert_eq!(idx1, 1);
-    assert_eq!(vm.data_validations.get("sheet1").unwrap().len(), 2);
-    assert!(vm.data_validations_touched.contains("sheet1"));
+    assert_eq!(vm.xl.data_validations.get("sheet1").unwrap().len(), 2);
+    assert!(vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
@@ -13963,7 +14102,7 @@ fn add_data_validation_on_sheet_builds_a_raw_span_a_reader_can_parse_back() {
             ..sample_dv_spec("whole")
         },
     );
-    let rule = &vm.data_validations.get("sheet1").unwrap()[0];
+    let rule = &vm.xl.data_validations.get("sheet1").unwrap()[0];
     let reparsed = crate::reader::xlsx_data_validations(&format!(
         "<worksheet><dataValidations count=\"1\">{}</dataValidations></worksheet>",
         rule.raw_span
@@ -13980,7 +14119,7 @@ fn add_data_validation_on_sheet_builds_a_raw_span_a_reader_can_parse_back() {
 #[test]
 fn remove_data_validation_on_sheet_removes_the_given_index() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![
             sample_dv_rule(vec![((1, 1), (1, 1))]),
@@ -13988,36 +14127,36 @@ fn remove_data_validation_on_sheet_removes_the_given_index() {
         ],
     );
     vm.remove_data_validation_on_sheet("sheet1", 0).unwrap();
-    let remaining = vm.data_validations.get("sheet1").unwrap();
+    let remaining = vm.xl.data_validations.get("sheet1").unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].sqref, vec![((2, 1), (2, 1))]);
-    assert!(vm.data_validations_touched.contains("sheet1"));
+    assert!(vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
 fn remove_data_validation_on_sheet_errors_on_an_out_of_range_index() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
     );
     assert!(vm.remove_data_validation_on_sheet("sheet1", 5).is_err());
     // The one real rule is untouched by the failed attempt.
-    assert_eq!(vm.data_validations.get("sheet1").unwrap().len(), 1);
+    assert_eq!(vm.xl.data_validations.get("sheet1").unwrap().len(), 1);
 }
 
 #[test]
 fn shift_data_validations_for_structural_edit_shifts_sqref_and_marks_dirty() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((10, 5), (10, 5))])],
     );
     vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
-    let rules = vm.data_validations.get("sheet1").unwrap();
+    let rules = vm.xl.data_validations.get("sheet1").unwrap();
     assert_eq!(rules[0].sqref, vec![((12, 5), (12, 5))]);
     assert!(rules[0].dirty);
-    assert!(vm.data_validations_touched.contains("sheet1"));
+    assert!(vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
@@ -14026,39 +14165,39 @@ fn shift_data_validations_for_structural_edit_leaves_an_unaffected_rule_byte_ide
     // same "don't touch what didn't change" discipline as TableDef's own write path.
     let mut vm = Vm::new();
     let original_span = sample_dv_rule(vec![((1, 5), (1, 5))]).raw_span;
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((1, 5), (1, 5))])],
     );
     vm.insert_rows_on_sheet("sheet1", 100, 5).unwrap();
-    let rules = vm.data_validations.get("sheet1").unwrap();
+    let rules = vm.xl.data_validations.get("sheet1").unwrap();
     assert_eq!(rules[0].sqref, vec![((1, 5), (1, 5))]);
     assert!(!rules[0].dirty);
     assert_eq!(rules[0].raw_span, original_span);
-    assert!(!vm.data_validations_touched.contains("sheet1"));
+    assert!(!vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
 fn shift_data_validations_for_structural_edit_drops_a_rule_whose_sqref_fully_collapses() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((3, 1), (4, 1))])],
     );
     vm.delete_rows_on_sheet("sheet1", 1, 10).unwrap();
-    assert!(vm.data_validations.get("sheet1").unwrap().is_empty());
-    assert!(vm.data_validations_touched.contains("sheet1"));
+    assert!(vm.xl.data_validations.get("sheet1").unwrap().is_empty());
+    assert!(vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
 fn shift_data_validations_for_structural_edit_keeps_a_multi_area_rules_surviving_areas() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((1, 1), (1, 1)), ((3, 1), (4, 1))])],
     );
     vm.delete_rows_on_sheet("sheet1", 3, 10).unwrap();
-    let rules = vm.data_validations.get("sheet1").unwrap();
+    let rules = vm.xl.data_validations.get("sheet1").unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].sqref, vec![((1, 1), (1, 1))]);
 }
@@ -14066,30 +14205,30 @@ fn shift_data_validations_for_structural_edit_keeps_a_multi_area_rules_surviving
 #[test]
 fn rename_sheet_rekeys_data_validations_and_its_touched_marker() {
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
     );
-    vm.data_validations_touched.insert("sheet1".to_string());
+    vm.xl.data_validations_touched.insert("sheet1".to_string());
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
-    assert!(!vm.data_validations.contains_key("sheet1"));
-    assert_eq!(vm.data_validations.get("renamed").unwrap().len(), 1);
-    assert!(!vm.data_validations_touched.contains("sheet1"));
-    assert!(vm.data_validations_touched.contains("renamed"));
+    assert!(!vm.xl.data_validations.contains_key("sheet1"));
+    assert_eq!(vm.xl.data_validations.get("renamed").unwrap().len(), 1);
+    assert!(!vm.xl.data_validations_touched.contains("sheet1"));
+    assert!(vm.xl.data_validations_touched.contains("renamed"));
 }
 
 #[test]
 fn delete_sheet_clears_data_validations_on_a_non_active_sheet() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Extra");
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "extra".to_string(),
         vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
     );
-    vm.data_validations_touched.insert("extra".to_string());
+    vm.xl.data_validations_touched.insert("extra".to_string());
     vm.delete_sheet("Extra").unwrap();
-    assert!(!vm.data_validations.contains_key("extra"));
-    assert!(!vm.data_validations_touched.contains("extra"));
+    assert!(!vm.xl.data_validations.contains_key("extra"));
+    assert!(!vm.xl.data_validations_touched.contains("extra"));
 }
 
 #[test]
@@ -14098,15 +14237,15 @@ fn copy_sheet_copies_data_validations_and_marks_the_copy_touched() {
     // be marked touched unconditionally (see `copy_sheet`'s own doc comment) even
     // though the source sheet itself may be untouched.
     let mut vm = Vm::new();
-    vm.data_validations.insert(
+    vm.xl.data_validations.insert(
         "sheet1".to_string(),
         vec![sample_dv_rule(vec![((1, 1), (1, 1))])],
     );
     vm.copy_sheet("Sheet1", "Copy").unwrap();
-    assert_eq!(vm.data_validations.get("copy").unwrap().len(), 1);
-    assert_eq!(vm.data_validations.get("sheet1").unwrap().len(), 1);
-    assert!(vm.data_validations_touched.contains("copy"));
-    assert!(!vm.data_validations_touched.contains("sheet1"));
+    assert_eq!(vm.xl.data_validations.get("copy").unwrap().len(), 1);
+    assert_eq!(vm.xl.data_validations.get("sheet1").unwrap().len(), 1);
+    assert!(vm.xl.data_validations_touched.contains("copy"));
+    assert!(!vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 fn bare_autofilter(ref_range: MergeRect) -> AutoFilterDef {
@@ -14132,29 +14271,30 @@ fn add_autofilter_on_sheet_replaces_any_existing_one() {
     let mut vm = Vm::new();
     vm.add_autofilter_on_sheet("sheet1", ((1, 1), (10, 3)));
     vm.add_autofilter_on_sheet("sheet1", ((1, 1), (20, 5)));
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.ref_range, ((1, 1), (20, 5)));
     assert!(af.columns.is_empty());
-    assert!(vm.autofilters_touched.contains("sheet1"));
+    assert!(vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
 fn remove_autofilter_on_sheet_is_a_no_op_when_none_exists() {
     let mut vm = Vm::new();
     vm.remove_autofilter_on_sheet("sheet1");
-    assert!(!vm.autofilters_touched.contains("sheet1"));
+    assert!(!vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
 fn remove_autofilter_on_sheet_reveals_every_hidden_data_row_in_range() {
     let mut vm = Vm::new();
-    vm.autofilters
+    vm.xl
+        .autofilters
         .insert("sheet1".to_string(), bare_autofilter(((1, 1), (5, 1))));
     for row in 2..=5 {
         vm.set_row_hidden_on_sheet("sheet1", row, true);
     }
     vm.remove_autofilter_on_sheet("sheet1");
-    assert!(!vm.autofilters.contains_key("sheet1"));
+    assert!(!vm.xl.autofilters.contains_key("sheet1"));
     assert!(vm.hidden_rows_on_sheet("sheet1").is_empty());
 }
 
@@ -14185,7 +14325,7 @@ fn set_filter_column_on_sheet_replaces_existing_criteria_on_the_same_column() {
         .unwrap();
     vm.set_filter_column_on_sheet("sheet1", 0, FilterCriteria::Values(vec!["X".to_string()]))
         .unwrap();
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.columns.len(), 1);
     assert_eq!(
         af.columns[0].criteria,
@@ -14198,7 +14338,7 @@ fn set_table_filter_column_on_sheet_errors_without_an_autofilter() {
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 1)));
     t.auto_filter_ref = None;
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     assert!(
         vm.set_table_filter_column_on_sheet("sheet1", "Table1", 0, FilterCriteria::Blank)
             .is_err()
@@ -14210,7 +14350,7 @@ fn set_table_filter_column_on_sheet_errors_on_an_out_of_range_offset() {
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 3))); // 3 columns: offsets 0-2
     t.auto_filter_ref = Some(((1, 1), (4, 3)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     assert!(
         vm.set_table_filter_column_on_sheet("sheet1", "Table1", 3, FilterCriteria::Blank)
             .is_err()
@@ -14222,7 +14362,7 @@ fn set_table_filter_column_on_sheet_errors_on_an_unknown_table_name() {
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 1)));
     t.auto_filter_ref = Some(((1, 1), (4, 1)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     assert!(
         vm.set_table_filter_column_on_sheet("sheet1", "NoSuchTable", 0, FilterCriteria::Blank)
             .is_err()
@@ -14234,7 +14374,7 @@ fn set_table_filter_column_on_sheet_replaces_existing_criteria_on_the_same_colum
     let mut vm = Vm::new();
     let mut t = sample_table(((1, 1), (4, 1)));
     t.auto_filter_ref = Some(((1, 1), (4, 1)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.set_table_filter_column_on_sheet("sheet1", "Table1", 0, FilterCriteria::Blank)
         .unwrap();
     vm.set_table_filter_column_on_sheet(
@@ -14244,7 +14384,7 @@ fn set_table_filter_column_on_sheet_replaces_existing_criteria_on_the_same_colum
         FilterCriteria::Values(vec!["X".to_string()]),
     )
     .unwrap();
-    let cols = &vm.tables.get("sheet1").unwrap()[0].autofilter_columns;
+    let cols = &vm.xl.tables.get("sheet1").unwrap()[0].autofilter_columns;
     assert_eq!(cols.len(), 1);
     assert_eq!(
         cols[0].criteria,
@@ -14270,7 +14410,7 @@ fn set_table_filter_column_on_sheet_hides_rows_reusing_the_shared_evaluation_eng
     }
     let mut t = sample_table(((1, 1), (4, 1)));
     t.auto_filter_ref = Some(((1, 1), (4, 1)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.set_table_filter_column_on_sheet(
         "sheet1",
         "Table1",
@@ -14296,7 +14436,7 @@ fn clear_table_filter_column_on_sheet_removes_criteria_and_reevaluates() {
     }
     let mut t = sample_table(((1, 1), (3, 1)));
     t.auto_filter_ref = Some(((1, 1), (3, 1)));
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.set_table_filter_column_on_sheet(
         "sheet1",
         "Table1",
@@ -14309,7 +14449,7 @@ fn clear_table_filter_column_on_sheet_removes_criteria_and_reevaluates() {
         .unwrap();
     assert!(vm.hidden_rows_on_sheet("sheet1").is_empty());
     assert!(
-        vm.tables.get("sheet1").unwrap()[0]
+        vm.xl.tables.get("sheet1").unwrap()[0]
             .autofilter_columns
             .is_empty()
     );
@@ -14321,12 +14461,12 @@ fn shift_tables_for_structural_edit_renumbers_a_filter_columns_offset_on_column_
     let mut t = table_with_columns(&["A", "B", "C"], ((1, 1), (4, 3)));
     t.auto_filter_ref = Some(((1, 1), (4, 3)));
     t.autofilter_columns = vec![values_filter_column(1, &["X"])]; // column "B", offset 1
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     // Insert a column before B (at column 2) -- B's absolute column shifts right,
     // so its filter's relative offset should stay 1 relative to the unchanged ref
     // left edge, but the NEW column at offset 1 pushes the old B to offset 2.
     vm.insert_cols_on_sheet("sheet1", 2, 1).unwrap();
-    let cols = &vm.tables.get("sheet1").unwrap()[0].autofilter_columns;
+    let cols = &vm.xl.tables.get("sheet1").unwrap()[0].autofilter_columns;
     assert_eq!(cols.len(), 1);
     assert_eq!(cols[0].col_offset, 2);
 }
@@ -14337,10 +14477,10 @@ fn shift_tables_for_structural_edit_drops_a_filter_column_whose_own_column_is_de
     let mut t = table_with_columns(&["A", "B", "C"], ((1, 1), (4, 3)));
     t.auto_filter_ref = Some(((1, 1), (4, 3)));
     t.autofilter_columns = vec![values_filter_column(1, &["X"])]; // column "B"
-    vm.tables.insert("sheet1".to_string(), vec![t]);
+    vm.xl.tables.insert("sheet1".to_string(), vec![t]);
     vm.delete_cols_on_sheet("sheet1", 2, 1).unwrap(); // delete column B itself
     assert!(
-        vm.tables.get("sheet1").unwrap()[0]
+        vm.xl.tables.get("sheet1").unwrap()[0]
             .autofilter_columns
             .is_empty()
     );
@@ -14535,7 +14675,7 @@ fn reapply_autofilter_hide_state_top10_keeps_the_highest_n_values() {
 #[test]
 fn shift_autofilters_for_structural_edit_row_insert_shifts_ref_not_col_offset() {
     let mut vm = Vm::new();
-    vm.autofilters.insert(
+    vm.xl.autofilters.insert(
         "sheet1".to_string(),
         AutoFilterDef {
             ref_range: ((1, 1), (10, 3)),
@@ -14547,11 +14687,11 @@ fn shift_autofilters_for_structural_edit_row_insert_shifts_ref_not_col_offset() 
         formula::RefAxis::Row,
         formula::StructuralEdit::insert(formula::RefAxis::Row, 5, 2),
     );
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.ref_range, ((1, 1), (12, 3)));
     assert_eq!(af.columns[0].col_offset, 1);
     assert!(!af.columns[0].dirty);
-    assert!(vm.autofilters_touched.contains("sheet1"));
+    assert!(vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
@@ -14560,7 +14700,7 @@ fn shift_autofilters_for_structural_edit_col_insert_before_range_preserves_relat
     // every column's absolute position shift by the same delta, so relative
     // col_offset values must come out unchanged.
     let mut vm = Vm::new();
-    vm.autofilters.insert(
+    vm.xl.autofilters.insert(
         "sheet1".to_string(),
         AutoFilterDef {
             ref_range: ((1, 5), (10, 7)),
@@ -14572,7 +14712,7 @@ fn shift_autofilters_for_structural_edit_col_insert_before_range_preserves_relat
         formula::RefAxis::Col,
         formula::StructuralEdit::insert(formula::RefAxis::Col, 1, 2),
     );
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.ref_range, ((1, 7), (10, 9)));
     assert_eq!(af.columns[0].col_offset, 1);
 }
@@ -14583,7 +14723,7 @@ fn shift_autofilters_for_structural_edit_col_insert_inside_range_renumbers_offse
     // edge grows, the filtered column's absolute position moves right, so its
     // offset relative to the (unchanged) left edge must grow by the insert count.
     let mut vm = Vm::new();
-    vm.autofilters.insert(
+    vm.xl.autofilters.insert(
         "sheet1".to_string(),
         AutoFilterDef {
             ref_range: ((1, 1), (10, 3)),
@@ -14595,7 +14735,7 @@ fn shift_autofilters_for_structural_edit_col_insert_inside_range_renumbers_offse
         formula::RefAxis::Col,
         formula::StructuralEdit::insert(formula::RefAxis::Col, 2, 1),
     );
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.ref_range, ((1, 1), (10, 4)));
     assert_eq!(af.columns[0].col_offset, 3); // absolute col 4, ref c1 still 1
     assert!(af.columns[0].dirty);
@@ -14604,7 +14744,7 @@ fn shift_autofilters_for_structural_edit_col_insert_inside_range_renumbers_offse
 #[test]
 fn shift_autofilters_for_structural_edit_col_delete_drops_the_targeted_column() {
     let mut vm = Vm::new();
-    vm.autofilters.insert(
+    vm.xl.autofilters.insert(
         "sheet1".to_string(),
         AutoFilterDef {
             ref_range: ((1, 1), (10, 3)),
@@ -14619,7 +14759,7 @@ fn shift_autofilters_for_structural_edit_col_delete_drops_the_targeted_column() 
         formula::RefAxis::Col,
         formula::StructuralEdit::Delete { at: 2, count: 1 },
     );
-    let af = vm.autofilters.get("sheet1").unwrap();
+    let af = vm.xl.autofilters.get("sheet1").unwrap();
     assert_eq!(af.columns.len(), 1);
     assert_eq!(af.columns[0].col_offset, 0);
 }
@@ -14627,15 +14767,16 @@ fn shift_autofilters_for_structural_edit_col_delete_drops_the_targeted_column() 
 #[test]
 fn shift_autofilters_for_structural_edit_drops_the_whole_autofilter_when_ref_collapses() {
     let mut vm = Vm::new();
-    vm.autofilters
+    vm.xl
+        .autofilters
         .insert("sheet1".to_string(), bare_autofilter(((5, 1), (5, 3))));
     vm.shift_autofilters_for_structural_edit(
         "sheet1",
         formula::RefAxis::Row,
         formula::StructuralEdit::Delete { at: 5, count: 1 },
     );
-    assert!(!vm.autofilters.contains_key("sheet1"));
-    assert!(vm.autofilters_touched.contains("sheet1"));
+    assert!(!vm.xl.autofilters.contains_key("sheet1"));
+    assert!(vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
@@ -14644,36 +14785,39 @@ fn remove_sheet_clears_autofilters() {
     vm.ensure_sheet("Sheet1");
     vm.ensure_sheet("Sheet2");
     vm.active_sheet = "sheet2".to_string();
-    vm.autofilters
+    vm.xl
+        .autofilters
         .insert("sheet1".to_string(), bare_autofilter(((1, 1), (5, 1))));
-    vm.autofilters_touched.insert("sheet1".to_string());
+    vm.xl.autofilters_touched.insert("sheet1".to_string());
     vm.delete_sheet("Sheet1").unwrap();
-    assert!(!vm.autofilters.contains_key("sheet1"));
-    assert!(!vm.autofilters_touched.contains("sheet1"));
+    assert!(!vm.xl.autofilters.contains_key("sheet1"));
+    assert!(!vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
 fn rename_sheet_rekeys_autofilters() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Sheet1");
-    vm.autofilters
+    vm.xl
+        .autofilters
         .insert("sheet1".to_string(), bare_autofilter(((1, 1), (5, 1))));
-    vm.autofilters_touched.insert("sheet1".to_string());
+    vm.xl.autofilters_touched.insert("sheet1".to_string());
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
-    assert!(!vm.autofilters.contains_key("sheet1"));
-    assert!(vm.autofilters.contains_key("renamed"));
-    assert!(vm.autofilters_touched.contains("renamed"));
+    assert!(!vm.xl.autofilters.contains_key("sheet1"));
+    assert!(vm.xl.autofilters.contains_key("renamed"));
+    assert!(vm.xl.autofilters_touched.contains("renamed"));
 }
 
 #[test]
 fn copy_sheet_copies_autofilter_and_marks_touched() {
     let mut vm = Vm::new();
     vm.ensure_sheet("Sheet1");
-    vm.autofilters
+    vm.xl
+        .autofilters
         .insert("sheet1".to_string(), bare_autofilter(((1, 1), (5, 1))));
     vm.copy_sheet("Sheet1", "Copy").unwrap();
-    assert!(vm.autofilters.contains_key("copy"));
-    assert!(vm.autofilters_touched.contains("copy"));
+    assert!(vm.xl.autofilters.contains_key("copy"));
+    assert!(vm.xl.autofilters_touched.contains("copy"));
 }
 
 #[test]
@@ -14706,12 +14850,12 @@ fn populate_from_sheets_threads_autofilter_into_the_vm() {
     let mut vm = Vm::new();
     vm.populate_from_sheets(vec![sheet]);
     assert_eq!(
-        vm.autofilters.get("sheet1").unwrap().ref_range,
+        vm.xl.autofilters.get("sheet1").unwrap().ref_range,
         ((1, 1), (5, 1))
     );
     // Freshly loaded data is never pre-marked touched -- an untouched sheet must
     // pass through its original fragment byte-identical.
-    assert!(!vm.autofilters_touched.contains("sheet1"));
+    assert!(!vm.xl.autofilters_touched.contains("sheet1"));
 }
 
 #[test]
@@ -14743,12 +14887,12 @@ fn populate_from_sheets_threads_data_validations_into_the_vm() {
     sheet.data_validations[0].dirty = false;
     let mut vm = Vm::new();
     vm.populate_from_sheets(vec![sheet]);
-    let rules = vm.data_validations.get("sheet1").unwrap();
+    let rules = vm.xl.data_validations.get("sheet1").unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].validation_type, "list");
     // Freshly loaded data is never pre-marked touched -- an untouched sheet must
     // pass through its original fragment byte-identical.
-    assert!(!vm.data_validations_touched.contains("sheet1"));
+    assert!(!vm.xl.data_validations_touched.contains("sheet1"));
 }
 
 #[test]
@@ -14816,7 +14960,7 @@ fn class_properties_object_fields_arguments_arrays_and_terminate_work_together()
     assert_eq!(vm.variables["result"], Variant::Integer(41));
     assert_eq!(vm.variables["arrayresult"], Variant::Integer(41));
     assert_eq!(vm.variables["terminated"], Variant::Integer(1));
-    assert!(vm.class_instances.is_empty());
+    assert!(vm.vba.class_instances.is_empty());
 }
 
 #[test]
@@ -15800,6 +15944,7 @@ fn spill_shapes_match_excel_for_two_dimensional_sources() {
             continue;
         }
         let shape = vm
+            .xl
             .spill_rects
             .get("sheet1")
             .and_then(|anchors| anchors.get(&(1, 4)))
@@ -16171,7 +16316,8 @@ fn module_variables_are_shared_and_public_ones_cross_modules() {
     assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
     assert_eq!(vm.get_cell(1, 4), Variant::Integer(1));
     assert!(
-        vm.module_variables
+        vm.vba
+            .module_variables
             .contains_key(&(Some("helper".to_string()), "hidden".to_string()))
     );
 }
