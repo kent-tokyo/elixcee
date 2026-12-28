@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file, following the [
   `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
 
 ### Fixed
+- A formula function given an error value now returns that error: `SUMSQ`, `DEVSQ`, `GEOMEAN` and others returned `NaN`, and `GCD`, `STDEVPA` and others returned `#VALUE!`.
 - VBA `Format` with a named number format (`currency`, `fixed`, `standard`,
   `percent`, `scientific`, `yes/no`, `true/false`, `on/off`) returned the bare
   number instead of applying the format.

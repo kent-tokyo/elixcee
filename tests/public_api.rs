@@ -404,3 +404,422 @@ fn dynamic_array_formulas_spill_on_recalculation() {
         );
     }
 }
+
+/// One cell of every value kind, plus formulas with each kind of result.
+const EVERY_KIND: &str = "Range(\"A1:H1\").Value = Array(\"n\", \"f\", \"s\", \"b\", \"d\", \"e\", \"r\", \"x\")\n\
+Range(\"A2\").Value = 7\n\
+Range(\"B2\").Value = 1.5\n\
+Range(\"C2\").Value = \"a;b \"\"q\"\" <&>\" & vbLf & \"line\"\n\
+Range(\"D2\").Value = True\n\
+Range(\"E2\").Value = DateSerial(2024, 3, 15)\n\
+Range(\"F2\").Value = CVErr(2000)\n\
+Range(\"F3\").Value = CVErr(2007)\n\
+Range(\"F4\").Value = CVErr(2015)\n\
+Range(\"F5\").Value = CVErr(2023)\n\
+Range(\"F6\").Value = CVErr(2029)\n\
+Range(\"F7\").Value = CVErr(2036)\n\
+Range(\"F8\").Value = CVErr(2042)\n\
+Range(\"E3\").Value = DateSerial(2024, 3, 15) + 0.5\n\
+Range(\"E3\").NumberFormat = \"yyyy-mm-dd hh:mm\"\n\
+Range(\"G2\").Formula = \"=A2*2\"\n\
+Range(\"G3\").Formula = \"=A2>1\"\n\
+Range(\"G4\").Formula = \"=1/0\"\n\
+Range(\"G5\").Formula = \"=C2&\"\"!\"\"\"\n\
+Range(\"G6\").Formula = \"=\"\"\"\"\"\n\
+Range(\"H4:H5\").Merge\n\
+Range(\"B4:C4\").Merge\n\
+Range(\"B4\").Value = False";
+
+#[test]
+fn every_value_kind_is_written_to_every_format() {
+    let dir = Dir::new("formats");
+    let mut vm = Vm::new();
+    run(&mut vm, EVERY_KIND);
+    vm.recalculate_all().unwrap();
+    for name in [
+        "a.csv", "a.tsv", "a.html", "a.xml", "a.json", "a.jsonl", "a.md", "a.dbf", "a.slk",
+        "a.dif", "a.xls", "a.xlsb", "a.ods", "a.xlsx",
+    ] {
+        let path = dir.path(name);
+        save_workbook_verified(&vm, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut again = Vm::new();
+        again
+            .load_workbook_file(&path)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        // JSON, JSON Lines and dBASE keep records, not a grid of the same shape.
+        if ["a.json", "a.jsonl", "a.dbf"].contains(&name) {
+            continue;
+        }
+        run(&mut again, "Range(\"Z100\").Value = Range(\"A2\").Value");
+        assert_eq!(again.get_cell(100, 26), Variant::Integer(7), "{name}");
+    }
+    let html = std::fs::read_to_string(dir.path("a.html")).unwrap();
+    assert!(html.contains("colspan=\"2\"") && html.contains("rowspan=\"2\""));
+    assert!(html.contains("&lt;&amp;&gt;<br>line"));
+    let xml = std::fs::read_to_string(dir.path("a.xml")).unwrap();
+    assert!(xml.contains("ss:MergeAcross=\"1\"") && xml.contains("ss:MergeDown=\"1\""));
+    assert!(xml.contains("ss:Type=\"DateTime\">2024-03-15T12:00:00.000"));
+    let dif = std::fs::read_to_string(dir.path("a.dif")).unwrap();
+    assert!(dif.contains("0,0\r\nNA\r\n") && dif.contains("0,0\r\nERROR\r\n"));
+    // The same error comes back from each binary format.
+    for name in ["a.xls", "a.xlsb"] {
+        let mut again = Vm::new();
+        again.load_workbook_file(&dir.path(name)).unwrap();
+        for row in 2..=8 {
+            let want = vm.get_cell(row, 6);
+            assert!(matches!(want, Variant::Error(_)), "F{row}: {want:?}");
+            assert_eq!(again.get_cell(row, 6), want, "{name} F{row}");
+        }
+    }
+}
+
+#[test]
+fn text_formats_keep_dates_of_a_1904_workbook() {
+    let dir = Dir::new("1904");
+    let mut vm = Vm::new();
+    run(
+        &mut vm,
+        "Range(\"A1\").Value = 100\nRange(\"A1\").NumberFormat = \"yyyy-mm-dd\"\n\
+         Range(\"A2\").Value = 100.5\nRange(\"A2\").NumberFormat = \"yyyy-mm-dd hh:mm\"",
+    );
+    let path = dir.path("a.xlsx");
+    save_workbook_verified(&vm, &path).unwrap();
+    // Mark the saved package as using the 1904 date system.
+    let marked = dir.path("b.xlsx");
+    let mut source = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&marked).unwrap());
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "xl/workbook.xml" {
+            let text = String::from_utf8(bytes).unwrap();
+            let text = if text.contains("<workbookPr") {
+                text.replacen("<workbookPr", "<workbookPr date1904=\"1\"", 1)
+            } else {
+                text.replacen("<sheets>", "<workbookPr date1904=\"1\"/><sheets>", 1)
+            };
+            bytes = text.into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut out, &bytes).unwrap();
+    }
+    out.finish().unwrap();
+    let mut again = Vm::new();
+    again.load_workbook_file(&marked).unwrap();
+    assert!(again.workbook_date1904());
+    let csv = dir.path("c.csv");
+    save_workbook_verified(&again, &csv).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    // Serial 100 counts from 1904-01-01 here.
+    assert!(text.contains("1904-04-10"), "{text}");
+}
+
+/// A dBASE table with one record.
+fn dbf(version: u8, language: u8, fields: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    let header = 32 + 32 * fields.len() + 1;
+    let record = 1 + fields.iter().map(|f| f.2.len()).sum::<usize>();
+    let mut out = vec![0u8; 32];
+    out[0] = version;
+    out[4] = 1;
+    out[8..10].copy_from_slice(&(header as u16).to_le_bytes());
+    out[10..12].copy_from_slice(&(record as u16).to_le_bytes());
+    out[29] = language;
+    for (name, kind, value) in fields {
+        let mut field = [0u8; 32];
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        field[11] = *kind;
+        field[16] = value.len() as u8;
+        out.extend_from_slice(&field);
+    }
+    out.push(0x0D);
+    out.push(b' ');
+    for (_, _, value) in fields {
+        out.extend_from_slice(value);
+    }
+    out.push(0x1A);
+    out
+}
+
+#[test]
+fn visual_foxpro_binary_fields_are_read() {
+    let dir = Dir::new("foxpro");
+    let integer = 42i32.to_le_bytes();
+    let double = 2.5f64.to_le_bytes();
+    let money = 123_400i64.to_le_bytes();
+    // Julian day 2460385 is 2024-03-15; half a day after midnight.
+    let mut moment = 2_460_385i32.to_le_bytes().to_vec();
+    moment.extend(43_200_000u32.to_le_bytes());
+    let table = dbf(
+        0x30,
+        0x03,
+        &[
+            ("I", b'I', &integer),
+            ("B", b'B', &double),
+            ("Y", b'Y', &money),
+            ("T", b'T', &moment),
+            ("M", b'M', b"    "),
+            ("L", b'L', b"?"),
+            ("N", b'N', b"  no"),
+        ],
+    );
+    let path = dir.path("v.dbf");
+    std::fs::write(&path, table).unwrap();
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&path).unwrap();
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(42));
+    assert_eq!(vm.get_cell(2, 2), Variant::Float(2.5));
+    assert_eq!(vm.get_cell(2, 3), Variant::Float(12.34));
+    for col in 5..=7 {
+        assert_eq!(vm.get_cell(2, col), Variant::Empty, "column {col}");
+    }
+    run(
+        &mut vm,
+        "Range(\"Z100\").Value = Format(Range(\"D2\").Value, \"yyyy-mm-dd hh:nn\")",
+    );
+    assert_eq!(
+        vm.get_cell(100, 26),
+        Variant::Str("2024-03-15 12:00".into())
+    );
+}
+
+#[cfg(feature = "legacy-formats")]
+#[test]
+fn every_dbase_language_byte_picks_its_code_page() {
+    let dir = Dir::new("codepage");
+    for (language, bytes, want) in [
+        (0x13u8, &b"\x93\xfa"[..], "日"),
+        (0x4D, b"\xc8\xd5", "日"),
+        (0x4E, b"\xc0\xcf", "일"),
+        (0x4F, b"\xa4\xe9", "日"),
+        (0x57, b"\xe9", "é"),
+        (0xC8, b"\xe8", "č"),
+        (0xC9, b"\xc0", "А"),
+        (0xCA, b"\xf0", "ğ"),
+        (0xCB, b"\xe1", "α"),
+    ] {
+        let path = dir.path(&format!("{language:02x}.dbf"));
+        std::fs::write(&path, dbf(0x03, language, &[("C", b'C', bytes)])).unwrap();
+        let mut vm = Vm::new();
+        vm.load_workbook_file(&path).unwrap();
+        assert_eq!(
+            vm.get_cell(2, 1),
+            Variant::Str(want.into()),
+            "{language:#x}"
+        );
+    }
+}
+
+#[test]
+fn chart_requests_are_validated() {
+    use elixcee::vm::{AxisStyle, ChartOptions, SeriesStyle, SheetChartSeries};
+    let (mut vm, sheet, _) = two_sheets();
+    let series = |style: SeriesStyle| SheetChartSeries {
+        values: "Sheet1!$A$1:$A$2".into(),
+        categories: "Sheet1!$B$1:$B$2".into(),
+        style,
+        ..Default::default()
+    };
+    let plain = || vec![series(SeriesStyle::default())];
+    let mut refused = |kind: &str, series: Vec<SheetChartSeries>, at, title, options, why: &str| {
+        let error = vm
+            .add_chart_on_sheet(&sheet, kind, series, at, title, options)
+            .unwrap_err();
+        assert!(error.contains(why), "{kind}: {error} (wanted {why})");
+    };
+    let options = ChartOptions::default;
+    refused(
+        "cloud",
+        plain(),
+        (1, 4),
+        None,
+        options(),
+        "chart_type must be",
+    );
+    refused(
+        "stock",
+        plain(),
+        (1, 4),
+        None,
+        options(),
+        "stock chart needs",
+    );
+    let styled = |change: fn(&mut SeriesStyle)| {
+        let mut style = SeriesStyle::default();
+        change(&mut style);
+        vec![series(style)]
+    };
+    refused(
+        "bar",
+        styled(|s| s.fill = Some("red".into())),
+        (1, 4),
+        None,
+        options(),
+        "RRGGBB",
+    );
+    refused(
+        "bar",
+        styled(|s| s.marker = Some("heart".into())),
+        (1, 4),
+        None,
+        options(),
+        "marker",
+    );
+    refused(
+        "bar",
+        styled(|s| s.trendline = Some("wavy".into())),
+        (1, 4),
+        None,
+        options(),
+        "trendline",
+    );
+    refused(
+        "pie",
+        styled(|s| s.kind = Some("line".into())),
+        (1, 4),
+        None,
+        options(),
+        "combined",
+    );
+    refused(
+        "pie",
+        styled(|s| s.secondary = true),
+        (1, 4),
+        None,
+        options(),
+        "second axis",
+    );
+    let mut sizes = plain();
+    sizes[0].sizes = "a\nb".into();
+    refused("bubble", sizes, (1, 4), None, options(), "formulas must be");
+    for (axis, why) in [
+        (
+            AxisStyle {
+                min: Some(f64::NAN),
+                ..Default::default()
+            },
+            "finite",
+        ),
+        (
+            AxisStyle {
+                number_format: Some("0".repeat(300)),
+                ..Default::default()
+            },
+            "too long",
+        ),
+    ] {
+        let options = ChartOptions {
+            y_axis: axis,
+            ..Default::default()
+        };
+        refused("bar", plain(), (1, 4), None, options, why);
+    }
+    refused("bar", plain(), (0, 4), None, options(), "anchor");
+    let grouped = ChartOptions {
+        grouping: Some("heap".into()),
+        ..Default::default()
+    };
+    refused("bar", plain(), (1, 4), None, grouped, "grouping");
+    let legend = ChartOptions {
+        legend: Some("middle".into()),
+        ..Default::default()
+    };
+    refused("bar", plain(), (1, 4), None, legend, "legend position");
+    refused("bar", Vec::new(), (1, 4), None, options(), "1..=255 series");
+    let mut empty = plain();
+    empty[0].values.clear();
+    refused("bar", empty, (1, 4), None, options(), "formulas must be");
+    refused(
+        "bar",
+        plain(),
+        (1, 4),
+        Some("a\u{1}".into()),
+        options(),
+        "titles must be",
+    );
+
+    // Edits of a chart part need a loaded workbook.
+    let part = "xl/charts/chart1.xml";
+    let drawing = "xl/drawings/drawing1.xml";
+    assert!(vm.set_chart_title(part, "t").is_err());
+    assert!(vm.set_drawing_shape_name(drawing, 0, "n").is_err());
+
+    let dir = Dir::new("chart");
+    vm.add_chart_on_sheet(
+        &sheet,
+        "bar",
+        plain(),
+        (1, 4),
+        Some("Sales".into()),
+        options(),
+    )
+    .unwrap();
+    let path = dir.path("c.xlsx");
+    save_workbook_verified(&vm, &path).unwrap();
+    let mut vm = Vm::new();
+    vm.load_workbook_file(&path).unwrap();
+    let long = "x".repeat(20_000);
+    let bad = "a\u{1}";
+    for text in [long.as_str(), bad] {
+        assert!(vm.set_chart_title(part, text).is_err() || text == bad);
+        assert!(vm.set_chart_axis_title(part, 0, text).is_err());
+        assert!(vm.set_drawing_shape_name(drawing, 0, text).is_err());
+        assert!(vm.set_drawing_shape_description(drawing, 0, text).is_err());
+        assert!(vm.set_drawing_shape_title(drawing, 0, text).is_err());
+        assert!(vm.set_drawing_shape_text(drawing, 0, text).is_err());
+        assert!(vm.set_drawing_shape_text_run(drawing, 0, 0, text).is_err());
+        assert!(vm.set_chart_data_labels_separator(part, text).is_err());
+        assert!(vm.set_chart_series_name_formula(part, 0, text).is_err());
+        assert!(
+            vm.set_chart_series_formulas(part, 0, Some(text), None)
+                .is_err()
+        );
+        assert!(vm.add_chart_series(part, text, text, None).is_err());
+    }
+    assert!(vm.set_chart_series_formulas(part, 0, None, None).is_err());
+    assert!(
+        vm.add_chart(drawing, "cloud", "A1", "A1", None, 1, 1, 5, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", bad, "A1", None, 1, 1, 5, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", None, 5, 5, 1, 1)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", None, 1, 1, 90_000, 5)
+            .is_err()
+    );
+    assert!(
+        vm.add_chart(drawing, "bar", "A1", "A1", Some(bad), 1, 1, 5, 5)
+            .is_err()
+    );
+    assert!(vm.set_chart_series_line_color(part, 0, "red").is_err());
+    assert!(vm.set_chart_series_fill_color(part, 0, "red").is_err());
+    assert!(vm.set_drawing_shape_fill(drawing, 0, "red").is_err());
+    assert!(vm.set_drawing_shape_line_color(drawing, 0, "red").is_err());
+    assert!(vm.set_drawing_anchor(drawing, 0, 0, 1, 2, 2).is_err());
+    assert!(vm.set_chart_legend_position(part, "middle").is_err());
+    let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some(""), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some("a\u{1}"), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, Some("nope"), None)
+            .is_err()
+    );
+    assert!(
+        vm.set_pivot_worksheet_source(cache, None, Some("zz"))
+            .is_err()
+    );
+}
