@@ -1935,17 +1935,6 @@ pub(super) fn save_xlsx_impl(
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "dataValidations"));
         let page_margins =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "pageMargins"));
-        // <pageSetup> is unlike every other opaque fragment above: CT_PageSetup genuinely
-        // CAN carry an r:id (referencing a printerSettings part) per the real XSD, even
-        // though no fixture in this repo has ever shown that shape. A plain (no r:id)
-        // pageSetup has no relationship dependency at all and is always safe to restore
-        // verbatim, regardless of rels_survived; one WITH r:id is left unrestored until a
-        // real fixture justifies wiring up the same rels_survived gate the elements below
-        // use (this project's own hard gate: no writer code for a shape without fixture
-        // evidence).
-        let page_setup = source_xml
-            .and_then(|xml| reader::extract_raw_element(xml, "pageSetup"))
-            .filter(|el| !reader::root_tag_has_rid(el));
         let print_options =
             source_xml.and_then(|xml| reader::extract_raw_element(xml, "printOptions"));
         let header_footer =
@@ -1957,6 +1946,22 @@ pub(super) fn save_xlsx_impl(
                 source_xml.and_then(|xml| reader::extract_raw_element(xml, "colBreaks")),
             ),
         };
+        // A relationship-backed element may only be restored when this sheet's own
+        // .rels genuinely survived into THIS output -- `is_existing` alone only means
+        // the sheet HAD an origin, not that its `.rels` specifically made it into
+        // `passthrough` (worksheet-level `.rels` files are ordinary passthrough parts,
+        // not writer-owned -- see `is_writer_owned_part`'s own doc comment). Splicing a
+        // relationship-backed element back over a `.rels` that didn't survive would emit
+        // a dangling `r:id`, a real Excel repair warning.
+        let rels_survived =
+            plan.is_existing && originally_survived_rels.contains(&plan.output_rels_name);
+        let relationship_owners_safe =
+            rels_survived && (!vm.xl.ooxml_structural_edit_dirty || allow_sheet_rename);
+        // <pageSetup> can name a printerSettings part by r:id (Excel writes it
+        // for most printed sheets), so that form needs the sheet's .rels too.
+        let page_setup = source_xml
+            .and_then(|xml| reader::extract_raw_element(xml, "pageSetup"))
+            .filter(|el| rels_survived || !reader::root_tag_has_rid(el));
         // `ws.PageSetup.X = v` / `ws.Tab.Color = v` merge over the source's own.
         let (page_margins, page_setup, print_options, header_footer, fit_to_page) = match vm
             .page_setup_xml(
@@ -1983,17 +1988,6 @@ pub(super) fn save_xlsx_impl(
                 .get(&plan.sheet_key)
                 .map(|color| color.as_deref()),
         );
-        // A relationship-backed element may only be restored when this sheet's own
-        // .rels genuinely survived into THIS output -- `is_existing` alone only means
-        // the sheet HAD an origin, not that its `.rels` specifically made it into
-        // `passthrough` (worksheet-level `.rels` files are ordinary passthrough parts,
-        // not writer-owned -- see `is_writer_owned_part`'s own doc comment). Splicing a
-        // relationship-backed element back over a `.rels` that didn't survive would emit
-        // a dangling `r:id`, a real Excel repair warning.
-        let rels_survived =
-            plan.is_existing && originally_survived_rels.contains(&plan.output_rels_name);
-        let relationship_owners_safe =
-            rels_survived && (!vm.xl.ooxml_structural_edit_dirty || allow_sheet_rename);
         let rels_xml = source_relationship_parts.get(&plan.output_rels_name);
         // Location-only hyperlinks are always kept; r:id-bearing ones only when
         // rels_survived (see extract_hyperlinks' own doc comment).
@@ -2100,6 +2094,22 @@ pub(super) fn save_xlsx_impl(
             ))
         };
         let table_parts = merged_table_parts;
+        // The sheet's own <extLst>. Its ranges aren't moved by row/column
+        // edits, so an edited workbook drops it, and x14 rules the macro
+        // cleared or replaced don't come back.
+        let sheet_ext_lst = source_xml
+            .filter(|_| !vm.xl.ooxml_structural_edit_dirty)
+            .and_then(reader::worksheet_ext_list)
+            .filter(|ext| rels_survived || !ext.contains("r:id="))
+            .and_then(|mut ext| {
+                if vm.xl.conditional_formats_cleared.contains(&plan.sheet_key) {
+                    ext = reader::without_ext(&ext, "conditionalFormattings");
+                }
+                if vm.xl.data_validations_touched.contains(&plan.sheet_key) {
+                    ext = reader::without_ext(&ext, "dataValidations");
+                }
+                ext.contains("<ext ").then_some(ext)
+            });
         let fragments = OpaqueWorksheetFragments {
             root_attrs: root_attrs.as_deref(),
             sheet_pr: sheet_pr.as_deref(),
@@ -2121,6 +2131,7 @@ pub(super) fn save_xlsx_impl(
             table_parts: table_parts.as_deref(),
             drawing: drawing.as_deref(),
             legacy_drawing: legacy_drawing.as_deref(),
+            ext_lst: sheet_ext_lst.as_deref(),
         };
 
         // Large worksheets are compressed on helper threads while their XML

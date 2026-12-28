@@ -2733,12 +2733,10 @@ fn real_excel_error_cell_survives_a_save_as_a_real_error_not_a_string() {
     let _ = std::fs::remove_file(&output_path);
 }
 
-/// Synthetic negative guard: `CT_PageSetup` genuinely can carry an `r:id` per the real
-/// XSD even though no real fixture in this repo shows it -- an r:id-backed `<pageSetup>`
-/// must NOT be restored (no `rels_survived` gate is wired up for it yet, so restoring one
-/// would risk a dangling reference the moment a real fixture with this shape exists).
+/// `<pageSetup r:id>` names a printerSettings part, as Excel writes for most
+/// printed sheets (295 of 2,104 real workbooks lost the element on save).
 #[test]
-fn page_setup_with_an_rid_is_not_restored() {
+fn page_setup_with_an_rid_is_restored_with_its_part() {
     const WORKBOOK_XML: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
         "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" ",
@@ -2806,11 +2804,13 @@ fn page_setup_with_an_rid_is_not_restored() {
     let output_bytes = std::fs::read(&output_path).unwrap();
     let output_entries = read_all_zip_entries(&output_bytes);
     let out_sheet1 = String::from_utf8(output_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    // The sheet's .rels and the part it names both survive, so the reference does.
     assert!(
-        !out_sheet1.contains("pageSetup"),
-        "must never emit an r:id-backed pageSetup reference -- no rels_survived gate is \
-         wired up for it yet: {out_sheet1}"
+        out_sheet1.contains("<pageSetup") && out_sheet1.contains("r:id=\"rId1\""),
+        "{out_sheet1}"
     );
+    assert!(output_entries.contains_key("xl/worksheets/_rels/sheet1.xml.rels"));
+    assert!(output_entries.contains_key("xl/printerSettings/printerSettings1.bin"));
 
     let _ = std::fs::remove_file(&source_path);
     let _ = std::fs::remove_file(&output_path);

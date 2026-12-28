@@ -172,7 +172,17 @@ fn extension_conditional_formatting_is_not_lifted_out_of_extlst() {
         xml.contains("<conditionalFormatting sqref=\"A1\">"),
         "{xml}"
     );
-    assert!(!xml.contains("<x14:conditionalFormatting"), "{xml}");
+    // The x14 rule stays where it was, once, inside the sheet's <extLst>.
+    assert_eq!(
+        xml.matches("<x14:conditionalFormatting ").count(),
+        1,
+        "{xml}"
+    );
+    let ext = xml.find("<extLst>").expect("the sheet's extLst is kept");
+    assert!(
+        xml.find("<x14:conditionalFormatting ").unwrap() > ext,
+        "{xml}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
