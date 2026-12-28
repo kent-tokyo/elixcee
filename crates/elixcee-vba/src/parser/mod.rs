@@ -8,8 +8,6 @@ mod declarations;
 mod expr;
 mod host_chain;
 mod lexer;
-#[cfg(test)]
-mod limit_tests;
 mod object;
 mod object_expr;
 mod range_stmt;
@@ -27,9 +25,11 @@ const MAX_VBA_TOKENS: usize = 1_000_000;
 const MAX_VBA_NESTING: usize = 64;
 /// Most binary operators and chained object members in one statement. Each
 /// one makes the AST one level taller.
-const MAX_VBA_OPERATORS: usize = 512;
+#[doc(hidden)]
+pub const MAX_VBA_OPERATORS: usize = 512;
 /// Longest `ElseIf` ladder: each rung is one level of the AST.
-const MAX_VBA_ELSEIFS: usize = 512;
+#[doc(hidden)]
+pub const MAX_VBA_ELSEIFS: usize = 512;
 /// Recursive parsing steps allowed per source, plus `MAX_VBA_STEPS_PER_TOKEN`
 /// for each token. A failed parse is retried with another grammar, so a
 /// syntax error inside nested parentheses costs twice as much per level.
@@ -501,7 +501,8 @@ fn range_addr_slot(index: usize) -> String {
 
 /// One argument of `Range(...)`. `Cells(r, c)` (or `ws.Cells(r, c)`) means
 /// that cell's address there, not its value.
-pub(crate) fn range_addr_part(expr: Expr) -> Expr {
+#[doc(hidden)]
+pub fn range_addr_part(expr: Expr) -> Expr {
     match expr {
         Expr::CellRead { row, col } | Expr::SheetCellRead { row, col, .. } => Expr::FuncCall {
             name: "__cell_address".to_string(),
@@ -736,7 +737,8 @@ mod tests;
 /// Puts each area of a `Range(...)` address in top-left to bottom-right
 /// order, as Excel does: `D2:B1` is `B1:D2`, `3:1` is `1:3`, `C:A` is `A:C`.
 /// Anything that isn't a reversed two-corner span is returned unchanged.
-pub(crate) fn normalize_range_span(addr: &str) -> String {
+#[doc(hidden)]
+pub fn normalize_range_span(addr: &str) -> String {
     if !addr.contains(':') {
         return addr.to_string();
     }

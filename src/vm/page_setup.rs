@@ -7,37 +7,7 @@
 
 use super::*;
 
-/// The `PageSetup` properties a macro can set and read back.
-pub(crate) const PAGE_SETUP_PROPERTIES: &[&str] = &[
-    "orientation",
-    "papersize",
-    "zoom",
-    "fittopageswide",
-    "fittopagestall",
-    "leftmargin",
-    "rightmargin",
-    "topmargin",
-    "bottommargin",
-    "headermargin",
-    "footermargin",
-    "centerhorizontally",
-    "centervertically",
-    "printgridlines",
-    "printheadings",
-    "blackandwhite",
-    "draft",
-    "order",
-    "firstpagenumber",
-    "leftheader",
-    "centerheader",
-    "rightheader",
-    "leftfooter",
-    "centerfooter",
-    "rightfooter",
-    "printarea",
-    "printtitlerows",
-    "printtitlecolumns",
-];
+pub(crate) use elixcee_vba::names::PAGE_SETUP_PROPERTIES;
 
 /// `xlAutomatic`, the default `FirstPageNumber`.
 const XL_AUTOMATIC: i64 = -4105;

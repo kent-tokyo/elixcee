@@ -1,4 +1,4 @@
-mod a1;
+use elixcee_vba::a1;
 pub mod cell_map;
 pub mod check;
 #[cfg(not(target_family = "wasm"))]
@@ -227,6 +227,8 @@ mod bulk_range_validation_tests;
 
 #[cfg(test)]
 mod cell_ref_tests;
+#[cfg(test)]
+mod parser_limit_tests;
 #[cfg(test)]
 mod shared_strings_tests;
 #[cfg(feature = "python")]

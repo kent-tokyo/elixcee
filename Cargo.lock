@@ -357,6 +357,7 @@ dependencies = [
  "crc32fast",
  "criterion",
  "elixcee-types",
+ "elixcee-vba",
  "encoding_rs",
  "flate2",
  "libc",
@@ -386,6 +387,13 @@ version = "0.7.0"
 dependencies = [
  "ecow",
  "thin-vec",
+]
+
+[[package]]
+name = "elixcee-vba"
+version = "0.1.0"
+dependencies = [
+ "elixcee-types",
 ]
 
 [[package]]

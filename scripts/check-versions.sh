@@ -38,6 +38,17 @@ if [[ -f "$types_toml" ]]; then
   fi
 fi
 
+vba_toml="crates/elixcee-vba/Cargo.toml"
+if [[ -f "$vba_toml" ]]; then
+  vba_version=$(grep -m1 '^version = "' "$vba_toml" | sed -E 's/^version = "(.*)"$/\1/')
+  pinned_vba_version=$(grep -m1 '^elixcee-vba = ' Cargo.toml | sed -E 's/.*version = "([^"]*)".*/\1/')
+
+  if [[ -n "$pinned_vba_version" && "$vba_version" != "$pinned_vba_version" ]]; then
+    echo "check-versions: elixcee-vba version mismatch — crates/elixcee-vba/Cargo.toml version=$vba_version, root Cargo.toml pins version=$pinned_vba_version" >&2
+    exit 1
+  fi
+fi
+
 # Crates that build on elixcee pin the root release they were tested with;
 # a release bump that misses one would publish it against an older elixcee.
 for member in crates/elixcee-wasm/Cargo.toml crates/elixcee-mcp/Cargo.toml; do
