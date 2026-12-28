@@ -33,12 +33,14 @@ if command -v cargo-fuzz >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1 \
   run cargo +nightly fuzz run fuzz_formula_eval -- -max_total_time=5 -rss_limit_mb=1024
   run cargo +nightly fuzz run fuzz_vba_parser -- -max_total_time=5 -rss_limit_mb=1024
   run cargo +nightly fuzz run fuzz_xlsx_reader -- -max_total_time=5 -rss_limit_mb=1024
-  for seeded in xls:xls xlsb:xlsb ods:e2e; do
-    target="fuzz_${seeded%%:*}_reader"
-    mkdir -p "fuzz/corpus/$target"
-    run cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "tests/fixtures/${seeded#*:}" \
+  fuzz_seeded() {
+    mkdir -p "fuzz/corpus/$1"
+    run cargo +nightly fuzz run "$1" "fuzz/corpus/$1" "${@:2}" \
       -- -max_total_time=5 -rss_limit_mb=1024 -max_len=262144
-  done
+  }
+  fuzz_seeded fuzz_xls_reader tests/fixtures/xls fuzz/seeds/xls
+  fuzz_seeded fuzz_xlsb_reader tests/fixtures/xlsb
+  fuzz_seeded fuzz_ods_reader tests/fixtures/e2e
 else
   echo "[local-gates] fuzz smoke skipped: nightly cargo-fuzz toolchain unavailable" >&2
   exit 2

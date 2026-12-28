@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Worksheet ss:Name="売上"><Table>
+<Row ss:Index="2"><Cell><Data ss:Type="String">A&amp;B</Data></Cell><Cell ss:Index="3" ss:MergeAcross="1" ss:MergeDown="1"><Data ss:Type="Number">1.5</Data></Cell></Row>
+<Row><Cell><Data ss:Type="Boolean">1</Data></Cell><Cell ss:Formula="=R[-1]C[1]*2"><Data ss:Type="Number">3</Data></Cell><Cell><Data ss:Type="DateTime">2026-12-28T00:00:00.000</Data></Cell><Cell><Data ss:Type="Error">#N/A</Data></Cell></Row>
+</Table></Worksheet></Workbook>

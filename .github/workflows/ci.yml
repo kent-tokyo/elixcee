@@ -569,10 +569,10 @@ jobs:
         run: |
           fuzz() {
             mkdir -p "fuzz/corpus/$1"
-            cargo fuzz run "$1" "fuzz/corpus/$1" "$2" -- \
+            cargo fuzz run "$1" "fuzz/corpus/$1" "${@:2}" -- \
               -max_total_time=30 -timeout=120 -max_len=262144 > "$1.log" 2>&1
           }
-          fuzz fuzz_xls_reader tests/fixtures/xls & xls=$!
+          fuzz fuzz_xls_reader tests/fixtures/xls fuzz/seeds/xls & xls=$!
           fuzz fuzz_xlsb_reader tests/fixtures/xlsb & xlsb=$!
           fuzz fuzz_ods_reader tests/fixtures/e2e & ods=$!
           failed=0

@@ -766,7 +766,8 @@ fn decode_html_entities(text: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        let end = rest[..rest.len().min(12)].find(';');
+        // By bytes: a multibyte character may straddle the 12-byte limit.
+        let end = rest.bytes().take(12).position(|b| b == b';');
         let decoded = end.and_then(|end| {
             let entity = &rest[1..end];
             let c = match entity {
@@ -1032,6 +1033,14 @@ mod tests {
         assert_eq!(cells[&(3, 2)], SheetCell::Str("007".into()));
         assert_eq!(cells[&(3, 3)], SheetCell::Str("a\nb".into()));
         assert_eq!(merges, vec![((1, 2), (1, 3)), ((2, 1), (3, 1))]);
+    }
+
+    #[test]
+    fn a_bare_ampersand_before_multibyte_text_is_kept() {
+        for text in ["R&D部門の売上実績", "A&東京都千代田区", "&", "a&b;&é;"] {
+            assert_eq!(decode_html_entities(text), text);
+        }
+        assert_eq!(decode_html_entities("東京&amp;大阪&#x3042;"), "東京&大阪あ");
     }
 
     #[test]
