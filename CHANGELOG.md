@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file, following the [
   (`.md`, `.markdown`). Output holds cached values.
 - Write dBASE `.dbf`, SYLK `.slk`, `.dif` (values of the active sheet) and
   Excel 97-2003 `.xlt` templates.
+- `.xls` and `.xlsb` output keeps fonts, solid fills, borders, alignment,
+  column widths, row heights, hidden rows and columns, and defined names.
 - MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
   `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
 

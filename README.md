@@ -158,9 +158,10 @@ takes field names from the first row and uses Windows-1252 or Shift_JIS with the
 some applications only read when told the encoding. JSON is one object with an array of rows per sheet; JSON Lines is one object per
 row, keyed by the first row. OpenDocument output keeps values, formulas, merged ranges and number, date
 and time formats.
-`.xlsb` and `.xls` output keeps values, formulas, number formats, merged ranges
-and sheet visibility, and nothing else (no other styles, column widths, defined names,
-charts or VBA project). A formula that uses a defined name, a table or external
+`.xlsb`, `.xls` and `.xlt` output keeps values, formulas, fonts, solid fills,
+borders, alignment, number formats, column widths, row heights, hidden rows and
+columns, merged ranges, defined names and sheet visibility, and nothing else (no
+other fills, conditional formats, charts, print settings or VBA project). A formula that uses a defined name, a table or external
 reference, an array constant or a function newer than Excel 2007 is saved as its
 cached value. `.xls` sheets end at row 65,536 and column IV (saving more is an
 error), and functions added since Excel 2003 (`IFERROR`, `SUMIFS`, `EDATE`, ...)

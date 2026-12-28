@@ -78,8 +78,45 @@ impl<'a> Strings<'a> {
     }
 }
 
-fn styles_part(formats: &[String]) -> Vec<u8> {
+/// A color record: automatic-or-theme bytes replaced by plain RGB.
+fn color_record(color: [u8; 3]) -> [u8; 8] {
+    let [r, g, b] = color;
+    [0x05, 0, 0, 0, r, g, b, 0xFF]
+}
+
+fn font_record(font: &crate::reader::Font, default: bool) -> Vec<u8> {
+    let flags = u16::from(font.italic) << 1 | u16::from(font.strike) << 3;
+    let mut body = Vec::new();
+    for value in [font.height, flags, if font.bold { 700 } else { 400 }, 0] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body.extend_from_slice(&[u8::from(font.underline), 2, 0, 0]);
+    match font.color {
+        Some(color) => body.extend_from_slice(&color_record(color)),
+        // The theme's text color.
+        None => body.extend_from_slice(&[0x07, 0x01, 0, 0, 0, 0, 0, 0xFF]),
+    }
+    body.push(if default && font.name == "Calibri" {
+        2
+    } else {
+        0
+    });
+    put_text(&mut body, &font.name);
+    body
+}
+
+/// The position of `value` in `table`, added if new.
+fn intern<T: PartialEq + Clone>(table: &mut Vec<T>, value: &T) -> u16 {
+    let at = table.iter().position(|known| known == value);
+    at.unwrap_or_else(|| {
+        table.push(value.clone());
+        table.len() - 1
+    }) as u16
+}
+
+fn styles_part(book: &Book<'_>) -> Vec<u8> {
     const FIRST_CUSTOM_FORMAT: u16 = 164;
+    let formats = &book.formats;
     let mut out = Vec::new();
     record(&mut out, 278, &[]);
 
@@ -93,59 +130,93 @@ fn styles_part(formats: &[String]) -> Vec<u8> {
         list(&mut out, 615, formats.len(), &body);
     }
 
-    // One font: 11pt Calibri.
-    let mut font = Vec::new();
-    for value in [220u16, 0, 400, 0] {
-        font.extend_from_slice(&value.to_le_bytes());
-    }
-    font.extend_from_slice(&[0, 2, 0, 0]); // underline, family, charset
-    font.extend_from_slice(&[0x07, 0x01, 0, 0, 0, 0, 0, 0xFF]); // theme text colour
-    font.push(2); // minor scheme font
-    put_text(&mut font, "Calibri");
-    let mut body = Vec::new();
-    record(&mut body, 43, &font);
-    list(&mut out, 611, 1, &body);
+    let mut fonts = vec![book.xfs[0].1.font.clone()];
+    let mut fills: Vec<Option<[u8; 3]>> = Vec::new();
+    let mut borders = vec![CellFormat::default().borders];
+    let indexes: Vec<(u16, u16, u16)> = book
+        .xfs
+        .iter()
+        .map(|(_, style)| {
+            (
+                intern(&mut fonts, &style.font),
+                // Two fixed fills come first: none and 12.5% gray.
+                style
+                    .fill
+                    .map_or(0, |_| intern(&mut fills, &style.fill) + 2),
+                intern(&mut borders, &style.borders),
+            )
+        })
+        .collect();
 
-    // The two fills every workbook has: none and 12.5% gray.
+    let mut body = Vec::new();
+    for (n, font) in fonts.iter().enumerate() {
+        record(&mut body, 43, &font_record(font, n == 0));
+    }
+    list(&mut out, 611, fonts.len(), &body);
+
     body.clear();
-    for pattern in [0u32, 17] {
+    let solid = fills.iter().map(|&color| (1u32, color));
+    for (pattern, color) in [(0u32, None), (17, None)].into_iter().chain(solid) {
         let mut fill = Vec::new();
         put_u32(&mut fill, pattern);
-        fill.extend_from_slice(&[0x03, 0x40, 0, 0, 0, 0, 0, 0xFF]);
+        match color {
+            Some(color) => fill.extend_from_slice(&color_record(color)),
+            None => fill.extend_from_slice(&[0x03, 0x40, 0, 0, 0, 0, 0, 0xFF]),
+        }
         fill.extend_from_slice(&[0x03, 0x41, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);
         fill.resize(68, 0);
         record(&mut body, 45, &fill);
     }
-    list(&mut out, 603, 2, &body);
+    list(&mut out, 603, fills.len() + 2, &body);
 
-    // One border with no lines.
-    let mut border = vec![0u8];
-    for _ in 0..5 {
-        border.extend_from_slice(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
-    }
     body.clear();
-    record(&mut body, 46, &border);
-    list(&mut out, 613, 1, &body);
-
-    // parent, number format, font, fill, border, rotation, indent,
-    // alignment/protection, which attributes apply.
-    let xf = |parent: u16, format: u16| {
-        let mut xf = Vec::with_capacity(16);
-        for value in [parent, format, 0, 0, 0, 0, 0x1010, u16::from(format != 0)] {
-            xf.extend_from_slice(&value.to_le_bytes());
+    for edges in &borders {
+        let [left, right, top, bottom] = *edges;
+        let mut border = vec![0u8];
+        for edge in [top, bottom, left, right, crate::reader::Edge::default()] {
+            border.extend_from_slice(&[edge.line, 0]);
+            match edge.color.filter(|_| edge.line != 0) {
+                Some(color) => border.extend_from_slice(&color_record(color)),
+                None => border.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]),
+            }
         }
-        xf
-    };
+        record(&mut body, 46, &border);
+    }
+    list(&mut out, 613, borders.len(), &body);
+
+    // Parent, number format, font, fill, border, rotation and indent,
+    // alignment and protection, which attributes apply.
+    let xf =
+        |values: [u16; 8]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
     body.clear();
-    record(&mut body, 47, &xf(0xFFFF, 0));
+    record(&mut body, 47, &xf([0xFFFF, 0, 0, 0, 0, 0, 0x1010, 0]));
     list(&mut out, 626, 1, &body);
 
     body.clear();
-    record(&mut body, 47, &xf(0, 0));
-    for n in 0..formats.len() {
-        record(&mut body, 47, &xf(0, FIRST_CUSTOM_FORMAT + n as u16));
+    let plain = CellFormat::default();
+    for ((format, style), &(font, fill, border)) in book.xfs.iter().zip(&indexes) {
+        let number = match *format {
+            0 => 0,
+            n => FIRST_CUSTOM_FORMAT + n - 1,
+        };
+        let align = u16::from(style.horizontal)
+            | u16::from(style.vertical.unwrap_or(2)) << 3
+            | u16::from(style.wrap) << 6
+            | 0x1000;
+        let aligned = style.horizontal != 0 || style.vertical.is_some() || style.wrap;
+        let used = u16::from(*format != 0)
+            | u16::from(font != 0) << 1
+            | u16::from(aligned) << 2
+            | u16::from(style.borders != plain.borders) << 3
+            | u16::from(style.fill.is_some()) << 4;
+        let indent = u16::from(style.indent) << 8;
+        record(
+            &mut body,
+            47,
+            &xf([0, number, font, fill, border, indent, align, used]),
+        );
     }
-    list(&mut out, 617, formats.len() + 1, &body);
+    list(&mut out, 617, book.xfs.len(), &body);
 
     let mut normal = Vec::new();
     put_u32(&mut normal, 0); // its style XF
@@ -200,6 +271,22 @@ fn sheet_part<'a>(
     }
     record(&mut out, 485, &format_info);
 
+    if !sheet.columns.is_empty() {
+        record(&mut out, 390, &[]);
+        for column in &sheet.columns {
+            let mut body = Vec::new();
+            put_u32(&mut body, column.first - 1);
+            put_u32(&mut body, column.last - 1);
+            let width = column.width.unwrap_or(8.43).clamp(0.0, 255.0);
+            put_u32(&mut body, (width * 256.0).round() as u32);
+            put_u32(&mut body, u32::from(column.xf));
+            let flags = u16::from(column.hidden) | if column.width.is_some() { 2 } else { 0 };
+            body.extend_from_slice(&flags.to_le_bytes());
+            record(&mut out, 60, &body);
+        }
+        record(&mut out, 391, &[]);
+    }
+
     record(&mut out, 145, &[]);
     // A row header names the columns its cells span, per block of 1024.
     let mut row_spans: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
@@ -210,26 +297,45 @@ fn sheet_part<'a>(
             _ => spans.push((col, col)),
         }
     }
+    // Rows with cells or settings, each header before its cells.
+    let mut row_numbers: Vec<u32> = row_spans.keys().chain(sheet.rows.keys()).copied().collect();
+    row_numbers.sort_unstable();
+    row_numbers.dedup();
+    let row_header = |out: &mut Vec<u8>, row: u32| {
+        let info = sheet.rows.get(&row).copied().unwrap_or_default();
+        let spans = row_spans.get(&row).map_or(&[][..], Vec::as_slice);
+        let mut header = Vec::new();
+        put_u32(&mut header, row - 1);
+        put_u32(&mut header, u32::from(info.xf));
+        let height = (info.height.unwrap_or(15.0).clamp(0.0, 409.0) * 20.0).round() as u16;
+        header.extend_from_slice(&height.to_le_bytes());
+        let mut flags = if info.hidden { 0x10 } else { 0 };
+        flags |= if info.height.is_some() { 0x20 } else { 0 };
+        flags |= if info.xf != 0 { 0x40 } else { 0 };
+        header.extend_from_slice(&[0, flags, 0]);
+        put_u32(&mut header, spans.len() as u32);
+        for &(first, last) in spans {
+            put_u32(&mut header, first - 1);
+            put_u32(&mut header, last - 1);
+        }
+        record(out, 0, &header);
+    };
+    let mut pending = row_numbers.into_iter().peekable();
     let mut current = 0;
     for (&(row, col), &(content, format)) in &sheet.cells {
         if row != current {
             current = row;
-            let spans = &row_spans[&row];
-            let mut header = Vec::new();
-            put_u32(&mut header, row - 1);
-            put_u32(&mut header, 0);
-            header.extend_from_slice(&300u16.to_le_bytes()); // 15pt high
-            header.extend_from_slice(&[0, 0, 0]);
-            put_u32(&mut header, spans.len() as u32);
-            for &(first, last) in spans {
-                put_u32(&mut header, first - 1);
-                put_u32(&mut header, last - 1);
+            while let Some(next) = pending.next_if(|&next| next <= row) {
+                row_header(&mut out, next);
             }
-            record(&mut out, 0, &header);
         }
         let mut body = Vec::new();
         put_u32(&mut body, col - 1);
         put_u32(&mut body, u32::from(format));
+        let Some(content) = content else {
+            record(&mut out, 1, &body);
+            continue;
+        };
         let tokens = content
             .formula
             .as_deref()
@@ -299,6 +405,9 @@ fn sheet_part<'a>(
         }
         record(&mut out, kind, &body);
     }
+    for row in pending {
+        row_header(&mut out, row);
+    }
     record(&mut out, 146, &[]);
 
     if !sheet.merges.is_empty() {
@@ -331,7 +440,11 @@ fn error_code(text: &str) -> u8 {
     }
 }
 
-fn workbook_part(book: &Book<'_>, extern_sheets: &[(usize, usize)]) -> Vec<u8> {
+fn workbook_part(
+    book: &Book<'_>,
+    extern_sheets: &[(usize, usize)],
+    defined: &[Vec<u8>],
+) -> Vec<u8> {
     let mut out = Vec::new();
     record(&mut out, 131, &[]);
 
@@ -374,6 +487,9 @@ fn workbook_part(book: &Book<'_>, extern_sheets: &[(usize, usize)]) -> Vec<u8> {
         }
         record(&mut out, 362, &body);
         record(&mut out, 354, &[]);
+    }
+    for body in defined {
+        record(&mut out, 39, body);
     }
 
     record(&mut out, 132, &[]);
@@ -419,6 +535,23 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
         parts.push((format!("xl/worksheets/sheet{number}.bin"), part));
     }
     content_types.push_str("</Types>");
+    // Names are encoded before the workbook part: they may add sheet spans.
+    let mut defined = Vec::new();
+    for (name, local, text) in &book.names {
+        let Some(rgce) = formula::encode_name(Biff::Xlsb, text, &names, &mut extern_sheets) else {
+            continue;
+        };
+        let mut body = Vec::new();
+        put_u32(&mut body, 0);
+        body.push(0);
+        put_u32(&mut body, local.map_or(u32::MAX, |n| n as u32));
+        put_text(&mut body, name);
+        put_u32(&mut body, rgce.len() as u32);
+        body.extend_from_slice(&rgce);
+        put_u32(&mut body, 0); // no extra data
+        put_u32(&mut body, u32::MAX); // no comment
+        defined.push(body);
+    }
     let next = book.sheets.len() + 1;
     workbook_rels.push_str(&format!(
         "<Relationship Id=\"rId{next}\" Type=\"{RELATIONSHIPS}/styles\" Target=\"styles.bin\"/>\
@@ -441,13 +574,13 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
         ("_rels/.rels".to_string(), root_rels.into_bytes()),
         (
             "xl/workbook.bin".to_string(),
-            workbook_part(book, &extern_sheets),
+            workbook_part(book, &extern_sheets, &defined),
         ),
         (
             "xl/_rels/workbook.bin.rels".to_string(),
             workbook_rels.into_bytes(),
         ),
-        ("xl/styles.bin".to_string(), styles_part(&book.formats)),
+        ("xl/styles.bin".to_string(), styles_part(book)),
         ("xl/sharedStrings.bin".to_string(), strings.part()),
     ];
     all.append(&mut parts);
