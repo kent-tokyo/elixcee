@@ -18,6 +18,8 @@ use zip::ZipArchive;
 
 pub(crate) mod biff_ftab;
 mod cfb;
+mod vba_project;
+pub use vba_project::{VbaModule, VbaModuleKind, read_vba_modules};
 pub(crate) mod fast_values;
 mod foreign;
 mod gnumeric;

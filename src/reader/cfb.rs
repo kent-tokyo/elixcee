@@ -228,8 +228,13 @@ impl<'a> CompoundFile<'a> {
 
     /// The names of the root storage's direct children.
     fn root_children(&self) -> Vec<usize> {
+        self.children(0)
+    }
+
+    /// The direct children of the storage in directory entry `parent`.
+    fn children(&self, parent: usize) -> Vec<usize> {
         let mut found = Vec::new();
-        let mut stack = vec![self.entries[0].child];
+        let mut stack = vec![self.entries[parent].child];
         let mut seen = vec![false; self.entries.len()];
         while let Some(id) = stack.pop() {
             let Some(entry) = self.entries.get(id as usize) else {
@@ -256,14 +261,32 @@ impl<'a> CompoundFile<'a> {
     /// The bytes of the stream `name` in the root storage. `max_bytes` caps
     /// its declared size.
     pub(super) fn stream(&self, name: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
-        let Some(entry) = self
-            .root_children()
-            .into_iter()
-            .map(|i| &self.entries[i])
-            .find(|e| e.kind == 2 && e.name.eq_ignore_ascii_case(name))
-        else {
+        self.stream_at(&[name], max_bytes)
+    }
+
+    /// The bytes of the stream at `path`: the storages from the root down,
+    /// then the stream's own name.
+    pub(super) fn stream_at(
+        &self,
+        path: &[&str],
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut at = 0;
+        for name in path {
+            let Some(child) = self
+                .children(at)
+                .into_iter()
+                .find(|&i| self.entries[i].name.eq_ignore_ascii_case(name))
+            else {
+                return Ok(None);
+            };
+            at = child;
+        }
+        let entry = &self.entries[at];
+        let name = entry.name.as_str();
+        if entry.kind != 2 {
             return Ok(None);
-        };
+        }
         if entry.size > max_bytes {
             return Err(format!(
                 "the {name} stream is too large ({} bytes; maximum is {max_bytes}; \

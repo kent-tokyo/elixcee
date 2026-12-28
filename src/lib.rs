@@ -12,6 +12,7 @@ mod par;
 pub mod parser;
 pub mod reader;
 pub mod repair;
+pub mod report;
 pub mod snapshot;
 #[cfg(feature = "python")]
 pub mod stream;

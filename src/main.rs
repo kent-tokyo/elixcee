@@ -117,6 +117,8 @@ fn usage() -> ! {
            --version, -V    Print the version number and exit\n\
          \n\
          Subcommands:\n\
+           elixcee report <workbook> [--json]\n\
+         \x20   Whether the workbook can run without Excel, and why not.\n\
            elixcee check <vba_file>... [--entry <MacroName>] [--json]\n\
          \x20   Static analysis — parse + optional entrypoint check + interactive-call\n\
          \x20   detection, without executing the macro. All positional arguments\n\
@@ -656,6 +658,45 @@ fn run_convert_command(args: &[String]) -> ! {
         Err(message) => {
             eprintln!("error: {message}");
             process::exit(1);
+        }
+    }
+}
+
+/// `elixcee report <workbook> [--json]`: what running the workbook without
+/// Excel would take. Exit status 0 when `ready` or `review`, 1 otherwise, 2
+/// when the file cannot be read.
+fn run_report_command(args: &[String]) -> ! {
+    let mut json = false;
+    let mut path: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
+            _ if path.is_none() => path = Some(arg.clone()),
+            _ => die("report takes exactly one file"),
+        }
+    }
+    let path = path.unwrap_or_else(|| die("report requires a file"));
+    match elixcee::report::migration_report(&path) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.to_json());
+            } else {
+                print!("{}", report.to_plain_text());
+            }
+            let ok = matches!(report.verdict(), "ready" | "review");
+            process::exit(if ok { 0 } else { 1 });
+        }
+        Err(message) => {
+            if json {
+                println!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    elixcee::diagnostics::json_string(&message)
+                );
+            } else {
+                eprintln!("error: {message}");
+            }
+            process::exit(2);
         }
     }
 }
@@ -1463,6 +1504,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("snapshot") {
         run_snapshot_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("report") {
+        run_report_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);
