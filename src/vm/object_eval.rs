@@ -1296,14 +1296,7 @@ impl Vm {
             let prev = self.active_sheet.clone();
             self.active_sheet = r.sheet.clone();
             self.xl.auto_event_suppression_depth += 1;
-            let result = (|| -> Result<(), String> {
-                for row in area.start_row..=area.end_row {
-                    for col in area.start_col..=area.end_col {
-                        self.set_cell_formula(row, col, &s)?;
-                    }
-                }
-                Ok(())
-            })();
+            let result = self.fill_formula(area, &s);
             self.xl.auto_event_suppression_depth -= 1;
             let notify = result
                 .and_then(|()| self.dispatch_worksheet_change_after_range_write(&r.sheet, area));

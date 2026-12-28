@@ -272,6 +272,16 @@ impl Parser {
         }
         if matches!(
             name.as_str(),
+            "enableevents" | "screenupdating" | "displayalerts" | "statusbar"
+        ) && *self.peek() != Tok::LParen
+        {
+            return Ok(Expr::FuncCall {
+                name: "__app_setting".to_string(),
+                args: vec![Expr::Str(name)],
+            });
+        }
+        if matches!(
+            name.as_str(),
             "union" | "intersect" | "range" | "cells" | "activesheet" | "worksheets" | "sheets"
         ) || *self.peek() != Tok::LParen
         {

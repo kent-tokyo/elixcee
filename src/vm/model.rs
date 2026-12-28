@@ -1416,6 +1416,8 @@ pub(super) fn classify_vba_error_number(msg: &str) -> (i64, String) {
         Some(457)
     } else if msg == "Overflow" {
         Some(6)
+    } else if msg.starts_with("Sheet '") && msg.ends_with("' not found") {
+        Some(9)
     } else if msg == "Integer division overflow" {
         // elixcee's own wording (i64-based overflow, not real VBA's native
         // 32-bit Long overflow) — the *number* still matches VBA's own

@@ -63,14 +63,15 @@ impl Vm {
                     let prev = self.active_sheet.clone();
                     self.active_sheet = key.clone();
                     self.xl.auto_event_suppression_depth += 1;
-                    let result = (|| -> Result<(), String> {
-                        for r in r1..=r2 {
-                            for c in c1..=c2 {
-                                self.set_cell_formula(r, c, &s)?;
-                            }
-                        }
-                        Ok(())
-                    })();
+                    let result = self.fill_formula(
+                        Rect {
+                            start_row: r1,
+                            start_col: c1,
+                            end_row: r2,
+                            end_col: c2,
+                        },
+                        &s,
+                    );
                     self.xl.auto_event_suppression_depth -= 1;
                     let notify = result.and_then(|()| {
                         self.dispatch_worksheet_change_after_range_write(

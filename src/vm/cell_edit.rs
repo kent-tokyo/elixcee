@@ -333,18 +333,7 @@ impl Vm {
         self.xl.workbook_formula_tracking_valid = true;
         self.xl.workbook_formula_structure_dirty = true;
         if !contents_only {
-            if let Some(formats) = self.xl.cell_number_formats.get_mut(sheet) {
-                formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
-            }
-            if let Some(formats) = self.xl.pending_number_formats.get_mut(sheet) {
-                formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
-            }
-            if let Some(attrs) = self.xl.pending_style_attrs.get_mut(sheet) {
-                attrs.retain(|&(row, col), _| !rect_has_cell(area, row, col));
-            }
-            if let Some(copies) = self.xl.pending_style_copies.get_mut(sheet) {
-                copies.retain(|&(row, col), _| !rect_has_cell(area, row, col));
-            }
+            self.drop_formats(sheet, area);
             if let Some(comments) = self.xl.comment_cells.get_mut(sheet) {
                 comments.retain(|&(row, col)| !rect_has_cell(area, row, col));
             }
@@ -360,6 +349,56 @@ impl Vm {
             }
         }
         self.dispatch_worksheet_change_after_range_write(sheet, area)
+    }
+
+    fn drop_formats(&mut self, sheet: &str, area: Rect) {
+        if let Some(formats) = self.xl.cell_number_formats.get_mut(sheet) {
+            formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+        if let Some(formats) = self.xl.pending_number_formats.get_mut(sheet) {
+            formats.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+        if let Some(attrs) = self.xl.pending_style_attrs.get_mut(sheet) {
+            attrs.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+        if let Some(copies) = self.xl.pending_style_copies.get_mut(sheet) {
+            copies.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+    }
+
+    /// `Range.ClearFormats`: values and formulas stay.
+    pub(super) fn clear_formats_on_sheet(&mut self, sheet: &str, area: Rect) -> Result<(), String> {
+        self.check_sheet_not_protected(sheet, sheet)?;
+        self.record_cell_edit_history(sheet, area);
+        self.drop_formats(sheet, area);
+        self.xl
+            .cell_tile_cache
+            .lock()
+            .expect("cell tile cache mutex poisoned")
+            .remove(sheet);
+        Ok(())
+    }
+
+    /// Writes one formula into every cell of `area` on the active sheet,
+    /// moving its relative references with each cell as Excel does.
+    /// `r1c1` formulas are read relative to each cell instead.
+    pub(super) fn fill_formula(&mut self, area: Rect, formula: &str) -> Result<(), String> {
+        let r1c1 = formula.strip_prefix(R1C1_MARK);
+        for row in area.start_row..=area.end_row {
+            for col in area.start_col..=area.end_col {
+                let moved = match r1c1 {
+                    Some(text) => Some(r1c1_to_a1(text, row, col)),
+                    None => formula::offset_relative_references(
+                        formula,
+                        i64::from(row - area.start_row),
+                        i64::from(col - area.start_col),
+                    )
+                    .unwrap_or(None),
+                };
+                self.set_cell_formula(row, col, moved.as_deref().unwrap_or(formula))?;
+            }
+        }
+        Ok(())
     }
 
     /// The active sheet's resolved number-format code for a cell (GitHub #4), e.g.
@@ -614,4 +653,79 @@ fn worksheet_scalar(value: Variant) -> Variant {
         Variant::Null => Variant::Empty,
         other => other,
     }
+}
+
+/// Marks text that `Range.FormulaR1C1` wrote, for [`Vm::fill_formula`].
+pub(super) const R1C1_MARK: char = '\u{1}';
+
+/// `=RC[-1]*1.1` written for the cell at (`row`, `col`) in A1 style.
+/// Text in quotes and names that only look like references stay.
+fn r1c1_to_a1(formula: &str, row: u32, col: u32) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len());
+    let mut quote = None;
+    let mut i = 0;
+    let part = |at: &mut usize, axis: char, base: u32| -> Option<(i64, bool)> {
+        if !chars.get(*at)?.eq_ignore_ascii_case(&axis) {
+            return None;
+        }
+        *at += 1;
+        let relative = chars.get(*at) == Some(&'[');
+        if relative {
+            *at += 1;
+        }
+        let start = *at;
+        while chars
+            .get(*at)
+            .is_some_and(|c| c.is_ascii_digit() || (relative && *c == '-'))
+        {
+            *at += 1;
+        }
+        let number: Option<i64> = chars[start..*at].iter().collect::<String>().parse().ok();
+        if relative {
+            if chars.get(*at) != Some(&']') {
+                return None;
+            }
+            *at += 1;
+            Some((i64::from(base) + number?, false))
+        } else {
+            Some(number.map_or((i64::from(base), false), |n| (n, true)))
+        }
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(open) = quote {
+            if c == open {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c.eq_ignore_ascii_case(&'r') && (i == 0 || !word(chars[i - 1])) {
+            let mut at = i;
+            if let Some((r, abs_row)) = part(&mut at, 'r', row)
+                && let Some((c, abs_col)) = part(&mut at, 'c', col)
+                && chars
+                    .get(at)
+                    .is_none_or(|next| !word(*next) && *next != '(')
+                && let (Ok(r), Ok(c)) = (u32::try_from(r), u32::try_from(c))
+                && r >= 1
+                && c >= 1
+            {
+                if abs_col {
+                    out.push('$');
+                }
+                out.push_str(&column_letters(c));
+                if abs_row {
+                    out.push('$');
+                }
+                out.push_str(&r.to_string());
+                i = at;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }

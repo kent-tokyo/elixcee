@@ -40,7 +40,27 @@ impl Vm {
     }
 
     /// The spreadsheet's part of `Application.<property> = value`.
+    /// `Application.EnableEvents` and the other settings a macro reads back.
+    pub(super) fn app_setting(&self, property: &str) -> Variant {
+        match property {
+            "enableevents" => Variant::Boolean(self.enable_events),
+            "screenupdating" => Variant::Boolean(self.xl.screen_updating.unwrap_or(true)),
+            "displayalerts" => Variant::Boolean(self.xl.display_alerts.unwrap_or(true)),
+            _ => self
+                .xl
+                .status_bar
+                .clone()
+                .unwrap_or(Variant::Boolean(false)),
+        }
+    }
+
     pub(super) fn excel_app_property_set(&mut self, property: &str, value: &Variant) {
+        match property {
+            "screenupdating" => self.xl.screen_updating = Some(is_truthy(value)),
+            "displayalerts" => self.xl.display_alerts = Some(is_truthy(value)),
+            "statusbar" => self.xl.status_bar = Some(value.clone()),
+            _ => {}
+        }
         if property == "cutcopymode" && !is_truthy(value) {
             self.xl.clipboard = None;
         }

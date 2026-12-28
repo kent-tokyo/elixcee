@@ -270,6 +270,9 @@ fn is_resolvable(
                 | "__application_calculate"
                 | "__application_ontime"
                 | "__is_nothing"
+                | "__app_setting"
+                | "__byval"
+                | "__r1c1"
                 | "__is_same"
         )
         // `WorksheetFunction.X` / `Application.X`: resolved by the formula

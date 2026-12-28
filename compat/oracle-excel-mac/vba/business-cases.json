@@ -1,0 +1,1088 @@
+[
+ {
+  "id": "inv_line_amounts",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim i As Long\nFor i = 2 To 4\nCells(i, 4).Value = Cells(i, 2).Value * Cells(i, 3).Value\nNext i\nRange(\"D5\").Value = WorksheetFunction.Sum(Range(\"D2:D4\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_int",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = Int(s * 0.1)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_fix",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = Fix(s * 0.08)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_round",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = Round(s * 0.1, 0)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_wsround",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = WorksheetFunction.Round(s * 0.1, 0)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_down",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = WorksheetFunction.RoundDown(s * 0.08, 0)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_up",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = WorksheetFunction.RoundUp(s * 0.08, 0)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_clng",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = CLng(s * 0.1)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_cint_half",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = CInt(2.5) + CInt(3.5) * 10\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_tax_cur",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nDim s As Long\ns = 12 * 110 + 3 * 248 + 7 * 1980 + 5\nRange(\"E1\").Value = CCur(s) * CCur(0.08)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_0_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(0.5, 0)\nRange(\"B1\").Value = Round(0.5, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(0.5, 2)\nRange(\"D1\").Value = CLng(0.5)\nRange(\"E1\").Value = Int(0.5)\nRange(\"F1\").Value = Fix(0.5)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_1_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(1.5, 0)\nRange(\"B1\").Value = Round(1.5, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(1.5, 2)\nRange(\"D1\").Value = CLng(1.5)\nRange(\"E1\").Value = Int(1.5)\nRange(\"F1\").Value = Fix(1.5)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_2_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(2.5, 0)\nRange(\"B1\").Value = Round(2.5, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(2.5, 2)\nRange(\"D1\").Value = CLng(2.5)\nRange(\"E1\").Value = Int(2.5)\nRange(\"F1\").Value = Fix(2.5)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_m1_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(-1.5, 0)\nRange(\"B1\").Value = Round(-1.5, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(-1.5, 2)\nRange(\"D1\").Value = CLng(-1.5)\nRange(\"E1\").Value = Int(-1.5)\nRange(\"F1\").Value = Fix(-1.5)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_m2_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(-2.5, 0)\nRange(\"B1\").Value = Round(-2.5, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(-2.5, 2)\nRange(\"D1\").Value = CLng(-2.5)\nRange(\"E1\").Value = Int(-2.5)\nRange(\"F1\").Value = Fix(-2.5)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_2_675",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(2.675, 0)\nRange(\"B1\").Value = Round(2.675, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(2.675, 2)\nRange(\"D1\").Value = CLng(2.675)\nRange(\"E1\").Value = Int(2.675)\nRange(\"F1\").Value = Fix(2.675)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_bankers_1_005",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Round(1.005, 0)\nRange(\"B1\").Value = Round(1.005, 2)\nRange(\"C1\").Value = WorksheetFunction.Round(1.005, 2)\nRange(\"D1\").Value = CLng(1.005)\nRange(\"E1\").Value = Int(1.005)\nRange(\"F1\").Value = Fix(1.005)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_0",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"#,##0\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_1",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"¥#,##0\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_2",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"0.00%\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_3",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"yyyy/mm/dd\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_4",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"000000\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_5",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"#,##0;[Red]-#,##0\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_6",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"General Number\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_7",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"Standard\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_8",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"Currency\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_9",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(1234567.891, \"Percent\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_10",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"yyyy年m月d日\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_11",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"ggge年\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_12",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"aaa\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_format_13",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(45291.5, \"hh:nn:ss\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_number_string",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"INV-\" & Format(7, \"00000\")\nRange(\"B1\").Value = \"INV-\" & Right(\"0000\" & CStr(42), 4)\nRange(\"C1\").Value = Len(Range(\"A1\").Value)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_due_date",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nDim d As Date\nd = DateSerial(2026, 1, 31)\nRange(\"A1\").Value = DateAdd(\"m\", 1, d)\nRange(\"B1\").Value = DateSerial(Year(d), Month(d) + 2, 0)\nRange(\"C1\").Value = DateDiff(\"d\", d, DateSerial(2026, 3, 31))\nRange(\"D1\").Value = Weekday(d)\nRange(\"E1\").Value = DateAdd(\"q\", 1, d)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_clear_template",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"item\",\"qty\",\"price\")\nRange(\"A2:C2\").Value = Array(\"pen\", 12, 110)\nRange(\"A3:C3\").Value = Array(\"note\", 3, 248)\nRange(\"A4:C4\").Value = Array(\"ink\", 7, 1980)\nRange(\"B2:C4\").ClearContents\nRange(\"E1\").Value = WorksheetFunction.CountA(Range(\"A1:C4\"))\nRange(\"F1\").Value = WorksheetFunction.CountBlank(Range(\"B2:C4\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "inv_with_block",
+  "category": "invoice",
+  "vbaSource": "Sub Scenario()\nWith Range(\"A1\")\n.Value = 100\n.Offset(1, 0).Value = .Value * 2\n.Offset(2, 0).Formula = \"=SUM(A1:A2)\"\nEnd With\nRange(\"B1\").Value = Range(\"A3\").Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_dictionary",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim d As Object, i As Long, k As Variant, r As Long\nSet d = CreateObject(\"Scripting.Dictionary\")\nFor i = 2 To 6\nd(Cells(i,2).Value) = d(Cells(i,2).Value) + Cells(i,3).Value\nNext\nr = 1\nFor Each k In d.Keys\nCells(r,5).Value = k\nCells(r,6).Value = d(k)\nr = r + 1\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_dictionary_textcompare",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim d As Object, i As Long\nSet d = CreateObject(\"Scripting.Dictionary\")\nd.CompareMode = vbTextCompare\nFor i = 2 To 6\nd(Cells(i,2).Value) = d(Cells(i,2).Value) + Cells(i,3).Value\nNext\nRange(\"E1\").Value = d.Count\nRange(\"F1\").Value = d(\"WEST\")\nRange(\"G1\").Value = d.Exists(\"North\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_sumif",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.SumIf(Range(\"B2:B6\"), \"east\", Range(\"C2:C6\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_sumif_case",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.SumIf(Range(\"B2:B6\"), \"WEST\", Range(\"C2:C6\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_countif",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.CountIf(Range(\"C2:C6\"), \">=800\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_countif_wild",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.CountIf(Range(\"B2:B6\"), \"*st\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_sumifs",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.SumIfs(Range(\"C2:C6\"), Range(\"B2:B6\"), \"east\", Range(\"C2:C6\"), \">600\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_averageif",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.AverageIf(Range(\"B2:B6\"), \"east\", Range(\"C2:C6\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_max",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.Max(Range(\"C2:C6\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_large",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.Large(Range(\"C2:C6\"), 2)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_match",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.Match(\"north\", Range(\"B2:B6\"), 0)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_index",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.Index(Range(\"C2:C6\"), 4)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_vlookup",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.VLookup(\"west\", Range(\"B2:C6\"), 2, False)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_appmatch_missing",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = IsError(Application.Match(\"south\", Range(\"B2:B6\"), 0))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_appvlookup_missing",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = IsError(Application.VLookup(\"south\", Range(\"B2:C6\"), 2, False))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_evaluate",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = Application.Evaluate(\"SUM(C2:C6)\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_subtotal",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, Range(\"C2:C6\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_month_loop",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim m(1 To 3) As Double, i As Long\nFor i = 2 To 6\nm(Month(Cells(i,1).Value)) = m(Month(Cells(i,1).Value)) + Cells(i,3).Value\nNext\nFor i = 1 To 3\nCells(i,5).Value = m(i)\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_formula_fill",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"D2\").Formula = \"=C2*2\"\nRange(\"D2:D6\").FillDown\nRange(\"E1\").Value = WorksheetFunction.Sum(Range(\"D2:D6\"))\nRange(\"F1\").Value = \"f:\" & Range(\"D6\").Formula\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_formula_range",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"D2:D6\").Formula = \"=C2/SUM($C$2:$C$6)\"\nRange(\"E1\").Value = Round(Range(\"D4\").Value, 6)\nRange(\"F1\").Value = \"f:\" & Range(\"D4\").Formula\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_formular1c1",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"D2:D6\").FormulaR1C1 = \"=RC[-1]*1.1\"\nRange(\"E1\").Value = \"f:\" & Range(\"D5\").Formula\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_lastrow",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim last As Long\nlast = Cells(Rows.Count, 1).End(xlUp).Row\nRange(\"E1\").Value = last\nRange(\"F1\").Value = Range(\"A1\").End(xlToRight).Column\nRange(\"G1\").Value = Range(\"A1\").CurrentRegion.Address\nRange(\"H1\").Value = ActiveSheet.UsedRange.Rows.Count\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_variant_array",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim v As Variant, i As Long, t As Double\nv = Range(\"A2:C6\").Value\nFor i = LBound(v,1) To UBound(v,1)\nt = t + v(i,3)\nNext\nRange(\"E1\").Value = t\nRange(\"F1\").Value = UBound(v,2)\nRange(\"H1:J2\").Value = v\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_write_array",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nDim a(1 To 2, 1 To 3) As Variant, r As Long, c As Long\nFor r = 1 To 2\nFor c = 1 To 3\na(r,c) = r * 10 + c\nNext\nNext\nRange(\"A1\").Resize(2,3).Value = a\nRange(\"A4\").Resize(1,3).Value = Array(1,2,3)\nRange(\"A5:C5\").Value = 9\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "sum_transpose",
+  "category": "summary",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nRange(\"E1:I1\").Value = WorksheetFunction.Transpose(Range(\"C2:C6\").Value)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_status_if",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim i As Long\nFor i = 2 To 5\nIf Cells(i,2).Value = 0 Then\nCells(i,4).Value = \"out\"\nElseIf Cells(i,2).Value < Cells(i,3).Value Then\nCells(i,4).Value = \"low\"\nElse\nCells(i,4).Value = \"ok\"\nEnd If\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_status_select",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim i As Long\nFor i = 2 To 5\nSelect Case Cells(i,2).Value - Cells(i,3).Value\nCase Is < -4\nCells(i,4).Value = \"order\"\nCase -4 To 0\nCells(i,4).Value = \"watch\"\nCase Else\nCells(i,4).Value = \"ok\"\nEnd Select\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_delete_zero_rows",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim i As Long\nFor i = 5 To 2 Step -1\nIf Cells(i,2).Value = 0 Then Rows(i).Delete\nNext\nRange(\"F1\").Value = Cells(Rows.Count,1).End(xlUp).Row\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_insert_row",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"D2\").Formula = \"=B2-C2\"\nRows(2).Insert\nRange(\"F1\").Value = \"f:\" & Range(\"D3\").Formula\nRange(\"A2\").Value = \"new\"\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_insert_shift_sum",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"F1\").Formula = \"=SUM(B2:B5)\"\nRows(4).Insert\nRange(\"B4\").Value = 100\nRange(\"G1\").Value = \"f:\" & Range(\"F1\").Formula\nRange(\"H1\").Value = Range(\"F1\").Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_delete_column",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"F1\").Formula = \"=C3+B3\"\nColumns(\"A\").Delete\nRange(\"G1\").Value = \"f:\" & Range(\"E1\").Formula\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_sort_B1_Ascending",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A1:C5\").Sort Key1:=Range(\"B1\"), Order1:=xlAscending, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_sort_B1_Descending",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A1:C5\").Sort Key1:=Range(\"B1\"), Order1:=xlDescending, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_sort_A1_Descending",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A1:C5\").Sort Key1:=Range(\"A1\"), Order1:=xlDescending, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_sort_C1_Ascending",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A1:C5\").Sort Key1:=Range(\"C1\"), Order1:=xlAscending, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_sort_two_keys",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A1:C5\").Sort Key1:=Range(\"C1\"), Order1:=xlDescending, Key2:=Range(\"B1\"), Order2:=xlAscending, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_find",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim f As Range\nSet f = Range(\"A:A\").Find(\"C-003\", LookAt:=xlWhole)\nRange(\"F1\").Value = f.Row\nRange(\"G1\").Value = f.Offset(0,1).Value\nSet f = Range(\"A:A\").Find(\"Z-999\")\nRange(\"H1\").Value = (f Is Nothing)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_find_next",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim f As Range, first As String, n As Long\nSet f = Range(\"A2:A5\").Find(\"-00\", LookAt:=xlPart)\nfirst = f.Address\nDo\nn = n + 1\nSet f = Range(\"A2:A5\").FindNext(f)\nLoop While f.Address <> first\nRange(\"F1\").Value = n\nRange(\"G1\").Value = first\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_replace",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"A2:A5\").Replace What:=\"-00\", Replacement:=\"_\", LookAt:=xlPart\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_union_count",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"F1\").Value = Union(Range(\"B2:B3\"), Range(\"B5\")).Count\nRange(\"G1\").Value = WorksheetFunction.Sum(Union(Range(\"B2:B3\"), Range(\"B5\")))\nRange(\"H1\").Value = Intersect(Range(\"A2:D3\"), Range(\"B1:B5\")).Address\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_offset_resize",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"F1\").Value = Range(\"A1\").Offset(2,1).Resize(2,2).Address\nRange(\"G1\").Value = WorksheetFunction.Sum(Range(\"A1\").Offset(1,1).Resize(4,1))\nRange(\"H1\").Value = Range(\"A1:D5\").Rows.Count * 100 + Range(\"A1:D5\").Columns.Count\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_for_each",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nDim c As Range, t As Long\nFor Each c In Range(\"B2:B5\")\nIf c.Value >= 10 Then t = t + c.Value\nNext\nRange(\"F1\").Value = t\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_advanced_filter",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:D1\").Value = Array(\"sku\",\"stock\",\"min\",\"status\")\nRange(\"A2:C2\").Value = Array(\"A-001\", 5, 10)\nRange(\"A3:C3\").Value = Array(\"B-002\", 50, 10)\nRange(\"A4:C4\").Value = Array(\"C-003\", 0, 5)\nRange(\"A5:C5\").Value = Array(\"D-004\", 12, 12)\nRange(\"F1\").Value = \"stock\"\nRange(\"F2\").Value = \">=10\"\nRange(\"A1:C5\").AdvancedFilter Action:=xlFilterCopy, CriteriaRange:=Range(\"F1:F2\"), CopyToRange:=Range(\"H1\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "stk_remove_duplicates",
+  "category": "inventory",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:B6\").Value = 1\nRange(\"A1:A6\").Value = WorksheetFunction.Transpose(Array(\"k\",\"a\",\"b\",\"a\",\"c\",\"b\"))\nRange(\"A1:B6\").RemoveDuplicates Columns:=1, Header:=xlYes\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_resume_next",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:B1\").Value = Array(\"who\",\"amount\")\nRange(\"A2:B2\").Value = Array(\"sato\", \"1,200\")\nRange(\"A3:B3\").Value = Array(\"suzuki\", \"abc\")\nRange(\"A4:B4\").Value = Array(\"tanaka\", 800)\nDim i As Long, t As Currency, bad As Long\nOn Error Resume Next\nFor i = 2 To 4\nErr.Clear\nt = t + CCur(Cells(i,2).Value)\nIf Err.Number <> 0 Then bad = bad + 1\nNext\nRange(\"D1\").Value = t\nRange(\"E1\").Value = bad\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_isnumeric",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:B1\").Value = Array(\"who\",\"amount\")\nRange(\"A2:B2\").Value = Array(\"sato\", \"1,200\")\nRange(\"A3:B3\").Value = Array(\"suzuki\", \"abc\")\nRange(\"A4:B4\").Value = Array(\"tanaka\", 800)\nDim i As Long\nFor i = 2 To 4\nCells(i,3).Value = IsNumeric(Cells(i,2).Value)\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_goto_handler",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:B1\").Value = Array(\"who\",\"amount\")\nRange(\"A2:B2\").Value = Array(\"sato\", \"1,200\")\nRange(\"A3:B3\").Value = Array(\"suzuki\", \"abc\")\nRange(\"A4:B4\").Value = Array(\"tanaka\", 800)\nDim i As Long, t As Double\nOn Error GoTo bad\nFor i = 2 To 4\nt = t + CDbl(Cells(i,2).Value)\nNext\nRange(\"D1\").Value = t\nExit Sub\nbad:\nCells(i,3).Value = \"err \" & Err.Number\nResume Next\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_resume_retry",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nDim x As Double, d As Double\nOn Error GoTo fix\nx = 10 / d\nRange(\"A1\").Value = x\nExit Sub\nfix:\nRange(\"B1\").Value = Err.Number\nd = 4\nResume\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_resume_label",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim a(3) As Long\na(5) = 1\nRange(\"A1\").Value = \"no\"\ndone:\nRange(\"B1\").Value = \"done\"\nExit Sub\nh:\nRange(\"C1\").Value = Err.Number\nResume done\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_div0",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x\nx = 1 / 0\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_overflow_int",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x As Integer\nx = 30000 + 30000\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_overflow_assign",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x As Integer\nx = 40000\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_type_mismatch",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x As Long\nx = \"abc\"\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_subscript",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim a(2)\na(3) = 1\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_object_nothing",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim r As Range\nr.Value = 1\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_sheet_missing",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nWorksheets(\"nope\").Range(\"A1\").Value = 1\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_sqr_negative",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x\nx = Sqr(-1)\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_wsf_match",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x\nx = WorksheetFunction.Match(\"z\", Range(\"A1:A2\"), 0)\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_raise_vbobject",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nErr.Raise vbObjectError + 513, \"mod\", \"boom\"\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_raise_number",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nErr.Raise 1004\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_mod_zero",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim x\nx = 5 Mod 0\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_cdate_bad",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim d As Date\nd = CDate(\"notadate\")\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_null_assign",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim s As String\ns = Null\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "err_num_mid_bad",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error GoTo h\nDim s\ns = Mid(\"abc\", 0, 1)\nRange(\"A1\").Value = \"ran\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_partial_state",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 1\nRange(\"A2\").Value = 2\nDim x\nx = 1 / 0\nRange(\"A3\").Value = 3\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_err_in_callee",
+  "category": "expense",
+  "vbaSource": "Sub Helper()\nRange(\"C1\").Value = \"in\"\nErr.Raise 5\nRange(\"C2\").Value = \"no\"\nEnd Sub\nSub Scenario()\nOn Error GoTo h\nHelper\nRange(\"A2\").Value = \"no\"\nExit Sub\nh:\nRange(\"A1\").Value = Err.Description <> \"\"\nRange(\"B1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_err_source",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nOn Error Resume Next\nErr.Raise vbObjectError + 1000, \"Expense\", \"limit\"\nRange(\"A1\").Value = Err.Source\nRange(\"B1\").Value = Err.Description\nRange(\"C1\").Value = Err.Number - vbObjectError\nOn Error GoTo 0\nRange(\"D1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_limit_function",
+  "category": "expense",
+  "vbaSource": "Function Capped(ByVal v As Long) As Long\nIf v > 8000 Then v = 8000\nCapped = v\nEnd Function\nSub Scenario()\nDim i As Long\nFor i = 1 To 4\nCells(i,1).Value = Capped(i * 3000)\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_byref",
+  "category": "expense",
+  "vbaSource": "Sub Bump(x As Long)\nx = x + 1\nEnd Sub\nSub Scenario()\nDim a As Long, b As Long\na = 1: b = 1\nBump a\nBump (b)\nRange(\"A1\").Value = a\nRange(\"B1\").Value = b\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_optional",
+  "category": "expense",
+  "vbaSource": "Function Fee(v As Double, Optional rate As Double = 0.1) As Double\nFee = v * rate\nEnd Function\nSub Scenario()\nRange(\"A1\").Value = Fee(1000)\nRange(\"B1\").Value = Fee(1000, 0.2)\nRange(\"C1\").Value = Fee(rate:=0.5, v:=10)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_redim_preserve",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nDim a() As Long, i As Long, n As Long\nFor i = 1 To 10\nIf i Mod 3 = 0 Then\nn = n + 1\nReDim Preserve a(1 To n)\na(n) = i\nEnd If\nNext\nRange(\"A1\").Value = n\nRange(\"B1\").Value = a(n)\nRange(\"C1\").Value = UBound(a)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "exp_collection",
+  "category": "expense",
+  "vbaSource": "Sub Scenario()\nDim c As New Collection, v, r As Long\nc.Add \"a\", \"k1\"\nc.Add \"b\", \"k2\"\nc.Add \"z\", Before:=1\nFor Each v In c\nr = r + 1\nCells(r,1).Value = v\nNext\nRange(\"B1\").Value = c(\"k2\")\nc.Remove \"k1\"\nRange(\"C1\").Value = c.Count\nOn Error Resume Next\nc.Add \"q\", \"k2\"\nRange(\"D1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_sum",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency, i As Long\nFor i = 1 To 1000\nc = c + 0.1\nNext\nRange(\"A1\").Value = c\nRange(\"B1\").Value = (c = 100)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "dbl_sum",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim d As Double, i As Long\nFor i = 1 To 10\nd = d + 0.1\nNext\nRange(\"A1\").Value = (d = 1)\nRange(\"B1\").Value = CStr(d)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_round4",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nc = 1.23455\nRange(\"A1\").Value = CStr(c)\nc = 1.23445\nRange(\"B1\").Value = CStr(c)\nc = -1.23455\nRange(\"C1\").Value = CStr(c)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_overflow",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nOn Error Resume Next\nc = 922337203685477#\nc = c + 1\nRange(\"A1\").Value = Err.Number\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_mul",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nc = CCur(123456.7891) * CCur(0.1)\nRange(\"A1\").Value = CStr(c)\nRange(\"B1\").Value = TypeName(CCur(1) * CCur(2))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_types",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nc = 2\nRange(\"A1\").Value = TypeName(c + 1)\nRange(\"B1\").Value = TypeName(c + 1.5)\nRange(\"C1\").Value = TypeName(c / 2)\nRange(\"D1\").Value = VarType(c)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cdec",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = CStr(CDec(\"0.1\") + CDec(\"0.2\"))\nRange(\"B1\").Value = CStr(CDec(\"1\") / CDec(\"3\"))\nRange(\"C1\").Value = TypeName(CDec(1))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_to_cell",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nc = 1234.5\nRange(\"A1\").Value = c\nRange(\"B1\").Value = TypeName(Range(\"A1\").Value)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cur_compare",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nDim c As Currency\nc = 0.3\nRange(\"A1\").Value = (c = 0.3)\nRange(\"B1\").Value = (c = 0.1 + 0.2)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "int_div",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 7 \\ 2\nRange(\"B1\").Value = -7 \\ 2\nRange(\"C1\").Value = 7.5 \\ 2\nRange(\"D1\").Value = -7 Mod 2\nRange(\"E1\").Value = 7.6 Mod 2\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "val",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Val(\"1,234\")\nRange(\"B1\").Value = Val(\"12abc\")\nRange(\"C1\").Value = Val(\"  -3.5e2\")\nRange(\"D1\").Value = Val(\"¥100\")\nRange(\"E1\").Value = Val(\"&H1F\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "cstr",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s\" & CStr(1/3)\nRange(\"B1\").Value = \"s\" & CStr(1E+20)\nRange(\"C1\").Value = \"s\" & CStr(123456789012#)\nRange(\"D1\").Value = \"s\" & Str(5)\nRange(\"E1\").Value = \"s\" & CStr(True)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "typename",
+  "category": "currency",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = TypeName(1)\nRange(\"B1\").Value = TypeName(100000)\nRange(\"C1\").Value = TypeName(1.5)\nRange(\"D1\").Value = TypeName(\"a\")\nRange(\"E1\").Value = TypeName(Date)\nRange(\"F1\").Value = TypeName(Empty)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_count",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nRange(\"E1\").Value = t.ListRows.Count\nRange(\"F1\").Value = t.ListColumns.Count\nRange(\"G1\").Value = t.Range.Address\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_column_sum",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nRange(\"E1\").Value = WorksheetFunction.Sum(t.ListColumns(\"amount\").DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_add_row",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nDim r As ListRow\nSet r = t.ListRows.Add\nr.Range.Value = Array(DateSerial(2026,3,9), \"south\", 50)\nRange(\"E1\").Value = t.ListRows.Count\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_delete_row",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.ListRows(2).Delete\nRange(\"E1\").Value = t.ListRows.Count\nRange(\"F1\").Value = t.DataBodyRange.Cells(2,2).Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_structured",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nRange(\"E1\").Formula = \"=SUM(Sales[amount])\"\nRange(\"F1\").Value = Range(\"E1\").Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_totals",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.ShowTotals = True\nRange(\"E1\").Value = t.TotalsRowRange.Cells(1,3).Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_then_sum",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=\"east\"\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nRange(\"F1\").Value = t.ListColumns(3).DataBodyRange.SpecialCells(xlCellTypeVisible).Count\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_or",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=\"east\", Operator:=xlOr, Criteria2:=\"west\"\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_between",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=3, Criteria1:=\">=500\", Operator:=xlAnd, Criteria2:=\"<=1200\"\nRange(\"E1\").Value = WorksheetFunction.Subtotal(3, t.ListColumns(2).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_values",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=Array(\"north\",\"west\"), Operator:=xlFilterValues\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_top",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=3, Criteria1:=\"2\", Operator:=xlTop10Items\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_blank_not",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=\"<>east\"\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_copy_visible",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=\"east\"\nt.Range.SpecialCells(xlCellTypeVisible).Copy Range(\"E1\")\nRange(\"I1\").Value = Cells(Rows.Count,5).End(xlUp).Row\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_filter_hidden_rows",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.AutoFilter Field:=2, Criteria1:=\"west\"\nRange(\"E1\").Value = Rows(2).Hidden\nRange(\"F1\").Value = Rows(3).Hidden\nt.AutoFilter.ShowAllData\nRange(\"G1\").Value = Rows(2).Hidden\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_sort_table",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Sort.SortFields.Clear\nt.Sort.SortFields.Add Key:=t.ListColumns(\"amount\").Range, Order:=xlDescending\nt.Sort.Header = xlYes\nt.Sort.Apply\nRange(\"E1\").Value = t.DataBodyRange.Cells(1,3).Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_sort_then_filter",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nt.Range.Sort Key1:=Range(\"C1\"), Order1:=xlAscending, Header:=xlYes\nt.Range.AutoFilter Field:=3, Criteria1:=\">400\"\nRange(\"E1\").Value = WorksheetFunction.Subtotal(9, t.ListColumns(3).DataBodyRange)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_headers",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nRange(\"E1\").Value = t.HeaderRowRange.Cells(1,2).Value\nRange(\"F1\").Value = t.ListColumns(3).Name\nRange(\"G1\").Value = t.ListColumns(\"dept\").Index\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "tbl_loop_rows",
+  "category": "table",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Value = Array(\"date\",\"dept\",\"amount\")\nRange(\"A2:C2\").Value = Array(DateSerial(2026,1,5), \"east\", 1200)\nRange(\"A3:C3\").Value = Array(DateSerial(2026,1,20), \"west\", 800)\nRange(\"A4:C4\").Value = Array(DateSerial(2026,2,3), \"east\", 500)\nRange(\"A5:C5\").Value = Array(DateSerial(2026,2,27), \"north\", 2100)\nRange(\"A6:C6\").Value = Array(DateSerial(2026,3,1), \"West\", 300)\nDim t As ListObject\nSet t = ActiveSheet.ListObjects.Add(xlSrcRange, Range(\"A1:C6\"), , xlYes)\nt.Name = \"Sales\"\nDim r As ListRow, s As Double\nFor Each r In t.ListRows\nIf r.Range.Cells(1,2).Value = \"east\" Then s = s + r.Range.Cells(1,3).Value\nNext\nRange(\"E1\").Value = s\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_toggle",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nApplication.EnableEvents = False\nRange(\"A1\").Value = Application.EnableEvents\nApplication.EnableEvents = True\nRange(\"B1\").Value = Application.EnableEvents\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_screen_updating",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nApplication.ScreenUpdating = False\nRange(\"A1\").Value = Application.ScreenUpdating\nApplication.ScreenUpdating = True\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_calculation_manual",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nApplication.Calculation = xlCalculationManual\nRange(\"A1\").Value = 1\nRange(\"B1\").Formula = \"=A1*10\"\nRange(\"A1\").Value = 2\nRange(\"C1\").Value = Range(\"B1\").Value\nApplication.Calculate\nRange(\"D1\").Value = Range(\"B1\").Value\nApplication.Calculation = xlCalculationAutomatic\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_display_alerts",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nApplication.DisplayAlerts = False\nRange(\"A1\").Value = Application.DisplayAlerts\nApplication.DisplayAlerts = True\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_statusbar",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nApplication.StatusBar = \"working\"\nRange(\"A1\").Value = Application.StatusBar\nApplication.StatusBar = False\nRange(\"B1\").Value = Application.StatusBar\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "app_auto_recalc",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 1\nRange(\"B1\").Formula = \"=A1*10\"\nRange(\"A1\").Value = 3\nRange(\"C1\").Value = Range(\"B1\").Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_trim_wide",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"[\" & Trim(\"　a　 \") & \"]\"\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_strconv_narrow",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrConv(\"ＡＢＣ１２３　アイウ\", vbNarrow)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_strconv_wide",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrConv(\"abc123 ｱｲｳｶﾞ\", vbWide)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_strconv_kana",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrConv(\"あいうえお\", vbKatakana)\nRange(\"B1\").Value = StrConv(\"アイウエオ\", vbHiragana)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_len_instr",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nDim s As String\ns = \"株式会社テスト　御中\"\nRange(\"A1\").Value = Len(s)\nRange(\"B1\").Value = InStr(s, \"テスト\")\nRange(\"C1\").Value = Left(s, 4)\nRange(\"D1\").Value = Mid(s, 5, 3)\nRange(\"E1\").Value = Right(s, 2)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_split_join",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nDim p\np = Split(\"東京,大阪,,福岡\", \",\")\nRange(\"A1\").Value = UBound(p)\nRange(\"B1\").Value = p(1)\nRange(\"C1\").Value = Join(p, \"/\")\nRange(\"D1\").Value = Len(p(2))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_replace_company",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Replace(Replace(\"（株）テスト(株)\", \"（株）\", \"株式会社\"), \"(株)\", \"株式会社\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_like",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"A-001\" Like \"A-###\"\nRange(\"B1\").Value = \"abc\" Like \"a?c\"\nRange(\"C1\").Value = \"abc\" Like \"[!a]*\"\nRange(\"D1\").Value = \"テスト123\" Like \"テスト*\"\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_strcomp",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = StrComp(\"a\", \"A\")\nRange(\"B1\").Value = StrComp(\"a\", \"A\", vbTextCompare)\nRange(\"C1\").Value = (\"a\" = \"A\")\nRange(\"D1\").Value = InStr(1, \"ABC\", \"b\", vbTextCompare)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_fiscal_year",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nDim i As Long, d As Date\nFor i = 1 To 4\nd = DateSerial(2026, i * 3, 1)\nCells(i,1).Value = IIf(Month(d) >= 4, Year(d), Year(d) - 1)\nCells(i,2).Value = ((Month(d) + 8) Mod 12) \\ 3 + 1\nNext\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_era_format",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(DateSerial(2019,5,1), \"ggge年m月d日\")\nRange(\"B1\").Value = WorksheetFunction.Text(DateSerial(2026,4,1), \"ggge年m月d日\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "ja_month_name",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Format(DateSerial(2026,4,1), \"m月\")\nRange(\"B1\").Value = MonthName(4)\nRange(\"C1\").Value = WeekdayName(Weekday(DateSerial(2026,4,1)))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_do_until",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim i As Long, t As Long\ni = 1\nDo Until i > 10\nt = t + i\ni = i + 1\nLoop\nRange(\"A1\").Value = t\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_do_exit",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim i As Long\nDo\ni = i + 1\nIf i = 5 Then Exit Do\nLoop While i < 100\nRange(\"A1\").Value = i\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_for_step",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim i As Long, s As String\nFor i = 10 To 1 Step -3\ns = s & i & \";\"\nNext\nRange(\"A1\").Value = s\nRange(\"B1\").Value = i\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_while_wend",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim n As Long\nn = 100\nWhile n > 1\nn = n \\ 2\nWend\nRange(\"A1\").Value = n\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_nested_exit_for",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim i As Long, j As Long, c As Long\nFor i = 1 To 5\nFor j = 1 To 5\nIf j > i Then Exit For\nc = c + 1\nNext j\nNext i\nRange(\"A1\").Value = c\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_iif_choose_switch",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = IIf(2 > 1, \"y\", \"n\")\nRange(\"B1\").Value = Choose(2, \"a\", \"b\", \"c\")\nRange(\"C1\").Value = Switch(False, 1, True, 2)\nRange(\"D1\").Value = IsNull(Choose(9, \"a\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_type_checks",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = IsEmpty(Range(\"Z1\").Value)\nRange(\"B1\").Value = IsDate(\"2026/1/1\")\nRange(\"C1\").Value = IsDate(\"2026年1月1日\")\nRange(\"D1\").Value = IsNumeric(\"１２３\")\nRange(\"E1\").Value = IsError(CVErr(xlErrNA))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_cell_types",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"00123\"\nRange(\"B1\").Value = Chr(39) & \"00123\"\nRange(\"C1\").Value = \"1/2\"\nRange(\"D1\").Value = \"TRUE\"\nRange(\"E1\").Value = \"1,000\"\nRange(\"F1\").Value = TypeName(Range(\"A1\").Value)\nRange(\"G1\").Value = TypeName(Range(\"E1\").Value)\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_number_formats",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = 1234.5\nRange(\"A1\").NumberFormat = \"#,##0\"\nRange(\"B1\").Value = Range(\"A1\").Text\nRange(\"C1\").Value = Range(\"A1\").NumberFormat\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_merge",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:C1\").Merge\nRange(\"A1\").Value = \"title\"\nRange(\"A2\").Value = Range(\"B1\").MergeCells\nRange(\"B2\").Value = Range(\"B1\").MergeArea.Address\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_clear",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:B2\").Value = 5\nRange(\"A1:B2\").NumberFormat = \"0.00\"\nRange(\"A1\").Clear\nRange(\"B1\").ClearFormats\nRange(\"C1\").Value = Range(\"A1\").NumberFormat\nRange(\"D1\").Value = Range(\"B1\").NumberFormat\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_address_forms",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = Cells(2,3).Address\nRange(\"B1\").Value = Cells(2,3).Address(False, False)\nRange(\"C1\").Value = Cells(2,3).Address(True, False)\nRange(\"D1\").Value = Range(\"B2:D4\").Cells(2,2).Address\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_hidden",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nRange(\"A1:A3\").Value = 2\nRows(2).Hidden = True\nRange(\"B1\").Value = WorksheetFunction.Sum(Range(\"A1:A3\"))\nRange(\"C1\").Value = WorksheetFunction.Subtotal(109, Range(\"A1:A3\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_add_sheet",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim ws As Worksheet\nSet ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))\nws.Name = \"集計\"\nws.Range(\"A1\").Value = 1\nWorksheets(1).Range(\"A1\").Value = ws.Name\nWorksheets(1).Range(\"B1\").Value = Worksheets.Count\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "gen_cross_sheet_formula",
+  "category": "state",
+  "vbaSource": "Sub Scenario()\nDim ws As Worksheet\nSet ws = Worksheets.Add(After:=Worksheets(1))\nws.Name = \"data\"\nws.Range(\"A1\").Value = 21\nWorksheets(1).Range(\"A1\").Formula = \"=data!A1*2\"\nWorksheets(1).Range(\"B1\").Value = Worksheets(1).Range(\"A1\").Value\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_0",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(0), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_1",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(1), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_59",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(59), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_60",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(60), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_61",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(61), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_45000",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(45000), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_serial_45291_999",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(CDate(45291.999), \"yyyy/mm/dd hh:nn\")\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_add_0",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(DateAdd(\"m\", 1, CDate(\"2026/1/31\")), \"yyyy/mm/dd\")\nRange(\"B1\").Value = DateDiff(\"m\", CDate(\"2026/1/31\"), DateSerial(2027, 1, 1))\nRange(\"C1\").Value = DatePart(\"q\", CDate(\"2026/1/31\"))\nRange(\"D1\").Value = DatePart(\"ww\", CDate(\"2026/1/31\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_add_1",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(DateAdd(\"m\", 12, CDate(\"2024/2/29\")), \"yyyy/mm/dd\")\nRange(\"B1\").Value = DateDiff(\"m\", CDate(\"2024/2/29\"), DateSerial(2027, 1, 1))\nRange(\"C1\").Value = DatePart(\"q\", CDate(\"2024/2/29\"))\nRange(\"D1\").Value = DatePart(\"ww\", CDate(\"2024/2/29\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ },
+ {
+  "id": "date_add_2",
+  "category": "japanese",
+  "vbaSource": "Sub Scenario()\nRange(\"A1\").Value = \"s:\" & Format(DateAdd(\"m\", 1, CDate(\"2026/12/15\")), \"yyyy/mm/dd\")\nRange(\"B1\").Value = DateDiff(\"m\", CDate(\"2026/12/15\"), DateSerial(2027, 1, 1))\nRange(\"C1\").Value = DatePart(\"q\", CDate(\"2026/12/15\"))\nRange(\"D1\").Value = DatePart(\"ww\", CDate(\"2026/12/15\"))\nEnd Sub\n",
+  "entrypoint": "Scenario"
+ }
+]

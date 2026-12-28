@@ -373,7 +373,8 @@ pub(super) fn vba_eq_with_compare(a: &Variant, b: &Variant, compare: OptionCompa
             Some(*x) == y.checked_mul(elixcee_types::CURRENCY_SCALE)
         }
         (Variant::Currency(x), Variant::Float(y)) | (Variant::Float(y), Variant::Currency(x)) => {
-            elixcee_types::currency_to_f64(*x) == *y
+            // The Double is compared as a Currency: `c = 0.1 + 0.2` holds.
+            elixcee_types::currency_to_f64(*x) == (*y * 10_000.0).round_ties_even() / 10_000.0
         }
         (Variant::Integer(x), Variant::Float(y)) => (*x as f64) == *y,
         (Variant::Float(x), Variant::Integer(y)) => *x == (*y as f64),
@@ -620,6 +621,13 @@ pub(super) fn vba_date_value(v: &Variant) -> Result<f64, String> {
 /// each optionally followed by a time `h:mm[:ss] [AM|PM]`, or a time alone.
 pub(super) fn parse_vba_date_string(s: &str) -> Option<f64> {
     let s = s.trim();
+    // `2026年1月1日` reads as `2026/1/1`.
+    if let Some((year, rest)) = s.split_once('年')
+        && let Some((month, rest)) = rest.split_once('月')
+        && let Some((day, time)) = rest.split_once('日')
+    {
+        return parse_vba_date_string(&format!("{year}/{month}/{day}{time}"));
+    }
     if s.is_empty() {
         return None;
     }
@@ -1234,7 +1242,7 @@ pub(super) fn vba_to_str(v: &Variant) -> String {
     match v {
         Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
-        Variant::Float(f) => f.to_string(),
+        Variant::Float(f) => vba_float_string(*f),
         Variant::Currency(_) => v.to_string(),
         Variant::Boolean(b) => {
             if *b {
@@ -1257,6 +1265,31 @@ pub(super) fn vba_to_str(v: &Variant) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Variant::Record(_) => "[Record]".into(),
+    }
+}
+
+/// A Double as VBA writes it: at most 15 significant digits, and an exponent
+/// (`1E+20`, `1E-05`) outside the range those digits can show.
+pub(super) fn vba_float_string(f: f64) -> String {
+    if f == 0.0 || !f.is_finite() {
+        return if f == 0.0 { "0".into() } else { f.to_string() };
+    }
+    let scientific = format!("{f:.14e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let trim = |s: &str| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    if !(-5..15).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}E{sign}{:02}", trim(mantissa), exponent.abs())
+    } else {
+        let decimals = (14 - exponent).max(0) as usize;
+        trim(&format!("{f:.decimals$}"))
     }
 }
 

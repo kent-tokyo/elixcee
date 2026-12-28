@@ -78,6 +78,7 @@ pub(crate) use workbooks::{HostWorkbook, WorkbookScope};
 mod builtins;
 mod calls;
 mod cell_edit;
+use cell_edit::R1C1_MARK;
 mod chart_api;
 mod class_members;
 mod class_objects;

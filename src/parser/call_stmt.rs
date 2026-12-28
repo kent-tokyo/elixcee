@@ -60,6 +60,15 @@ impl Parser {
                     })
                 }
             } else {
+                // `Bump (x)` without `Call`: the parentheses belong to the
+                // argument, which is then passed by value.
+                let args = match args.as_slice() {
+                    [Expr::Var(_)] => vec![Expr::FuncCall {
+                        name: "__byval".to_string(),
+                        args,
+                    }],
+                    _ => args,
+                };
                 Ok(Stmt::CallSub { name, args })
             }
         } else if *self.peek() == Tok::Eq {
