@@ -7,6 +7,9 @@ impl Vm {
     pub(super) fn eval_with_target(&mut self, target: &WithTarget) -> Result<WithValue, String> {
         Ok(match target {
             WithTarget::Object(obj) => match self.eval_object_expr(obj)? {
+                reference if host_object::host_id(&reference).is_some() => {
+                    WithValue::Object(reference)
+                }
                 ObjectRef::Range(r) => WithValue::Range(r),
                 ObjectRef::Collection(id) => WithValue::Collection(id),
                 ObjectRef::Class(id) => WithValue::Class(
@@ -46,6 +49,9 @@ impl Vm {
             // rather than erroring — the pre-existing behavior for a
             // `With <unknown>` target.
             WithTarget::Var(name) => match self.object_variable_ref(name) {
+                Some(reference) if host_object::host_id(&reference).is_some() => {
+                    WithValue::Object(reference)
+                }
                 Some(ObjectRef::Range(r)) => WithValue::Range(r),
                 Some(ObjectRef::Collection(id)) => WithValue::Collection(id),
                 Some(ObjectRef::Class(id)) => {
@@ -294,6 +300,9 @@ impl Vm {
                 self.range_format_write(&r, &path, &v)?;
             }
             WithValue::Object(reference) => {
+                if let Some(id) = host_object::host_id(&reference) {
+                    return self.host_path_set(id, fields, host_object::HostValue::Value(v));
+                }
                 let path = fields.join(".");
                 match reference {
                     ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v)?,

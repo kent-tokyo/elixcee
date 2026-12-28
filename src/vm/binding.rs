@@ -66,6 +66,23 @@ impl<'a> Signature<'a> {
 }
 
 /// The default of an `Optional` parameter; `None` for a required one.
+/// Whether a declared parameter type can never hold an object.
+fn is_scalar_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "boolean"
+            | "byte"
+            | "integer"
+            | "long"
+            | "longlong"
+            | "single"
+            | "double"
+            | "currency"
+            | "date"
+            | "string"
+    )
+}
+
 pub(super) fn optional_default(mode: &ParamMode) -> Option<Option<&Expr>> {
     match mode {
         ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
@@ -151,6 +168,27 @@ impl Vm {
                 missing.insert(sig.params[index].clone());
                 continue;
             };
+            // A host object goes to any parameter that isn't a scalar type,
+            // including an untyped one.
+            if self.is_host_expr(expr) {
+                let value = match self.host_eval(expr)? {
+                    CollectionValue::Object(reference) => {
+                        if type_name.is_some_and(is_scalar_type_name) {
+                            return Err("Type mismatch".to_string());
+                        }
+                        RuntimeArg::Object(reference)
+                    }
+                    CollectionValue::Scalar(value) => RuntimeArg::Scalar(value),
+                };
+                let by_ref = !matches!(mode, ParamMode::ByVal | ParamMode::OptionalByVal(_));
+                object_targets.push(match expr {
+                    Expr::Var(name) if by_ref => Some(name.clone()),
+                    _ => None,
+                });
+                values.push(value);
+                scalar_targets.push(None);
+                continue;
+            }
             let (scalar_target, object_target) = if self.is_object_type_name(type_name) {
                 let target = match (mode, expr) {
                     _ if matches!(binder, Binder::ClassScalar(_)) => None,

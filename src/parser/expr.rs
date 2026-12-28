@@ -554,6 +554,14 @@ impl Parser {
                     args: vec![Expr::Str(s)],
                 })
             }
+            Tok::Ident(_) if self.at_host_chain() => {
+                let (object, member, args) = self.parse_host_chain()?;
+                Ok(Expr::ObjectRead {
+                    object: Box::new(object),
+                    member,
+                    args,
+                })
+            }
             Tok::Ident(ref s) => {
                 let s = s.clone();
                 match s.as_str() {

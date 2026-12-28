@@ -93,7 +93,10 @@ impl Vm {
                     // Variant array (`For Each v In arr`, a ParamArray, the
                     // result of `Split`/`Array`). Real VBA visits its
                     // elements in storage order, first subscript fastest.
-                    if self.object_variable_ref(collection_var).is_none()
+                    if let Some(id) = self.host_variable(collection_var) {
+                        let values = self.host_items(id)?;
+                        self.run_dictionary_for_each(var, values, body)?;
+                    } else if self.object_variable_ref(collection_var).is_none()
                         && let Ok(value) = self.eval_expr(&Expr::Var(collection_var.clone()))
                         && let Some(values) = for_each_array_values(&value)
                     {
@@ -125,6 +128,14 @@ impl Vm {
                         },
                     };
                     let values = self.workbook_sheet_objects(&workbook)?;
+                    self.run_dictionary_for_each(var, values, body)?;
+                }
+                ForEachSource::Expr(source) if self.host_chain(source).is_some() => {
+                    let chain = self.host_chain(source).expect("checked by the guard");
+                    let object = self.eval_object_expr(&chain)?;
+                    let id = host_object::host_id(&object)
+                        .ok_or_else(|| "For Each needs a host collection".to_string())?;
+                    let values = self.host_items(id)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source)
