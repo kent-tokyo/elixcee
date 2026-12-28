@@ -174,8 +174,15 @@ pub(super) fn func_abs(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if args.len() != 1 {
         return Err("ABS requires 1 argument".into());
     }
-    let n = to_float(&evaluate(&args[0], cells)?)?;
-    Ok(as_integer_if_whole(n.abs()))
+    let value = evaluate(&args[0], cells)?;
+    if let Variant::Array(_) = value {
+        return Ok(for_each_value(value, |item| {
+            to_float(item)
+                .map(|n| as_integer_if_whole(n.abs()))
+                .unwrap_or(Variant::Error(ExcelError::Value))
+        }));
+    }
+    Ok(as_integer_if_whole(to_float(&value)?.abs()))
 }
 
 pub(super) fn func_sqrt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

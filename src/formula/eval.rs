@@ -441,7 +441,8 @@ fn index_range_bounds(
             (*c1).max(*c2),
             (*r1).max(*r2),
         )),
-        _ => Err(ExcelError::Value),
+        // Another `INDEX` can name either end.
+        expr => referenced_area(expr, cells).ok_or(ExcelError::Value),
     };
     let [start, FormulaExpr::FuncCall { args: index, .. }] = args else {
         return Err(ExcelError::Value);

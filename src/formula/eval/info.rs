@@ -543,10 +543,19 @@ pub(super) fn func_isnumber(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
     if args.len() != 1 {
         return Err("ISNUMBER requires 1 argument".into());
     }
-    Ok(Variant::Boolean(matches!(
-        evaluate(&args[0], cells)?,
-        Variant::Integer(_) | Variant::Float(_)
-    )))
+    Ok(match operator_operand(&args[0], cells)?.0 {
+        // Inside an array formula each element answers, errors included.
+        Variant::Array(items) => Variant::Array(
+            items
+                .iter()
+                .map(|item| {
+                    Variant::Boolean(matches!(item, Variant::Integer(_) | Variant::Float(_)))
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        value => Variant::Boolean(matches!(value, Variant::Integer(_) | Variant::Float(_))),
+    })
 }
 
 pub(super) fn func_istext(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

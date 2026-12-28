@@ -307,7 +307,7 @@ pub(super) fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         Ok(value) => value,
         Err(_) => return Ok(Variant::Error(ExcelError::Value)),
     };
-    let col_off = if args.len() >= 3 {
+    let mut col_off = if args.len() >= 3 {
         match integer_index(&args[2]) {
             Ok(value) => value,
             Err(_) => return Ok(Variant::Error(ExcelError::Value)),
@@ -315,6 +315,11 @@ pub(super) fn func_index(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     } else {
         1i64
     };
+    // With one row, the only number picks the column.
+    let mut row_off = row_off;
+    if args.len() == 2 && height == 1 {
+        (row_off, col_off) = (1, row_off);
+    }
     if args.len() == 4 {
         let area_num = match integer_index(&args[3]) {
             Ok(value) => value,

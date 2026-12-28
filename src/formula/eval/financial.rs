@@ -27,7 +27,7 @@ pub(super) fn func_pmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     let result = if rate == 0.0 {
         -(pv + fv) / nper
     } else {
-        let factor = (1.0 + rate).powf(nper);
+        let factor = compound(rate, nper);
         -(rate * (pv * factor + fv)) / ((factor - 1.0) * (1.0 + rate * typ))
     };
     Ok(Variant::Float(result))
@@ -35,12 +35,31 @@ pub(super) fn func_pmt(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
 
 // ── Financial functions (FV / PV / NPER / RATE / IPMT / PPMT / NPV / IRR / MIRR / XNPV / XIRR) ──
 
+/// `(1+rate)^nper` as Excel computes it: by repeated squaring for a whole
+/// number of periods. `powf` is more accurate, but differs from Excel once
+/// `rate` is tiny, where the last digits of the factor decide the result.
+pub(super) fn compound(rate: f64, nper: f64) -> f64 {
+    let base = 1.0 + rate;
+    if nper.fract() != 0.0 || nper.abs() > f64::from(i32::MAX) {
+        return base.powf(nper);
+    }
+    let (mut factor, mut square, mut left) = (1.0, base, nper.abs() as u32);
+    while left != 0 {
+        if left & 1 == 1 {
+            factor *= square;
+        }
+        square *= square;
+        left >>= 1;
+    }
+    if nper < 0.0 { 1.0 / factor } else { factor }
+}
+
 /// Future value: FV(rate, nper, pmt, [pv=0], [type=0])
 pub(super) fn annuity_fv(rate: f64, nper: f64, pmt: f64, pv: f64, typ: f64) -> f64 {
     if rate == 0.0 {
         -(pv + pmt * nper)
     } else {
-        let factor = (1.0 + rate).powf(nper);
+        let factor = compound(rate, nper);
         -(pv * factor + pmt * (1.0 + rate * typ) * (factor - 1.0) / rate)
     }
 }
@@ -53,7 +72,7 @@ pub(super) fn compute_pmt(rate: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> f
     if rate == 0.0 {
         -(pv + fv) / nper
     } else {
-        let factor = (1.0 + rate).powf(nper);
+        let factor = compound(rate, nper);
         -(rate * (pv * factor + fv)) / ((factor - 1.0) * (1.0 + rate * typ))
     }
 }
@@ -98,7 +117,7 @@ pub(super) fn func_pv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, 
     let result = if rate == 0.0 {
         -(fv + pmt * nper)
     } else {
-        let factor = (1.0 + rate).powf(nper);
+        let factor = compound(rate, nper);
         -(fv / factor + pmt * (1.0 + rate * typ) * (1.0 - 1.0 / factor) / rate)
     };
     Ok(Variant::Float(result))
@@ -1337,22 +1356,52 @@ pub(super) fn odd_first_price_for_yield(
         return Err(Variant::Error(ExcelError::Num));
     }
     let months = 12 / args.frequency;
-    let previous_coupon = coupon_month_shift(args.first_coupon, -months);
-    let period_days = coupon_day_count(previous_coupon, args.first_coupon, args.basis);
-    let odd_days = coupon_day_count(args.issue, args.first_coupon, args.basis);
-    let accrued_days = coupon_day_count(args.issue, args.settlement, args.basis);
-    if period_days <= 0.0 || odd_days <= 0.0 || accrued_days < 0.0 {
-        return Err(Variant::Error(ExcelError::Num));
+    let frequency = f64::from(args.frequency);
+    // The odd first period, walked back from the first coupon in quasi coupon
+    // periods: the interest the first coupon pays, the interest accrued by
+    // settlement, and the periods from settlement to the first coupon.
+    let (mut odd, mut accrued, mut left) = (0.0, 0.0, 0.0);
+    let mut end = args.first_coupon;
+    let mut back = 0;
+    while end > args.issue {
+        back += 1;
+        if back > 10_000 {
+            return Err(Variant::Error(ExcelError::Num));
+        }
+        let start = coupon_month_shift(args.first_coupon, -months * back);
+        let normal = match args.basis {
+            1 => coupon_day_count(start, end, 1),
+            3 => 365.0 / frequency,
+            _ => 360.0 / frequency,
+        };
+        if normal <= 0.0 {
+            return Err(Variant::Error(ExcelError::Num));
+        }
+        let from = start.max(args.issue);
+        // A whole quasi period pays one coupon whatever the basis counts.
+        odd += if from == start {
+            1.0
+        } else {
+            coupon_day_count(from, end, args.basis) / normal
+        };
+        if from < args.settlement {
+            accrued += coupon_day_count(from, end.min(args.settlement), args.basis) / normal;
+        }
+        if start > args.settlement {
+            left += 1.0;
+        } else if end > args.settlement {
+            left += coupon_day_count(args.settlement, end, args.basis) / normal;
+        }
+        end = start;
     }
-    let coupon = args.redemption * args.rate / args.frequency as f64;
-    let first_payment = coupon * odd_days / period_days;
-    let rate_per_period = yield_rate / args.frequency as f64;
+    let coupon = args.redemption * args.rate / frequency;
+    let rate_per_period = yield_rate / frequency;
     let mut payment = args.first_coupon;
     let mut dirty = 0.0;
-    let mut period_index = 0_u32;
+    let mut period_index = 0_i32;
     while payment <= args.maturity {
-        let amount = if payment == args.first_coupon {
-            first_payment
+        let amount = if period_index == 0 {
+            coupon * odd
         } else {
             coupon
         } + if payment == args.maturity {
@@ -1360,16 +1409,14 @@ pub(super) fn odd_first_price_for_yield(
         } else {
             0.0
         };
-        let periods_from_settlement =
-            coupon_day_count(args.settlement, payment, args.basis) / period_days;
-        dirty += amount / (1.0 + rate_per_period).powf(periods_from_settlement);
-        payment = coupon_month_shift(payment, months);
+        dirty += amount / (1.0 + rate_per_period).powf(left + f64::from(period_index));
         period_index += 1;
         if period_index > 10_000 {
             return Err(Variant::Error(ExcelError::Num));
         }
+        payment = coupon_month_shift(args.first_coupon, months * period_index);
     }
-    let clean = dirty - coupon * accrued_days / period_days;
+    let clean = dirty - coupon * accrued;
     if clean.is_finite() && clean > 0.0 {
         Ok(clean)
     } else {
@@ -1540,14 +1587,31 @@ pub(super) fn odd_last_periods(args: &OddLastBondArgs) -> Result<(f64, f64, f64)
         return Err(Variant::Error(ExcelError::Num));
     }
     let months = 12 / args.frequency;
-    let next = coupon_month_shift(args.last_interest, months);
-    let normal = coupon_period_days(args.last_interest, next, args.frequency, args.basis);
-    let count = |a, b| coupon_day_count(a, b, args.basis) / normal;
-    Ok((
-        count(args.last_interest, args.maturity),
-        count(args.settlement, args.maturity),
-        count(args.last_interest, args.settlement),
-    ))
+    // Walked forward from the last coupon in quasi coupon periods. The
+    // actual-day bases all measure each one against its own length.
+    let (mut odd, mut left, mut accrued) = (0.0, 0.0, 0.0);
+    let mut start = args.last_interest;
+    for step in 1..=10_000 {
+        let end = coupon_month_shift(args.last_interest, months * step);
+        let normal = match args.basis {
+            1..=3 => coupon_day_count(start, end, 1),
+            _ => 360.0 / f64::from(args.frequency),
+        };
+        let count = |a, b| coupon_day_count(a, b, args.basis) / normal;
+        let to = end.min(args.maturity);
+        odd += count(start, to);
+        if start < args.settlement {
+            accrued += count(start, end.min(args.settlement));
+        }
+        if end > args.settlement {
+            left += count(start.max(args.settlement), to);
+        }
+        if end >= args.maturity {
+            return Ok((odd, left, accrued));
+        }
+        start = end;
+    }
+    Err(Variant::Error(ExcelError::Num))
 }
 
 pub(super) fn odd_last_price_for_yield(

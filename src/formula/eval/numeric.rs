@@ -265,9 +265,15 @@ fn each_k(k: &Variant, one: impl Fn(f64) -> Result<Variant, String>) -> Result<V
     }
 }
 
+/// The position `LARGE`/`SMALL` pick: a fraction rounds up, and a `k` below
+/// one is no position.
+fn order_statistic_index(k: f64) -> usize {
+    if k < 1.0 { 0 } else { k.ceil() as usize }
+}
+
 fn large_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, String> {
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
-        let k = k as usize;
+        let k = order_statistic_index(k);
         if k == 0 || k > sorted.len() {
             return Ok(Variant::Error(ExcelError::Num));
         }
@@ -277,7 +283,7 @@ fn large_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, St
         .iter()
         .filter_map(as_f64)
         .collect();
-    let k = k as usize;
+    let k = order_statistic_index(k);
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
     }
@@ -294,7 +300,7 @@ pub(super) fn func_small(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 
 fn small_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, String> {
     if let Some(sorted) = range_cache::sorted_numbers(cells, &args[0]) {
-        let k = k as usize;
+        let k = order_statistic_index(k);
         if k == 0 || k > sorted.len() {
             return Ok(Variant::Error(ExcelError::Num));
         }
@@ -304,7 +310,7 @@ fn small_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, St
         .iter()
         .filter_map(as_f64)
         .collect();
-    let k = k as usize;
+    let k = order_statistic_index(k);
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
     }

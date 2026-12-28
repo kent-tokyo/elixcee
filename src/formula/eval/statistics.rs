@@ -1103,8 +1103,14 @@ pub(super) fn func_linest(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
             ss_resid,
         ]
         .into_iter()
-        .map(as_integer_if_whole)
-        .collect(),
+        .enumerate()
+        .map(|(position, value)| match position {
+            // Without a constant there is no intercept to have an error.
+            3 if !constant => Variant::Error(ExcelError::NA),
+            _ => as_integer_if_whole(value),
+        })
+        .collect::<Vec<_>>()
+        .into(),
     ))
 }
 

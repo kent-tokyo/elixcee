@@ -214,6 +214,13 @@ pub(super) fn formula_array_dimensions(
             c2.saturating_sub(*c1).saturating_add(1),
         ))),
         FormulaExpr::CellRef { .. } => Ok(Some((1, 1))),
+        FormulaExpr::FuncCall { name, args } if name == "OFFSET" => {
+            Ok(offset_reference(args, cells)
+                .ok()
+                .and_then(|(_, _, height, width)| {
+                    Some((u32::try_from(height).ok()?, u32::try_from(width).ok()?))
+                }))
+        }
         FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("SEQUENCE") => {
             if args.is_empty() || args.len() > 4 {
                 return Err("SEQUENCE requires 1 to 4 arguments".into());
