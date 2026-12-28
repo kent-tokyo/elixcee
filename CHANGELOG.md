@@ -4,8 +4,44 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Breaking
+- `elixcee-types`: `Variant` has a new `Currency(i64)` case (units of 0.0001),
+  so exhaustive `match`es over it need another arm.
+
 ### Added
+- Per-VM formula locale, `en-US` (default) or `ja-JP`
+  (`set_formula_locale` in Rust and Python), covering `TEXT`, `DOLLAR` and VBA
+  numeric text conversions.
+- VBA `Currency` keeps its fixed-point subtype through `CCur`, typed arguments,
+  declarations and arithmetic. Cells and saved files still hold numbers.
+- `run_and_save(..., trigger_events=True)`: `Workbook_BeforeSave` can cancel
+  publication.
+- `INDEX(...)` can be the right endpoint of a range, as in
+  `SUM(A1:INDEX(A1:A10,4))`.
 - PyPI wheels for Linux on RISC-V (riscv64), CPython 3.10 and later.
+
+### Changed
+- VBA copy and paste keeps formulas (with relative references adjusted),
+  values, formats and column widths apart, supports `PasteSpecial` arguments,
+  and fires `Worksheet_Change` for the destination.
+- VBA numeric conversions and `IsNumeric` accept full-width digits, grouping
+  separators, a Unicode minus and accounting negatives; unsupported text raises
+  Type mismatch (13).
+- `ListRows.Add(Position:=...)` inserts at the requested position.
+
+### Fixed
+- Closer match with Excel for Mac: Bessel functions, `CUMIPMT`/`CUMPRINC`,
+  `WORKDAY.INTL`/`NETWORKDAYS.INTL`, `FACTDOUBLE(-1)`, `DATEDIF` "YD",
+  `CHISQ.TEST`, `IMSEC`, `ASINH`, `DB`, `HLOOKUP`/`VLOOKUP` error precedence,
+  `MROUND` midpoints, scientific format rounding and linear
+  `FORECAST.ETS` series.
+- `Resume`, `Resume Next` and `Resume label` continue from the failed statement.
+- Rich and phonetic shared strings stay with their own cell, even when the
+  visible text is the same.
+- CR and CRLF in XML text are normalized to LF when read.
+- Pivot caches are written where the workbook schema expects them.
+- Array formulas loaded in Python evaluate as they do in Rust.
+- The GitHub Release, wheel and crate include the third-party notices.
 
 ## [1.5.0] - 2026-12-27
 

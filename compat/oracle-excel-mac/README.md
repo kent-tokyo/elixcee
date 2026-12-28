@@ -222,3 +222,31 @@ python compat/oracle-excel-mac/runner.py vba --formula-locale ja-JP \
 These cases measure specific behaviors in an Excel-authored host workbook.
 The separate [workbook workflow corpus](../vba-workflows/README.md) covers
 end-to-end scenarios with fixture data and saved outputs.
+
+### Public workbook roundtrips
+
+[The manifest](public-reopen-manifest.json) pins public UK government XLSX
+files by SHA-256. Download the selected URLs to a local directory using the
+manifest's `file` names. With the candidate wheel and openpyxl 3.1.5 installed
+in the Python environment, run the no-edit save and reopen check on a Mac with
+Excel and accessibility access.
+
+```sh
+python compat/oracle-excel-mac/public_reopen.py \
+  --manifest compat/oracle-excel-mac/public-reopen-manifest.json \
+  --source /path/to/downloads --out public-reopen.jsonl
+```
+
+Use `--only SHA256` to run selected workbooks. The runner verifies each digest
+and screens active content and external data links before opening the saved
+copy. It compares cell values, formulas, cached results, and styles with
+openpyxl, then uses the mechanical OOXML checks and reopens the copy in Excel.
+`REOPEN_WITH_INHERITED_SOURCE_DEFECT` means the original and saved copy had
+identical structural findings while the other comparisons and Excel reopen
+passed.
+
+[The recorded run](results/public-reopen-2026-12-27.jsonl) includes per-workbook
+counts and the disposition of excluded files. The public suite exercises
+passive XLSX files with a no-edit save. VBA project preservation and edited
+charts, images, tables and conditional formatting are covered by the
+Excel-authored fixtures in [the reopen case manifest](reopen-cases.json).

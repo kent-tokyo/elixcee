@@ -1,0 +1,1354 @@
+[
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573818fa8f50c774582c7/PESA_2021_CP_Chapter_1.xlsx",
+    "sha256": "d143115d16699353d10474278ebf0f7b7db87ffed0b35ddfc0e9cae59ee10091",
+    "bytes": 105836,
+    "file": "pesa-2021-d143115d16-PESA_2021_CP_Chapter_1.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f57392d3bf7f5683aae11e/PESA_2021_CP_Chapter_2.xlsx",
+    "sha256": "25cb57a7be1acbe39d14d81cc288a2e3012fa17b890b416a40e221660c2a7923",
+    "bytes": 36027,
+    "file": "pesa-2021-25cb57a7be-PESA_2021_CP_Chapter_2.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573a78fa8f50c79779334/PESA_2021_CP_Chapter_3.xlsx",
+    "sha256": "14a338d4cc8f150ae3cdf5a46bbab57895a7ea98ec44c48677bd9f888de65a79",
+    "bytes": 76557,
+    "file": "pesa-2021-14a338d4cc-PESA_2021_CP_Chapter_3.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573b88fa8f50c76838770/PESA_2021_CP_Chapter_4.xlsx",
+    "sha256": "555f0bdf9df8f287bd251274d57c62b65cc4d71e7e81da0c8a6d7c546fdeecf8",
+    "bytes": 43666,
+    "file": "pesa-2021-555f0bdf9d-PESA_2021_CP_Chapter_4.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573d2d3bf7f56824cc5f3/PESA_2021_CP_Chapter_5.xlsx",
+    "sha256": "7c68482aafa0fddab1cac06a01347a177533db9df354d384ea82f465ee61f6ec",
+    "bytes": 64496,
+    "file": "pesa-2021-7c68482aaf-PESA_2021_CP_Chapter_5.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573e1e90e0764d36144d3/PESA_2021_CP_Chapter_6.xlsx",
+    "sha256": "33be1f0fb834cd1818b9914206b3b06a249512467e1fbfd185fa0f8f8c150288",
+    "bytes": 48832,
+    "file": "pesa-2021-33be1f0fb8-PESA_2021_CP_Chapter_6.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f573f9d3bf7f568dc8a560/PESA_2021_CP_Chapter_7.xlsx",
+    "sha256": "25458e098847ad4c9cf27c855b715631cb85626669f9c98b38192845c80f82c8",
+    "bytes": 42193,
+    "file": "pesa-2021-25458e0988-PESA_2021_CP_Chapter_7.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f5741cd3bf7f56801f3d83/PESA_2021_CP_Chapter_8.xlsx",
+    "sha256": "155e00e385194773754aaa47aeb616c1243f3ce55b70ece1959dc0d1b0b79915",
+    "bytes": 38932,
+    "file": "pesa-2021-155e00e385-PESA_2021_CP_Chapter_8.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f57447e90e0764ca406591/PESA_2021_CP_Chapter_9.xlsx",
+    "sha256": "b81453dc61b30fe81c7f47a9350fa8465e1b42597588c96218d3dace7bc56315",
+    "bytes": 299171,
+    "file": "pesa-2021-b81453dc61-PESA_2021_CP_Chapter_9.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f57459d3bf7f56801f3d84/PESA_2021_CP_Chapter_10.xlsx",
+    "sha256": "4be4da7b9a800152f30ae2516472aeb1ab199feb86583f477df0b7b61c11cb5d",
+    "bytes": 127656,
+    "file": "pesa-2021-4be4da7b9a-PESA_2021_CP_Chapter_10.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f57495d3bf7f56867df4ab/PESA_2021_CP_Annex_C.xlsx",
+    "sha256": "ce84a43dfcf012721e37bab8d76388edf82d64e397465480e534644cb5f04ba3",
+    "bytes": 21678,
+    "file": "pesa-2021-ce84a43dfc-PESA_2021_CP_Annex_C.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f574b98fa8f50c76838771/PESA_2021_CP_Annex_D.xlsx",
+    "sha256": "ca56306f910d9edac9d57cd954beea83694cbd1c4da3c9de4a4a0b8850e5cc02",
+    "bytes": 21165,
+    "file": "pesa-2021-ca56306f91-PESA_2021_CP_Annex_D.xlsx"
+  },
+  {
+    "source": "pesa-2021",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2021",
+    "url": "https://assets.publishing.service.gov.uk/media/60f574d9e90e0764c8f0a514/PESA_2021_CP_Annex_E.xlsx",
+    "sha256": "26e17cf605d5bb476d6dd1b967a8a6b9de385aebfcf90855a70b752c824b840a",
+    "bytes": 19086,
+    "file": "pesa-2021-26e17cf605-PESA_2021_CP_Annex_E.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d6700b8fa8f50bfafb09b6/PESA_2022_CP_Chapter_1_tables.xlsx",
+    "sha256": "bbc88fb92098f1ef054a84229592ef4e9db1d0ec25a48f93293f484b5ec18769",
+    "bytes": 130060,
+    "file": "pesa-2022-bbc88fb920-PESA_2022_CP_Chapter_1_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d6701b8fa8f50c08c533ba/PESA_2022_CP_Chapter_2_tables.xlsx",
+    "sha256": "b089da5a88a150af556debbce3ad70d75b2e1a8573643b4e6816b1dea4f21858",
+    "bytes": 37953,
+    "file": "pesa-2022-b089da5a88-PESA_2022_CP_Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67029e90e071e820023e8/PESA_2022_CP_Chapter_3_tables.xlsx",
+    "sha256": "39a75f999867170da1fdb83761223917b1650b1281467490da906b2d82aac7c2",
+    "bytes": 92439,
+    "file": "pesa-2022-39a75f9998-PESA_2022_CP_Chapter_3_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67039d3bf7f28671e921a/PESA_2022_CP_Chapter_4_tables.xlsx",
+    "sha256": "76a76ea6462214aaee7447b36365d9d0d4658285207df319c04cb155f6709745",
+    "bytes": 49736,
+    "file": "pesa-2022-76a76ea646-PESA_2022_CP_Chapter_4_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d6704ae90e071e789eaa73/PESA_2022_CP_Chapter_5_tables.xlsx",
+    "sha256": "edb80adbb6718ff3a6201f0b5ea359f851ec1fc1a55442762bbe8c11bc913e2d",
+    "bytes": 70756,
+    "file": "pesa-2022-edb80adbb6-PESA_2022_CP_Chapter_5_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67058e90e071e798d1199/PESA_2022_CP_Chapter_6_tables.xlsx",
+    "sha256": "e55ab13ed7f8bc185695a78c0be937aedf0e21f3d28b92458c95b870d567bbcf",
+    "bytes": 52461,
+    "file": "pesa-2022-e55ab13ed7-PESA_2022_CP_Chapter_6_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d670678fa8f50bfafb09b7/PESA_2022_CP_Chapter_7_tables.xlsx",
+    "sha256": "9ab4e2bcdfaf5aeb8bbb9b8bfd703e00ebe3dd432b9747ac51d6e8efe06d1f69",
+    "bytes": 47399,
+    "file": "pesa-2022-9ab4e2bcdf-PESA_2022_CP_Chapter_7_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67075e90e071e8148081d/PESA_2022_CP_Chapter_8_tables.xlsx",
+    "sha256": "06821d3d9394c50cb921a77082760ebf9f0d1d152c9a158253e285dd37dc8a37",
+    "bytes": 43843,
+    "file": "pesa-2022-06821d3d93-PESA_2022_CP_Chapter_8_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67083e90e071e7488392d/PESA_2022_CP_Chapter_9_tables.xlsx",
+    "sha256": "4380c77078137a90296e32c70a6041a2f0529d946edef78bed067c04fea22b13",
+    "bytes": 300068,
+    "file": "pesa-2022-4380c77078-PESA_2022_CP_Chapter_9_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d67092e90e071e7b1310ac/PESA_2022_CP_Chapter_10_tables.xlsx",
+    "sha256": "0625db165db63e3dead899a1efa28d400a62e1191ff2eaab2877de4a42a70274",
+    "bytes": 130509,
+    "file": "pesa-2022-0625db165d-PESA_2022_CP_Chapter_10_tables.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d670a6e90e071e753d691f/PESA_2022_CP_Annex_C_table.xlsx",
+    "sha256": "8ec0c0b4083363742585b6ebc86f2e4c17b86292a2ebba51885eda144b663add",
+    "bytes": 22409,
+    "file": "pesa-2022-8ec0c0b408-PESA_2022_CP_Annex_C_table.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d670b28fa8f50c02bb2ec0/PESA_2022_CP_Annex_D_table.xlsx",
+    "sha256": "b9735674e4b7eaa3838f8406ea0861bfcfdc0900fa653aa76d28efd74909e53b",
+    "bytes": 21769,
+    "file": "pesa-2022-b9735674e4-PESA_2022_CP_Annex_D_table.xlsx"
+  },
+  {
+    "source": "pesa-2022",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2022",
+    "url": "https://assets.publishing.service.gov.uk/media/62d670c0e90e071e7a074946/PESA_2022_CP_Annex_E_table.xlsx",
+    "sha256": "f34b4c4972accf553c46d1066007d75c9f83d596c6aa5d0776322aecf7ffb5c2",
+    "bytes": 19055,
+    "file": "pesa-2022-f34b4c4972-PESA_2022_CP_Annex_E_table.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a0871749c001389ed6a/PESA_2023_CP_Chapter_1_tables.xlsx",
+    "sha256": "36e71b675edd29cb46e00bb8b55af537710c025b267f5ef32e0cbcb823134734",
+    "bytes": 142628,
+    "file": "pesa-2023-36e71b675e-PESA_2023_CP_Chapter_1_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a1661adff000d01b244/PESA_2023_CP_Chapter_2_tables.xlsx",
+    "sha256": "6790b447774de67c9b03dbe33880af6ca63dc6f8924fde6e309614914ff8b781",
+    "bytes": 36985,
+    "file": "pesa-2023-6790b44777-PESA_2023_CP_Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a2261adff001301b236/PESA_2023_CP_Chapter_3_tables.xlsx",
+    "sha256": "e560d6d066090e668482ac06ae84c975433bb55eec272b3003224f2120c85b86",
+    "bytes": 82104,
+    "file": "pesa-2023-e560d6d066-PESA_2023_CP_Chapter_3_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a310ea2cb001315e4a9/PESA_2023_CP_Chapter_4_tables.xlsx",
+    "sha256": "8ff7d60136a6c91612f472653a746e15d26d0e7f902d4eff863baafbe425ea94",
+    "bytes": 69550,
+    "file": "pesa-2023-8ff7d60136-PESA_2023_CP_Chapter_4_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a4061adff001301b237/PESA_2023_CP_Chapter_5_tables.xlsx",
+    "sha256": "9b5b03cb31824f05206e413d1bcb5f207271106b02c718e69308d9594add12ce",
+    "bytes": 71578,
+    "file": "pesa-2023-9b5b03cb31-PESA_2023_CP_Chapter_5_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a4d61adff001301b238/PESA_2023_CP_Chapter_6_tables.xlsx",
+    "sha256": "36a8c5f4d557d70494775b54b52bdc00253029c00877c5748643f0f31d29c547",
+    "bytes": 54731,
+    "file": "pesa-2023-36a8c5f4d5-PESA_2023_CP_Chapter_6_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a5d0ea2cb000d15e4a0/PESA_2023_CP_Chapter_7_tables.xlsx",
+    "sha256": "fa52ccce14d5c0402241407ffc1bc4b5dca44ac2230bd3b442ca74973b0a22cc",
+    "bytes": 50667,
+    "file": "pesa-2023-fa52ccce14-PESA_2023_CP_Chapter_7_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a6f61adff000d01b247/PESA_2023_CP_Chapter_8_tables.xlsx",
+    "sha256": "88c64cb626114c9ad9bb1a1bf7ce4b44dd77c019f9b87d9d1666760080ef889d",
+    "bytes": 43673,
+    "file": "pesa-2023-88c64cb626-PESA_2023_CP_Chapter_8_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a8f71749c001389ed6d/PESA_2023_CP_Chapter_9_tables.xlsx",
+    "sha256": "5041a10f3a9cd92e9d78c84a03ee988731992278286f42c5bdb220efbe4f02e4",
+    "bytes": 301975,
+    "file": "pesa-2023-5041a10f3a-PESA_2023_CP_Chapter_9_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67a9d71749c001389ed6e/PESA_2023_CP_Chapter_10_tables.xlsx",
+    "sha256": "e4d97184d529831819e5b5f850a303eec6d1f9fe003b351c8562064e08efe9ba",
+    "bytes": 189304,
+    "file": "pesa-2023-e4d97184d5-PESA_2023_CP_Chapter_10_tables.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67ad971749c001389ed6f/PESA_2023_CP_Annex_C_table.xlsx",
+    "sha256": "066e685db2afcf4ccbf9177bd79345432e9529ca1a7af66e3e28abba9153cdba",
+    "bytes": 22320,
+    "file": "pesa-2023-066e685db2-PESA_2023_CP_Annex_C_table.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67ae661adff000d01b249/PESA_2023_CP_Annex_D_table.xlsx",
+    "sha256": "0a18144e28563ce52aef4f31f77d8be43802f55c25df263934d7385e5da5f0c0",
+    "bytes": 21870,
+    "file": "pesa-2023-0a18144e28-PESA_2023_CP_Annex_D_table.xlsx"
+  },
+  {
+    "source": "pesa-2023",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64b67af661adff001301b23c/PESA_2023_CP_Annex_E_table.xlsx",
+    "sha256": "ab8c9ce73b0627672dd40e4668dbcfb6e7053549254665bf3b1469ab93bd8e20",
+    "bytes": 19339,
+    "file": "pesa-2023-ab8c9ce73b-PESA_2023_CP_Annex_E_table.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8dddcce1fd0da7b592f99/PESA_2024_CP_Chapter_1_tables.xlsx",
+    "sha256": "7accff91c0d21e7bd0da319986b1a2e1a5b52ce9a98d74d7225ed72a98e4b751",
+    "bytes": 128534,
+    "file": "pesa-2024-7accff91c0-PESA_2024_CP_Chapter_1_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de09fc8e12ac3edb072f/PESA_2024_CP_Chapter_2_tables.xlsx",
+    "sha256": "6344146abbb5f0e2341bfde2afaae6e47318b27c4d2c5a93126e48797482cee8",
+    "bytes": 35771,
+    "file": "pesa-2024-6344146abb-PESA_2024_CP_Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de2149b9c0597fdb0762/PESA_2024_CP_Chapter_3_tables.xlsx",
+    "sha256": "41542230ad3deaef5ac0e241d82bd9d12ec36deac356a3941209cc1be8cb9418",
+    "bytes": 81380,
+    "file": "pesa-2024-41542230ad-PESA_2024_CP_Chapter_3_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de37ce1fd0da7b592f9a/PESA_2024_CP_Chapter_4_tables.xlsx",
+    "sha256": "321463a6a0a878a97fb5d5d9c34c3f194d23e7c147444500678f0a519be66c0d",
+    "bytes": 69089,
+    "file": "pesa-2024-321463a6a0-PESA_2024_CP_Chapter_4_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de51a3c2a28abb50d9b8/PESA_2024_CP_Chapter_5_tables.xlsx",
+    "sha256": "1fb9971d530cb38f99831b5ab3e23d7188903316e5a3922a8fe3176636566efc",
+    "bytes": 72298,
+    "file": "pesa-2024-1fb9971d53-PESA_2024_CP_Chapter_5_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de67fc8e12ac3edb0731/PESA_2024_CP_Chapter_6_tables.xlsx",
+    "sha256": "441a4362f78a39e9e4f5276540e11af9971029e1cbbe7de27dc378e638402565",
+    "bytes": 51975,
+    "file": "pesa-2024-441a4362f7-PESA_2024_CP_Chapter_6_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de7efc8e12ac3edb0732/PESA_2024_CP_Chapter_7_tables.xlsx",
+    "sha256": "d0c3d3bc69172920e50097e44b9dda892ef873e097845ab59bce7001d4c019e1",
+    "bytes": 46625,
+    "file": "pesa-2024-d0c3d3bc69-PESA_2024_CP_Chapter_7_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8de95ce1fd0da7b592f9b/PESA_2024_CP_Chapter_8_tables.xlsx",
+    "sha256": "2e03d7af0d981d1805719979f4fd9b881fc4bf57743f6edb15807c98489f5b49",
+    "bytes": 43317,
+    "file": "pesa-2024-2e03d7af0d-PESA_2024_CP_Chapter_8_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8deab49b9c0597fdb0763/PESA_2024_CP_Chapter_9_tables.xlsx",
+    "sha256": "c04e2c63624b7844f9dd87a09ee60988e602b8fef5afe33c506b44b8a0f2ee48",
+    "bytes": 301640,
+    "file": "pesa-2024-c04e2c6362-PESA_2024_CP_Chapter_9_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8dec0a3c2a28abb50d9b9/PESA_2024_CP_Chapter_10_tables.xlsx",
+    "sha256": "42c87f10010283c577e77e8d58b366de77d800f2fcefbefd0fd76b4831df84e5",
+    "bytes": 189731,
+    "file": "pesa-2024-42c87f1001-PESA_2024_CP_Chapter_10_tables.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8def30808eaf43b50d9be/PESA_2024_CP_Annex_C_table.xlsx",
+    "sha256": "cbcd7e86730f86baecf637a93ac2e684db1d8c44067c3082073d27437ed60efd",
+    "bytes": 16373,
+    "file": "pesa-2024-cbcd7e8673-PESA_2024_CP_Annex_C_table.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8df07a3c2a28abb50d9ba/PESA_2024_CP_Annex_D_table.xlsx",
+    "sha256": "649115897c9c41ee2a55d75b20bf0d6da51ab91911997098037ce81da11cbc3f",
+    "bytes": 21667,
+    "file": "pesa-2024-649115897c-PESA_2024_CP_Annex_D_table.xlsx"
+  },
+  {
+    "source": "pesa-2024",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66a8df23ce1fd0da7b592f9c/PESA_2024_CP_Annex_E_table.xlsx",
+    "sha256": "59a2beb053649d928b33a004c44f3818f0e0c46c91f46296d24c2071e9caf53d",
+    "bytes": 19296,
+    "file": "pesa-2024-59a2beb053-PESA_2024_CP_Annex_E_table.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fa8f92691289bdb7d394/PESA_2025_CP_Chapter_1_tables.xlsx",
+    "sha256": "ec4a7aa9313ee676bb5ebf357edeb1f5c4d1a0b534819fe59c4092ca61fc92e4",
+    "bytes": 128761,
+    "file": "pesa-2025-ec4a7aa931-PESA_2025_CP_Chapter_1_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874faaa93d52d8659e46565/PESA_2025_CP_Chapter_2_tables.xlsx",
+    "sha256": "306fc31d30900fec255f95a1016c5b06ff48500c43fee5ec05d31f57dd1c51de",
+    "bytes": 35678,
+    "file": "pesa-2025-306fc31d30-PESA_2025_CP_Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fac382370235232f933d/PESA_2025_CP_Chapter_3_tables.xlsx",
+    "sha256": "1addc31af7df7a5890407c7564b215b381ca92d2f61a2abc4899621022ec1b92",
+    "bytes": 75263,
+    "file": "pesa-2025-1addc31af7-PESA_2025_CP_Chapter_3_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe33b1b4ebc2c2e46574/PESA_2025_CP_Chapter_4_tables.xlsx",
+    "sha256": "bc275bc1efed362ba3ed15fb27db010692caa879d201897dc5d64c46bc942570",
+    "bytes": 68548,
+    "file": "pesa-2025-bc275bc1ef-PESA_2025_CP_Chapter_4_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe4582370235232f9343/PESA_2025_CP_Chapter_5_tables.xlsx",
+    "sha256": "81f2f5db1fd0f0f57d7772be55aeec45ae1f02da551b71e6cf1db2f1d17b9207",
+    "bytes": 72454,
+    "file": "pesa-2025-81f2f5db1f-PESA_2025_CP_Chapter_5_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe5782370235232f9344/PESA_2025_CP_Chapter_6_tables.xlsx",
+    "sha256": "ec66b4eaa231160a95cb82d6c01b30ab70675ddcecd636771083a59f0a325575",
+    "bytes": 52179,
+    "file": "pesa-2025-ec66b4eaa2-PESA_2025_CP_Chapter_6_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe6bb1b4ebc2c2e46575/PESA_2025_CP_Chapter_7_tables.xlsx",
+    "sha256": "21948e48ff1fbb72690785732814458b6e7a38f782c2a68177bd63eda5b55a72",
+    "bytes": 46373,
+    "file": "pesa-2025-21948e48ff-PESA_2025_CP_Chapter_7_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe7993d52d8659e4656b/PESA_2025_CP_Chapter_8_tables.xlsx",
+    "sha256": "477c40f0d4ce7cafe8d4969ceac8f301006e153f1825aa915a14a1f4e8702dd9",
+    "bytes": 41505,
+    "file": "pesa-2025-477c40f0d4-PESA_2025_CP_Chapter_8_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fe89730a1bf28e2f932e/PESA_2025_CP_Chapter_9_tables.xlsx",
+    "sha256": "ca03026361e2eff0564855406366e55714b9cb21a97627640140228fe9dcb249",
+    "bytes": 284960,
+    "file": "pesa-2025-ca03026361-PESA_2025_CP_Chapter_9_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fea182370235232f9345/PESA_2025_CP_Chapter_10_tables.xlsx",
+    "sha256": "b898a1dc0d2d87ee6a8e5a9273cf3fd2bab9b3ef45d9e3a3f6de2c91ed72d2a7",
+    "bytes": 183247,
+    "file": "pesa-2025-b898a1dc0d-PESA_2025_CP_Chapter_10_tables.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874febc83d39f474eb7d392/PESA_2025_CP_Annex_C.xlsx",
+    "sha256": "1d92285ddc5fe490afc45a3ac9d0dc8d90b1f71770394002508bcc23c25e3e87",
+    "bytes": 16291,
+    "file": "pesa-2025-1d92285ddc-PESA_2025_CP_Annex_C.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fecd82370235232f9346/PESA_2025_CP_Annex_D.xlsx",
+    "sha256": "2584228e8f3d434339c3fe38b49f0fa1ef711d178020cbaeb0ab9d72a405d9f4",
+    "bytes": 15875,
+    "file": "pesa-2025-2584228e8f-PESA_2025_CP_Annex_D.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fed9b1b4ebc2c2e46577/PESA_2025_CP_Annex_E.xlsx",
+    "sha256": "a8d9ffd666a02f0765fea8dfdc1f1cdf7a48b0245b655297854ec1d15ff9e39c",
+    "bytes": 16330,
+    "file": "pesa-2025-a8d9ffd666-PESA_2025_CP_Annex_E.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6874fee8730a1bf28e2f9330/PESA_2025_CP_Annex_G_Table_NHS.xlsx",
+    "sha256": "c7b9de96cc93db89b10baa690259593a1efd215a64ce334fe68b9acda8506164",
+    "bytes": 12105,
+    "file": "pesa-2025-c7b9de96cc-PESA_2025_CP_Annex_G_Table_NHS.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/68750a4bcf4b8439b19c1f64/PESA_2025_CP_Annex_G_Table_R_D.xlsx",
+    "sha256": "e3bfe26aab54c3ddc3aaf51facc45a77d8ab9aaba07d6cab689616135c00b162",
+    "bytes": 12210,
+    "file": "pesa-2025-e3bfe26aab-PESA_2025_CP_Annex_G_Table_R_D.xlsx"
+  },
+  {
+    "source": "pesa-2025",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/6942790ed8156a816c41934f/PESA_2025_Dec_Chapter_1_tables___Chapter_2_tables.xlsx",
+    "sha256": "e8fd09d55db92b0416b076161d909336c4a141bc7c8034f14137c1ae9bfbff60",
+    "bytes": 97925,
+    "file": "pesa-2025-e8fd09d55d-PESA_2025_Dec_Chapter_1_tables___Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a57728b822fbe6b8245c9a1/PESA_2026_CP_Chapter_1_tables.xlsx",
+    "sha256": "0e88d4904e747460fbf254c358b0922f74898b8dd3d4364e0ca1ebe35e12e454",
+    "bytes": 119498,
+    "file": "pesa-2026-0e88d4904e-PESA_2026_CP_Chapter_1_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5772a5822fbe6b8245c9a3/PESA_2026_CP_Chapter_2_tables.xlsx",
+    "sha256": "643c6257bc9c9599d166337985a30de65abbcf8234df7c3ede5334ab0691ba76",
+    "bytes": 37674,
+    "file": "pesa-2026-643c6257bc-PESA_2026_CP_Chapter_2_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5772bf9e631544544136fe/PESA_2026_CP_Chapter_3_tables.xlsx",
+    "sha256": "52d947426d433ec54f7071629e50517d04899b0e0692300781a6d00a3cc05ea5",
+    "bytes": 76918,
+    "file": "pesa-2026-52d947426d-PESA_2026_CP_Chapter_3_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5772e09e63154454413700/PESA_2026_CP_Chapter_4_tables.xlsx",
+    "sha256": "50ae80d95c4e542c34a17dfa8bc302858ca6508b6753e27bb31920cec9bb75c4",
+    "bytes": 69092,
+    "file": "pesa-2026-50ae80d95c-PESA_2026_CP_Chapter_4_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5772f59e63154454413701/PESA_2026_CP_Chapter_5_tables.xlsx",
+    "sha256": "ccb4539bb837c2b6a7f9509da49bd409eb9e5a910f3332311b494291fbd33107",
+    "bytes": 72078,
+    "file": "pesa-2026-ccb4539bb8-PESA_2026_CP_Chapter_5_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a57730c9e63154454413703/PESA_2026_CP_Chapter_6_tables.xlsx",
+    "sha256": "23abafd3eee88e8dc61348c6a529b1dbb7dacf54221565511ec748fa89641c76",
+    "bytes": 57001,
+    "file": "pesa-2026-23abafd3ee-PESA_2026_CP_Chapter_6_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773282f6185941a9a6570/July_PSS_2026_Chapter_7.xlsx",
+    "sha256": "039bd5282c1c01d633999f85afb2259257037bd03f602e54e078475ba267199e",
+    "bytes": 51038,
+    "file": "pesa-2026-039bd5282c-July_PSS_2026_Chapter_7.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773412cbe5d1c179a6548/PESA_2026_CP_Chapter_8_tables.xlsx",
+    "sha256": "467c2df76a69ee7d4d974fa5edcec2e404513b3b9e23c9e4f520b5b1c793fea3",
+    "bytes": 42846,
+    "file": "pesa-2026-467c2df76a-PESA_2026_CP_Chapter_8_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773582cbe5d1c179a6549/PESA_2026_CP_Chapter_9_tables.xlsx",
+    "sha256": "3d3512975f49996ceb1fda90639d1d3d557c23cf5f651214910df2d2ed375ce0",
+    "bytes": 296894,
+    "file": "pesa-2026-3d3512975f-PESA_2026_CP_Chapter_9_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a57736c6d6d5c7e2845c9d6/PESA_2026_CP_Chapter_10_tables.xlsx",
+    "sha256": "baaa63b96fc3ba066d20d90add268c98f871718ccadf15b75babf922e006d934",
+    "bytes": 185050,
+    "file": "pesa-2026-baaa63b96f-PESA_2026_CP_Chapter_10_tables.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773892cbe5d1c179a654a/PESA_2026_CP_Annex_C.xlsx",
+    "sha256": "86f511fe0644b0d94dbd123564301034179217f5ea82ccdacb61f261cc3f75c2",
+    "bytes": 16459,
+    "file": "pesa-2026-86f511fe06-PESA_2026_CP_Annex_C.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a57739d6d6d5c7e2845c9d7/PESA_2026_CP_Annex_D.xlsx",
+    "sha256": "76a682a33f29ab351322cab00f783eb6dd4ebc09714fac8fb633189b14869db8",
+    "bytes": 16051,
+    "file": "pesa-2026-76a682a33f-PESA_2026_CP_Annex_D.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773af2f6185941a9a6571/PESA_2026_CP_Annex_E.xlsx",
+    "sha256": "e0a62355a663e333565ddfd5419e0aff3ccb2e116b7a2800f54957f7e74165e0",
+    "bytes": 16393,
+    "file": "pesa-2026-e0a62355a6-PESA_2026_CP_Annex_E.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773c22cbe5d1c179a654b/July_PSS_2026_Annex_G_NHS.xlsx",
+    "sha256": "66d8e7a7ddf71ea8ed47e60566e6802df953101f9d5ee18a1735574424309be7",
+    "bytes": 11830,
+    "file": "pesa-2026-66d8e7a7dd-July_PSS_2026_Annex_G_NHS.xlsx"
+  },
+  {
+    "source": "pesa-2026",
+    "publication": "https://www.gov.uk/government/statistics/public-expenditure-statistical-analyses-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a5773d96d6d5c7e2845c9d8/PESA_2026_CP_Annex_G_Table_R_D.xlsx",
+    "sha256": "20071b9a4f318b66ea0f30f14603d23333111951390c432462f039fb3f16f2d5",
+    "bytes": 12609,
+    "file": "pesa-2026-20071b9a4f-PESA_2026_CP_Annex_G_Table_R_D.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd566b4d6ef000c038ffd/Consumption_headline_Scotland_2021.xlsx",
+    "sha256": "d47717091184ff672b57a34960d506f99c6e6b3d3dd971074629e3c7570cc1e6",
+    "bytes": 217953,
+    "file": "need-2023-consumption-d477170911-Consumption_headline_Scotland_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd624b4d6ef000c038ffe/Consumption_additional_Scotland_2021.xlsx",
+    "sha256": "41a0bd3b49c451a3c54bb6080bd3d1aecc391b7a898f92a397b76edc345a5913",
+    "bytes": 251489,
+    "file": "need-2023-consumption-41a0bd3b49-Consumption_additional_Scotland_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd677b4d6ef000c038fff/Consumption_gas_per_square_metre_EW_2021.xlsx",
+    "sha256": "5c4f1d785e9cf871aa8c0762abc5ad176c5501f2bfcf0a692d10c4330e056a26",
+    "bytes": 264597,
+    "file": "need-2023-consumption-5c4f1d785e-Consumption_gas_per_square_metre_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd6dab4d6ef000c039000/Consumption_multiple_attributes_EW_2021.xlsx",
+    "sha256": "8cbdecea47d467d322dbb9dc3938362c88ca3821177613041dff3b47feb389f6",
+    "bytes": 1204156,
+    "file": "need-2023-consumption-8cbdecea47-Consumption_multiple_attributes_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd7842caa3e00133e5fbd/Consumption_multiple_attributes_Scotland_2021.xlsx",
+    "sha256": "044e87e7692ed11ce2be4b401c41cfe1046a97bad392ee16bc240f0938ddf9bd",
+    "bytes": 169795,
+    "file": "need-2023-consumption-044e87e769-Consumption_multiple_attributes_Scotland_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd7fa2caa3e000c3e5fcf/Consumption_local_authority_EW_2021.xlsx",
+    "sha256": "3275279fca91a72e1a3d5c671dedb4b03be39d60ddc908583bca70d5a2e7a625",
+    "bytes": 948585,
+    "file": "need-2023-consumption-3275279fca-Consumption_local_authority_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649bd86cb4d6ef0012038ff6/Consumption_local_authority_EW_2020.xlsx",
+    "sha256": "7b9f49fc744e3bd2d406d8ac92ad490c56bf7c04574bc8219cab9043f9bf5314",
+    "bytes": 960717,
+    "file": "need-2023-consumption-7b9f49fc74-Consumption_local_authority_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64a26d7245b6a2000c3d46f4/Consumption_headline_EW_2021.xlsx",
+    "sha256": "0ab12585f3a5a8bb26e801a73a99534d035a8879d725358ee78be58cf765ed48",
+    "bytes": 351977,
+    "file": "need-2023-consumption-0ab12585f3-Consumption_headline_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2023-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64a26d9906179b000c1ae90e/Consumption_additional_EW_2021.xlsx",
+    "sha256": "ca914963e7aee4b71424d2af5e83dfb7248b8493f20585972a7c22f0aa1dfdbe",
+    "bytes": 497141,
+    "file": "need-2023-consumption-ca914963e7-Consumption_additional_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be186b4d6ef0012038ff7/Impact_of_measures_headline_EW_2020.xlsx",
+    "sha256": "7e585fa92a2b5a0ab9578c980c74a150740298bb303608acb7fdf1e71b185ee0",
+    "bytes": 116770,
+    "file": "need-2023-impact-of-measures-7e585fa92a-Impact_of_measures_headline_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be1bbf90109000c818911/Impact_of_measures_headline_Scotland_2020.xlsx",
+    "sha256": "2ff09f433de223ea3ebe7275389eae5650e768682efa1b3489773d18f7a7bb93",
+    "bytes": 116442,
+    "file": "need-2023-impact-of-measures-2ff09f433d-Impact_of_measures_headline_Scotland_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be24fb4d6ef0012038ff8/Impact_of_measures_installation_year_EW.xlsx",
+    "sha256": "87ebc6983c8d591da954bab1ca6f3ecb99dd5e736eba44b80cdb61d4a1aec5a5",
+    "bytes": 106258,
+    "file": "need-2023-impact-of-measures-87ebc6983c-Impact_of_measures_installation_year_EW.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be2a4f90109001281890d/Impact_of_measures_in_years_following_installation_EW.xlsx",
+    "sha256": "d7730a23369238b4c9bab2c7624cb67905843b980b9d21dcd2249d65b8392750",
+    "bytes": 123109,
+    "file": "need-2023-impact-of-measures-d7730a2336-Impact_of_measures_in_years_following_installation_EW.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be2e42caa3e00133e5fc3/Impact_of_measures_attributes_boiler_EW_2020.xlsx",
+    "sha256": "98d70a902842fab6b08184394ea88bbb51c45fb3ccd2dd752f949b6163bd77a3",
+    "bytes": 140218,
+    "file": "need-2023-impact-of-measures-98d70a9028-Impact_of_measures_attributes_boiler_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be31c2caa3e00133e5fc4/Impact_of_measures_attributes_loft_EW_2020.xlsx",
+    "sha256": "32aae17250ee056264a16a2abf5846ab99e71f25ae5eebf6558428eab18a4da4",
+    "bytes": 139160,
+    "file": "need-2023-impact-of-measures-32aae17250-Impact_of_measures_attributes_loft_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be34d2caa3e000c3e5fd2/Impact_of_measures_attributes_cavity_wall_EW_2020.xlsx",
+    "sha256": "158f170f839bd9f83831240b1d4c48180fa22a847217108caebd949a17dedd42",
+    "bytes": 140556,
+    "file": "need-2023-impact-of-measures-158f170f83-Impact_of_measures_attributes_cavity_wall_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be380b4d6ef0012038ff9/Impact_of_measures_attributes_solid_wall_EW_2020.xlsx",
+    "sha256": "dfc88b9187c47d41e0038b59f4add4d2c2c1d14ff9c329e9b9748743cf77e263",
+    "bytes": 138654,
+    "file": "need-2023-impact-of-measures-dfc88b9187-Impact_of_measures_attributes_solid_wall_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2023-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/649be3b82caa3e00133e5fc5/Impact_of_measures_attributes_solar_EW_2020.xlsx",
+    "sha256": "749307a8e783b9e3e6e93bc24af3cc3afada0c00c70204bf7784cef029bd07d3",
+    "bytes": 138951,
+    "file": "need-2023-impact-of-measures-749307a8e7-Impact_of_measures_attributes_solar_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc9884ae39c5e45fe4c6a/Consumption_headline_Scotland_2022.xlsx",
+    "sha256": "de05038814a975c03c940eec8b44b82ce6048520cdd9b28d4f2033cd1b13ac1a",
+    "bytes": 231398,
+    "file": "need-2024-consumption-de05038814-Consumption_headline_Scotland_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc9b45b0d63b556a4b360/Consumption_additional_Scotland_2022.xlsx",
+    "sha256": "91698017a45b64b7fed3e3ab028e0afc38edc784e004a071aae6dfd0d47cb1a8",
+    "bytes": 274488,
+    "file": "need-2024-consumption-91698017a4-Consumption_additional_Scotland_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc9d24ae39c5e45fe4c6b/Consumption_multiple_attributes_EW_2022.xlsx",
+    "sha256": "ba2554cb6d1656340bae9feb31a8c4b80ac47dc307b4ef8827471f9cb33f650a",
+    "bytes": 678575,
+    "file": "need-2024-consumption-ba2554cb6d-Consumption_multiple_attributes_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc9df97ea0c79abfe4c44/Consumption_multiple_attributes_Scotland_2022.xlsx",
+    "sha256": "aa0c0fcc17eea964b5a83d6709efed72ef999d8236f5394faf323dbf5c41f587",
+    "bytes": 300993,
+    "file": "need-2024-consumption-aa0c0fcc17-Consumption_multiple_attributes_Scotland_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc9f77d26b2be17a4b348/Consumption_local_authority_EW_2022.xlsx",
+    "sha256": "76df91ed7bfb25240200028850ecf443c91207335821cd36e07750235e3a67c1",
+    "bytes": 901483,
+    "file": "need-2024-consumption-76df91ed7b-Consumption_local_authority_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667d134c5b0d63b556a4b3da/Consumption_headline_EW_2022.xlsx",
+    "sha256": "21cd4a382c17b2c8065b5fa5df402f2fb139b473ffb593fc0d9650ca086bd382",
+    "bytes": 343216,
+    "file": "need-2024-consumption-21cd4a382c-Consumption_headline_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667d136cc7f64e234209008c/Consumption_additional_EW_2022.xlsx",
+    "sha256": "87846a8071df22fd3c1c99c8247ad02925d408884ccd1e69410128a88088250c",
+    "bytes": 501650,
+    "file": "need-2024-consumption-87846a8071-Consumption_additional_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667d13f3c7f64e234209008d/Consumption_new_builds_EW_2022.xlsx",
+    "sha256": "c3564ee73cd8f93d887f313f05ddbb27a2937ed139b5b574598db2cf71926b94",
+    "bytes": 98139,
+    "file": "need-2024-consumption-c3564ee73c-Consumption_new_builds_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667d16624ae39c5e45fe4cf7/Consumption_gas_per_square_metre_EW_2022.xlsx",
+    "sha256": "e18fe6d577eb76dae1c09950ebb88e4ab9897296bbd9186e5cd2333a6a9f3faf",
+    "bytes": 255198,
+    "file": "need-2024-consumption-e18fe6d577-Consumption_gas_per_square_metre_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc6ba4ae39c5e45fe4c67/Impact_of_measures_headline_EW_2021.xlsx",
+    "sha256": "7b8f93835a3e183843249696f760d7eb05d25cec33e93f49bf673c642b274378",
+    "bytes": 72740,
+    "file": "need-2024-impact-of-measures-7b8f93835a-Impact_of_measures_headline_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc6d25b0d63b556a4b35c/Impact_of_measures_headline_Scotland_2021.xlsx",
+    "sha256": "89e05aa2c6e2d016d351852103714f52644280e55ff43b8f9acdfe461a8d33ac",
+    "bytes": 93799,
+    "file": "need-2024-impact-of-measures-89e05aa2c6-Impact_of_measures_headline_Scotland_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc7004ae39c5e45fe4c68/Impact_of_measures_installation_year_EW.xlsx",
+    "sha256": "14d46fe69821a9a2a7980dffe84e52ff5ff0004f11970c64e2c2a531eedfdb19",
+    "bytes": 88337,
+    "file": "need-2024-impact-of-measures-14d46fe698-Impact_of_measures_installation_year_EW.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc7137d26b2be17a4b344/Impact_of_measures_in_years_following_installation_EW.xlsx",
+    "sha256": "b5b80935b84d299f9fb6b22d7a345928f8897f04769db1aeba6a4b0f42248907",
+    "bytes": 98898,
+    "file": "need-2024-impact-of-measures-b5b80935b8-Impact_of_measures_in_years_following_installation_EW.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc72c97ea0c79abfe4c42/Impact_of_measures_attributes_boiler_EW_2021.xlsx",
+    "sha256": "194e74d3240709bf6b3a0c0a7a3d1f7d67708de77c6e2f20832334c936a33ebc",
+    "bytes": 117655,
+    "file": "need-2024-impact-of-measures-194e74d324-Impact_of_measures_attributes_boiler_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc7457d26b2be17a4b345/Impact_of_measures_attributes_loft_EW_2021.xlsx",
+    "sha256": "cd3d761664817addc54952a8c3cbdfe42ed63982bdcc01e8c2c4c6f897d84561",
+    "bytes": 114665,
+    "file": "need-2024-impact-of-measures-cd3d761664-Impact_of_measures_attributes_loft_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc75997ea0c79abfe4c43/Impact_of_measures_attributes_cavity_wall_EW_2021.xlsx",
+    "sha256": "e372c67d3dca7da4540b6e8c770a10975db964d94846bdbcc3c7a8ce12eb72a1",
+    "bytes": 120323,
+    "file": "need-2024-impact-of-measures-e372c67d3d-Impact_of_measures_attributes_cavity_wall_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc76c5b0d63b556a4b35d/Impact_of_measures_attributes_solid_wall_EW_2021.xlsx",
+    "sha256": "b3dc3f6e5e47ef68bbe4c3949d13ff9c3a42488dc322c5495367b2603d68c7c0",
+    "bytes": 112180,
+    "file": "need-2024-impact-of-measures-b3dc3f6e5e-Impact_of_measures_attributes_solid_wall_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2024-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/667bc77dc7f64e2342090017/Impact_of_measures_attributes_solar_EW_2021.xlsx",
+    "sha256": "d8afbd4866f470ac078b27c1654216c3bf3914d3b7e53568236576ed303d044d",
+    "bytes": 117574,
+    "file": "need-2024-impact-of-measures-d8afbd4866-Impact_of_measures_attributes_solar_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd3947d72089d199760d5/Consumption_headline_EW_2023.xlsx",
+    "sha256": "b46fa7bb9e9bc4e048077b6e4ed432bc53dfaa1f02152fa8cbb29f3c9a99f0f9",
+    "bytes": 508380,
+    "file": "need-2025-consumption-b46fa7bb9e-Consumption_headline_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd3acc07c71e5a87097de/Consumption_headline_Scotland_2023.xlsx",
+    "sha256": "d1956714384789c7626efe1ffb0a1e05bb5064c8c52c139fcd4a7c222807377d",
+    "bytes": 361542,
+    "file": "need-2025-consumption-d195671438-Consumption_headline_Scotland_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd3ce4cd6b031687097d5/Consumption_additional_EW_2023.xlsx",
+    "sha256": "350f85b31a0d49f446075fd2c515e23d6f5a7da2e78d22323152185a5c5ee974",
+    "bytes": 784765,
+    "file": "need-2025-consumption-350f85b31a-Consumption_additional_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be07b4cd6b031687097fa/Consumption_additional_Scotland_2023.xlsx",
+    "sha256": "f8a764956dcce7ae678977cae26aeeced55fcfa1566bb07fb5af634e12dc886b",
+    "bytes": 481573,
+    "file": "need-2025-consumption-f8a764956d-Consumption_additional_Scotland_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be18d7d72089d199760eb/Consumption_multiple_attributes_EW_2023.xlsx",
+    "sha256": "d0906b1f348bc3348a905436b4663e6dbd9def2dc996e52c48f92b6752f2791f",
+    "bytes": 4156124,
+    "file": "need-2025-consumption-d0906b1f34-Consumption_multiple_attributes_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be1a27d72089d199760ec/Consumption_multiple_attributes_Scotland_2023.xlsx",
+    "sha256": "640882a50774652c826d417024135711ac7f96178a0c94c3673aef5e843207e0",
+    "bytes": 840990,
+    "file": "need-2025-consumption-640882a507-Consumption_multiple_attributes_Scotland_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be1bcc779b80d9a0e0fe8/Consumption_local_authority_EW_2020.xlsx",
+    "sha256": "ccdc2116ecc3c798e0524cd83fa585aa215faadfa8020bb7723708f83a310a45",
+    "bytes": 1760909,
+    "file": "need-2025-consumption-ccdc2116ec-Consumption_local_authority_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be1d47d72089d199760ed/Consumption_local_authority_EW_2021.xlsx",
+    "sha256": "4efbe17464bb14b2480112c4a71da724eec79c45b233a6f70106a424adf8a801",
+    "bytes": 1765070,
+    "file": "need-2025-consumption-4efbe17464-Consumption_local_authority_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be1ebc07c71e5a87097fc/Consumption_local_authority_EW_2022.xlsx",
+    "sha256": "bc475e06921aca6ad51fc198d16aa6243b588c752f787d62d5dc496cf3bd2cdb",
+    "bytes": 1763778,
+    "file": "need-2025-consumption-bc475e0692-Consumption_local_authority_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be2050433072fce0e0feb/Consumption_local_authority_EW_2023.xlsx",
+    "sha256": "d7c1ca9832e61b572bf25a40180903b0a50e2749d51d03c13378c3a06cb29f32",
+    "bytes": 1763993,
+    "file": "need-2025-consumption-d7c1ca9832-Consumption_local_authority_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be2250433072fce0e0fec/Consumption_new_builds_EW_2023.xlsx",
+    "sha256": "c2df42f722e46516a7887d6e13703077350357d84c9a0af377a3574525a1e494",
+    "bytes": 225730,
+    "file": "need-2025-consumption-c2df42f722-Consumption_new_builds_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685be23ac07c71e5a87097ff/Consumption_gas_per_square_metre_EW_2023.xlsx",
+    "sha256": "b6c10d039e5147ac2a61b3ca9e4633f99b0803b645f2db26a1a1d604321b43f0",
+    "bytes": 410220,
+    "file": "need-2025-consumption-b6c10d039e-Consumption_gas_per_square_metre_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcf324cd6b031687097d0/Impact_of_measures_headline_EW_2022.xlsx",
+    "sha256": "30415baeaef037fefea41d0a43af1289ef881cb21e6ac583813fdb1b10dd97a3",
+    "bytes": 228192,
+    "file": "need-2025-impact-of-measures-30415baeae-Impact_of_measures_headline_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcf4ac07c71e5a87097d5/Impact_of_measures_headline_Scotland_2022.xlsx",
+    "sha256": "faf6995d0a39977792f0cc30c268e802d247c02df90fc811ca73648a38ac23ac",
+    "bytes": 215519,
+    "file": "need-2025-impact-of-measures-faf6995d0a-Impact_of_measures_headline_Scotland_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcf7a89ba18761d9760ce/Impact_of_measures_installation_year_EW.xlsx",
+    "sha256": "45146e8e5125adb2a1d00f4a7a6ea707092e59192ad0523009af447873655f29",
+    "bytes": 215986,
+    "file": "need-2025-impact-of-measures-45146e8e51-Impact_of_measures_installation_year_EW.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcf8f89ba18761d9760cf/Impact_of_measures_in_years_following_installation_EW.xlsx",
+    "sha256": "28381503345a7d07eefcca050b37a49fbf140d57bc4b0518538d567d5cee6e7d",
+    "bytes": 250860,
+    "file": "need-2025-impact-of-measures-2838150334-Impact_of_measures_in_years_following_installation_EW.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcfb8c779b80d9a0e0fc7/Impact_of_measures_attributes_boiler_EW_2022.xlsx",
+    "sha256": "0fe58bf83d21cf230442b8bbaea6ab3227b36b44b6aa153b8a683bb2bb7348b1",
+    "bytes": 253857,
+    "file": "need-2025-impact-of-measures-0fe58bf83d-Impact_of_measures_attributes_boiler_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bcfe9c779b80d9a0e0fc8/Impact_of_measures_attributes_loft_EW_2022.xlsx",
+    "sha256": "12103407bf07b882d461e694632c20ae4b37d0dc6f5007e4fe3a85378ab3607b",
+    "bytes": 244346,
+    "file": "need-2025-impact-of-measures-12103407bf-Impact_of_measures_attributes_loft_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd00189ba18761d9760d0/Impact_of_measures_attributes_cavity_wall_EW_2022.xlsx",
+    "sha256": "67dcbd18f1d9eabdcd199b25c8edcd6e031d3733baf2b6879d4a349b34830174",
+    "bytes": 253137,
+    "file": "need-2025-impact-of-measures-67dcbd18f1-Impact_of_measures_attributes_cavity_wall_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd019c779b80d9a0e0fc9/Impact_of_measures_attributes_solid_wall_EW_2022.xlsx",
+    "sha256": "d953eac923d982a2769b72d795bae9b9d19bf00669fd96881fa392e8901777ca",
+    "bytes": 251728,
+    "file": "need-2025-impact-of-measures-d953eac923-Impact_of_measures_attributes_solid_wall_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2025-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/685bd0f07d72089d199760d1/Impact_of_measures_attributes_solar_EW_2022.xlsx",
+    "sha256": "c75ce6a01c99518624dafdec9dd38c33e2d1ecd5efb4fb6c9aa3cac59346cc25",
+    "bytes": 252783,
+    "file": "need-2025-impact-of-measures-c75ce6a01c-Impact_of_measures_attributes_solar_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282783db0592d809052b13/Consumption_additional_EW_2024.xlsx",
+    "sha256": "c973ad1650990c5c6fc0b034cd3c9fc7ea5d0d6721530bebe7b4260458749c0e",
+    "bytes": 894635,
+    "file": "need-2026-consumption-c973ad1650-Consumption_additional_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2827843b15d05a7ce31fa6/Consumption_gas_per_square_metre_EW_2024.xlsx",
+    "sha256": "05c14f6ec58fab441a0bc290bdcaefef49e76ec0092d494985a6048fea165c93",
+    "bytes": 450175,
+    "file": "need-2026-consumption-05c14f6ec5-Consumption_gas_per_square_metre_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2827843b15d05a7ce31fa7/Consumption_headline_EW_2024.xlsx",
+    "sha256": "be421af2e9f0906821dfcedade770b245eb58fd96feffba4c8dca74853b4d756",
+    "bytes": 554604,
+    "file": "need-2026-consumption-be421af2e9-Consumption_headline_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784db0592d809052b14/Consumption_headline_Scotland_2024.xlsx",
+    "sha256": "8ab896011221f0c285dd969719a4f66d50bb0611df91d794ce108568a855d3e3",
+    "bytes": 368091,
+    "file": "need-2026-consumption-8ab8960112-Consumption_headline_Scotland_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784db0592d809052b15/Consumption_local_authority_EW_2021.xlsx",
+    "sha256": "0eb73a88921503a8fdb020817920a7c2159cf1bc643ebca309d65f232bb65ad5",
+    "bytes": 1755462,
+    "file": "need-2026-consumption-0eb73a8892-Consumption_local_authority_EW_2021.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784db0592d809052b16/Consumption_local_authority_EW_2023.xlsx",
+    "sha256": "419ad2dfcda18ae62764acbc1dfe8be395cacb705530a229c03e939a1b7be1fb",
+    "bytes": 1671477,
+    "file": "need-2026-consumption-419ad2dfcd-Consumption_local_authority_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784db0592d809052b17/Consumption_multiple_attributes_Scotland_2024.xlsx",
+    "sha256": "2296529b99c4f3142c6cb7dbe5850b1418b2f145598f74a557287d861ff7900e",
+    "bytes": 782501,
+    "file": "need-2026-consumption-2296529b99-Consumption_multiple_attributes_Scotland_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784e371d9d2c0052b33/Consumption_local_authority_EW_2020.xlsx",
+    "sha256": "3c11e8498e2102571cc6371eb3798c1e113ae7682f2c7dbe3185143f0acf1d7e",
+    "bytes": 1662396,
+    "file": "need-2026-consumption-3c11e8498e-Consumption_local_authority_EW_2020.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784f553ec1112221811/Consumption_additional_Scotland_2024.xlsx",
+    "sha256": "cfb0dc848012e5df1baa8d511f2a467b716e60abecdbf2c5fa9cbe082788bcd5",
+    "bytes": 509402,
+    "file": "need-2026-consumption-cfb0dc8480-Consumption_additional_Scotland_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784f553ec1112221812/Consumption_local_authority_EW_2022.xlsx",
+    "sha256": "deaee168d32486018f76a2920e457cf7e35f2e9ccaf996cfc5c85c8464aa9a8d",
+    "bytes": 1758862,
+    "file": "need-2026-consumption-deaee168d3-Consumption_local_authority_EW_2022.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282784f553ec1112221813/Consumption_local_authority_EW_2024.xlsx",
+    "sha256": "3b910131ceac18fa347e145e223371574637a231b4348206b33581fa7fb08220",
+    "bytes": 1672555,
+    "file": "need-2026-consumption-3b910131ce-Consumption_local_authority_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2827853b15d05a7ce31fa8/Consumption_new_builds_EW_2024.xlsx",
+    "sha256": "70ad8a060b5482811a12a7c9e3cf2f2a70f9d4d07bb0e3117c3dfe486fa248c6",
+    "bytes": 221499,
+    "file": "need-2026-consumption-70ad8a060b-Consumption_new_builds_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282785ade52dc08822182a/Consumption_multiple_attributes_EW_2024.xlsx",
+    "sha256": "3aff5f35cb4757aa30855d3a6f8c085e3b80b1ca854b500b7ffb51a2a904a084",
+    "bytes": 5201791,
+    "file": "need-2026-consumption-3aff5f35cb-Consumption_multiple_attributes_EW_2024.xlsx"
+  },
+  {
+    "source": "need-2026-consumption",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-consumption-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a29281cade52dc088221892/Consumption_new_builds_Scotland_2024.xlsx",
+    "sha256": "fc1642c4615abcc21bae8cea086e6748833048a4f257528d0692b6d7562db30d",
+    "bytes": 221694,
+    "file": "need-2026-consumption-fc1642c461-Consumption_new_builds_Scotland_2024.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a28277b3b15d05a7ce31fa3/Impact_of_measures_headline_EW_2023.xlsx",
+    "sha256": "bde31f1752cf75b0f696eef95dcc3cedd96ec13c7036f8b09b8a429052be1600",
+    "bytes": 227150,
+    "file": "need-2026-impact-of-measures-bde31f1752-Impact_of_measures_headline_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2828333b15d05a7ce31fa9/Impact_of_measures_headline_Scotland_2023.xlsx",
+    "sha256": "53b339905c1954d2f00eb929427f6c93526d84d029250b3410918f936bc79d11",
+    "bytes": 214364,
+    "file": "need-2026-impact-of-measures-53b339905c-Impact_of_measures_headline_Scotland_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a28289f6d178a6fb7e31fa1/Impact_of_measures_installation_year_EW.xlsx",
+    "sha256": "97b8c74352912d671272c1a6500c19f32119201f35658eb8c932c81980f495e5",
+    "bytes": 214873,
+    "file": "need-2026-impact-of-measures-97b8c74352-Impact_of_measures_installation_year_EW.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2828c0e371d9d2c0052b34/Impact_of_measures_in_years_following_installation_EW.xlsx",
+    "sha256": "f8f0cb302bc03347c6d15be07d1f132e76e7bd0dc126005d122351071f985491",
+    "bytes": 245219,
+    "file": "need-2026-impact-of-measures-f8f0cb302b-Impact_of_measures_in_years_following_installation_EW.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a2828ecf553ec1112221817/Impact_of_measures_attributes_boiler_EW_2023.xlsx",
+    "sha256": "0cea538915ffe139bad10758cd8c0a880e6535712d0ecbd8a27b1cf156a2ca60",
+    "bytes": 249530,
+    "file": "need-2026-impact-of-measures-0cea538915-Impact_of_measures_attributes_boiler_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a28290ff553ec1112221818/Impact_of_measures_attributes_loft_EW_2023.xlsx",
+    "sha256": "fd80314e2fa3cba388acd0b8fec69b18a97dcee463fc12098d39f7164b019ef2",
+    "bytes": 249068,
+    "file": "need-2026-impact-of-measures-fd80314e2f-Impact_of_measures_attributes_loft_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282938ade52dc08822182f/Impact_of_measures_attributes_cavity_wall_EW_2023.xlsx",
+    "sha256": "1e0e2ef6a17b4f0aa848475c2845c9f3e172fcbbcb7a79b8d3dad99511ae2af8",
+    "bytes": 248876,
+    "file": "need-2026-impact-of-measures-1e0e2ef6a1-Impact_of_measures_attributes_cavity_wall_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a28295ef553ec111222181b/Impact_of_measures_attributes_solid_wall_EW_2023.xlsx",
+    "sha256": "f6e14f5e464767fd162c62ae8e6ce90e9766f3899a9f73a8cc20d3e88fe2b5bb",
+    "bytes": 248710,
+    "file": "need-2026-impact-of-measures-f6e14f5e46-Impact_of_measures_attributes_solid_wall_EW_2023.xlsx"
+  },
+  {
+    "source": "need-2026-impact-of-measures",
+    "publication": "https://www.gov.uk/government/statistics/national-energy-efficiency-data-framework-need-impact-of-measures-data-tables-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6a282982f553ec111222181c/Impact_of_measures_attributes_solar_EW_2023.xlsx",
+    "sha256": "8192d39fd3bef06ad862e8d041095bdacb44e307ab4dd34bef88921bdde2d44e",
+    "bytes": 248727,
+    "file": "need-2026-impact-of-measures-8192d39fd3-Impact_of_measures_attributes_solar_EW_2023.xlsx"
+  },
+  {
+    "source": "nd-need-2023",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/64e76b4f20ae89000df26d90/nd-need-2023-data-tables.xlsx",
+    "sha256": "36edb9349735b73eef6c75aa6c06e8a16aa189f45fde1d080574b85bbf18de5d",
+    "bytes": 192514,
+    "file": "nd-need-2023-36edb93497-nd-need-2023-data-tables.xlsx"
+  },
+  {
+    "source": "nd-need-2023",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2023",
+    "url": "https://assets.publishing.service.gov.uk/media/65d605b52197b200117fa7ad/nd-need-2023-geographical-annex-data-tables.xlsx",
+    "sha256": "19ab91db21eeaf086222796980b6ad6b7314e92b4e59216a9b48dd2ea2c73b42",
+    "bytes": 549179,
+    "file": "nd-need-2023-19ab91db21-nd-need-2023-geographical-annex-data-tables.xlsx"
+  },
+  {
+    "source": "nd-need-2024",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/66b4dfdace1fd0da7b593538/nd-need-2024_data_tables.xlsx",
+    "sha256": "a6728cdd21efb8a6545adf7b902261c424e1a03d8fbefe42f6130d5ed6376ccb",
+    "bytes": 177377,
+    "file": "nd-need-2024-a6728cdd21-nd-need-2024_data_tables.xlsx"
+  },
+  {
+    "source": "nd-need-2024",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2024",
+    "url": "https://assets.publishing.service.gov.uk/media/6762b3a3ff2c870561bde777/ND-NEED_2024_Geographical_Annex_Data_Tables_-_final.xlsx",
+    "sha256": "19610103b5cd34204012c8d8b19b3ca8c5fcb38e54c834f2f4901de0b7020274",
+    "bytes": 608154,
+    "file": "nd-need-2024-19610103b5-ND-NEED_2024_Geographical_Annex_Data_Tables_-_final.xlsx"
+  },
+  {
+    "source": "nd-need-2025",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2025",
+    "url": "https://assets.publishing.service.gov.uk/media/68a5c772a6acbbc7fb96a3ce/Non-domestic_National_Energy_Efficiency_Data-Framework_2025_supporting_data_tables.xlsx",
+    "sha256": "5975f0f9dae4b7b6a7a6dd2ef14d71caab78752196fcf06d5aae191aece911be",
+    "bytes": 216204,
+    "file": "nd-need-2025-5975f0f9da-Non-domestic_National_Energy_Efficiency_Data-Framework_2025_supporting_data_tables.xlsx"
+  },
+  {
+    "source": "nd-need-2026",
+    "publication": "https://www.gov.uk/government/statistics/non-domestic-national-energy-efficiency-data-framework-nd-need-2026",
+    "url": "https://assets.publishing.service.gov.uk/media/6b0ff925e728bb0cdce971cc/nd-need-2026-supporting-data.xlsx",
+    "sha256": "5dbc9c2468516d4a8fe36a8574cda97f41107178f4a5abf1cfabaa7dd2b516d5",
+    "bytes": 219920,
+    "file": "nd-need-2026-5dbc9c2468-nd-need-2026-supporting-data.xlsx"
+  }
+]
