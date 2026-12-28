@@ -515,7 +515,14 @@ impl FormulaParser {
     /// both sides, `A1:A3:B5`). Both are resolved here.
     #[inline(never)]
     fn parse_reference_operators(&mut self, mut expr: FormulaExpr) -> Result<FormulaExpr, String> {
-        while let Some(left) = area(&expr) {
+        loop {
+            // `INDEX(...)` is a reference too, but only the start of a range
+            // that another `INDEX` ends.
+            let left = area(&expr);
+            let index = matches!(&expr, FormulaExpr::FuncCall { name, .. } if name == "INDEX");
+            if left.is_none() && !index {
+                break;
+            }
             let (start, refs) = (self.pos, self.refs.len());
             self.skip_ws();
             let spanning = self.consume(':');
@@ -545,7 +552,7 @@ impl FormulaParser {
                     args: vec![expr, next?],
                 });
             }
-            let Some(right) = next.as_ref().ok().and_then(area) else {
+            let (Some(left), Some(right)) = (left, next.as_ref().ok().and_then(area)) else {
                 self.pos = start;
                 self.refs.truncate(refs);
                 if spanning {

@@ -229,7 +229,11 @@ impl Vm {
                     formula::parse(address)
                         // Several areas (`Data!A1:A3,Data!C1:C3`) parse as a union.
                         .or_else(|_| formula::parse(&format!("({address})")))
-                        .is_ok_and(|expr| !matches!(expr, crate::formula::ast::FormulaExpr::Str(_)))
+                        // A text constant (`="hello"`) is a name too; other text is not.
+                        .is_ok_and(|expr| {
+                            !matches!(expr, crate::formula::ast::FormulaExpr::Str(_))
+                                || address.starts_with('"')
+                        })
                 } else {
                     true
                 };

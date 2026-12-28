@@ -721,27 +721,34 @@ pub(super) fn func_search(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         return Err("SEARCH requires 2 or 3 arguments".into());
     }
     let needle = to_str(&evaluate(&args[0], cells)?).to_uppercase();
-    let haystack = to_str(&evaluate(&args[1], cells)?);
+    let haystack = operator_operand(&args[1], cells)?.0;
     let start = if args.len() == 3 {
         (to_float(&evaluate(&args[2], cells)?)? as usize).saturating_sub(1)
     } else {
         0
     };
-    let h_chars: Vec<char> = haystack.chars().collect();
     let n_chars: Vec<char> = needle.chars().collect();
     // wildcard-aware case-insensitive search
-    let h_upper: Vec<char> = h_chars
-        .iter()
-        .map(|c| c.to_uppercase().next().unwrap_or(*c))
-        .collect();
-    for i in start..=h_upper.len() {
-        match wildcard_match_prefix(&h_upper[i..], &n_chars) {
-            PrefixMatch::Yes => return Ok(Variant::Integer((i + 1) as i64)),
-            PrefixMatch::No => {}
-            PrefixMatch::Never => break,
+    let find = |haystack: &Variant| {
+        let h_upper: Vec<char> = to_str(haystack)
+            .chars()
+            .map(|c| c.to_uppercase().next().unwrap_or(c))
+            .collect();
+        for i in start..=h_upper.len() {
+            match wildcard_match_prefix(&h_upper[i..], &n_chars) {
+                PrefixMatch::Yes => return Some(Variant::Integer((i + 1) as i64)),
+                PrefixMatch::No => {}
+                PrefixMatch::Never => break,
+            }
         }
+        None
+    };
+    if let Variant::Array(_) = haystack {
+        return Ok(for_each_value(haystack, |item| {
+            find(item).unwrap_or(Variant::Error(ExcelError::Value))
+        }));
     }
-    Err("SEARCH: value not found".into())
+    find(&haystack).ok_or_else(|| "SEARCH: value not found".into())
 }
 
 pub(super) fn func_searchb(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
@@ -895,6 +902,13 @@ pub(super) fn func_char(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     let n = to_float(&evaluate(&args[0], cells)?)? as u32;
     if !(1..=255).contains(&n) {
         return Ok(Variant::Error(ExcelError::Value));
+    }
+    // In Japanese Excel `CHAR(128)` to `CHAR(159)` are Shift_JIS bytes that
+    // are no character by themselves.
+    if (0x80..=0x9F).contains(&n)
+        && crate::formula::current_locale() == crate::formula::FormulaLocale::JaJp
+    {
+        return Ok(Variant::Str(String::new().into()));
     }
     crate::formula::cjk::cp1252_high(n)
         .or_else(|| char::from_u32(n))

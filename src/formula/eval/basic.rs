@@ -620,8 +620,9 @@ pub(super) fn func_len(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if args.len() != 1 {
         return Err("LEN requires 1 argument".into());
     }
-    Ok(Variant::Integer(
-        crate::formula::cjk::utf16_len(&to_str(&evaluate(&args[0], cells)?)) as i64,
+    Ok(for_each_value(
+        operator_operand(&args[0], cells)?.0,
+        |value| Variant::Integer(crate::formula::cjk::utf16_len(&to_str(value)) as i64),
     ))
 }
 

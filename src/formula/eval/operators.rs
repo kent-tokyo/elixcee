@@ -59,6 +59,25 @@ pub(super) fn operator_operand(
     evaluate_operand_with_shape(expr, cells)
 }
 
+/// Applies `one` to a value, or to each element when it is an array, as a
+/// one-value function does inside an array formula. An error element stays.
+pub(super) fn for_each_value(value: Variant, one: impl Fn(&Variant) -> Variant) -> Variant {
+    match value {
+        Variant::Array(items) => Variant::Array(
+            items
+                .iter()
+                .map(|item| match item {
+                    Variant::Error(error) => Variant::Error(error.clone()),
+                    item => one(item),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        Variant::Error(error) => Variant::Error(error),
+        value => one(&value),
+    }
+}
+
 /// Unary minus on an evaluated operand, element by element for an array.
 pub(super) fn negate(value: Variant) -> Result<Variant, String> {
     match value {
@@ -556,7 +575,11 @@ pub(super) fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<
 /// OFFSET is a reference-producing function.  Keeping the reference expansion
 /// here (rather than returning only its top-left cell) lets aggregators and
 /// dynamic-array consumers share the same height/width semantics.
-pub(super) fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<Variant>, String> {
+/// The reference `OFFSET` returns, as its top row, left column, height and width.
+pub(super) fn offset_reference(
+    args: &[FormulaExpr],
+    cells: &CellMap,
+) -> Result<(i64, i64, i64, i64), String> {
     if args.len() < 3 || args.len() > 5 {
         return Err("OFFSET requires 3 to 5 arguments".into());
     }
@@ -610,12 +633,17 @@ pub(super) fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec
     };
     flip(&mut row, &mut height);
     flip(&mut col, &mut width);
-    let total = (height as u64)
-        .checked_mul(width as u64)
-        .ok_or_else(|| "OFFSET: range is too large".to_string())?;
     if row < 1 || col < 1 {
         return Err("OFFSET: reference is outside the worksheet".into());
     }
+    Ok((row, col, height, width))
+}
+
+pub(super) fn offset_values(args: &[FormulaExpr], cells: &CellMap) -> Result<Vec<Variant>, String> {
+    let (row, col, height, width) = offset_reference(args, cells)?;
+    let total = (height as u64)
+        .checked_mul(width as u64)
+        .ok_or_else(|| "OFFSET: range is too large".to_string())?;
     if total > 1_000_000 {
         return Err("OFFSET: range too large (maximum is 1,000,000 cells)".into());
     }
