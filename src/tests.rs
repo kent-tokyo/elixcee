@@ -1147,7 +1147,7 @@ fn pivot_cache_field_caption_rewriter_rejects_missing_field() {
 fn pyvm_reuses_the_parsed_program_only_for_identical_source() {
     let source = "Sub Main()\n    Cells(1, 1).Value = 1\nEnd Sub\n";
     let replacement = "Sub Main()\n    Cells(1, 1).Value = 2\nEnd Sub\n";
-    let mut vm = PyVm::new("skip", None).unwrap();
+    let mut vm = PyVm::new("skip", None, "en-US").unwrap();
 
     vm.run(source, "Main", None).unwrap();
     assert_eq!(vm.program_parse_count, 1);
@@ -1163,7 +1163,7 @@ fn pyvm_reuses_the_parsed_program_only_for_identical_source() {
 #[cfg(feature = "python")]
 #[test]
 fn pyvm_exposes_a_stable_termination_class_without_changing_python_errors() {
-    let mut vm = PyVm::new("skip", None).unwrap();
+    let mut vm = PyVm::new("skip", None, "en-US").unwrap();
     assert_eq!(vm.last_termination_class(), None);
 
     vm.run(
@@ -1193,7 +1193,7 @@ fn pyvm_exposes_a_stable_termination_class_without_changing_python_errors() {
 #[cfg(feature = "python")]
 #[test]
 fn pyvm_fork_isolates_workbook_state() {
-    let mut original = PyVm::new("skip", None).unwrap();
+    let mut original = PyVm::new("skip", None, "en-US").unwrap();
     original.inner.cells_mut().insert(
         (1, 1),
         CellContent {
@@ -1224,7 +1224,7 @@ fn pyvm_run_and_save_is_transactional_on_macro_failure() {
     let output = directory.join("output.xlsx");
     std::fs::write(&output, b"sentinel").unwrap();
 
-    let mut vm = PyVm::new("skip", None).unwrap();
+    let mut vm = PyVm::new("skip", None, "en-US").unwrap();
     let result = vm.run_and_save(
         "Sub Main()\n    Cells(1,1).Value = 99\n    Err.Raise 5\nEnd Sub\n",
         "Main",
@@ -1249,7 +1249,7 @@ fn pyvm_run_and_save_cancellation_keeps_caller_and_destination_clean() {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let mut vm = PyVm::new("skip", None).unwrap();
+    let mut vm = PyVm::new("skip", None, "en-US").unwrap();
     vm.inner.set_cancellation(Some(cancellation));
 
     for case in 0..CASES {
@@ -1272,7 +1272,7 @@ fn pyvm_run_and_save_cancellation_keeps_caller_and_destination_clean() {
         assert_eq!(vm.inner.get_cell(1, 1), Variant::Empty, "case={case}");
     }
 
-    let mut independent = PyVm::new("skip", None).unwrap();
+    let mut independent = PyVm::new("skip", None, "en-US").unwrap();
     independent
         .run(
             "Sub Main()\n    Cells(1,1).Value = 7\nEnd Sub\n",

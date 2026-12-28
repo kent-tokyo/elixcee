@@ -76,7 +76,7 @@ pub(super) fn run_macro(
     on_msgbox: &str,
     timeout_ms: Option<u64>,
 ) -> PyResult<Py<PyAny>> {
-    let mut vm = PyVm::new(on_msgbox, timeout_ms)?;
+    let mut vm = PyVm::new(on_msgbox, timeout_ms, "en-US")?;
     vm.run(vba_code, macro_name, None)?;
     vm.cells(py)
 }
@@ -255,9 +255,11 @@ pub(super) fn values_to_py(
 /// external_links : str, optional
 ///     ``"preserve"`` (default) keeps external-link parts for round-trip only;
 ///     ``"reject"`` fails closed; ``"drop"`` removes external-link parts on save.
+/// formula_locale : str, optional
+///     ``"en-US"`` (default) or ``"ja-JP"``; used by recalculation and macros.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (path, sheet = None, on_msgbox = "skip", max_work_units = None, timeout_ms = None, cancellation = None, external_links = "preserve"))]
+#[pyo3(signature = (path, sheet = None, on_msgbox = "skip", max_work_units = None, timeout_ms = None, cancellation = None, external_links = "preserve", formula_locale = "en-US"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn load_workbook(
     path: &str,
@@ -267,8 +269,10 @@ pub(super) fn load_workbook(
     timeout_ms: Option<u64>,
     cancellation: Option<PyRef<'_, PyReadCancellation>>,
     external_links: &str,
+    formula_locale: &str,
 ) -> PyResult<PyVm> {
     contain_panic("loading workbook", || {
+        let formula_locale = crate::py_vm::parse_formula_locale(formula_locale)?;
         let external_links = match external_links.to_ascii_lowercase().as_str() {
             "preserve" => reader::ExternalLinksPolicy::Preserve,
             "reject" => reader::ExternalLinksPolicy::Reject,
@@ -311,6 +315,7 @@ pub(super) fn load_workbook(
         let mut vm = Vm::new();
         vm.error_on_msgbox = on_msgbox == "error";
         vm.xl.external_links_policy = external_links;
+        vm.set_formula_locale(formula_locale);
         vm.set_workbook_date1904(
             reader::xlsx_date1904_for_path(path)
                 .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?,

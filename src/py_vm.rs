@@ -203,10 +203,15 @@ impl PyVm {
     }
 
     #[new]
-    #[pyo3(signature = (on_msgbox = "skip", timeout_ms = None))]
-    pub(super) fn new(on_msgbox: &str, timeout_ms: Option<u64>) -> PyResult<Self> {
+    #[pyo3(signature = (on_msgbox = "skip", timeout_ms = None, formula_locale = "en-US"))]
+    pub(super) fn new(
+        on_msgbox: &str,
+        timeout_ms: Option<u64>,
+        formula_locale: &str,
+    ) -> PyResult<Self> {
         validate_execution_timeout_ms(timeout_ms)?;
         let mut vm = Vm::new();
+        vm.set_formula_locale(parse_formula_locale(formula_locale)?);
         vm.error_on_msgbox = on_msgbox == "error";
         Ok(PyVm {
             inner: vm,
@@ -888,19 +893,16 @@ impl PyVm {
             .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
     }
 
+    /// The worksheet formula and VBA conversion locale, ``"en-US"`` or ``"ja-JP"``.
+    #[getter]
+    pub(super) fn formula_locale(&self) -> &'static str {
+        self.inner.formula_locale().as_str()
+    }
+
     /// Set the worksheet formula and VBA conversion locale to ``"en-US"`` or ``"ja-JP"``.
     /// Call ``recalculate()`` to refresh cached values.
     pub(super) fn set_formula_locale(&mut self, locale: &str) -> PyResult<()> {
-        use crate::formula::FormulaLocale;
-        let locale = if locale.eq_ignore_ascii_case("en-US") {
-            FormulaLocale::EnUs
-        } else if locale.eq_ignore_ascii_case("ja-JP") {
-            FormulaLocale::JaJp
-        } else {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "formula locale must be en-US or ja-JP",
-            ));
-        };
+        let locale = parse_formula_locale(locale)?;
         self.inner.set_formula_locale(locale);
         Ok(())
     }
@@ -5439,4 +5441,10 @@ impl PyVm {
         );
         Ok(())
     }
+}
+
+/// The locale named by a Python ``formula_locale`` argument.
+pub(crate) fn parse_formula_locale(tag: &str) -> PyResult<crate::formula::FormulaLocale> {
+    tag.parse()
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
 }

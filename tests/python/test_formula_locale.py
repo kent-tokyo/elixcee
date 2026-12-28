@@ -55,6 +55,26 @@ def main():
     vm.recalculate()
     assert vm.get_cell(1, 1) == "$3,999.00"
     assert vm.get_cell(9, 1) == "5"
+    assert vm.formula_locale == "en-US"
+
+    assert elixcee.Vm().formula_locale == "en-US"
+    assert elixcee.Vm(formula_locale="ja-jp").formula_locale == "ja-JP"
+    with tempfile.TemporaryDirectory() as directory:
+        saved = str(Path(directory) / "report.xlsx")
+        vm.set_formula_locale("ja-JP")
+        vm.recalculate()
+        vm.save_workbook(saved)
+        reopened = elixcee.load_workbook(saved, formula_locale="ja-JP")
+        assert reopened.formula_locale == "ja-JP"
+        reopened.set_sheet("Report")
+        reopened.recalculate()
+        assert reopened.get_cell(1, 1) == "¥3,999"
+        try:
+            elixcee.load_workbook(saved, formula_locale="xx-XX")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unknown locale was accepted")
     try:
         vm.set_formula_locale("xx-XX")
     except ValueError:
