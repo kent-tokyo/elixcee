@@ -6,26 +6,7 @@
 
 use super::*;
 
-/// Chained Range properties handled here (see `CHAIN_PROPERTIES`).
-pub(crate) const FORMAT_PROPERTIES: &[&str] = &[
-    "font.bold",
-    "font.italic",
-    "font.underline",
-    "font.strikethrough",
-    "font.size",
-    "font.name",
-    "font.color",
-    "font.colorindex",
-    "interior.color",
-    "interior.colorindex",
-    "indentlevel",
-    "horizontalalignment",
-    "verticalalignment",
-    "wraptext",
-    "columnwidth",
-    "rowheight",
-    "hidden",
-];
+pub(crate) use elixcee_vba::names::FORMAT_PROPERTIES;
 
 const XL_NONE: i64 = -4142;
 const XL_AUTOMATIC: i64 = -4105;

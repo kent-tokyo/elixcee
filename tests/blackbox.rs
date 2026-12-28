@@ -31,7 +31,7 @@
 ///
 /// Hard rule: no fixture may assert the relative order of *multiple*
 /// cross-module Sub/Function collisions in one run. `find_cross_module_sub_
-/// collisions`/`_func_collisions` (`src/parser/mod.rs`) end in a `HashMap`
+/// collisions`/`_func_collisions` (`crates/elixcee-vba/src/parser/mod.rs`) end in a `HashMap`
 /// iteration, so with two or more distinct collisions in a single
 /// invocation, both which one run-mode's `.first()` reports and the order
 /// of `check`'s per-collision `E1005` diagnostics are process-seed-dependent.

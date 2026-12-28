@@ -1,7 +1,8 @@
 //! Hostile input must end in a parse error, never a stack overflow.
 
-use super::*;
+use crate::parser::*;
 use crate::vm::Vm;
+use elixcee_vba::parser::{MAX_VBA_ELSEIFS, MAX_VBA_OPERATORS};
 
 /// Parses (and runs) on a thread with room for debug frames. A release build
 /// needs under 2 MiB for every input below the limits; debug frames are many

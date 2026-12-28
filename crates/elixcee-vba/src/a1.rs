@@ -1,7 +1,7 @@
 //! A1-style address text.
 
 /// 1-based column number to letters (`1` -> `A`, `27` -> `AA`); `0` is empty.
-pub(crate) fn column_letters(mut col: u32) -> String {
+pub fn column_letters(mut col: u32) -> String {
     let mut bytes = Vec::new();
     while col > 0 {
         col -= 1;

@@ -395,8 +395,8 @@ impl Parser {
             self.advance();
             let value = self.parse_expr()?;
             if !CHAIN_PROPERTIES.contains(&path.as_str())
-                && !crate::vm::FORMAT_PROPERTIES.contains(&path.as_str())
-                && !crate::vm::page_setup::PAGE_SETUP_PROPERTIES.contains(&path.as_str())
+                && !crate::names::FORMAT_PROPERTIES.contains(&path.as_str())
+                && !crate::names::PAGE_SETUP_PROPERTIES.contains(&path.as_str())
             {
                 return Ok(Some(Stmt::Unsupported {
                     reason: format!("Range property/method '{}' is not implemented", path),

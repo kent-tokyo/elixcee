@@ -27,7 +27,7 @@ exclude = [
 ]
 
 [workspace]
-members = ["crates/elixcee-types", "crates/elixcee-wasm", "crates/elixcee-mcp"]
+members = ["crates/elixcee-types", "crates/elixcee-vba", "crates/elixcee-wasm", "crates/elixcee-mcp"]
 # fuzz/ is edition 2021 (root is 2024) and built via its own `cargo fuzz`
 # toolchain — excluded so it keeps resolving as its own workspace root
 # rather than being swept into this one.
@@ -47,13 +47,14 @@ decrypt = ["dep:aes", "dep:sha1", "dep:sha2"]
 # read natively in every build; the name is kept for compatibility.
 legacy-formats = ["dep:encoding_rs"]
 # Experimental: drive another application's objects from VBA (`vm::host`).
-host = []
+host = ["elixcee-vba/host"]
 
 [package.metadata.docs.rs]
 features = ["host"]
 
 [dependencies]
 elixcee-types = { path = "crates/elixcee-types", version = "0.7.0" }
+elixcee-vba = { path = "crates/elixcee-vba", version = "0.1.0" }
 pyo3 = { version = "0.29.0", optional = true }
 # default-features off: elixcee only ever reads/writes Stored/Deflated zip entries
 # (grep-confirmed — no zstd/bzip2/lzma/AES anywhere in src/), but zip's *default*

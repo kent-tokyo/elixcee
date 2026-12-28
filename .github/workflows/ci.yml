@@ -490,7 +490,7 @@ jobs:
           elixcee=$(read_msrv Cargo.toml)
           types=$(read_msrv crates/elixcee-types/Cargo.toml)
           test -n "$elixcee" && test -n "$types"
-          for crate in elixcee-wasm elixcee-mcp; do
+          for crate in elixcee-vba elixcee-wasm elixcee-mcp; do
             test "$(read_msrv crates/$crate/Cargo.toml)" = "$elixcee"
           done
           rustup toolchain install "$elixcee" "$types" --profile minimal

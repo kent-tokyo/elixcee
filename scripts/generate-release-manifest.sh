@@ -57,6 +57,7 @@ echo "|---|---|"
 echo "| \`elixcee\` (Cargo.toml) | $(version_at "$head_ref" Cargo.toml) |"
 echo "| \`elixcee\` (pyproject.toml) | $(version_at "$head_ref" pyproject.toml) |"
 echo "| \`elixcee-types\` | $(version_at "$head_ref" crates/elixcee-types/Cargo.toml) |"
+echo "| \`elixcee-vba\` | $(version_at "$head_ref" crates/elixcee-vba/Cargo.toml) |"
 echo "| \`elixcee-wasm\` | $(version_at "$head_ref" crates/elixcee-wasm/Cargo.toml) |"
 echo
 
