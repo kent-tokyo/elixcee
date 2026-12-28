@@ -48,9 +48,10 @@ jobs:
           targets: ${{ matrix.target }}
 
       # legacy-formats: .xls/.xlsb input and Shift_JIS/GBK/Big5/EUC-KR text
-      # for `elixcee convert`, like the Python wheel (pure Rust deps).
+      # for `elixcee convert`, and decrypt: `elixcee decrypt`, like the Python
+      # wheel (pure Rust deps).
       - name: Build CLI binary
-        run: cargo build --release --bin elixcee --features legacy-formats --target ${{ matrix.target }}
+        run: cargo build --release --bin elixcee --features legacy-formats,decrypt --target ${{ matrix.target }}
 
       # The MCP server (crates/elixcee-mcp) ships next to the CLI, named
       # elixcee-mcp-<platform>, so MCP clients can use it without Rust.

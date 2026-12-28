@@ -356,6 +356,24 @@ pub(super) fn load_workbook(
     })
 }
 
+/// Decrypt a password-protected ``.xlsx``/``.xlsm`` held in ``data`` and
+/// return the plain package. Write it to a file, or wrap it in ``io.BytesIO``,
+/// to open it. Raises ``ValueError`` for a wrong password, or for data that is
+/// not an AES-encrypted workbook. The integrity checksum is not verified.
+#[cfg(feature = "python")]
+#[pyfunction]
+pub(super) fn decrypt_workbook<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    password: &str,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let plain = contain_panic("decrypting workbook", || {
+        py.detach(|| reader::decrypt_workbook(data, password))
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    })?;
+    Ok(pyo3::types::PyBytes::new(py, &plain))
+}
+
 #[cfg(feature = "python")]
 #[pyfunction]
 pub(super) fn hello() -> &'static str {
