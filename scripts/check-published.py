@@ -173,7 +173,12 @@ def check_github_release(version: str, expected: list[str], fetch: Fetch) -> lis
 
 
 # Every PyPI release must carry an sdist and wheels for these platforms.
-PYPI_PLATFORMS = {"linux": "manylinux", "windows": "win_amd64", "macos": "macosx"}
+PYPI_PLATFORMS = {
+    "linux": "manylinux",
+    "linux riscv64": "riscv64",
+    "windows": "win_amd64",
+    "macos": "macosx",
+}
 
 
 def check_pypi(version: str, fetch: Fetch) -> list[str]:
@@ -311,6 +316,7 @@ def self_test() -> None:
                 "urls": [
                     {"filename": "elixcee-2.0.0.tar.gz"},
                     {"filename": "elixcee-2.0.0-cp312-cp312-manylinux_2_17_x86_64.whl"},
+                    {"filename": "elixcee-2.0.0-cp312-cp312-manylinux_2_31_riscv64.whl"},
                     {"filename": "elixcee-2.0.0-cp312-cp312-win_amd64.whl"},
                     {"filename": "elixcee-2.0.0-cp312-cp312-macosx_11_0_arm64.whl"},
                 ]
