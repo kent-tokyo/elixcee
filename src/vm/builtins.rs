@@ -194,7 +194,10 @@ impl Vm {
             }
             "cstr" => {
                 let value = vals.first().ok_or("CStr requires 1 argument")?;
-                let mut text = value.to_string();
+                let mut text = match value {
+                    Variant::Float(f) => vba_float_string(*f),
+                    _ => value.to_string(),
+                };
                 if matches!(value, Variant::Date(_))
                     && self.vba.formula_locale == formula::FormulaLocale::JaJp
                 {
@@ -315,6 +318,9 @@ impl Vm {
             }
             "sqr" => {
                 let f = to_f64(vals.first().ok_or("Sqr requires 1 argument")?)?;
+                if f < 0.0 {
+                    return Err("Invalid procedure call or argument".into());
+                }
                 Ok(Variant::Float(f.sqrt()))
             }
             // Genuinely different questions, so no longer one shared arm:
@@ -584,6 +590,9 @@ impl Vm {
                     "November",
                     "December",
                 ][month as usize - 1];
+                if self.vba.formula_locale == formula::FormulaLocale::JaJp {
+                    return Ok(Variant::Str(format!("{month}月").into()));
+                }
                 let abbreviate = vals.get(1).is_some_and(is_truthy);
                 Ok(Variant::Str(if abbreviate {
                     full[..3].to_string().into()
@@ -612,8 +621,14 @@ impl Vm {
                     "Friday",
                     "Saturday",
                 ];
-                let full = names[((weekday - 1 + first - 1) % 7) as usize];
+                let index = ((weekday - 1 + first - 1) % 7) as usize;
+                let full = names[index];
                 let abbreviate = vals.get(1).is_some_and(is_truthy);
+                if self.vba.formula_locale == formula::FormulaLocale::JaJp {
+                    let day = ["日", "月", "火", "水", "木", "金", "土"][index];
+                    let suffix = if abbreviate { "" } else { "曜日" };
+                    return Ok(Variant::Str(format!("{day}{suffix}").into()));
+                }
                 Ok(Variant::Str(if abbreviate {
                     full[..3].to_string().into()
                 } else {
@@ -716,7 +731,14 @@ impl Vm {
                 } else {
                     String::new()
                 };
-                Ok(Variant::Str(format_vba(v, &fmt).into()))
+                let mut text = format_vba(v, &fmt);
+                // Japanese VBA writes an era's first year as 元年.
+                if self.vba.formula_locale == formula::FormulaLocale::JaJp && fmt.contains("ggg") {
+                    for era in ["明治", "大正", "昭和", "平成", "令和"] {
+                        text = text.replace(&format!("{era}1年"), &format!("{era}元年"));
+                    }
+                }
+                Ok(Variant::Str(text.into()))
             }
             // ── Type inspection ──────────────────────────────────────────────
             "typename" => {

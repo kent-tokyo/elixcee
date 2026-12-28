@@ -502,7 +502,10 @@ pub(super) fn eval_wsf(func: &str, vals: &[Variant]) -> Result<Variant, String> 
                 0
             };
             let factor = 10f64.powi(digits);
-            Ok(as_int_if_whole((f * factor).round() / factor))
+            // On the 15 digits Excel shows, so `Round(1.005, 2)` is 1.01.
+            let sig15 = |x: f64| vba_float_string(x).parse().unwrap_or(x);
+            let scaled: f64 = sig15(sig15(f) * factor);
+            Ok(as_int_if_whole(scaled.round() / factor))
         }
         "abs" => {
             let f = to_f64_excel(vals.first().ok_or("Abs: no arg")?)?;

@@ -980,7 +980,8 @@ Worksheets(\"Two\").Range(\"C7:C8\").Formula = \"=ROW(A5)+COLUMN(D1)+0*Sheet1!A1
     let two = vm.get_sheet_cells("two").unwrap();
     assert_eq!(value(two, (5, 2)), Some(Variant::Integer(502)));
     assert_eq!(value(two, (7, 3)), Some(Variant::Integer(9)));
-    assert_eq!(value(two, (8, 3)), Some(Variant::Integer(9)));
+    // Relative references move with each cell: C8 reads `ROW(A6)`.
+    assert_eq!(value(two, (8, 3)), Some(Variant::Integer(10)));
 }
 
 #[test]
@@ -1318,4 +1319,40 @@ fn range_variable_methods_run_like_chained_ranges() {
     assert_eq!(text_at(&vm, 4, 1), "");
     assert_eq!(text_at(&vm, 1, 3), "1");
     assert_eq!(text_at(&vm, 2, 3), "1");
+}
+
+#[test]
+fn business_macro_behaviours_match_excel() {
+    let body = "Sub T()
+Range(\"A1\").Value = Application.ScreenUpdating
+Application.ScreenUpdating = False
+Range(\"A2\").Value = Application.ScreenUpdating
+Range(\"A3\").Value = vbObjectError
+Range(\"A4\").Value = WorksheetFunction.Round(1.005, 2)
+Dim a
+a = 1
+Bump (a)
+Range(\"A5\").Value = a
+Range(\"B1:B3\").Value = 2
+Range(\"C1:C3\").FormulaR1C1 = \"=RC[-1]*10\"
+Range(\"D1\").Formula = \"=B1+1\"
+Range(\"D1:D3\").FillDown
+Range(\"A6\").Value = Range(\"C3\").Formula & \" \" & Range(\"D3\").Formula
+With Range(\"E1\")
+.Value = 4
+.Offset(1, 0).Value = .Value * 2
+End With
+End Sub
+Sub Bump(x)
+x = x + 1
+End Sub";
+    let vm = run(body, "").unwrap_or_else(|e| panic!("{e}"));
+    let value = |row, col| vm.cells().get(&(row, col)).map(|cell| cell.value.clone());
+    assert_eq!(value(1, 1), Some(Variant::Boolean(true)));
+    assert_eq!(value(2, 1), Some(Variant::Boolean(false)));
+    assert_eq!(value(3, 1), Some(Variant::Integer(-2_147_221_504)));
+    assert_eq!(value(4, 1), Some(Variant::Float(1.01)));
+    assert_eq!(value(5, 1), Some(Variant::Integer(1)));
+    assert_eq!(value(6, 1), Some(Variant::Str("=B3*10 =B3+1".into())));
+    assert_eq!(value(2, 5), Some(Variant::Integer(8)));
 }

@@ -276,6 +276,12 @@ impl Vm {
         if name == "__application_ontime" {
             return self.application_on_time(args).map(Some);
         }
+        if name == "__app_setting" {
+            let [Expr::Str(setting)] = args else {
+                return Err("Application setting read needs a name".to_string());
+            };
+            return Ok(Some(self.app_setting(setting)));
+        }
         if name == "app_inputbox" {
             return self.eval_input_box(args, true).map(Some);
         }
@@ -313,7 +319,13 @@ impl Vm {
         vals: &[Variant],
     ) -> Option<Result<Variant, String>> {
         if let Some(func) = name.strip_prefix("wsf_") {
-            return Some(eval_wsf(func, vals));
+            // `WorksheetFunction.X` raises where the formula would show an error.
+            return Some(match eval_wsf(func, vals) {
+                Ok(Variant::Error(error)) => Err(format!(
+                    "Unable to get the {func} property of the WorksheetFunction class ({error})"
+                )),
+                other => other,
+            });
         }
         if name != "range" {
             return None;

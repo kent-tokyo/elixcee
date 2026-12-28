@@ -134,10 +134,16 @@ impl Parser {
 
         let prop = self.consume_ident()?;
         match prop.as_str() {
-            "value" | "value2" | "formula" => {
-                let is_formula = prop == "formula";
+            "value" | "value2" | "formula" | "formular1c1" => {
+                let is_formula = prop.starts_with("formula");
                 self.expect_tok(Tok::Eq)?;
-                let value = self.parse_expr()?;
+                let mut value = self.parse_expr()?;
+                if prop == "formular1c1" {
+                    value = Expr::FuncCall {
+                        name: "__r1c1".to_string(),
+                        args: vec![value],
+                    };
+                }
                 Ok(Stmt::RangeWrite {
                     addr,
                     is_formula,
@@ -174,6 +180,11 @@ impl Parser {
                 let args = self.parse_bare_call_args()?;
                 Ok(Stmt::RangeAutoFilter { addr, args })
             }
+            "filldown" | "clearformats" => Ok(Stmt::ObjectMethod {
+                object: ObjectExpr::RangeLit(addr),
+                method: prop,
+                args: Vec::new(),
+            }),
             "advancedfilter" => {
                 let args = self.parse_bare_call_args()?;
                 Ok(Stmt::ObjectMethod {

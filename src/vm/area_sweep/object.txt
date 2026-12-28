@@ -44,8 +44,8 @@
 43: OK 
 44: ERR Range property/method 'frob' is not implemented []
 45: OK 
-46: ERR Range property/method 'filldown' is not implemented []
-47: ERR Range property/method 'clearformats' is not implemented []
+46: ERR Range property/method 'fillright' is not implemented []
+47: OK 
 48: OK 3
 49: OK $B$1
 50: OK $TBL$1:$TBL$1048576

@@ -534,6 +534,10 @@ pub(crate) struct ExcelState {
     /// `.Paste`/`.PasteSpecial` (Milestone B6b). `None` initially, and
     /// whenever `Application.CutCopyMode` is set to `False`.
     pub(super) clipboard: Option<ClipboardState>,
+    /// `Application` settings a macro has assigned, to read back.
+    pub(super) screen_updating: Option<bool>,
+    pub(super) display_alerts: Option<bool>,
+    pub(super) status_bar: Option<Variant>,
     /// Lowercase sheet keys currently `.Protect`ed (Milestone B6c) — same
     /// key space as `sheets`/`active_sheet`/`ensure_sheet`. Empty by
     /// default; blocks any cell-mutating statement on that sheet.
@@ -889,6 +893,9 @@ impl ExcelState {
             workbook_date1904: false,
             external_links_policy: ExternalLinksPolicy::Preserve,
             clipboard: None,
+            screen_updating: None,
+            display_alerts: None,
+            status_bar: None,
             protected_sheets: HashSet::new(),
             merged_ranges: HashMap::new(),
             sort_states: HashMap::new(),

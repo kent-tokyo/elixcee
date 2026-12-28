@@ -351,6 +351,35 @@ impl Parser {
         {
             self.advance(); // method name
             let args = self.parse_method_call_args()?;
+            // `.Offset(1, 0).Value = v`: hold the range in a hidden variable,
+            // so that `v` still reads against the outer With target.
+            if matches!(head.as_str(), "offset" | "resize") && *self.peek() == Tok::Dot {
+                let mut fields = self.parse_dot_field_chain()?;
+                if fields.len() == 1 && *self.peek() == Tok::Eq {
+                    self.advance();
+                    let value = self.parse_expr()?;
+                    let var = "__with_ref".to_string();
+                    return Ok(Stmt::DimMulti(vec![
+                        Stmt::Set {
+                            var: var.clone(),
+                            value: ObjectExpr::MethodCall {
+                                target: ObjectTarget::CurrentWith,
+                                method: head,
+                                args,
+                            },
+                        },
+                        Stmt::RecordSet {
+                            var,
+                            field: canonical_member_path(&fields.remove(0)),
+                            value,
+                        },
+                    ]));
+                }
+                self.skip_to_stmt_end();
+                return Ok(Stmt::Unsupported {
+                    reason: format!("With-block '.{head}(...)' member chain is not supported"),
+                });
+            }
             if *self.peek() == Tok::Eq {
                 self.advance();
                 let value = self.parse_expr()?;

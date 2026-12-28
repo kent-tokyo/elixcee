@@ -945,6 +945,36 @@ impl Vm {
                 }
                 Ok(())
             }
+            "clearformats" => {
+                for area in range.areas.clone() {
+                    self.clear_formats_on_sheet(&range.sheet, area)?;
+                }
+                Ok(())
+            }
+            // Each column repeats its first cell down the range.
+            "filldown" => {
+                for area in range.areas.clone() {
+                    for col in area.start_col..=area.end_col {
+                        let top = Rect::cell(area.start_row, col);
+                        let below = Rect {
+                            start_row: area.start_row.saturating_add(1),
+                            end_col: col,
+                            start_col: col,
+                            end_row: area.end_row,
+                        };
+                        if below.start_row > below.end_row {
+                            continue;
+                        }
+                        self.copy_areas_to_clipboard(range.sheet.clone(), vec![top], String::new());
+                        let destination = rect_address(below);
+                        self.with_active_sheet(&range.sheet, |vm| {
+                            vm.do_paste(&destination, PasteOptions::default())
+                        })?;
+                    }
+                }
+                self.xl.clipboard = None;
+                Ok(())
+            }
             "copy" => {
                 let destination = match args {
                     [] => None,

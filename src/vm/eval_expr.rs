@@ -82,6 +82,7 @@ impl Vm {
                     "vbtab" => Variant::Str("\t".into()),
                     "vbnullstring" => Variant::Str(String::new().into()),
                     "vbnullchar" => Variant::Str("\0".into()),
+                    "vbobjecterror" => Variant::Integer(-2_147_221_504),
                     // Compare modes
                     "vbbinarycompare" => Variant::Integer(0),
                     "vbtextcompare" => Variant::Integer(1),
@@ -240,6 +241,19 @@ impl Vm {
                     && let Some(value) = self.eval_excel_call(name, args)?
                 {
                     return Ok(value);
+                }
+                if name == "__r1c1" {
+                    let [formula] = args.as_slice() else {
+                        return Err("FormulaR1C1 needs one value".to_string());
+                    };
+                    let text = vba_to_str(&self.eval_expr(formula)?);
+                    return Ok(Variant::Str(format!("{R1C1_MARK}{text}").into()));
+                }
+                if name == "__byval" {
+                    let [value] = args.as_slice() else {
+                        return Err("A parenthesized argument needs one value".to_string());
+                    };
+                    return self.eval_expr(value);
                 }
                 if name == "__is_nothing" {
                     let [object] = args.as_slice() else {
