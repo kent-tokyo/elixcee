@@ -821,7 +821,8 @@ pub(crate) fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let Some(hex) = s.get(i + 1..i + 3)
+            && let Ok(v) = u8::from_str_radix(hex, 16)
         {
             out.push(v);
             i += 3;
@@ -1948,6 +1949,7 @@ mod tests {
         assert_eq!(Severity::Error.as_str(), "error");
         assert_eq!(Severity::Warning.as_str(), "warning");
         assert_eq!(percent_decode("a%20b%zz%4"), "a b%zz%4");
+        assert_eq!(percent_decode("%表.xml"), "%表.xml");
         assert!(sheet_name_problem("History").is_some());
         assert!(sheet_name_problem("'quoted").is_some());
         assert!(sheet_name_problem(&"x".repeat(32)).is_some());

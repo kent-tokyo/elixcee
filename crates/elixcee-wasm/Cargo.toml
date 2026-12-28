@@ -2,7 +2,7 @@
 name = "elixcee-wasm"
 version = "0.1.18"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/kent-tokyo/elixcee"
 homepage = "https://github.com/kent-tokyo/elixcee"

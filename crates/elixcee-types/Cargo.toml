@@ -2,6 +2,7 @@
 name = "elixcee-types"
 version = "0.7.0"
 edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/kent-tokyo/elixcee"
 homepage = "https://github.com/kent-tokyo/elixcee"

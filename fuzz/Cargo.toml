@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tempfile      = "3"
+zip           = { version = "9", default-features = false, features = ["deflate"] }
 
 [dependencies.elixcee]
 path = ".."
@@ -40,5 +41,23 @@ doc = false
 [[bin]]
 name = "fuzz_xlsx_reader"
 path = "fuzz_targets/fuzz_xlsx_reader.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_xls_reader"
+path = "fuzz_targets/fuzz_xls_reader.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_xlsb_reader"
+path = "fuzz_targets/fuzz_xlsb_reader.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ods_reader"
+path = "fuzz_targets/fuzz_ods_reader.rs"
 test = false
 doc = false
