@@ -34,6 +34,10 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
         python: ["3.9", "3.14"]
+        # GitHub is short of macOS runners: a macOS job often waits 30-90 min and
+        # is then cancelled unstarted, so each extra one makes a PR more likely
+        # to stall. PRs run one; pushes to main and release/** run both.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","python":"3.9"}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

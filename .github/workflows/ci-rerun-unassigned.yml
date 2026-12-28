@@ -3,15 +3,19 @@ name: Rerun jobs that never got a runner
 # GitHub sometimes has no hosted macOS runner to give: the job waits 30-90 min,
 # is cancelled with "The job was not acquired by Runner of type hosted even
 # after multiple attempts", and the CI run (and the README badge) turns red
-# although nothing was tested. This reruns such a run's failed jobs, and only
-# when every unsuccessful job has that annotation: a real test failure, or a
-# run cancelled because a newer push replaced it, is left alone.
+# although nothing was tested, or a release is left without its macOS files.
+# This reruns such a run's failed jobs, and only when every unsuccessful job has
+# that annotation: a real test failure, or a run cancelled because a newer push
+# replaced it, is left alone.
 #
 # No repository code is checked out or run here, so the write token is only
 # ever used for the rerun request.
 on:
   workflow_run:
-    workflows: [CI]
+    # Workflow names, as in each file's `name:`. In the release workflows the
+    # steps that need every build (checksums, PyPI upload) are skipped when a
+    # build is lost, and the rerun runs them.
+    workflows: [CI, Release CLI binaries, Build and Publish to PyPI]
     types: [completed]
 
 permissions:
