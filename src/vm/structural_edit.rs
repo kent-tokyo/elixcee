@@ -33,20 +33,23 @@ impl Vm {
     }
 
     pub fn cells(&self) -> &CellMap {
-        self.sheets
+        self.xl
+            .sheets
             .get(&self.active_sheet)
             .expect("active sheet must exist")
     }
 
     pub fn cells_mut(&mut self) -> &mut CellMap {
-        self.workbook_formula_tracking_valid = false;
-        self.recalc_pending.insert(self.active_sheet.clone());
-        self.cell_tile_cache
+        self.xl.workbook_formula_tracking_valid = false;
+        self.xl.recalc_pending.insert(self.active_sheet.clone());
+        self.xl
+            .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
             .remove(&self.active_sheet);
-        self.next_append_rows.remove(&self.active_sheet);
-        self.sheets
+        self.xl.next_append_rows.remove(&self.active_sheet);
+        self.xl
+            .sheets
             .get_mut(&self.active_sheet)
             .expect("active sheet must exist")
     }
@@ -72,7 +75,7 @@ impl Vm {
     where
         F: FnMut(&str, &str) -> Result<Option<String>, String>,
     {
-        for (host_key, cells) in self.sheets.iter_mut() {
+        for (host_key, cells) in self.xl.sheets.iter_mut() {
             let updates: Vec<((u32, u32), String)> = cells
                 .formulas()
                 .filter_map(|(pos, f)| match rewrite_fn(host_key, f) {
@@ -131,9 +134,10 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        self.defined_name_structural_edits
+        self.xl
+            .defined_name_structural_edits
             .push((edited_key.to_string(), axis, edit));
-        for address in self.loaded_named_ranges.values_mut() {
+        for address in self.xl.loaded_named_ranges.values_mut() {
             if !address.contains('!') {
                 continue;
             }
@@ -143,7 +147,7 @@ impl Vm {
                 *address = rewritten;
             }
         }
-        for (host_key, names) in &mut self.scoped_named_ranges {
+        for (host_key, names) in &mut self.xl.scoped_named_ranges {
             for address in names.values_mut() {
                 if let Ok(Some(rewritten)) =
                     formula::shift_references(address, host_key, edited_key, axis, edit)
@@ -164,14 +168,14 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(merges) = self.merged_ranges.get(key) else {
+        let Some(merges) = self.xl.merged_ranges.get(key) else {
             return;
         };
         let shifted: Vec<MergeRect> = merges
             .iter()
             .filter_map(|&rect| shift_merge_rect(rect, axis, edit))
             .collect();
-        self.merged_ranges.insert(key.to_string(), shifted);
+        self.xl.merged_ranges.insert(key.to_string(), shifted);
     }
 
     /// Moves every `Range` object the macro still holds -- `Set r = ...`
@@ -216,14 +220,18 @@ impl Vm {
                 *object = ObjectRef::Nothing;
             }
         };
-        self.object_variables.values_mut().for_each(shift_object);
-        self.module_object_variables
+        self.vba
+            .object_variables
             .values_mut()
             .for_each(shift_object);
-        for frame in &mut self.suspended_frames {
+        self.vba
+            .module_object_variables
+            .values_mut()
+            .for_each(shift_object);
+        for frame in &mut self.vba.suspended_frames {
             frame.object_variables.values_mut().for_each(shift_object);
         }
-        for value in &mut self.with_stack {
+        for value in &mut self.vba.with_stack {
             match value {
                 WithValue::Range(range) | WithValue::Format(range, _) => {
                     if !shift(range) {
@@ -249,7 +257,7 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(tables) = self.tables.get(key) else {
+        let Some(tables) = self.xl.tables.get(key) else {
             return;
         };
         let shifted: Vec<TableDef> = tables
@@ -338,7 +346,7 @@ impl Vm {
                 Some(new_t)
             })
             .collect();
-        self.tables.insert(key.to_string(), shifted);
+        self.xl.tables.insert(key.to_string(), shifted);
     }
 
     /// Edits an existing table on `key` (0.16.0-A2) -- rename (`display_name`), resize
@@ -382,7 +390,7 @@ impl Vm {
         add_columns: &[String],
         remove_columns: &[String],
     ) -> Result<(), String> {
-        let Some(tables) = self.tables.get(key) else {
+        let Some(tables) = self.xl.tables.get(key) else {
             return Err(format!("Sheet '{key}' has no tables"));
         };
         let Some(idx) = tables
@@ -398,7 +406,7 @@ impl Vm {
                 return Err(format!("Column '{col_name}' not found on table '{name}'"));
             }
         }
-        self.workbook_formula_structure_dirty = true;
+        self.xl.workbook_formula_structure_dirty = true;
 
         // Column removals shift cell data -- collected here (needs the table's CURRENT
         // ref/column-position state, computed one removal at a time since each shifts
@@ -408,7 +416,7 @@ impl Vm {
         // legitimately blank cell inside the table's own data must not stop the shift early.
         let mut cell_shifts: Vec<(u32, u32, u32, u32)> = Vec::new(); // (abs_col_removed, row1, row2, orig_c2)
 
-        let tables = self.tables.get_mut(key).expect("checked above");
+        let tables = self.xl.tables.get_mut(key).expect("checked above");
         let table = &mut tables[idx];
 
         if let Some(dn) = display_name {
@@ -518,7 +526,7 @@ impl Vm {
         col_offset: u32,
         criteria: FilterCriteria,
     ) -> Result<(), String> {
-        let Some(tables) = self.tables.get(key) else {
+        let Some(tables) = self.xl.tables.get(key) else {
             return Err(format!("Sheet '{key}' has no tables"));
         };
         let Some(idx) = tables
@@ -527,7 +535,7 @@ impl Vm {
         else {
             return Err(format!("Table '{table_name}' not found on sheet '{key}'"));
         };
-        let tables = self.tables.get_mut(key).expect("checked above");
+        let tables = self.xl.tables.get_mut(key).expect("checked above");
         let table = &mut tables[idx];
         let Some(af_ref) = table.auto_filter_ref else {
             return Err(format!("Table '{table_name}' has no autoFilter"));
@@ -576,7 +584,7 @@ impl Vm {
         table_name: &str,
         col_offset: u32,
     ) -> Result<(), String> {
-        let Some(tables) = self.tables.get(key) else {
+        let Some(tables) = self.xl.tables.get(key) else {
             return Err(format!("Sheet '{key}' has no tables"));
         };
         let Some(idx) = tables
@@ -585,7 +593,7 @@ impl Vm {
         else {
             return Err(format!("Table '{table_name}' not found on sheet '{key}'"));
         };
-        let tables = self.tables.get_mut(key).expect("checked above");
+        let tables = self.xl.tables.get_mut(key).expect("checked above");
         let table = &mut tables[idx];
         if table.auto_filter_ref.is_none() {
             return Err(format!("Table '{table_name}' has no autoFilter"));
@@ -620,7 +628,7 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(rules) = self.data_validations.get(key) else {
+        let Some(rules) = self.xl.data_validations.get(key) else {
             return;
         };
         let mut any_changed = false;
@@ -648,9 +656,9 @@ impl Vm {
             })
             .collect();
         if any_changed {
-            self.data_validations_touched.insert(key.to_string());
+            self.xl.data_validations_touched.insert(key.to_string());
         }
-        self.data_validations.insert(key.to_string(), shifted);
+        self.xl.data_validations.insert(key.to_string(), shifted);
     }
 
     /// Keeps read-only SpecialCells metadata aligned with row/column edits.
@@ -660,7 +668,7 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        if let Some(images) = self.new_images.get_mut(key) {
+        if let Some(images) = self.xl.new_images.get_mut(key) {
             // A picture over deleted rows/columns stays, moved to the first
             // surviving one, as Excel does.
             for image in images.iter_mut() {
@@ -671,7 +679,7 @@ impl Vm {
                 *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
             }
         }
-        if let Some(charts) = self.new_charts.get_mut(key) {
+        if let Some(charts) = self.xl.new_charts.get_mut(key) {
             for chart in charts.iter_mut() {
                 let coordinate = match axis {
                     formula::RefAxis::Row => &mut chart.from_row,
@@ -680,7 +688,7 @@ impl Vm {
                 *coordinate = formula::shift_bound_low(*coordinate, edit).max(1);
             }
         }
-        if let Some(rules) = self.new_conditional_formats.get(key) {
+        if let Some(rules) = self.xl.new_conditional_formats.get(key) {
             let shifted: Vec<ConditionalFormatRule> = rules
                 .iter()
                 .filter_map(|rule| {
@@ -695,10 +703,11 @@ impl Vm {
                     })
                 })
                 .collect();
-            self.new_conditional_formats
+            self.xl
+                .new_conditional_formats
                 .insert(key.to_string(), shifted);
         }
-        if let Some(groups) = self.conditional_format_ranges.get(key) {
+        if let Some(groups) = self.xl.conditional_format_ranges.get(key) {
             let shifted: Vec<Vec<MergeRect>> = groups
                 .iter()
                 .filter_map(|group| {
@@ -709,10 +718,11 @@ impl Vm {
                     (!rects.is_empty()).then_some(rects)
                 })
                 .collect();
-            self.conditional_format_ranges
+            self.xl
+                .conditional_format_ranges
                 .insert(key.to_string(), shifted);
         }
-        if let Some(comments) = self.comment_cells.get(key) {
+        if let Some(comments) = self.xl.comment_cells.get(key) {
             let shifted = comments
                 .iter()
                 .filter_map(|&(row, col)| {
@@ -730,7 +740,7 @@ impl Vm {
                     }
                 })
                 .collect();
-            self.comment_cells.insert(key.to_string(), shifted);
+            self.xl.comment_cells.insert(key.to_string(), shifted);
         }
     }
 
@@ -754,12 +764,12 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(af) = self.autofilters.get(key) else {
+        let Some(af) = self.xl.autofilters.get(key) else {
             return;
         };
         let Some(new_ref) = shift_table_rect(af.ref_range, axis, edit) else {
-            self.autofilters.remove(key);
-            self.autofilters_touched.insert(key.to_string());
+            self.xl.autofilters.remove(key);
+            self.xl.autofilters_touched.insert(key.to_string());
             return;
         };
         let mut any_changed = new_ref != af.ref_range;
@@ -797,7 +807,7 @@ impl Vm {
         if dropped || columns.iter().any(|c| c.dirty) {
             any_changed = true;
         }
-        self.autofilters.insert(
+        self.xl.autofilters.insert(
             key.to_string(),
             AutoFilterDef {
                 ref_range: new_ref,
@@ -805,7 +815,7 @@ impl Vm {
             },
         );
         if any_changed {
-            self.autofilters_touched.insert(key.to_string());
+            self.xl.autofilters_touched.insert(key.to_string());
         }
     }
 
@@ -838,7 +848,7 @@ impl Vm {
         if name.is_none() && display_name.is_none() {
             return Err("create_table requires name or display_name".to_string());
         }
-        if let Some(existing) = self.tables.get(key)
+        if let Some(existing) = self.xl.tables.get(key)
             && existing
                 .iter()
                 .any(|t| rects_overlap(t.ref_range, ref_range))
@@ -883,7 +893,11 @@ impl Vm {
             source_part: String::new(),
             pending_edits: Vec::new(),
         };
-        self.tables.entry(key.to_string()).or_default().push(table);
+        self.xl
+            .tables
+            .entry(key.to_string())
+            .or_default()
+            .push(table);
         Ok(())
     }
 
@@ -904,7 +918,7 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(vis) = self.sheet_visibility.get_mut(key) else {
+        let Some(vis) = self.xl.sheet_visibility.get_mut(key) else {
             return;
         };
         let intervals = match axis {
@@ -927,37 +941,41 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        if let Some(styles) = self.cell_style_indices.get(key) {
+        if let Some(styles) = self.xl.cell_style_indices.get(key) {
             let shifted = shift_keyed_cell_map(styles, axis, edit);
-            self.cell_style_indices.insert(key.to_string(), shifted);
+            self.xl.cell_style_indices.insert(key.to_string(), shifted);
         }
-        if let Some(formats) = self.cell_number_formats.get(key) {
+        if let Some(formats) = self.xl.cell_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(formats, axis, edit);
-            self.cell_number_formats.insert(key.to_string(), shifted);
+            self.xl.cell_number_formats.insert(key.to_string(), shifted);
         }
-        if let Some(links) = self.hyperlink_edits.get(key) {
+        if let Some(links) = self.xl.hyperlink_edits.get(key) {
             let shifted = shift_keyed_cell_map(links, axis, edit);
-            self.hyperlink_edits.insert(key.to_string(), shifted);
+            self.xl.hyperlink_edits.insert(key.to_string(), shifted);
         }
-        if let Some(notes) = self.source_comments.get(key) {
+        if let Some(notes) = self.xl.source_comments.get(key) {
             let shifted = shift_keyed_cell_map(notes, axis, edit);
-            self.source_comments.insert(key.to_string(), shifted);
+            self.xl.source_comments.insert(key.to_string(), shifted);
         }
-        if let Some(notes) = self.comment_edits.get(key) {
+        if let Some(notes) = self.xl.comment_edits.get(key) {
             let shifted = shift_keyed_cell_map(notes, axis, edit);
-            self.comment_edits.insert(key.to_string(), shifted);
+            self.xl.comment_edits.insert(key.to_string(), shifted);
         }
-        if let Some(pending) = self.pending_number_formats.get(key) {
+        if let Some(pending) = self.xl.pending_number_formats.get(key) {
             let shifted = shift_keyed_cell_map(pending, axis, edit);
-            self.pending_number_formats.insert(key.to_string(), shifted);
+            self.xl
+                .pending_number_formats
+                .insert(key.to_string(), shifted);
         }
-        if let Some(pending) = self.pending_style_attrs.get(key) {
+        if let Some(pending) = self.xl.pending_style_attrs.get(key) {
             let shifted = shift_keyed_cell_map(pending, axis, edit);
-            self.pending_style_attrs.insert(key.to_string(), shifted);
+            self.xl.pending_style_attrs.insert(key.to_string(), shifted);
         }
-        if let Some(pending) = self.pending_style_copies.get(key) {
+        if let Some(pending) = self.xl.pending_style_copies.get(key) {
             let shifted = shift_style_copy_map(pending, axis, edit);
-            self.pending_style_copies.insert(key.to_string(), shifted);
+            self.xl
+                .pending_style_copies
+                .insert(key.to_string(), shifted);
         }
         self.shift_rich_text_for_structural_edit(key, axis, edit);
     }
@@ -977,7 +995,7 @@ impl Vm {
         key: &str,
         edit: formula::StructuralEdit,
     ) {
-        let Some(heights) = self.row_heights.get(key) else {
+        let Some(heights) = self.xl.row_heights.get(key) else {
             return;
         };
         let mut shifted = HashMap::new();
@@ -992,7 +1010,7 @@ impl Vm {
                 }
             }
         }
-        self.row_heights.insert(key.to_string(), shifted);
+        self.xl.row_heights.insert(key.to_string(), shifted);
     }
 
     /// Column-axis mirror of `shift_row_heights_for_structural_edit` --
@@ -1008,7 +1026,7 @@ impl Vm {
         key: &str,
         edit: formula::StructuralEdit,
     ) {
-        let Some(widths) = self.column_widths.get(key) else {
+        let Some(widths) = self.xl.column_widths.get(key) else {
             return;
         };
         let shifted: Vec<(u32, u32, f64)> = widths
@@ -1023,7 +1041,7 @@ impl Vm {
                 }
             })
             .collect();
-        self.column_widths.insert(key.to_string(), shifted);
+        self.xl.column_widths.insert(key.to_string(), shifted);
     }
 
     /// Row-axis mirror of `shift_row_heights_for_structural_edit`, for `row_styles`
@@ -1034,7 +1052,7 @@ impl Vm {
         key: &str,
         edit: formula::StructuralEdit,
     ) {
-        let Some(styles) = self.row_styles.get(key) else {
+        let Some(styles) = self.xl.row_styles.get(key) else {
             return;
         };
         let mut shifted = HashMap::new();
@@ -1049,7 +1067,7 @@ impl Vm {
                 }
             }
         }
-        self.row_styles.insert(key.to_string(), shifted);
+        self.xl.row_styles.insert(key.to_string(), shifted);
     }
 
     /// Column-axis mirror of `shift_column_widths_for_structural_edit`, for
@@ -1060,7 +1078,7 @@ impl Vm {
         key: &str,
         edit: formula::StructuralEdit,
     ) {
-        let Some(styles) = self.column_styles.get(key) else {
+        let Some(styles) = self.xl.column_styles.get(key) else {
             return;
         };
         let shifted: Vec<(u32, u32, u32)> = styles
@@ -1075,7 +1093,7 @@ impl Vm {
                 }
             })
             .collect();
-        self.column_styles.insert(key.to_string(), shifted);
+        self.xl.column_styles.insert(key.to_string(), shifted);
     }
 
     /// Rewrites every formula reference qualified with `old_key` (workbook-wide,
@@ -1090,14 +1108,14 @@ impl Vm {
     }
 
     pub(super) fn rewrite_loaded_named_ranges_for_rename(&mut self, old_key: &str, new_name: &str) {
-        for address in self.loaded_named_ranges.values_mut() {
+        for address in self.xl.loaded_named_ranges.values_mut() {
             if let Ok(Some(rewritten)) =
                 formula::rename_sheet_references(address, old_key, new_name)
             {
                 *address = rewritten;
             }
         }
-        if let Some(mut names) = self.scoped_named_ranges.remove(old_key) {
+        if let Some(mut names) = self.xl.scoped_named_ranges.remove(old_key) {
             for address in names.values_mut() {
                 if let Ok(Some(rewritten)) =
                     formula::rename_sheet_references(address, old_key, new_name)
@@ -1105,7 +1123,8 @@ impl Vm {
                     *address = rewritten;
                 }
             }
-            self.scoped_named_ranges
+            self.xl
+                .scoped_named_ranges
                 .insert(new_name.to_lowercase(), names);
         }
     }
@@ -1122,7 +1141,7 @@ impl Vm {
             ranges.insert(pattern.to_ascii_lowercase(), token.clone());
             named_ranges.insert(token, address);
         };
-        for (sheet, tables) in &self.tables {
+        for (sheet, tables) in &self.xl.tables {
             for table in tables {
                 let table_start = table.ref_range.0.0;
                 let table_end = table.ref_range.1.0;
@@ -1369,9 +1388,9 @@ impl Vm {
         if d_row == 0 && d_col == 0 {
             return Ok(());
         }
-        self.next_append_rows.remove(key);
+        self.xl.next_append_rows.remove(key);
 
-        let Some(cells) = self.sheets.get(key) else {
+        let Some(cells) = self.xl.sheets.get(key) else {
             return Err(format!("unknown sheet: {key}"));
         };
         let mut formula_updates: Vec<((u32, u32), String)> = Vec::new();
@@ -1406,13 +1425,14 @@ impl Vm {
         // above): `plan_merge_move`'s `?` bails out here, before either
         // apply step, on a partial-overlap or landed-on-existing-merge
         // rejection (0.14.0-B, see its own doc comment).
-        let merge_plan = match self.merged_ranges.get(key) {
+        let merge_plan = match self.xl.merged_ranges.get(key) {
             Some(merges) => Some(plan_merge_move(merges, source, d_row, d_col)?),
             None => None,
         };
 
-        if let Some(cells) = self.sheets.get_mut(key) {
-            self.cell_tile_cache
+        if let Some(cells) = self.xl.sheets.get_mut(key) {
+            self.xl
+                .cell_tile_cache
                 .lock()
                 .expect("cell tile cache mutex poisoned")
                 .remove(key);
@@ -1424,39 +1444,47 @@ impl Vm {
         }
 
         if let Some(new_merges) = merge_plan {
-            self.merged_ranges.insert(key.to_string(), new_merges);
+            self.xl.merged_ranges.insert(key.to_string(), new_merges);
         }
 
         // A style/number-format belongs to the cell it's on, so it moves
         // with it -- same "relocate whatever's keyed by a moved position"
         // semantics as the CellContent snapshot below, no ambiguous-overlap
         // case possible (a point is either inside `source` or it isn't).
-        if let Some(styles) = self.cell_style_indices.get(key) {
+        if let Some(styles) = self.xl.cell_style_indices.get(key) {
             let translated = translate_keyed_cell_map(styles, source, d_row, d_col);
-            self.cell_style_indices.insert(key.to_string(), translated);
-        }
-        if let Some(formats) = self.cell_number_formats.get(key) {
-            let translated = translate_keyed_cell_map(formats, source, d_row, d_col);
-            self.cell_number_formats.insert(key.to_string(), translated);
-        }
-        if let Some(pending) = self.pending_number_formats.get(key) {
-            let translated = translate_keyed_cell_map(pending, source, d_row, d_col);
-            self.pending_number_formats
+            self.xl
+                .cell_style_indices
                 .insert(key.to_string(), translated);
         }
-        if let Some(pending) = self.pending_style_attrs.get(key) {
-            let translated = translate_keyed_cell_map(pending, source, d_row, d_col);
-            self.pending_style_attrs.insert(key.to_string(), translated);
+        if let Some(formats) = self.xl.cell_number_formats.get(key) {
+            let translated = translate_keyed_cell_map(formats, source, d_row, d_col);
+            self.xl
+                .cell_number_formats
+                .insert(key.to_string(), translated);
         }
-        if let Some(pending) = self.pending_style_copies.get(key) {
+        if let Some(pending) = self.xl.pending_number_formats.get(key) {
+            let translated = translate_keyed_cell_map(pending, source, d_row, d_col);
+            self.xl
+                .pending_number_formats
+                .insert(key.to_string(), translated);
+        }
+        if let Some(pending) = self.xl.pending_style_attrs.get(key) {
+            let translated = translate_keyed_cell_map(pending, source, d_row, d_col);
+            self.xl
+                .pending_style_attrs
+                .insert(key.to_string(), translated);
+        }
+        if let Some(pending) = self.xl.pending_style_copies.get(key) {
             let translated = translate_style_copy_map(pending, source, d_row, d_col);
-            self.pending_style_copies
+            self.xl
+                .pending_style_copies
                 .insert(key.to_string(), translated);
         }
 
-        if let Some(rich) = self.rich_text_cells.get(key) {
+        if let Some(rich) = self.xl.rich_text_cells.get(key) {
             let translated = translate_keyed_cell_map(rich, source, d_row, d_col);
-            self.rich_text_cells.insert(key.to_string(), translated);
+            self.xl.rich_text_cells.insert(key.to_string(), translated);
         }
 
         let snapshot: Vec<((u32, u32), CellContent)> = self
@@ -1556,25 +1584,32 @@ impl Vm {
             return refuse(r, c);
         }
         let keyed: [Option<Vec<(u32, u32)>>; 7] = [
-            self.cell_style_indices
+            self.xl
+                .cell_style_indices
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.cell_number_formats
+            self.xl
+                .cell_number_formats
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.hyperlink_edits
+            self.xl
+                .hyperlink_edits
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.source_comments
+            self.xl
+                .source_comments
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.comment_edits
+            self.xl
+                .comment_edits
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.pending_number_formats
+            self.xl
+                .pending_number_formats
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
-            self.pending_style_attrs
+            self.xl
+                .pending_style_attrs
                 .get(key)
                 .map(|m| m.keys().copied().collect()),
         ];
@@ -1586,13 +1621,15 @@ impl Vm {
         // A merge or table whose far edge would cross the limit: Excel won't
         // silently truncate either.
         let rects = self
+            .xl
             .merged_ranges
             .get(key)
             .into_iter()
             .flatten()
             .copied()
             .chain(
-                self.tables
+                self.xl
+                    .tables
                     .get(key)
                     .into_iter()
                     .flatten()
@@ -1619,8 +1656,8 @@ impl Vm {
         edit: formula::StructuralEdit,
     ) -> Result<(), String> {
         self.check_structural_edit(key, axis, edit)?;
-        self.ooxml_structural_edit_dirty = true;
-        self.sheet_rename_only = false;
+        self.xl.ooxml_structural_edit_dirty = true;
+        self.xl.sheet_rename_only = false;
         self.rewrite_loaded_named_ranges_for_structural_edit(key, axis, edit);
         self.rewrite_formulas_for_structural_edit(key, axis, edit);
         self.shift_merged_ranges_for_structural_edit(key, axis, edit);

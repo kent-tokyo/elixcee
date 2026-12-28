@@ -148,23 +148,27 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
     }
 
     let sheet_key = sheet_name.to_lowercase();
-    let rich_text_cells = vm.rich_text_cells.get(&sheet_key).filter(|m| !m.is_empty());
+    let rich_text_cells = vm
+        .xl
+        .rich_text_cells
+        .get(&sheet_key)
+        .filter(|m| !m.is_empty());
     // `style_override` contains only sheets participating in a pending cell-style
     // operation. A missing sheet falls back to the unchanged VM map below.
-    let style_indices = style_override.or_else(|| vm.cell_style_indices.get(&sheet_key));
-    let visibility = vm.sheet_visibility.get(&sheet_key);
+    let style_indices = style_override.or_else(|| vm.xl.cell_style_indices.get(&sheet_key));
+    let visibility = vm.xl.sheet_visibility.get(&sheet_key);
     let hidden_columns = visibility
         .map(|v| v.hidden_columns.as_slice())
         .unwrap_or(&[]);
     let hidden_rows = visibility.map(|v| v.hidden_rows.as_slice()).unwrap_or(&[]);
-    let row_heights = vm.row_heights.get(&sheet_key);
-    let column_widths = vm.column_widths.get(&sheet_key);
+    let row_heights = vm.xl.row_heights.get(&sheet_key);
+    let column_widths = vm.xl.column_widths.get(&sheet_key);
     // `row_style_override`/`column_style_override` (0.15.0-C2) follow the exact same
     // present-for-every-sheet-whenever-anything-is-pending-anywhere convention as
     // `style_override` above.
-    let row_styles = row_style_override.or_else(|| vm.row_styles.get(&sheet_key));
+    let row_styles = row_style_override.or_else(|| vm.xl.row_styles.get(&sheet_key));
     let column_styles =
-        column_style_override.or_else(|| vm.column_styles.get(&sheet_key).map(|v| v.as_slice()));
+        column_style_override.or_else(|| vm.xl.column_styles.get(&sheet_key).map(|v| v.as_slice()));
 
     // <cols> — schema-ordered before <sheetData>. Merged by exact (min,max)
     // range rather than emitted as two independent passes: a source `<col>`
@@ -420,7 +424,7 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
     // filter column, a real structural-edit shift, or a copy with no source XML at all) is
     // regenerated from current `Vm` state instead — same `*_touched`-gated pattern as
     // `<dataValidations>` just below. See `resolve_autofilter_for_sheet`'s own doc comment.
-    let af_output = if vm.autofilters_touched.contains(&sheet_key) {
+    let af_output = if vm.xl.autofilters_touched.contains(&sheet_key) {
         resolve_autofilter_for_sheet(vm, &sheet_key, fragments.auto_filter)
     } else {
         fragments.auto_filter.map(str::to_string)
@@ -431,7 +435,7 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
     }
 
     // <mergeCells> — schema-ordered after <sheetData>.
-    if let Some(merges) = vm.merged_ranges.get(&sheet_key)
+    if let Some(merges) = vm.xl.merged_ranges.get(&sheet_key)
         && !merges.is_empty()
     {
         out.xml_fmt(format_args!("<mergeCells count=\"{}\">\n", merges.len()))?;
@@ -467,7 +471,7 @@ pub(super) fn write_xlsx_sheet<'a, W: XmlSink>(
     // (add/remove/a real structural-edit shift, or a copy with no source XML at all) is
     // regenerated from current `Vm` state instead. See `resolve_data_validations_for_sheet`'s
     // own doc comment.
-    let dv_output = if vm.data_validations_touched.contains(&sheet_key) {
+    let dv_output = if vm.xl.data_validations_touched.contains(&sheet_key) {
         resolve_data_validations_for_sheet(vm, &sheet_key, fragments.data_validations)
     } else {
         fragments.data_validations.map(str::to_string)

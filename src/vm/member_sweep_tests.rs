@@ -85,6 +85,7 @@ fn member_names() -> Vec<String> {
         include_str!("with_blocks.rs"),
         include_str!("borders.rs"),
         include_str!("eval_expr.rs"),
+        include_str!("excel_eval.rs"),
     ];
     let mut names = std::collections::BTreeSet::new();
     for source in sources {

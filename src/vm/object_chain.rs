@@ -19,38 +19,6 @@ pub(super) const MAX_COL: u32 = 16_384;
 const TEMP_PREFIX: &str = "__elixcee_chain_";
 
 impl Vm {
-    /// Evaluates positional/named arguments against `names` (the member's
-    /// parameter names in order). `None` marks an omitted argument.
-    pub(super) fn chain_args(
-        &mut self,
-        args: &[Expr],
-        names: &[&str],
-        what: &str,
-    ) -> Result<Vec<Option<Variant>>, String> {
-        let mut out = vec![None; names.len()];
-        let mut position = 0;
-        for arg in args {
-            match arg {
-                Expr::NamedArg { name, value } => {
-                    let index = names
-                        .iter()
-                        .position(|candidate| candidate == name)
-                        .ok_or_else(|| format!("{}: unknown argument '{}'", what, name))?;
-                    out[index] = Some(self.eval_expr(value)?);
-                }
-                Expr::OmittedArg => position += 1,
-                other => {
-                    if position >= names.len() {
-                        return Err(format!("{}: too many arguments", what));
-                    }
-                    out[position] = Some(self.eval_expr(other)?);
-                    position += 1;
-                }
-            }
-        }
-        Ok(out)
-    }
-
     /// One navigation step from `object`.
     pub(super) fn object_nav(
         &mut self,
@@ -358,6 +326,7 @@ impl Vm {
             other => return Err(format!("Range.End: unknown direction {}", other)),
         };
         let filled: BTreeSet<u32> = self
+            .xl
             .sheets
             .get(sheet)
             .map(|cells| {
@@ -405,7 +374,7 @@ impl Vm {
     /// `Range.CurrentRegion`: grows `start` while any cell touching its
     /// border (diagonals included) is filled.
     pub(super) fn current_region(&self, sheet: &str, start: Rect) -> Rect {
-        let Some(cells) = self.sheets.get(sheet) else {
+        let Some(cells) = self.xl.sheets.get(sheet) else {
             return start;
         };
         let filled = |row: u32, col: u32| {
@@ -532,6 +501,7 @@ impl Vm {
                         return Err(format!("Worksheets.Add: {} must be a Worksheet", slot));
                     };
                     let index = self
+                        .xl
                         .sheet_order
                         .iter()
                         .position(|candidate| *candidate == key)
@@ -551,9 +521,9 @@ impl Vm {
                 other => return Err(format!("Worksheets.Add: unknown argument '{}'", other)),
             }
         }
-        let mut n = self.sheets.len() + 1;
+        let mut n = self.xl.sheets.len() + 1;
         let mut name = format!("sheet{n}");
-        while self.sheets.contains_key(&name) {
+        while self.xl.sheets.contains_key(&name) {
             n += 1;
             name = format!("sheet{n}");
         }
@@ -623,7 +593,7 @@ impl Vm {
                 "name" | "index" | "visible" | "codename" => {
                     self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
-                "autofiltermode" => Ok(Variant::Boolean(self.autofilters.contains_key(&key))),
+                "autofiltermode" => Ok(Variant::Boolean(self.xl.autofilters.contains_key(&key))),
                 "filtermode" => Ok(Variant::Boolean(self.worksheet_filter_mode(&key))),
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
@@ -681,35 +651,6 @@ impl Vm {
         }
     }
 
-    /// `d.Count`, `d.Keys`, `d.Items` as values.
-    pub(super) fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
-        let dictionary = self.dictionaries.get(&id).ok_or(OBJECT_NOT_SET)?;
-        match member {
-            "count" => Ok(Variant::Integer(dictionary.entries.len() as i64)),
-            "comparemode" => Ok(Variant::Integer(dictionary.compare_mode)),
-            "keys" => Ok(Variant::Array(
-                dictionary
-                    .entries
-                    .iter()
-                    .map(|entry| Variant::Str(Self::dictionary_display_key(&entry.key).into()))
-                    .collect(),
-            )),
-            "items" => dictionary
-                .entries
-                .iter()
-                .map(|entry| match &entry.value {
-                    CollectionValue::Scalar(value) => Ok(value.clone()),
-                    CollectionValue::Object(_) => Err(
-                        "Dictionary.Items: object-valued items can't be read as an array; use For Each k In d.Keys"
-                            .to_string(),
-                    ),
-                })
-                .collect::<Result<ThinVec<_>, _>>()
-                .map(Variant::Array),
-            other => Err(format!("Dictionary property '{}' is not implemented", other)),
-        }
-    }
-
     fn range_property(
         &mut self,
         range: RangeRef,
@@ -721,7 +662,8 @@ impl Vm {
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
         let cell = |vm: &Self| {
-            vm.sheets
+            vm.xl
+                .sheets
                 .get(&range.sheet)
                 .and_then(|cells| cells.get(&(first.start_row, first.start_col)))
                 .cloned()
@@ -748,7 +690,7 @@ impl Vm {
             }
             "hasformula" => {
                 no_args(args, "Range.HasFormula")?;
-                let cells = self.sheets.get(&range.sheet);
+                let cells = self.xl.sheets.get(&range.sheet);
                 let mut with = 0usize;
                 let total = range.cell_count();
                 for area in &range.areas {
@@ -862,11 +804,13 @@ impl Vm {
     }
 
     pub(super) fn range_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<String> {
-        self.pending_number_formats
+        self.xl
+            .pending_number_formats
             .get(sheet)
             .and_then(|formats| formats.get(&(row, col)))
             .or_else(|| {
-                self.cell_number_formats
+                self.xl
+                    .cell_number_formats
                     .get(sheet)
                     .and_then(|formats| formats.get(&(row, col)))
             })
@@ -1521,12 +1465,12 @@ mod tests {
     fn worksheets_add_positions_names_and_activates_the_new_sheet() {
         let vm =
             run("Worksheets.Add(Before:=Worksheets(1)).Name = \"First\"\nRange(\"A1\").Value = 5");
-        assert_eq!(vm.sheet_order, vec!["first", "sheet1"]);
+        assert_eq!(vm.xl.sheet_order, vec!["first", "sheet1"]);
         assert_eq!(cell(&vm, "first", "A1"), Variant::Integer(5));
         let vm = run("Set ws = Worksheets.Add(After:=Worksheets(1))\nws.Name = \"Q\"");
-        assert_eq!(vm.sheet_order, vec!["sheet1", "q"]);
+        assert_eq!(vm.xl.sheet_order, vec!["sheet1", "q"]);
         let vm = run("Sheets.Add\nSheets.Add");
-        assert_eq!(vm.sheet_order, vec!["sheet1", "sheet2", "sheet3"]);
+        assert_eq!(vm.xl.sheet_order, vec!["sheet1", "sheet2", "sheet3"]);
     }
 
     #[test]

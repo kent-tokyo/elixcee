@@ -23,9 +23,9 @@ impl Vm {
             )
         }) || args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. }));
         if flexible {
-            self.current_class_instances.push(id);
+            self.vba.current_class_instances.push(id);
             let result = self.call_sub_def_exprs(&sub, args);
-            self.current_class_instances.pop();
+            self.vba.current_class_instances.pop();
             return result;
         }
         if args.len() != sub.params.len() {
@@ -71,22 +71,25 @@ impl Vm {
         }
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&sub.params, &sub.param_types, values);
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: sub.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        let previous_module_scope = self.current_module_scope.clone();
-        self.current_module_scope = sub.module_name.clone();
-        self.byref_aliases.push(alias_map(&sub.params, &targets));
-        self.object_byref_aliases
+        let previous_module_scope = self.vba.current_module_scope.clone();
+        self.vba.current_module_scope = sub.module_name.clone();
+        self.vba
+            .byref_aliases
+            .push(alias_map(&sub.params, &targets));
+        self.vba
+            .object_byref_aliases
             .push(alias_map(&sub.params, &object_targets));
         let result = self.exec_body(&sub.body, |flag| matches!(flag, ExitKind::Sub));
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.object_byref_aliases.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.current_module_scope = previous_module_scope;
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let updated = self.param_values(&sub.params);
         let updated_objects = self.param_objects(&sub.params);
         self.leave_local_frame(entered_frame);
@@ -134,21 +137,22 @@ impl Vm {
             return_name.clone(),
             Self::default_module_variable(function.return_type.as_deref()),
         );
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.byref_aliases
+        self.vba
+            .byref_aliases
             .push(alias_map(&function.params, &targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&function.body, |flag| {
             matches!(flag, ExitKind::Function | ExitKind::Sub)
         });
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let value = self
             .variables
             .remove(&return_name)
@@ -197,31 +201,35 @@ impl Vm {
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&function.params, &function.param_types, values);
         let return_name = function.name.clone();
-        self.object_variable_types
+        self.vba
+            .object_variable_types
             .insert(return_name.clone(), return_type.clone());
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        self.byref_aliases
+        self.vba
+            .byref_aliases
             .push(alias_map(&function.params, &targets));
-        self.object_byref_aliases
+        self.vba
+            .object_byref_aliases
             .push(alias_map(&function.params, &object_targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&function.body, |flag| {
             matches!(flag, ExitKind::Function | ExitKind::Sub)
         });
-        self.missing_parameter_frames.pop();
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.object_byref_aliases.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let value = self
+            .vba
             .object_variables
             .remove(&return_name)
             .unwrap_or(ObjectRef::Nothing);
-        self.object_variable_types.remove(&return_name);
+        self.vba.object_variable_types.remove(&return_name);
         let updated_objects = self.param_objects(&function.params);
         let updated = self.param_values(&function.params);
         self.leave_local_frame(entered_frame);
@@ -273,22 +281,23 @@ impl Vm {
             return_name.clone(),
             Self::default_module_variable(property.return_type.as_deref()),
         );
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        let previous_module_scope = self.current_module_scope.clone();
-        self.current_module_scope = property.module_name.clone();
-        self.byref_aliases
+        let previous_module_scope = self.vba.current_module_scope.clone();
+        self.vba.current_module_scope = property.module_name.clone();
+        self.vba
+            .byref_aliases
             .push(alias_map(&property.params, &targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&property.body, |flag| matches!(flag, ExitKind::Function));
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.current_module_scope = previous_module_scope;
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let value = self
             .variables
             .remove(&return_name)
@@ -337,29 +346,32 @@ impl Vm {
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&property.params, &property.param_types, values);
         let return_name = property.name.clone();
-        self.object_variable_types
+        self.vba
+            .object_variable_types
             .insert(return_name.clone(), return_type.clone());
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        let previous_module_scope = self.current_module_scope.clone();
-        self.current_module_scope = property.module_name.clone();
-        self.byref_aliases
+        let previous_module_scope = self.vba.current_module_scope.clone();
+        self.vba.current_module_scope = property.module_name.clone();
+        self.vba
+            .byref_aliases
             .push(alias_map(&property.params, &targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&property.body, |flag| matches!(flag, ExitKind::Function));
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.current_module_scope = previous_module_scope;
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let value = self
+            .vba
             .object_variables
             .remove(&return_name)
             .unwrap_or(ObjectRef::Nothing);
-        self.object_variable_types.remove(&return_name);
+        self.vba.object_variable_types.remove(&return_name);
         let updated = self.param_values(&property.params);
         self.leave_local_frame(entered_frame);
         self.write_back_scalars(&targets, updated, &property.param_types)?;
@@ -411,22 +423,23 @@ impl Vm {
         values.push(RuntimeArg::Scalar(value));
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&property.params, &property.param_types, values);
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        let previous_module_scope = self.current_module_scope.clone();
-        self.current_module_scope = property.module_name.clone();
-        self.byref_aliases
+        let previous_module_scope = self.vba.current_module_scope.clone();
+        self.vba.current_module_scope = property.module_name.clone();
+        self.vba
+            .byref_aliases
             .push(alias_map(&property.params, &targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&property.body, |flag| matches!(flag, ExitKind::Sub));
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.current_module_scope = previous_module_scope;
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let updated = self.param_values(&property.params);
         self.leave_local_frame(entered_frame);
         let updated_value = updated.get(value_index).and_then(Option::clone);
@@ -517,24 +530,26 @@ impl Vm {
         values.push(RuntimeArg::Object(value));
         let entered_frame = self.enter_local_frame();
         self.bind_runtime_args(&property.params, &property.param_types, values);
-        self.current_class_instances.push(id);
-        self.call_stack.push(CallFrame {
+        self.vba.current_class_instances.push(id);
+        self.vba.call_stack.push(CallFrame {
             procedure_name: property.name.clone(),
             error_mode: ErrorMode::Disabled,
         });
-        let previous_module_scope = self.current_module_scope.clone();
-        self.current_module_scope = property.module_name.clone();
-        self.byref_aliases
+        let previous_module_scope = self.vba.current_module_scope.clone();
+        self.vba.current_module_scope = property.module_name.clone();
+        self.vba
+            .byref_aliases
             .push(alias_map(&property.params, &targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(&property.body, |flag| matches!(flag, ExitKind::Sub));
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
-        self.current_module_scope = previous_module_scope;
-        self.call_stack.pop();
-        self.current_class_instances.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
+        self.vba.current_module_scope = previous_module_scope;
+        self.vba.call_stack.pop();
+        self.vba.current_class_instances.pop();
         let updated = self.param_values(&property.params);
         let updated_object = self
+            .vba
             .object_variables
             .get(&property.params[value_index])
             .cloned();
@@ -585,15 +600,17 @@ impl Vm {
     }
 
     pub(super) fn validate_and_bind_implements(&mut self) -> Result<(), String> {
-        let class_names: Vec<String> = self.class_defs.keys().cloned().collect();
+        let class_names: Vec<String> = self.vba.class_defs.keys().cloned().collect();
         for class_name in class_names {
             let implemented = self
+                .vba
                 .class_defs
                 .get(&class_name)
                 .map(|definition| definition.implements.clone())
                 .unwrap_or_default();
             for interface_name in implemented {
                 let interface = self
+                    .vba
                     .class_defs
                     .get(&interface_name)
                     .cloned()
@@ -605,6 +622,7 @@ impl Vm {
                     })?;
                 let prefix = format!("{}_", interface_name);
                 let target = self
+                    .vba
                     .class_defs
                     .get(&class_name)
                     .expect("class name came from map")

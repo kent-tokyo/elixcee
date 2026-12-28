@@ -5,7 +5,7 @@
 use super::*;
 
 fn last_undo_cells(vm: &Vm) -> Option<usize> {
-    match vm.edit_undo.last()? {
+    match vm.xl.edit_undo.last()? {
         EditHistoryEntry::Cells(delta) => Some(delta.cells.len()),
         EditHistoryEntry::Full(_) => None,
     }
@@ -133,7 +133,7 @@ fn bounded_history_forgets_the_oldest_edit_not_the_newest() {
     for n in 0..(MAX_EDIT_HISTORY as i64 + 5) {
         vm.set_cell_value(1, 1, Variant::Integer(n)).unwrap();
     }
-    assert_eq!(vm.edit_undo.len(), MAX_EDIT_HISTORY);
+    assert_eq!(vm.xl.edit_undo.len(), MAX_EDIT_HISTORY);
     let last = MAX_EDIT_HISTORY as i64 + 4;
     assert!(vm.undo_edit());
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(last - 1));
@@ -151,7 +151,7 @@ fn a_transaction_is_still_one_full_snapshot() {
     vm.set_cell_value(1, 1, Variant::Integer(100)).unwrap();
     vm.set_cell_value(2, 1, Variant::Integer(200)).unwrap();
     assert!(vm.commit_edit_transaction());
-    assert_eq!(vm.edit_undo.len(), 2, "write_rect + the transaction");
+    assert_eq!(vm.xl.edit_undo.len(), 2, "write_rect + the transaction");
     assert_eq!(last_undo_cells(&vm), None);
     assert!(vm.undo_edit());
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(1));

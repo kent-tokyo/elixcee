@@ -7,54 +7,54 @@ impl Vm {
     /// Returns false when the bounded history is empty or a transaction is
     /// active.
     pub fn undo_edit(&mut self) -> bool {
-        if self.edit_transaction.is_some() {
+        if self.xl.edit_transaction.is_some() {
             return false;
         }
-        let Some(previous) = self.edit_undo.pop() else {
+        let Some(previous) = self.xl.edit_undo.pop() else {
             return false;
         };
         let inverse = self.apply_edit_history_entry(previous);
-        self.edit_redo.push(inverse);
+        self.xl.edit_redo.push(inverse);
         true
     }
 
     /// Redo the most recently undone explicit cell edit.
     /// Returns false when there is no redo entry or a transaction is active.
     pub fn redo_edit(&mut self) -> bool {
-        if self.edit_transaction.is_some() {
+        if self.xl.edit_transaction.is_some() {
             return false;
         }
-        let Some(next) = self.edit_redo.pop() else {
+        let Some(next) = self.xl.edit_redo.pop() else {
             return false;
         };
         let inverse = self.apply_edit_history_entry(next);
-        self.edit_undo.push(inverse);
+        self.xl.edit_undo.push(inverse);
         true
     }
 
     pub fn can_undo_edit(&self) -> bool {
-        self.edit_transaction.is_none() && !self.edit_undo.is_empty()
+        self.xl.edit_transaction.is_none() && !self.xl.edit_undo.is_empty()
     }
 
     pub fn can_redo_edit(&self) -> bool {
-        self.edit_transaction.is_none() && !self.edit_redo.is_empty()
+        self.xl.edit_transaction.is_none() && !self.xl.edit_redo.is_empty()
     }
 
     /// Start a transaction for explicit cell/formula edits.
     pub fn begin_edit_transaction(&mut self) -> Result<(), String> {
-        if self.edit_transaction.is_some() {
+        if self.xl.edit_transaction.is_some() {
             return Err("an edit transaction is already active".to_string());
         }
-        self.edit_transaction = Some(EditTransaction {
+        self.xl.edit_transaction = Some(EditTransaction {
             state: self.capture_edit_history(),
-            undo_len: self.edit_undo.len(),
+            undo_len: self.xl.edit_undo.len(),
         });
         Ok(())
     }
 
     /// Commit the current transaction as one undoable edit.
     pub fn commit_edit_transaction(&mut self) -> bool {
-        let Some(transaction) = self.edit_transaction.take() else {
+        let Some(transaction) = self.xl.edit_transaction.take() else {
             return false;
         };
         self.push_edit_undo(EditHistoryEntry::Full(Box::new(transaction.state)));
@@ -63,33 +63,33 @@ impl Vm {
 
     /// Abort the current transaction and restore its pre-edit state.
     pub fn abort_edit_transaction(&mut self) -> bool {
-        let Some(transaction) = self.edit_transaction.take() else {
+        let Some(transaction) = self.xl.edit_transaction.take() else {
             return false;
         };
         self.restore_edit_history(transaction.state);
-        self.edit_undo.truncate(transaction.undo_len);
+        self.xl.edit_undo.truncate(transaction.undo_len);
         true
     }
 
     pub(super) fn capture_edit_history(&self) -> EditHistoryState {
         EditHistoryState {
-            sheets: self.sheets.clone(),
+            sheets: self.xl.sheets.clone(),
             active_sheet: self.active_sheet.clone(),
-            next_append_rows: self.next_append_rows.clone(),
-            formula_ast_cache: self.formula_ast_cache.clone(),
-            formula_plan: self.formula_plan.clone(),
-            formula_dirty_cells: self.formula_dirty_cells.clone(),
-            workbook_formula_dirty: self.workbook_formula_dirty.clone(),
-            workbook_formula_tracking_valid: self.workbook_formula_tracking_valid,
-            workbook_formula_structure_dirty: self.workbook_formula_structure_dirty,
-            ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
-            spill_rects: self.spill_rects.clone(),
-            cell_style_indices: self.cell_style_indices.clone(),
-            cell_number_formats: self.cell_number_formats.clone(),
-            pending_number_formats: self.pending_number_formats.clone(),
-            pending_style_attrs: self.pending_style_attrs.clone(),
-            pending_style_copies: self.pending_style_copies.clone(),
-            rich_text_cells: self.rich_text_cells.clone(),
+            next_append_rows: self.xl.next_append_rows.clone(),
+            formula_ast_cache: self.xl.formula_ast_cache.clone(),
+            formula_plan: self.xl.formula_plan.clone(),
+            formula_dirty_cells: self.xl.formula_dirty_cells.clone(),
+            workbook_formula_dirty: self.xl.workbook_formula_dirty.clone(),
+            workbook_formula_tracking_valid: self.xl.workbook_formula_tracking_valid,
+            workbook_formula_structure_dirty: self.xl.workbook_formula_structure_dirty,
+            ooxml_structural_edit_dirty: self.xl.ooxml_structural_edit_dirty,
+            spill_rects: self.xl.spill_rects.clone(),
+            cell_style_indices: self.xl.cell_style_indices.clone(),
+            cell_number_formats: self.xl.cell_number_formats.clone(),
+            pending_number_formats: self.xl.pending_number_formats.clone(),
+            pending_style_attrs: self.xl.pending_style_attrs.clone(),
+            pending_style_copies: self.xl.pending_style_copies.clone(),
+            rich_text_cells: self.xl.rich_text_cells.clone(),
         }
     }
 
@@ -98,7 +98,7 @@ impl Vm {
         // full VM clone for every range/cell inside it defeats the bounded
         // transaction contract on large workbooks; commit records the single
         // pre-transaction state as one undo entry.
-        if self.edit_transaction.is_some() {
+        if self.xl.edit_transaction.is_some() {
             return;
         }
         let state = self.capture_edit_history();
@@ -110,17 +110,17 @@ impl Vm {
     /// cells instead of a copy of the workbook. A `Worksheet_Change` handler
     /// can change anything, so with one active the full snapshot is kept.
     pub(super) fn record_cell_edit_history(&mut self, sheet: &str, area: Rect) {
-        if self.edit_transaction.is_some() {
+        if self.xl.edit_transaction.is_some() {
             return;
         }
         let has_change_handler = self.enable_events
-            && self.auto_event_program.as_ref().is_some_and(|program| {
+            && self.xl.auto_event_program.as_ref().is_some_and(|program| {
                 program
                     .subs
                     .iter()
                     .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
             });
-        if has_change_handler || !self.sheets.contains_key(sheet) {
+        if has_change_handler || !self.xl.sheets.contains_key(sheet) {
             self.record_edit_history();
             return;
         }
@@ -145,18 +145,18 @@ impl Vm {
     }
 
     pub(super) fn push_edit_undo(&mut self, entry: EditHistoryEntry) {
-        self.edit_undo.push(entry);
+        self.xl.edit_undo.push(entry);
         // Bounded history forgets the oldest step, never the newest.
-        if self.edit_undo.len() > MAX_EDIT_HISTORY {
-            let excess = self.edit_undo.len() - MAX_EDIT_HISTORY;
-            self.edit_undo.drain(..excess);
+        if self.xl.edit_undo.len() > MAX_EDIT_HISTORY {
+            let excess = self.xl.edit_undo.len() - MAX_EDIT_HISTORY;
+            self.xl.edit_undo.drain(..excess);
         }
-        self.edit_redo.clear();
+        self.xl.edit_redo.clear();
     }
 
     pub(super) fn capture_cell_edit_delta(&self, sheet: &str, area: Rect) -> CellEditDelta {
         let empty = CellMap::new();
-        let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let cells = self.xl.sheets.get(sheet).unwrap_or(&empty);
         let mut positions: Vec<(u32, u32)> = Vec::new();
         let span =
             |start: u32, end: u32| u64::from(end.saturating_sub(start)) + u64::from(end >= start);
@@ -177,7 +177,7 @@ impl Vm {
                     .filter(|&(row, col)| rect_has_cell(area, row, col)),
             );
         }
-        let spill_rects = self.spill_rects.get(sheet).cloned();
+        let spill_rects = self.xl.spill_rects.get(sheet).cloned();
         if let Some(rects) = &spill_rects {
             for rect in rects.values() {
                 for row_offset in 0..rect.shape.rows {
@@ -191,7 +191,7 @@ impl Vm {
             positions.sort_unstable();
             positions.dedup();
         }
-        let asts = self.formula_ast_cache.get(sheet);
+        let asts = self.xl.formula_ast_cache.get(sheet);
         CellEditDelta {
             sheet: sheet.to_string(),
             opaque_errors: if cells.opaque_errors.is_empty() {
@@ -205,6 +205,7 @@ impl Vm {
             },
             sort_permutation: None,
             rich_text: self
+                .xl
                 .rich_text_cells
                 .get(sheet)
                 .map_or_else(HashMap::new, |rich| {
@@ -229,8 +230,8 @@ impl Vm {
                 .collect(),
             spill_rects,
             active_sheet: self.active_sheet.clone(),
-            next_append_rows: self.next_append_rows.clone(),
-            ooxml_structural_edit_dirty: self.ooxml_structural_edit_dirty,
+            next_append_rows: self.xl.next_append_rows.clone(),
+            ooxml_structural_edit_dirty: self.xl.ooxml_structural_edit_dirty,
         }
     }
 
@@ -268,7 +269,7 @@ impl Vm {
             order.inverse()
         });
         let positions: Vec<(u32, u32)> = cells.iter().map(|(position, _)| *position).collect();
-        let cells = match self.sheets.get_mut(&sheet) {
+        let cells = match self.xl.sheets.get_mut(&sheet) {
             Some(map) => cells
                 .into_iter()
                 .map(|(position, old)| {
@@ -290,8 +291,8 @@ impl Vm {
             None => Vec::new(),
         };
         let mut current_rich_text = HashMap::new();
-        if !rich_text.is_empty() || self.rich_text_cells.contains_key(&sheet) {
-            let map = self.rich_text_cells.entry(sheet.clone()).or_default();
+        if !rich_text.is_empty() || self.xl.rich_text_cells.contains_key(&sheet) {
+            let map = self.xl.rich_text_cells.entry(sheet.clone()).or_default();
             for position in &positions {
                 if let Some(current) = map.remove(position) {
                     current_rich_text.insert(*position, current);
@@ -299,7 +300,7 @@ impl Vm {
             }
             map.extend(rich_text);
         }
-        let ast_map = self.formula_ast_cache.entry(sheet.clone()).or_default();
+        let ast_map = self.xl.formula_ast_cache.entry(sheet.clone()).or_default();
         let mut restored: HashMap<_, _> = asts.into_iter().collect();
         let mut asts = Vec::new();
         for position in positions {
@@ -312,26 +313,28 @@ impl Vm {
             }
         }
         let spill_rects = match spill_rects {
-            Some(rects) => self.spill_rects.insert(sheet.clone(), rects),
-            None => self.spill_rects.remove(&sheet),
+            Some(rects) => self.xl.spill_rects.insert(sheet.clone(), rects),
+            None => self.xl.spill_rects.remove(&sheet),
         };
         let active_sheet = std::mem::replace(&mut self.active_sheet, active_sheet);
-        let next_append_rows = std::mem::replace(&mut self.next_append_rows, next_append_rows);
+        let next_append_rows = std::mem::replace(&mut self.xl.next_append_rows, next_append_rows);
         let ooxml_structural_edit_dirty = std::mem::replace(
-            &mut self.ooxml_structural_edit_dirty,
+            &mut self.xl.ooxml_structural_edit_dirty,
             ooxml_structural_edit_dirty,
         );
         // The restored cells are edits like any other: their formulas need
         // re-planning and their dependents recalculating.
-        self.formula_plan.remove(&sheet);
-        self.recalc_pending.insert(sheet.to_string());
-        self.formula_dirty_cells.remove(&sheet);
-        self.workbook_formula_dirty
+        self.xl.formula_plan.remove(&sheet);
+        self.xl.recalc_pending.insert(sheet.to_string());
+        self.xl.formula_dirty_cells.remove(&sheet);
+        self.xl
+            .workbook_formula_dirty
             .entry(sheet.clone())
             .or_default()
             .extend(changed);
-        self.workbook_formula_structure_dirty = true;
-        self.cell_tile_cache
+        self.xl.workbook_formula_structure_dirty = true;
+        self.xl
+            .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
             .remove(&sheet);
@@ -350,24 +353,24 @@ impl Vm {
     }
 
     pub(super) fn restore_edit_history(&mut self, state: EditHistoryState) {
-        self.sheets = state.sheets;
+        self.xl.sheets = state.sheets;
         self.active_sheet = state.active_sheet;
-        self.next_append_rows = state.next_append_rows;
-        self.formula_ast_cache = state.formula_ast_cache;
-        self.formula_plan = state.formula_plan;
-        self.formula_dirty_cells = state.formula_dirty_cells;
-        self.workbook_formula_dirty = state.workbook_formula_dirty;
-        self.workbook_formula_tracking_valid = state.workbook_formula_tracking_valid;
-        self.workbook_formula_structure_dirty = state.workbook_formula_structure_dirty;
-        self.ooxml_structural_edit_dirty = state.ooxml_structural_edit_dirty;
-        self.spill_rects = state.spill_rects;
-        self.cell_style_indices = state.cell_style_indices;
-        self.cell_number_formats = state.cell_number_formats;
-        self.pending_number_formats = state.pending_number_formats;
-        self.pending_style_attrs = state.pending_style_attrs;
-        self.pending_style_copies = state.pending_style_copies;
-        self.rich_text_cells = state.rich_text_cells;
-        self.cell_tile_cache = Arc::new(Mutex::new(HashMap::new()));
-        self.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
+        self.xl.next_append_rows = state.next_append_rows;
+        self.xl.formula_ast_cache = state.formula_ast_cache;
+        self.xl.formula_plan = state.formula_plan;
+        self.xl.formula_dirty_cells = state.formula_dirty_cells;
+        self.xl.workbook_formula_dirty = state.workbook_formula_dirty;
+        self.xl.workbook_formula_tracking_valid = state.workbook_formula_tracking_valid;
+        self.xl.workbook_formula_structure_dirty = state.workbook_formula_structure_dirty;
+        self.xl.ooxml_structural_edit_dirty = state.ooxml_structural_edit_dirty;
+        self.xl.spill_rects = state.spill_rects;
+        self.xl.cell_style_indices = state.cell_style_indices;
+        self.xl.cell_number_formats = state.cell_number_formats;
+        self.xl.pending_number_formats = state.pending_number_formats;
+        self.xl.pending_style_attrs = state.pending_style_attrs;
+        self.xl.pending_style_copies = state.pending_style_copies;
+        self.xl.rich_text_cells = state.rich_text_cells;
+        self.xl.cell_tile_cache = Arc::new(Mutex::new(HashMap::new()));
+        self.xl.cell_tile_cache_clock = Arc::new(AtomicU64::new(0));
     }
 }

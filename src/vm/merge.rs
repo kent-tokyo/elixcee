@@ -28,7 +28,7 @@ fn from_merge_rect(((start_row, start_col), (end_row, end_col)): MergeRect) -> R
 impl Vm {
     /// The merge on `sheet` that covers `(row, col)`, if any.
     pub(super) fn merge_at(&self, sheet: &str, row: u32, col: u32) -> Option<Rect> {
-        self.merged_ranges.get(sheet).and_then(|merges| {
+        self.xl.merged_ranges.get(sheet).and_then(|merges| {
             merges
                 .iter()
                 .find(|&&m| rects_overlap(m, ((row, col), (row, col))))
@@ -73,7 +73,12 @@ impl Vm {
     fn merge_one(&mut self, sheet: &str, area: Rect) -> Result<(), String> {
         // Grow the area over every merge it touches, until it stops growing.
         let mut rect = to_merge_rect(area);
-        let existing = self.merged_ranges.get(sheet).cloned().unwrap_or_default();
+        let existing = self
+            .xl
+            .merged_ranges
+            .get(sheet)
+            .cloned()
+            .unwrap_or_default();
         loop {
             let ((mut r1, mut c1), (mut r2, mut c2)) = rect;
             for &m in existing.iter().filter(|&&m| rects_overlap(m, rect)) {
@@ -126,10 +131,11 @@ impl Vm {
                 )?;
             }
         }
-        if let Some(merges) = self.merged_ranges.get_mut(sheet) {
+        if let Some(merges) = self.xl.merged_ranges.get_mut(sheet) {
             merges.retain(|&m| !rects_overlap(m, rect));
         }
-        self.merged_ranges
+        self.xl
+            .merged_ranges
             .entry(sheet.to_string())
             .or_default()
             .push(rect);
@@ -173,7 +179,7 @@ impl Vm {
     pub(super) fn range_unmerge(&mut self, range: &RangeRef) -> Result<(), String> {
         self.check_sheet_not_protected(&range.sheet, &range.sheet)?;
         let areas: Vec<MergeRect> = range.areas.iter().map(|&a| to_merge_rect(a)).collect();
-        if let Some(merges) = self.merged_ranges.get_mut(&range.sheet) {
+        if let Some(merges) = self.xl.merged_ranges.get_mut(&range.sheet) {
             merges.retain(|&m| !areas.iter().any(|&a| rects_overlap(m, a)));
         }
         Ok(())
@@ -183,6 +189,7 @@ impl Vm {
     /// merge, `False` when none is, and `Null` for a mix (as in Excel).
     pub(super) fn range_merge_cells(&self, range: &RangeRef) -> Variant {
         let merges = self
+            .xl
             .merged_ranges
             .get(&range.sheet)
             .map(Vec::as_slice)
@@ -253,6 +260,7 @@ mod tests {
 
     fn merges(vm: &Vm) -> Vec<String> {
         let mut out: Vec<String> = vm
+            .xl
             .merged_ranges
             .get(&vm.active_sheet)
             .map(|m| m.iter().map(crate::merge_rect_to_a1).collect())

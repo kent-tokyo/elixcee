@@ -30,7 +30,7 @@ pub(super) fn resolve_pending_number_formats(
     vm: &Vm,
     starting_styles: &[u8],
 ) -> Option<(String, StyleIndexMap)> {
-    if vm.pending_number_formats.values().all(|m| m.is_empty()) {
+    if vm.xl.pending_number_formats.values().all(|m| m.is_empty()) {
         return None;
     }
     let xml = String::from_utf8_lossy(starting_styles).into_owned();
@@ -50,9 +50,9 @@ pub(super) fn resolve_pending_number_formats(
 
     let pending_sheets = pending_cell_style_sheets(vm);
     let mut effective =
-        clone_pending_cell_style_sheets(vm, &vm.cell_style_indices, &pending_sheets);
+        clone_pending_cell_style_sheets(vm, &vm.xl.cell_style_indices, &pending_sheets);
 
-    for (sheet_key, edits) in &vm.pending_number_formats {
+    for (sheet_key, edits) in &vm.xl.pending_number_formats {
         if edits.is_empty() {
             continue;
         }
@@ -366,11 +366,12 @@ pub(super) fn resolve_pending_style_attrs(
     starting_styles: &[u8],
     starting_indices: &StyleIndexMap,
 ) -> Result<Option<(String, StyleIndexMap)>, String> {
-    if vm.pending_style_attrs.values().all(|m| m.is_empty()) {
+    if vm.xl.pending_style_attrs.values().all(|m| m.is_empty()) {
         return Ok(None);
     }
     let xml = String::from_utf8_lossy(starting_styles).into_owned();
     let touches_shared_tables = vm
+        .xl
         .pending_style_attrs
         .values()
         .flatten()
@@ -393,7 +394,7 @@ pub(super) fn resolve_pending_style_attrs(
     let pending_sheets = pending_cell_style_sheets(vm);
     let mut effective = clone_pending_cell_style_sheets(vm, starting_indices, &pending_sheets);
 
-    for (sheet_key, edits) in &vm.pending_style_attrs {
+    for (sheet_key, edits) in &vm.xl.pending_style_attrs {
         if edits.is_empty() {
             continue;
         }
@@ -427,12 +428,14 @@ pub(super) type RowStyleIndexMap =
 pub(super) type ColumnStyleRangeMap = std::collections::HashMap<String, Vec<(u32, u32, u32)>>;
 
 pub(super) fn pending_row_column_style_sheets(vm: &Vm) -> std::collections::HashSet<String> {
-    vm.pending_row_styles
+    vm.xl
+        .pending_row_styles
         .iter()
         .filter(|(_, edits)| !edits.is_empty())
         .map(|(sheet, _)| sheet.clone())
         .chain(
-            vm.pending_column_styles
+            vm.xl
+                .pending_column_styles
                 .iter()
                 .filter(|(_, edits)| !edits.is_empty())
                 .map(|(sheet, _)| sheet.clone()),
@@ -460,17 +463,18 @@ pub(super) fn resolve_pending_row_column_styles(
     starting_row_styles: &RowStyleIndexMap,
     starting_column_styles: &ColumnStyleRangeMap,
 ) -> Result<Option<(String, RowStyleIndexMap, ColumnStyleRangeMap)>, String> {
-    if vm.pending_row_styles.values().all(|m| m.is_empty())
-        && vm.pending_column_styles.values().all(|m| m.is_empty())
+    if vm.xl.pending_row_styles.values().all(|m| m.is_empty())
+        && vm.xl.pending_column_styles.values().all(|m| m.is_empty())
     {
         return Ok(None);
     }
     let xml = String::from_utf8_lossy(starting_styles).into_owned();
     let touches_shared_tables = vm
+        .xl
         .pending_row_styles
         .values()
         .flatten()
-        .chain(vm.pending_column_styles.values().flatten())
+        .chain(vm.xl.pending_column_styles.values().flatten())
         .any(|(_, edit)| style_edit_touches_shared_table(edit));
     let (mut fonts, mut fills, mut borders, mut xfs) = if touches_shared_tables {
         extract_style_tables(&xml)
@@ -510,7 +514,7 @@ pub(super) fn resolve_pending_row_column_styles(
         })
         .collect();
 
-    for (sheet_key, edits) in &vm.pending_row_styles {
+    for (sheet_key, edits) in &vm.xl.pending_row_styles {
         if edits.is_empty() {
             continue;
         }
@@ -531,7 +535,7 @@ pub(super) fn resolve_pending_row_column_styles(
         }
     }
 
-    for (sheet_key, edits) in &vm.pending_column_styles {
+    for (sheet_key, edits) in &vm.xl.pending_column_styles {
         if edits.is_empty() {
             continue;
         }
@@ -597,12 +601,12 @@ pub(super) fn resolve_pending_style_copies(
     vm: &Vm,
     starting_indices: &StyleIndexMap,
 ) -> Option<StyleIndexMap> {
-    if vm.pending_style_copies.values().all(|m| m.is_empty()) {
+    if vm.xl.pending_style_copies.values().all(|m| m.is_empty()) {
         return None;
     }
     let pending_sheets = pending_cell_style_sheets(vm);
     let mut effective = clone_pending_cell_style_sheets(vm, starting_indices, &pending_sheets);
-    for (sheet_key, copies) in &vm.pending_style_copies {
+    for (sheet_key, copies) in &vm.xl.pending_style_copies {
         if copies.is_empty() {
             continue;
         }

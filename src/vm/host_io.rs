@@ -35,7 +35,7 @@ pub type InputBoxHandler = Arc<dyn Fn(&InputBoxRequest) -> InputBoxResponse + Se
 
 /// What an InputBox call ends with: typed text, the macro's own Default
 /// value, or Cancel.
-enum InputBoxAnswer {
+pub(super) enum InputBoxAnswer {
     Text(String),
     Value(Variant),
     Cancel,
@@ -48,7 +48,6 @@ pub(crate) struct DirListing {
 }
 
 const VB_HIDDEN: i64 = 2;
-const MAX_ON_TIME_RUNS: usize = 100;
 const VB_DIRECTORY: i64 = 16;
 
 pub(crate) const DIR_DISABLED: &str = "SECURITY: blocked external VBA effect: Dir reads the file system and is disabled; the host can enable it for one directory (CLI --allow-dir <dir>, Rust Vm::allow_dir)";
@@ -67,14 +66,14 @@ impl Vm {
         if !canonical.is_dir() {
             return Err(format!("--allow-dir {}: not a directory", base.display()));
         }
-        self.dir_base = Some(canonical);
+        self.vba.dir_base = Some(canonical);
         Ok(())
     }
 
     /// Turn `Dir` off again (the default).
     pub fn disallow_dir(&mut self) {
-        self.dir_base = None;
-        self.dir_listing = None;
+        self.vba.dir_base = None;
+        self.vba.dir_listing = None;
     }
 
     /// `InputBox(Prompt, [Title], [Default], ...)` and
@@ -110,56 +109,8 @@ impl Vm {
         }
     }
 
-    /// `Set r = Application.InputBox(..., Type:=8)`: the answer (or the
-    /// Default) is a reference such as `B2:C5`, `$A$1` or `Data!A1:A9`.
-    /// Cancel, or no answer and no Default, is Excel's "Object required".
-    pub(super) fn eval_input_box_range(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
-        let (request, answer) = self.input_box_answer(args, true)?;
-        if request.input_type & 8 == 0 {
-            return Err(
-                "Object required: Application.InputBox returns a Range only with Type:=8"
-                    .to_string(),
-            );
-        }
-        let text = match answer {
-            InputBoxAnswer::Text(text) => text,
-            InputBoxAnswer::Value(value) => vba_to_str(&value),
-            InputBoxAnswer::Cancel => {
-                return Err("Object required: Application.InputBox was cancelled".to_string());
-            }
-        };
-        self.input_box_range_ref(&text).map(ObjectRef::Range)
-    }
-
-    /// Parses `[Sheet!]A1[:B2][,C3]` (sheet optionally quoted) against the
-    /// active sheet.
-    fn input_box_range_ref(&mut self, text: &str) -> Result<RangeRef, String> {
-        let text = text.trim().trim_start_matches('=');
-        let (sheet, addr) = match text.rfind('!') {
-            Some(index) => {
-                let sheet = text[..index].trim();
-                let sheet = sheet
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .map(|s| s.replace("''", "'"))
-                    .unwrap_or_else(|| sheet.to_string());
-                let key = sheet.to_lowercase();
-                self.require_sheet_exists(&sheet, &key)?;
-                (key, &text[index + 1..])
-            }
-            None => (self.active_sheet.clone(), text),
-        };
-        let addr = addr.replace('$', "");
-        let areas = parse_multi_area_addr(&addr)
-            .or_else(|| whole_line_areas(&addr))
-            .ok_or_else(|| {
-                format!("Application.InputBox: '{text}' is not a valid range reference")
-            })?;
-        Ok(RangeRef { sheet, areas })
-    }
-
     /// Collects the arguments and asks the host (handler, then queue).
-    fn input_box_answer(
+    pub(super) fn input_box_answer(
         &mut self,
         args: &[Expr],
         application: bool,
@@ -246,71 +197,15 @@ impl Vm {
         Ok((request, answer))
     }
 
-    /// `Application.OnTime EarliestTime, Procedure, [LatestTime], [Schedule]`.
-    /// A headless run has no clock to wait on, so the procedure is queued
-    /// and runs after the entrypoint returns; `Schedule:=False` cancels it.
-    pub(super) fn application_on_time(&mut self, args: &[Expr]) -> Result<Variant, String> {
-        let values = self.chain_args(
-            args,
-            &["earliesttime", "procedure", "latesttime", "schedule"],
-            "Application.OnTime",
-        )?;
-        let time = to_f64(
-            values[0]
-                .as_ref()
-                .ok_or_else(|| "Application.OnTime requires EarliestTime".to_string())?,
-        )?;
-        let procedure = vba_to_str(
-            values[1]
-                .as_ref()
-                .ok_or_else(|| "Application.OnTime requires Procedure".to_string())?,
-        );
-        let schedule = values[3].as_ref().is_none_or(is_truthy);
-        if schedule {
-            self.on_time_seq += 1;
-            self.on_time_queue.push((time, self.on_time_seq, procedure));
-        } else {
-            self.on_time_queue.retain(|(queued_time, _, name)| {
-                !(name.eq_ignore_ascii_case(&procedure) && (*queued_time - time).abs() < 1e-9)
-            });
-        }
-        Ok(Variant::Empty)
-    }
-
-    /// Runs the `Application.OnTime` queue, earliest first. A procedure that
-    /// keeps rescheduling itself stops after `MAX_ON_TIME_RUNS` runs.
-    pub(super) fn run_on_time_queue(&mut self) -> Result<(), String> {
-        let mut runs = 0;
-        while !self.on_time_queue.is_empty() {
-            let next = self
-                .on_time_queue
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                .map(|(index, _)| index)
-                .expect("queue is not empty");
-            let (_, _, procedure) = self.on_time_queue.remove(next);
-            runs += 1;
-            if runs > MAX_ON_TIME_RUNS {
-                self.on_time_queue.clear();
-                return Err(format!(
-                    "Application.OnTime: more than {MAX_ON_TIME_RUNS} scheduled runs; '{procedure}' keeps rescheduling itself"
-                ));
-            }
-            self.application_run(&[Expr::Str(procedure)])?;
-        }
-        Ok(())
-    }
-
     /// `Dir(PathName, [Attributes])` starts a listing; `Dir()` continues it
     /// and returns `""` when it is exhausted.
     pub(super) fn eval_dir(&mut self, vals: &[Variant]) -> Result<Variant, String> {
-        let Some(base) = self.dir_base.clone() else {
-            self.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+        let Some(base) = self.vba.dir_base.clone() else {
+            self.vba.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
             return Err(DIR_DISABLED.to_string());
         };
         if vals.is_empty() {
-            let listing = self.dir_listing.as_mut().ok_or_else(|| {
+            let listing = self.vba.dir_listing.as_mut().ok_or_else(|| {
                 "Invalid procedure call or argument: Dir() needs a prior Dir(PathName)".to_string()
             })?;
             return Ok(Variant::Str(
@@ -328,7 +223,7 @@ impl Vm {
         let names = list_dir(&base, &pathname, attributes)?;
         let mut names: VecDeque<String> = names.into();
         let first = names.pop_front().unwrap_or_default();
-        self.dir_listing = Some(DirListing { names });
+        self.vba.dir_listing = Some(DirListing { names });
         Ok(Variant::Str(first.into()))
     }
 }
@@ -673,8 +568,9 @@ mod tests {
         let mut vm = Vm::new();
         vm.ensure_sheet("sheet1");
         vm.ensure_sheet("data");
-        vm.sheet_code_names_loaded = true;
-        vm.sheet_code_names
+        vm.xl.sheet_code_names_loaded = true;
+        vm.xl
+            .sheet_code_names
             .insert("data".to_string(), "shData".to_string());
         let out = messages(
             &mut vm,

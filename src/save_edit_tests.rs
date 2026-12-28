@@ -513,7 +513,7 @@ fn saving_adds_pictures_to_new_and_existing_drawings() {
     let out = out.to_str().unwrap();
     let mut vm = Vm::new();
     vm.load_workbook_file(fixture).unwrap();
-    let sheets: Vec<String> = vm.sheet_order.clone();
+    let sheets: Vec<String> = vm.xl.sheet_order.clone();
     for key in &sheets {
         vm.add_image_on_sheet(key, image(20, 2, Some("added")));
     }
@@ -635,12 +635,13 @@ fn a_large_sheet_saves_the_same_with_or_without_the_shell_kept_at_load() {
         let mut vm = Vm::new();
         vm.load_workbook_file(&path("source.xlsx")).unwrap();
         assert!(
-            vm.loaded_sheet_shells
+            vm.xl
+                .loaded_sheet_shells
                 .contains_key("xl/worksheets/sheet1.xml"),
             "a sheet over 1 MiB keeps its shell"
         );
         if !keep_shell {
-            vm.loaded_sheet_shells.clear();
+            vm.xl.loaded_sheet_shells.clear();
         }
         vm.set_cell_value(1, 1, Variant::Str("edited".into()))
             .unwrap();
