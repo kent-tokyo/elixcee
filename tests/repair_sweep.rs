@@ -222,3 +222,171 @@ fn bad_structure_everywhere() {
         }
     }
 }
+
+/// `base()` with `from` replaced by `to` in part `name`.
+fn edited(name: &str, from: &str, to: &str) -> Vec<(String, String)> {
+    let mut parts = base();
+    let part = parts.iter_mut().find(|p| p.0 == name).unwrap();
+    assert!(part.1.contains(from), "{name} has no {from}");
+    part.1 = part.1.replacen(from, to, 1);
+    parts
+}
+
+/// Repairs `parts`, requiring a package with no errors left, and returns the
+/// codes of the changes made.
+fn codes(parts: &[(String, String)], what: &str) -> Vec<&'static str> {
+    let outcome = repair::repair_bytes(&zip(parts)).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(
+        outcome.remaining_errors(),
+        0,
+        "{what}: {:?}",
+        outcome.remaining
+    );
+    outcome.actions.iter().map(|a| a.code).collect()
+}
+
+#[test]
+fn broken_xml_is_cleaned() {
+    let sheet = "xl/worksheets/sheet1.xml";
+    for (what, from, to) in [
+        (
+            "comment with --",
+            "<sheetData>",
+            "<!-- a -- b --><sheetData>",
+        ),
+        ("unterminated comment", "</worksheet>", "</worksheet><!-- x"),
+        ("control in CDATA", "<t>x</t>", "<t><![CDATA[a\u{1}b]]></t>"),
+        ("unterminated CDATA", "<t>x</t></is></c>", "<t><![CDATA[abc"),
+        ("doctype", "<worksheet ", "<!DOCTYPE worksheet><worksheet "),
+        (
+            "processing instruction",
+            "</worksheet>",
+            "</worksheet><?pi x",
+        ),
+        (
+            "bad entity",
+            "<t>x</t>",
+            "<t>a &nope; &#x41; &#65; &quot; &apos; &</t>",
+        ),
+        ("control character", "<t>x</t>", "<t>a\u{2}b</t>"),
+    ] {
+        codes(&edited(sheet, from, to), what);
+    }
+}
+
+#[test]
+fn content_types_are_made_to_match_the_package() {
+    let types = "[Content_Types].xml";
+    for (what, from, to) in [
+        (
+            "default without type",
+            "</Types>",
+            "<Default Extension=\"q\"/></Types>",
+        ),
+        (
+            "second default",
+            "</Types>",
+            "<Default Extension=\"XML\" ContentType=\"application/xml\"/></Types>",
+        ),
+        (
+            "override without name",
+            "</Types>",
+            "<Override ContentType=\"a\"/></Types>",
+        ),
+        (
+            "override of nothing",
+            "</Types>",
+            "<Override PartName=\"/xl/nope.xml\" ContentType=\"a\"/></Types>",
+        ),
+        (
+            "relative part name",
+            "PartName=\"/xl/styles.xml\"",
+            "PartName=\"xl/styles.xml\"",
+        ),
+        (
+            "wrong type",
+            "spreadsheetml.styles+xml",
+            "spreadsheetml.worksheet+xml",
+        ),
+    ] {
+        let found = codes(&edited(types, from, to), what);
+        assert!(
+            found.iter().any(|c| c.starts_with("content-type")),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn undeclared_parts_get_their_content_types() {
+    let mut parts = base();
+    let extensions = [
+        "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "emf", "wmf", "svg", "vml", "bin", "dat",
+    ];
+    for (i, extension) in extensions.iter().enumerate() {
+        parts.push((format!("xl/media/image{i}.{extension}"), "x".to_string()));
+    }
+    for name in [
+        "xl/chartsheets/sheet1.xml",
+        "xl/dialogsheets/sheet1.xml",
+        "xl/macrosheets/sheet1.xml",
+        "xl/calcChain.xml",
+        "xl/theme/theme1.xml",
+        "xl/drawings/drawing1.xml",
+        "xl/charts/chart1.xml",
+        "xl/comments1.xml",
+        "xl/pivotTables/pivotTable1.xml",
+        "xl/pivotCache/pivotCacheDefinition1.xml",
+        "xl/pivotCache/pivotCacheRecords1.xml",
+        "xl/externalLinks/externalLink1.xml",
+        "docProps/core.xml",
+        "docProps/app.xml",
+        "docProps/custom.xml",
+        "xl/vbaProject.bin",
+    ] {
+        parts.push((name.to_string(), format!("{X}<a/>")));
+    }
+    let outcome = repair::repair_bytes(&zip(&parts)).unwrap();
+    validate::validate_bytes(&outcome.bytes).unwrap();
+    assert!(!outcome.actions.is_empty());
+}
+
+#[test]
+fn bad_cells_styles_and_tables_are_repaired() {
+    let sheet = "xl/worksheets/sheet1.xml";
+    for (what, from, to) in [
+        (
+            "row format",
+            "<row r=\"2\">",
+            "<row r=\"2\" s=\"99\" customFormat=\"1\">",
+        ),
+        (
+            "cell format",
+            "<c r=\"B2\" s=\"1\">",
+            "<c r=\"B2\" s=\"99\">",
+        ),
+        ("column format", "style=\"1\"", "style=\"99\""),
+        (
+            "past the last column",
+            "</row></sheetData>",
+            "<c r=\"XFE3\"><v>1</v></c></row></sheetData>",
+        ),
+        ("bad shared string", "<v>0</v>", "<v>99</v>"),
+        ("leading space", "<t>x</t>", "<t> x </t>"),
+        ("bad boolean", "t=\"b\"><v>1</v>", "t=\"b\"><v>maybe</v>"),
+        ("bad error", "#N/A", "#WHAT"),
+        ("bad number", "<v>5</v>", "<v>five</v>"),
+    ] {
+        codes(&edited(sheet, from, to), what);
+    }
+    let mut parts = base();
+    let table = parts
+        .iter()
+        .find(|p| p.0 == "xl/tables/table1.xml")
+        .unwrap()
+        .1
+        .clone();
+    parts.push(("xl/tables/table2.xml".to_string(), table));
+    let outcome = repair::repair_bytes(&zip(&parts)).unwrap();
+    validate::validate_bytes(&outcome.bytes).unwrap();
+}
