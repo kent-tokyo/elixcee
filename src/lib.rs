@@ -239,8 +239,8 @@ mod elixcee {
     #[pymodule_export]
     use super::{
         PyExcelError, PyReadCancellation, PyVm, create_stream, create_stream_bounded,
-        diagnose_macro, hello, load_workbook, open_stream, read_values, repair_workbook, run_macro,
-        validate_workbook,
+        decrypt_workbook, diagnose_macro, hello, load_workbook, open_stream, read_values,
+        repair_workbook, run_macro, validate_workbook,
     };
 
     #[pymodule_init]
