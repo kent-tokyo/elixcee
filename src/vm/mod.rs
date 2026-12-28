@@ -87,9 +87,12 @@ mod exec_range;
 mod exec_sheet;
 mod helpers;
 mod history;
-pub(crate) mod host_object;
-#[cfg(test)]
-mod host_object_tests;
+mod host_object;
+/// Experimental: drive a host application's objects from VBA.
+#[cfg(feature = "host")]
+pub mod host {
+    pub use super::host_object::{HostError, HostValue, VbaHost};
+}
 mod model;
 mod object_eval;
 mod recalc;

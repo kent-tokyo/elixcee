@@ -299,6 +299,9 @@ impl Vm {
                 live => Ok(CollectionValue::Object(live)),
             };
         }
+        if self.is_host_expr(expr) {
+            return self.host_eval(expr);
+        }
         if let Expr::CollectionItem { target, index } = expr {
             let id = self.collection_target_id(target)?;
             let index = self.eval_expr(index)?;

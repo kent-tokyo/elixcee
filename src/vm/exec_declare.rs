@@ -371,6 +371,10 @@ impl Vm {
             } => {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
+                if let Some(id) = self.host_element(name, indices)? {
+                    let value = host_object::HostValue::Value(v);
+                    return self.host_set(id, field, &[], value);
+                }
                 if let Some(key) = self.module_variable_key(name) {
                     let index_values = self.eval_array_indices(indices)?;
                     let array = self

@@ -418,6 +418,9 @@ impl Vm {
                 self.collection_object_value(id, &index)
             }
             ObjectExpr::ObjectArrayItem { name, indices } => {
+                if let Some(id) = self.host_variable(name) {
+                    return self.host_nav(id, "item", indices);
+                }
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(name) {
                     return self
                         .range_default_item(&range, indices)

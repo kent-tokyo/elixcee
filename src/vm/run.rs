@@ -383,6 +383,16 @@ impl Vm {
     }
 
     pub fn run_sub(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
+        self.run_entry(program, sub_name, Vec::new())
+    }
+
+    /// `run_sub`, with arguments the host already holds.
+    pub(super) fn run_entry(
+        &mut self,
+        program: &Program,
+        sub_name: &str,
+        args: Vec<RuntimeArg>,
+    ) -> Result<(), String> {
         self.next_append_rows.clear();
         self.formula_cells_present = self
             .sheets
@@ -537,9 +547,12 @@ impl Vm {
             .ok_or_else(|| format!("Sub '{}' not found", sub_name))?
             .clone();
         self.on_time_queue.clear();
-        let result = self
-            .call_sub_def(&sub, &[])
-            .and_then(|()| self.run_on_time_queue());
+        let result = if args.is_empty() {
+            self.call_sub_def(&sub, &[])
+        } else {
+            self.call_sub_with_values(&sub, args)
+        }
+        .and_then(|()| self.run_on_time_queue());
         if result.is_ok() {
             self.return_to_this_workbook();
         }

@@ -530,10 +530,11 @@ pub fn parse_with_span(input: &str) -> Result<Program, ParseErrorWithSpan> {
     parse_in_mode(input, false)
 }
 
-/// Prototype: like `parse`, also accepting multi-step object chains for a
-/// host application (see `host_chain.rs`).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn parse_for_host(input: &str) -> Result<Program, String> {
+/// Experimental: parses a macro that drives a host application's objects
+/// (see `vm::host`). Multi-step member chains are accepted, and Excel's
+/// objects (`Range`, `Cells`, `ActiveSheet`, ...) are rejected.
+#[cfg(feature = "host")]
+pub fn parse_for_host(input: &str) -> Result<Program, String> {
     parse_in_mode(input, true).map_err(|e| e.message)
 }
 
@@ -563,6 +564,12 @@ fn parse_in_mode(input: &str, host_mode: bool) -> Result<Program, ParseErrorWith
                 start: input.chars().count() as u32,
                 end: input.chars().count() as u32,
             },
+        });
+    }
+    if host_mode && let Some((name, span)) = host_chain::excel_object_use(&tokens, &spans) {
+        return Err(ParseErrorWithSpan {
+            message: format!("'{name}' is not available in a host application"),
+            span,
         });
     }
     let mut parser = Parser::new(tokens, spans);

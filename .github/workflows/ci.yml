@@ -167,6 +167,9 @@ jobs:
       - name: cargo test legacy-formats (code-page decoding)
         run: cargo test --features legacy-formats --lib legacy_format
 
+      - name: cargo test host (public host API)
+        run: cargo test --features host --test host_api
+
       - name: cargo build --release --workspace
         run: cargo build --release --workspace
 

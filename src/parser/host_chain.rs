@@ -1,8 +1,38 @@
-//! Prototype: multi-step object chains for host applications
+//! Host mode: multi-step object chains for host applications
 //! (`app.ActivePage.Shapes(1).Text`), built from the existing general AST
-//! nodes. Only `parse_for_host` turns this on; ordinary parsing is unchanged.
+//! nodes, and hiding Excel's objects. Only `parse_for_host` turns this on; ordinary parsing is unchanged.
 
 use super::*;
+
+/// The first place a macro reaches for one of Excel's global objects.
+pub(super) fn excel_object_use(
+    tokens: &[Tok],
+    spans: &[(u32, u32)],
+) -> Option<(String, SourceSpan)> {
+    let ident = |at: usize| match tokens.get(at) {
+        Some(Tok::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    (0..tokens.len()).find_map(|at| {
+        let name = ident(at)?;
+        let previous = at.checked_sub(1).and_then(|before| tokens.get(before));
+        // A member of some other object (`shape.Cells`) is the host's.
+        if previous == Some(&Tok::Dot) && at.checked_sub(2).and_then(ident) != Some("application") {
+            return None;
+        }
+        let used = match name {
+            "activesheet" | "activecell" | "thisworkbook" | "activeworkbook" | "selection" => true,
+            "range" | "cells" | "rows" | "columns" | "worksheets" | "sheets" | "workbooks"
+            | "worksheetfunction" | "evaluate" => {
+                !matches!(tokens.get(at + 1), Some(Tok::Eq))
+                    && !matches!(at.checked_sub(1).and_then(ident), Some("as" | "dim"))
+            }
+            _ => false,
+        };
+        let (start, end) = *spans.get(at)?;
+        used.then(|| (name.to_string(), SourceSpan { start, end }))
+    })
+}
 
 impl Parser {
     /// Whether the tokens at the cursor are `name.a.b…` or `name.a(…).b…`:
@@ -31,7 +61,8 @@ impl Parser {
                 }
             }
         }
-        members >= 2
+        // `Application` is the host's here, so even one member goes to it.
+        members >= 2 || (members == 1 && self.is_ident("application"))
     }
 
     /// Consumes a chain, returning the object in front of the last member,

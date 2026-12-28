@@ -1,7 +1,10 @@
-//! A Visio-like mock application driven by macros.
+//! A Visio-like mock application driven by macros, through the public API.
+#![cfg(feature = "host")]
 
-use super::host_object::{HostValue, VbaHost};
-use super::*;
+use elixcee::parser::{parse, parse_for_host};
+use elixcee::types::Variant;
+use elixcee::vm::Vm;
+use elixcee::vm::host::{HostError, HostValue, VbaHost};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -27,14 +30,18 @@ struct Drawing {
 
 struct Mock(Arc<Mutex<Drawing>>);
 
-fn text(value: &HostValue) -> Result<String, String> {
+fn vba_to_str(value: &Variant) -> String {
+    value.to_string()
+}
+
+fn text(value: &HostValue) -> Result<String, HostError> {
     match value {
         HostValue::Value(value) => Ok(vba_to_str(value)),
-        HostValue::Object(_) => Err("expected a value".into()),
+        _ => Err("expected a value".into()),
     }
 }
 
-fn value(value: Variant) -> Result<HostValue, String> {
+fn value(value: Variant) -> Result<HostValue, HostError> {
     Ok(HostValue::Value(value))
 }
 
@@ -47,9 +54,18 @@ impl VbaHost for Mock {
         }
     }
 
-    fn get(&mut self, object: u64, member: &str, args: &[HostValue]) -> Result<HostValue, String> {
+    fn constant(&mut self, name: &str) -> Option<Variant> {
+        (name == "vissectionobject").then_some(Variant::Integer(1))
+    }
+
+    fn get(
+        &mut self,
+        object: u64,
+        member: &str,
+        args: &[HostValue],
+    ) -> Result<HostValue, HostError> {
         let mut drawing = self.0.lock().unwrap();
-        let missing = || Err(format!("unknown member '{member}'"));
+        let missing = || Err(HostError::new(438, format!("unknown member '{member}'")));
         match object {
             APP if member == "activepage" => Ok(HostValue::Object(PAGE)),
             PAGE => match member {
@@ -126,7 +142,7 @@ impl VbaHost for Mock {
         member: &str,
         _args: &[HostValue],
         new: HostValue,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostError> {
         let mut drawing = self.0.lock().unwrap();
         let new = text(&new)?;
         if object >= CELL {
@@ -139,12 +155,12 @@ impl VbaHost for Mock {
                 .ok_or("deleted shape")?
                 .text = new;
         } else {
-            return Err(format!("'{member}' is read-only"));
+            return Err(format!("'{member}' is read-only").into());
         }
         Ok(())
     }
 
-    fn items(&mut self, object: u64) -> Result<Vec<HostValue>, String> {
+    fn items(&mut self, object: u64) -> Result<Vec<HostValue>, HostError> {
         if object != SHAPES {
             return Err("not a collection".into());
         }
@@ -170,7 +186,7 @@ impl VbaHost for Mock {
 
 /// Runs `code` against a fresh mock; returns the VM and the drawing.
 fn run(code: &str) -> (Vm, Arc<Mutex<Drawing>>, Result<(), String>) {
-    let program = crate::parser::parse_for_host(code).expect("parse");
+    let program = parse_for_host(code).expect("parse");
     let drawing = Arc::new(Mutex::new(Drawing::default()));
     let mut vm = Vm::new();
     vm.set_host(Box::new(Mock(drawing.clone())));
@@ -184,7 +200,7 @@ fn var(vm: &Vm, name: &str) -> String {
 
 fn code_text() -> &'static str {
     r##"
-Function Label(s As Object, i)
+Function Label(s, i)
     Label = s.Text & "#" & i
 End Function
 
@@ -215,8 +231,7 @@ Sub Main()
     Call Rename(s, "renamed")
     renamed = s.Text
     Dim c As New Collection
-    Set s = pg.Shapes(3)
-    c.Add s
+    c.Add pg.Shapes(3)
     Set s = c(1)
     third = s.Text
     kind = TypeName(s) & "," & TypeName(pg)
@@ -231,6 +246,17 @@ Sub Main()
     failed = Err.Number <> 0
     On Error GoTo 0
     none = pg Is Nothing
+    Dim all As Object
+    Set all = pg.Shapes
+    Set s = all(1)
+    all(2).Text = "renamed"
+    byDefault = all(2).Text
+    direct = Label(pg.Shapes(1), 9)
+    section = visSectionObject
+    On Error Resume Next
+    pg.NoSuchThing
+    number = Err.Number
+    On Error GoTo 0
 End Sub
 
 "##
@@ -257,6 +283,10 @@ fn macro_drives_a_non_excel_application() {
     assert_eq!(var(&vm, "names"), "first;renamed;");
     assert_eq!(var(&vm, "failed"), "True");
     assert_eq!(var(&vm, "none"), "False");
+    assert_eq!(var(&vm, "bydefault"), "renamed");
+    assert_eq!(var(&vm, "direct"), "first#9");
+    assert_eq!(var(&vm, "section"), "1");
+    assert_eq!(var(&vm, "number"), "438");
     assert_eq!(drawing.lock().unwrap().shapes.len(), 2);
     // Nothing reached the spreadsheet.
     assert!(
@@ -269,19 +299,52 @@ fn macro_drives_a_non_excel_application() {
 #[test]
 fn ordinary_parsing_is_unchanged() {
     let code = "Sub Main()\n    ActivePage.Shapes(1).Text = \"b\"\nEnd Sub\n";
-    assert!(crate::parser::parse(code).is_err());
-    assert!(crate::parser::parse_for_host(code).is_ok());
+    assert!(parse(code).is_err());
+    assert!(parse_for_host(code).is_ok());
 }
 
 #[test]
-#[ignore = "timing, run by hand in release"]
-fn host_call_cost() {
-    let code = "Sub Main()\n Set s = ActivePage.DrawRectangle(0,0,1,1)\n For i = 1 To 100000\n s.Text = \"a\"\n t = s.Text\n Next\nEnd Sub\n";
-    let mut best = f64::MAX;
-    for _ in 0..10 {
-        let start = std::time::Instant::now();
-        run(code).2.expect("run");
-        best = best.min(start.elapsed().as_secs_f64() * 1e3);
+fn excel_objects_are_hidden_in_host_mode() {
+    for line in [
+        "Range(\"A1\").Value = 1",
+        "x = Cells(1, 1)",
+        "Set s = ActiveSheet",
+        "x = Application.WorksheetFunction.Sum(1, 2)",
+        "For Each w In Worksheets\n    Next",
+    ] {
+        let code = format!("Sub Main()\n    {line}\nEnd Sub\n");
+        assert!(parse(&code).is_ok(), "{line}");
+        assert!(parse_for_host(&code).is_err(), "{line}");
     }
-    println!("200000 host accesses: {best:.1} ms");
+    let code = "Sub Main()\n    x = shape.Cells(\"Width\")\n    rows = 2\nEnd Sub\n";
+    assert!(parse_for_host(code).is_ok());
+}
+
+#[test]
+fn the_host_raises_events() {
+    let program = parse_for_host(
+        "Sub Document_ShapeAdded(ByVal shape As Visio.Shape)\n    shape.Text = \"added\"\nEnd Sub\n",
+    )
+    .expect("parse");
+    let drawing = Arc::new(Mutex::new(Drawing::default()));
+    drawing.lock().unwrap().shapes.insert(1, Shape::default());
+    let mut vm = Vm::new();
+    vm.set_host(Box::new(Mock(drawing.clone())));
+    let args = [HostValue::Object(SHAPE + 1)];
+    assert_eq!(
+        vm.run_host_sub(&program, "Document_ShapeAdded", &args),
+        Ok(true)
+    );
+    assert_eq!(vm.run_host_sub(&program, "Document_Saved", &[]), Ok(false));
+    assert_eq!(drawing.lock().unwrap().shapes[&1].text, "added");
+}
+
+#[test]
+fn declared_host_types() {
+    let (vm, _, result) = run(
+        "Sub Main()\n    Dim s As Visio.Shape\n    Set s = ActivePage.DrawRectangle(0, 0, 1, 1)\n    k = TypeName(s)\n    Dim t As Shape\n    Set t = s\n    j = TypeName(t)\nEnd Sub\n",
+    );
+    result.expect("run");
+    assert_eq!(var(&vm, "k"), "Shape");
+    assert_eq!(var(&vm, "j"), "Shape");
 }

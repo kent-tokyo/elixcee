@@ -67,6 +67,9 @@ impl Vm {
                 {
                     return Ok(self.class_field(id, name).unwrap_or(Variant::Empty));
                 }
+                if let Some(value) = self.host_constant(name) {
+                    return Ok(value);
+                }
                 // Excel built-in constants
                 Ok(match name.as_str() {
                     // Calculation mode
@@ -399,6 +402,13 @@ impl Vm {
                 self.eval_expr(&expr)
             }
             Expr::FuncCall { name, args } => {
+                // A host collection's default member: `shapes(1)`.
+                if self.host.is_some()
+                    && !self.user_funcs.contains_key(name)
+                    && let Some(id) = self.host_variable(name)
+                {
+                    return self.host_value(id, "item", args);
+                }
                 if let Some(property) = name.strip_prefix("__worksheet_") {
                     let sheet = args
                         .first()
@@ -1260,6 +1270,9 @@ impl Vm {
                 indices,
                 field,
             } => {
+                if let Some(id) = self.host_element(name, indices)? {
+                    return self.host_value(id, field, &[]);
+                }
                 let first = indices.first().ok_or_else(|| {
                     format!(
                         "'{name}().{field}' is not supported: assign the result to a variable first"
