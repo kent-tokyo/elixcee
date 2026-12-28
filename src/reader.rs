@@ -21,6 +21,7 @@ mod cfb;
 pub(crate) mod fast_values;
 mod foreign;
 mod gnumeric;
+mod json_markdown;
 mod mhtml;
 mod ptg;
 mod xls;
@@ -103,6 +104,15 @@ pub fn read_workbook_with_options(
     let ods = is(&ODS_EXTENSIONS);
     let delimited = is(&DELIMITED_EXTENSIONS);
     // Table formats are read by their name: a `.dbf` has no text to judge.
+    if is(&["json"]) {
+        return json_markdown::read_json(path, options);
+    }
+    if is(&["jsonl", "ndjson"]) {
+        return json_markdown::read_json_lines(path, options);
+    }
+    if is(&["md", "markdown"]) {
+        return json_markdown::read_markdown(path, options);
+    }
     if is(&["dbf"]) {
         return tables_text::read_dbf(path, options);
     }
@@ -187,7 +197,7 @@ fn is_binary_path(path: &str) -> bool {
 
 pub(crate) fn unsupported_input_extension() -> String {
     "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
-     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .mht, .mhtml, .et, .ett, .gnumeric, .numbers, .dbf, .slk, or .dif"
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .mht, .mhtml, .et, .ett, .gnumeric, .numbers, .json, .jsonl, .ndjson, .md, .markdown, .dbf, .slk, or .dif"
         .to_string()
 }
 

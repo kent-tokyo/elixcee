@@ -113,6 +113,7 @@ fn every_text_output_reads_back_with_the_same_values() {
     let source = read_workbook(&path("in.csv")).unwrap();
     for name in [
         "o.csv", "o.tsv", "o.html", "o.xml", "o.ods", "o.fods", "o.xlsx", "o.xlsb", "o.xls",
+        "o.json", "o.md", "o.jsonl",
     ] {
         let out = run(&[&path("in.csv"), &path(name)]);
         assert!(

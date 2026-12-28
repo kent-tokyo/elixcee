@@ -387,7 +387,7 @@ pub(super) fn sheet_name_from_path(path: &str) -> String {
 
 /// A text value as Excel types it on import: a plain number (not one with
 /// a leading zero such as a code `00123`), TRUE/FALSE, or text.
-fn typed_text_cell(text: &str) -> Option<SheetCell> {
+pub(super) fn typed_text_cell(text: &str) -> Option<SheetCell> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;

@@ -734,10 +734,28 @@ impl Server {
             .map(str::to_ascii_lowercase);
         if !matches!(
             extension.as_deref(),
-            Some("xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "fods")
+            Some(
+                "xlsx"
+                    | "xlsm"
+                    | "xlsb"
+                    | "xls"
+                    | "ods"
+                    | "ots"
+                    | "fods"
+                    | "csv"
+                    | "tsv"
+                    | "html"
+                    | "htm"
+                    | "xml"
+                    | "json"
+                    | "jsonl"
+                    | "md"
+            )
         ) {
             return Err(
-                "save_workbook writes .xlsx, .xlsm, .xlsb, .xls, .ods, .ots or .fods files".into(),
+                "save_workbook writes .xlsx, .xlsm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, \
+                 .html, .xml, .json, .jsonl or .md files"
+                    .into(),
             );
         }
         let parent = absolute
@@ -908,7 +926,7 @@ impl Server {
             tools.push(json!({
                 "name": "save_workbook",
                 "title": "Save workbook",
-                "description": "Save an open workbook to .xlsx, .xlsm, .xlsb, .xls, .ods, .ots or .fods. The file is \
+                "description": "Save an open workbook to .xlsx, .xlsm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, .html, .xml, .json, .jsonl or .md (the text formats hold values only). The file is \
                     checked by reading it back before it replaces anything. An existing file is \
                     only replaced when overwrite is true.",
                 "inputSchema": {

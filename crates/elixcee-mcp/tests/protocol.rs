@@ -223,7 +223,7 @@ fn argument_validation() {
 
     for (path, needle) in [
         ("/", "no file name"),
-        ("a.csv", "writes .xlsx"),
+        ("a.pdf", "writes .xlsx"),
         ("nope/a.xlsx", "cannot use folder"),
         ("/tmp/a.xlsx", "outside the folders"),
     ] {

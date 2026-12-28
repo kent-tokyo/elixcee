@@ -500,7 +500,7 @@ fn table(
 }
 
 /// A worksheet name Excel accepts, different from those in `used`.
-fn sheet_name(wanted: &str, used: &mut Vec<String>) -> String {
+pub(super) fn sheet_name(wanted: &str, used: &mut Vec<String>) -> String {
     let clean: String = wanted
         .chars()
         .map(|c| if "[]:*?/\\".contains(c) { '_' } else { c })

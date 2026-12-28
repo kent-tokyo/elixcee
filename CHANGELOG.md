@@ -9,6 +9,10 @@ All notable changes to this project are documented in this file, following the [
   merged ranges, one worksheet per table.
 - Read web archives (`.mht`, `.mhtml`), WPS Office `.et`/`.ett` and Gnumeric
   `.gnumeric` workbooks.
+- Read and write `.json`, JSON Lines (`.jsonl`, `.ndjson`) and Markdown tables
+  (`.md`, `.markdown`). Output holds cached values.
+- MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
+  `.jsonl` and `.md`.
 
 ## [1.6.0] - 2026-12-28
 

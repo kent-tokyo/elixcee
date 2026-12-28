@@ -144,12 +144,15 @@ and custom XML when lossless preservation is not available.
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
 `.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
 SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk`, `.dif`, Apple Numbers
-`.numbers`, web archives `.mht`/`.mhtml`, WPS Office `.et`/`.ett` and Gnumeric
-`.gnumeric`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.xls`/`.ods`/`.ots`/`.fods`,
-`.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and SpreadsheetML `.xml`;
-CSV, TSV, HTML and SpreadsheetML output hold cached values only (CSV, TSV and
-HTML the active sheet), and `elixcee convert` converts between any of these
-formats. OpenDocument output keeps values, formulas, merged ranges and number, date
+`.numbers`, web archives `.mht`/`.mhtml`, WPS Office `.et`/`.ett`, Gnumeric
+`.gnumeric`, `.json`, JSON Lines `.jsonl`/`.ndjson` and Markdown tables `.md`.
+Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.xls`/`.ods`/`.ots`/`.fods`,
+`.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm`, SpreadsheetML `.xml`,
+`.json`, `.jsonl`/`.ndjson` and `.md`;
+CSV, TSV, HTML, SpreadsheetML, JSON and Markdown output hold cached values only
+(CSV, TSV, HTML and JSON Lines the active sheet), and `elixcee convert` converts between any of these
+formats. JSON is one object with an array of rows per sheet; JSON Lines is one object per
+row, keyed by the first row. OpenDocument output keeps values, formulas, merged ranges and number, date
 and time formats.
 `.xlsb` and `.xls` output keeps values, formulas, number formats, merged ranges
 and sheet visibility, and nothing else (no other styles, column widths, defined names,

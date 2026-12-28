@@ -5,7 +5,7 @@ Some thresholds are conservative safeguards, not fully calibrated capacity guara
 See the [security model](xlsx-security-model.md) for threats and
 [measurements](measurements/README.md) for platform-specific evidence.
 
-Path-based workbook input is restricted to `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`, `.xls`, `.xlsb`, `.xlt`, `.xla`, `.ods`, `.ots`, `.fods`, `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm`, `.numbers`, `.mht`, `.mhtml`, `.et`, `.ett`, `.gnumeric`, `.dbf`, `.slk`, `.dif` and SpreadsheetML 2003 `.xml` (case-insensitive)
+Path-based workbook input is restricted to `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`, `.xls`, `.xlsb`, `.xlt`, `.xla`, `.ods`, `.ots`, `.fods`, `.csv`, `.tsv`, `.tab`, `.txt`, `.html`, `.htm`, `.numbers`, `.mht`, `.mhtml`, `.et`, `.ett`, `.gnumeric`, `.json`, `.jsonl`, `.ndjson`, `.md`, `.markdown`, `.dbf`, `.slk`, `.dif` and SpreadsheetML 2003 `.xml` (case-insensitive)
 before opening the file. Unsupported or missing extensions return a deterministic error;
 the in-memory OOXML buffer reader is intentionally extension-independent.
 
