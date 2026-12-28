@@ -707,3 +707,75 @@ fn sheet_local_names_count_chart_sheets_after_a_worksheet_is_deleted() {
         "{workbook}"
     );
 }
+
+/// A form button keeps its `<controls>` entry, and a drawing whose link
+/// points at a file keeps its `<drawing>`.
+#[test]
+fn controls_and_drawings_with_outside_links_survive_a_save() {
+    let dir = temp_dir("objects");
+    let path = dir.join("in.xlsx");
+    let out = dir.join("out.xlsx");
+    let sheet = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" ",
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" ",
+        "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">",
+        "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData>",
+        "<drawing r:id=\"rId1\"/><legacyDrawing r:id=\"rId2\"/>",
+        "<mc:AlternateContent><mc:Choice Requires=\"x14\"><controls>",
+        "<mc:AlternateContent><mc:Choice Requires=\"x14\"><control shapeId=\"1025\" r:id=\"rId3\" name=\"Button 1\"/></mc:Choice></mc:AlternateContent>",
+        "</controls></mc:Choice></mc:AlternateContent>",
+        "</worksheet>"
+    );
+    let rel = |id: &str, kind: &str, target: &str, extra: &str| {
+        format!(
+            "<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\"{extra}/>"
+        )
+    };
+    let rels = |items: &[String]| {
+        format!(
+            "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            items.concat()
+        )
+    };
+    write_zip(
+        &path,
+        &[
+            ("[Content_Types].xml", CONTENT_TYPES.replace("<Default Extension=\"xml\"", "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/><Default Extension=\"xml\"")),
+            ("_rels/.rels", ROOT_RELS.to_string()),
+            ("xl/workbook.xml", WORKBOOK.to_string()),
+            ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS.to_string()),
+            ("xl/worksheets/sheet1.xml", sheet.to_string()),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                rels(&[
+                    rel("rId1", "drawing", "../drawings/drawing1.xml", ""),
+                    rel("rId2", "vmlDrawing", "../drawings/vmlDrawing1.vml", ""),
+                    rel("rId3", "ctrlProp", "../ctrlProps/ctrlProp1.xml", ""),
+                ]),
+            ),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                rels(&[
+                    rel("rId1", "hyperlink", "file:///C:\\Book1.xlsx", " TargetMode=\"External\""),
+                    rel("rId2", "hyperlink", "#Sheet1!A1", ""),
+                ]),
+            ),
+            ("xl/drawings/drawing1.xml", "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\"/>".to_string()),
+            ("xl/drawings/vmlDrawing1.vml", "<xml/>".to_string()),
+            ("xl/ctrlProps/ctrlProp1.xml", "<formControlPr/>".to_string()),
+        ],
+    );
+    let mut vm = Vm::new();
+    vm.load_workbook_file(path.to_str().unwrap()).unwrap();
+    save_workbook(&vm, out.to_str().unwrap()).unwrap();
+    let xml = read_part(&out, "xl/worksheets/sheet1.xml");
+    for kept in [
+        "<drawing r:id=\"rId1\"/>",
+        "<legacyDrawing r:id=\"rId2\"/>",
+        "name=\"Button 1\"",
+    ] {
+        assert!(xml.contains(kept), "{kept}: {xml}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
