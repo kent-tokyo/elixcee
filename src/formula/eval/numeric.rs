@@ -622,8 +622,8 @@ pub(super) fn numeric_args(
     let values = collect_all(args, cells)?;
     let mut nums = Vec::with_capacity(values.len());
     for value in values {
-        if let Variant::Error(_error) = value {
-            return Ok(vec![f64::NAN]);
+        if let Variant::Error(error) = value {
+            return Err(error.to_string());
         }
         if let Some(number) = as_f64(&value) {
             nums.push(number);

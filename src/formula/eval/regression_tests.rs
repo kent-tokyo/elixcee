@@ -779,3 +779,47 @@ fn a_column_times_a_row_keeps_its_grid_shape_in_a_longer_formula() {
         Ok(Variant::Error(ExcelError::Value))
     );
 }
+
+#[test]
+fn array_valued_arguments() {
+    let mut formulas: Vec<String> = Vec::new();
+    for array in [
+        "{1,2,3}",
+        "A1:B8",
+        "SEQUENCE(3)",
+        "-SEQUENCE(3)",
+        "{1,\"a\",TRUE}",
+        "{1,#N/A}",
+        "D1:D8*2",
+        "A1:A3&\"\"",
+    ] {
+        for name in [
+            "SUMSQ", "PRODUCT", "AVERAGEA", "MAXA", "MINA", "DEVSQ", "AVEDEV", "GEOMEAN",
+            "HARMEAN", "MEDIAN", "VARA", "STDEVPA", "GCD", "LCM", "MULTINOMIAL",
+        ] {
+            formulas.push(format!("={name}({array})"));
+        }
+        formulas.push(format!("=PERCENTOF({array},{array})"));
+        formulas.push(format!("=SUM(-({array}))"));
+        formulas.push(format!("=ROWS(LINEST({array},{array}))"));
+        formulas.push(format!("=COLUMNS(LOGEST({array},{array},TRUE,TRUE))"));
+        formulas.push(format!("=ROWS(TREND({array},{array},{array}))"));
+        formulas.push(format!("=COLUMNS(GROWTH({array},{array},{array}))"));
+        formulas.push(format!("=ROWS(POWER({array},2))"));
+    }
+    let cells = sales();
+    let got: String = formulas
+        .iter()
+        .map(|formula| {
+            let value = fparse(formula)
+                .and_then(|expr| evaluate(&expr, &cells))
+                .unwrap_or_else(|e| Variant::Str(format!("ERR {e}").into()));
+            format!("{formula} => {}\n", render(&rounded(value)))
+        })
+        .collect();
+    if std::env::var_os("UPDATE_EXPECT").is_some() {
+        std::fs::write("src/formula/eval/array_arguments_expected.txt", &got).unwrap();
+        return;
+    }
+    assert_eq!(got, include_str!("array_arguments_expected.txt"));
+}

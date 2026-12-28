@@ -1,0 +1,176 @@
+=SUMSQ({1,2,3}) => 14
+=PRODUCT({1,2,3}) => 6
+=AVERAGEA({1,2,3}) => 2
+=MAXA({1,2,3}) => 3
+=MINA({1,2,3}) => 1
+=DEVSQ({1,2,3}) => 2
+=AVEDEV({1,2,3}) => 0.666666666667
+=GEOMEAN({1,2,3}) => 1.81712059283
+=HARMEAN({1,2,3}) => 1.63636363636
+=MEDIAN({1,2,3}) => 2
+=VARA({1,2,3}) => 1
+=STDEVPA({1,2,3}) => 0.816496580928
+=GCD({1,2,3}) => 1
+=LCM({1,2,3}) => 6
+=MULTINOMIAL({1,2,3}) => 60
+=PERCENTOF({1,2,3},{1,2,3}) => 1
+=SUM(-({1,2,3})) => -6
+=ROWS(LINEST({1,2,3},{1,2,3})) => 1
+=COLUMNS(LOGEST({1,2,3},{1,2,3},TRUE,TRUE)) => 1
+=ROWS(TREND({1,2,3},{1,2,3},{1,2,3})) => 1
+=COLUMNS(GROWTH({1,2,3},{1,2,3},{1,2,3})) => 1
+=ROWS(POWER({1,2,3},2)) => 1
+=SUMSQ(A1:B8) => ERR SUMSQ: no numeric values
+=PRODUCT(A1:B8) => 1
+=AVERAGEA(A1:B8) => 0
+=MAXA(A1:B8) => 0
+=MINA(A1:B8) => 0
+=DEVSQ(A1:B8) => ERR DEVSQ: no numeric values
+=AVEDEV(A1:B8) => ERR AVEDEV: no numeric values
+=GEOMEAN(A1:B8) => ERR GEOMEAN: no numeric values
+=HARMEAN(A1:B8) => ERR HARMEAN: no numeric values
+=MEDIAN(A1:B8) => #NUM!
+=VARA(A1:B8) => 0
+=STDEVPA(A1:B8) => 0
+=GCD(A1:B8) => ERR Cannot convert 'N' to a number
+=LCM(A1:B8) => ERR Cannot convert 'N' to a number
+=MULTINOMIAL(A1:B8) => ERR Cannot convert 'N' to a number
+=PERCENTOF(A1:B8,A1:B8) => #DIV/0!
+=SUM(-(A1:B8)) => #VALUE!
+=ROWS(LINEST(A1:B8,A1:B8)) => 1
+=COLUMNS(LOGEST(A1:B8,A1:B8,TRUE,TRUE)) => 1
+=ROWS(TREND(A1:B8,A1:B8,A1:B8)) => 1
+=COLUMNS(GROWTH(A1:B8,A1:B8,A1:B8)) => 1
+=ROWS(POWER(A1:B8,2)) => 1
+=SUMSQ(SEQUENCE(3)) => 14
+=PRODUCT(SEQUENCE(3)) => 6
+=AVERAGEA(SEQUENCE(3)) => 2
+=MAXA(SEQUENCE(3)) => 3
+=MINA(SEQUENCE(3)) => 1
+=DEVSQ(SEQUENCE(3)) => 2
+=AVEDEV(SEQUENCE(3)) => 0.666666666667
+=GEOMEAN(SEQUENCE(3)) => 1.81712059283
+=HARMEAN(SEQUENCE(3)) => 1.63636363636
+=MEDIAN(SEQUENCE(3)) => 2
+=VARA(SEQUENCE(3)) => 1
+=STDEVPA(SEQUENCE(3)) => 0.816496580928
+=GCD(SEQUENCE(3)) => 1
+=LCM(SEQUENCE(3)) => 6
+=MULTINOMIAL(SEQUENCE(3)) => 60
+=PERCENTOF(SEQUENCE(3),SEQUENCE(3)) => 1
+=SUM(-(SEQUENCE(3))) => -6
+=ROWS(LINEST(SEQUENCE(3),SEQUENCE(3))) => 1
+=COLUMNS(LOGEST(SEQUENCE(3),SEQUENCE(3),TRUE,TRUE)) => 1
+=ROWS(TREND(SEQUENCE(3),SEQUENCE(3),SEQUENCE(3))) => 1
+=COLUMNS(GROWTH(SEQUENCE(3),SEQUENCE(3),SEQUENCE(3))) => 1
+=ROWS(POWER(SEQUENCE(3),2)) => 1
+=SUMSQ(-SEQUENCE(3)) => 14
+=PRODUCT(-SEQUENCE(3)) => -6
+=AVERAGEA(-SEQUENCE(3)) => -2
+=MAXA(-SEQUENCE(3)) => -1
+=MINA(-SEQUENCE(3)) => -3
+=DEVSQ(-SEQUENCE(3)) => 2
+=AVEDEV(-SEQUENCE(3)) => 0.666666666667
+=GEOMEAN(-SEQUENCE(3)) => #NUM!
+=HARMEAN(-SEQUENCE(3)) => #NUM!
+=MEDIAN(-SEQUENCE(3)) => -2
+=VARA(-SEQUENCE(3)) => 1
+=STDEVPA(-SEQUENCE(3)) => 0.816496580928
+=GCD(-SEQUENCE(3)) => #NUM!
+=LCM(-SEQUENCE(3)) => #NUM!
+=MULTINOMIAL(-SEQUENCE(3)) => #NUM!
+=PERCENTOF(-SEQUENCE(3),-SEQUENCE(3)) => 1
+=SUM(-(-SEQUENCE(3))) => 6
+=ROWS(LINEST(-SEQUENCE(3),-SEQUENCE(3))) => 1
+=COLUMNS(LOGEST(-SEQUENCE(3),-SEQUENCE(3),TRUE,TRUE)) => 1
+=ROWS(TREND(-SEQUENCE(3),-SEQUENCE(3),-SEQUENCE(3))) => 1
+=COLUMNS(GROWTH(-SEQUENCE(3),-SEQUENCE(3),-SEQUENCE(3))) => 1
+=ROWS(POWER(-SEQUENCE(3),2)) => 1
+=SUMSQ({1,"a",TRUE}) => 1
+=PRODUCT({1,"a",TRUE}) => 1
+=AVERAGEA({1,"a",TRUE}) => 0.666666666667
+=MAXA({1,"a",TRUE}) => 1
+=MINA({1,"a",TRUE}) => 0
+=DEVSQ({1,"a",TRUE}) => 0
+=AVEDEV({1,"a",TRUE}) => 0
+=GEOMEAN({1,"a",TRUE}) => 1
+=HARMEAN({1,"a",TRUE}) => 1
+=MEDIAN({1,"a",TRUE}) => 1
+=VARA({1,"a",TRUE}) => 0.333333333333
+=STDEVPA({1,"a",TRUE}) => 0.471404520791
+=GCD({1,"a",TRUE}) => ERR Cannot convert 'a' to a number
+=LCM({1,"a",TRUE}) => ERR Cannot convert 'a' to a number
+=MULTINOMIAL({1,"a",TRUE}) => ERR Cannot convert 'a' to a number
+=PERCENTOF({1,"a",TRUE},{1,"a",TRUE}) => 1
+=SUM(-({1,"a",TRUE})) => #VALUE!
+=ROWS(LINEST({1,"a",TRUE},{1,"a",TRUE})) => 1
+=COLUMNS(LOGEST({1,"a",TRUE},{1,"a",TRUE},TRUE,TRUE)) => 1
+=ROWS(TREND({1,"a",TRUE},{1,"a",TRUE},{1,"a",TRUE})) => 1
+=COLUMNS(GROWTH({1,"a",TRUE},{1,"a",TRUE},{1,"a",TRUE})) => 1
+=ROWS(POWER({1,"a",TRUE},2)) => 1
+=SUMSQ({1,#N/A}) => #N/A
+=PRODUCT({1,#N/A}) => #N/A
+=AVERAGEA({1,#N/A}) => #N/A
+=MAXA({1,#N/A}) => #N/A
+=MINA({1,#N/A}) => #N/A
+=DEVSQ({1,#N/A}) => #N/A
+=AVEDEV({1,#N/A}) => #N/A
+=GEOMEAN({1,#N/A}) => #N/A
+=HARMEAN({1,#N/A}) => #N/A
+=MEDIAN({1,#N/A}) => #N/A
+=VARA({1,#N/A}) => #N/A
+=STDEVPA({1,#N/A}) => #N/A
+=GCD({1,#N/A}) => #N/A
+=LCM({1,#N/A}) => #N/A
+=MULTINOMIAL({1,#N/A}) => #N/A
+=PERCENTOF({1,#N/A},{1,#N/A}) => #N/A
+=SUM(-({1,#N/A})) => #N/A
+=ROWS(LINEST({1,#N/A},{1,#N/A})) => 1
+=COLUMNS(LOGEST({1,#N/A},{1,#N/A},TRUE,TRUE)) => 1
+=ROWS(TREND({1,#N/A},{1,#N/A},{1,#N/A})) => 1
+=COLUMNS(GROWTH({1,#N/A},{1,#N/A},{1,#N/A})) => 1
+=ROWS(POWER({1,#N/A},2)) => 1
+=SUMSQ(D1:D8*2) => 81600
+=PRODUCT(D1:D8*2) => 1032192000000000
+=AVERAGEA(D1:D8*2) => 90
+=MAXA(D1:D8*2) => 160
+=MINA(D1:D8*2) => 20
+=DEVSQ(D1:D8*2) => 16800
+=AVEDEV(D1:D8*2) => 40
+=GEOMEAN(D1:D8*2) => 75.2870119901
+=HARMEAN(D1:D8*2) => 58.8699080158
+=MEDIAN(D1:D8*2) => 90
+=VARA(D1:D8*2) => 2400
+=STDEVPA(D1:D8*2) => 45.8257569496
+=GCD(D1:D8*2) => 20
+=LCM(D1:D8*2) => 16800
+=MULTINOMIAL(D1:D8*2) => #NUM!
+=PERCENTOF(D1:D8*2,D1:D8*2) => 1
+=SUM(-(D1:D8*2)) => -720
+=ROWS(LINEST(D1:D8*2,D1:D8*2)) => 1
+=COLUMNS(LOGEST(D1:D8*2,D1:D8*2,TRUE,TRUE)) => 1
+=ROWS(TREND(D1:D8*2,D1:D8*2,D1:D8*2)) => 1
+=COLUMNS(GROWTH(D1:D8*2,D1:D8*2,D1:D8*2)) => 1
+=ROWS(POWER(D1:D8*2,2)) => 1
+=SUMSQ(A1:A3&"") => ERR SUMSQ: no numeric values
+=PRODUCT(A1:A3&"") => 1
+=AVERAGEA(A1:A3&"") => 0
+=MAXA(A1:A3&"") => 0
+=MINA(A1:A3&"") => 0
+=DEVSQ(A1:A3&"") => ERR DEVSQ: no numeric values
+=AVEDEV(A1:A3&"") => ERR AVEDEV: no numeric values
+=GEOMEAN(A1:A3&"") => ERR GEOMEAN: no numeric values
+=HARMEAN(A1:A3&"") => ERR HARMEAN: no numeric values
+=MEDIAN(A1:A3&"") => #NUM!
+=VARA(A1:A3&"") => 0
+=STDEVPA(A1:A3&"") => 0
+=GCD(A1:A3&"") => ERR Cannot convert 'N' to a number
+=LCM(A1:A3&"") => ERR Cannot convert 'N' to a number
+=MULTINOMIAL(A1:A3&"") => ERR Cannot convert 'N' to a number
+=PERCENTOF(A1:A3&"",A1:A3&"") => #DIV/0!
+=SUM(-(A1:A3&"")) => #VALUE!
+=ROWS(LINEST(A1:A3&"",A1:A3&"")) => 1
+=COLUMNS(LOGEST(A1:A3&"",A1:A3&"",TRUE,TRUE)) => 1
+=ROWS(TREND(A1:A3&"",A1:A3&"",A1:A3&"")) => 1
+=COLUMNS(GROWTH(A1:A3&"",A1:A3&"",A1:A3&"")) => 1
+=ROWS(POWER(A1:A3&"",2)) => 1

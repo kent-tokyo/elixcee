@@ -772,6 +772,15 @@ fn intersected_cell((c1, r1, c2, r2): (u32, u32, u32, u32), cells: &CellMap) -> 
 }
 
 pub fn evaluate(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
+    // A function that fails because one of its arguments holds an error value
+    // passes that value on, as Excel does.
+    evaluate_expr(expr, cells).or_else(|message| match message.parse::<ExcelError>() {
+        Ok(error) => Ok(Variant::Error(error)),
+        Err(()) => Err(message),
+    })
+}
+
+fn evaluate_expr(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     if references_another_sheet(expr) {
         return Err("cross-sheet formula evaluation requires a workbook context".into());
     }
