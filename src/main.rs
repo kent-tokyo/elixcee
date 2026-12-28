@@ -482,6 +482,43 @@ fn convert_workbook(input: &str, output: &str, sheet: Option<&str>) -> Result<St
 /// `elixcee convert <input> <output>`: between any readable and writable
 /// formats. The direction and the delimiter come from the file
 /// extensions (`.tsv`/`.tab` are tab-separated) unless `--delimiter` is given.
+/// `elixcee decrypt in.xlsx out.xlsx`, the password from `ELIXCEE_PASSWORD`
+/// or the first line of stdin, so it stays out of the process list.
+#[cfg(feature = "decrypt")]
+fn run_decrypt_command(args: &[String]) -> ! {
+    let result = (|| -> Result<(), String> {
+        let [input, output] = args else {
+            return Err("usage: elixcee decrypt <encrypted.xlsx> <out.xlsx>".to_string());
+        };
+        let password = match std::env::var("ELIXCEE_PASSWORD") {
+            Ok(password) => password,
+            Err(_) => {
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| e.to_string())?;
+                line.trim_end_matches(['\r', '\n']).to_string()
+            }
+        };
+        let data = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
+        let plain = elixcee::reader::decrypt_workbook(&data, &password)?;
+        // The plain copy is never written over an existing file.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output)
+            .map_err(|e| format!("{output}: {e}"))?;
+        std::io::Write::write_all(&mut file, &plain).map_err(|e| format!("{output}: {e}"))
+    })();
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn run_convert_command(args: &[String]) -> ! {
     use elixcee::delimited;
     let mut paths: Vec<String> = Vec::new();
@@ -1432,6 +1469,10 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("repair") {
         run_repair_command(&args[2..]);
+    }
+    #[cfg(feature = "decrypt")]
+    if args.get(1).map(String::as_str) == Some("decrypt") {
+        run_decrypt_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("convert") {
         run_convert_command(&args[2..]);

@@ -38,6 +38,8 @@ pub use fast_values::{
 };
 
 mod charts;
+#[cfg(feature = "decrypt")]
+mod decrypt;
 mod features;
 mod fragments;
 mod limits;
@@ -54,6 +56,8 @@ mod tables_text;
 mod workbook;
 mod xml;
 pub(crate) use charts::*;
+#[cfg(feature = "decrypt")]
+pub use decrypt::decrypt_workbook;
 pub use features::*;
 pub(crate) use fragments::*;
 pub(crate) use limits::*;

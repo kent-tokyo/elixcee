@@ -144,6 +144,11 @@ rejected depending on the operation. The browser playground rejects external
 links, PivotTables/PivotCaches, embedded media, threaded comments, slicers,
 and custom XML when lossless preservation is not available.
 
+**Password-protected workbooks**: build with the `decrypt` feature, then
+`ELIXCEE_PASSWORD=... elixcee decrypt locked.xlsx plain.xlsx` (or give the
+password on stdin), or call `elixcee::reader::decrypt_workbook`. AES-encrypted
+`.xlsx`/`.xlsm` only; the integrity checksum is not verified.
+
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
 `.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
 SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk`, `.dif`, Apple Numbers
