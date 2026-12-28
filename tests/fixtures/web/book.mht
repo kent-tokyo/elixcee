@@ -1,0 +1,44 @@
+MIME-Version: 1.0
+X-Document-Type: Workbook
+Content-Type: multipart/related;
+ boundary="----=_NextPart_01"
+
+This is a multipart web archive.
+
+------=_NextPart_01
+Content-Location: file:///C:/x/book.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset="utf-8"
+
+<html xmlns:x=3D"urn:schemas-microsoft-com:office:excel"><head><meta name=
+=3D"Excel Workbook Frameset"><!--[if gte mso 9]><xml>
+<x:ExcelWorkbook><x:ExcelWorksheets>
+<x:ExcelWorksheet><x:Name>=E5=A3=B2=E4=B8=8A</x:Name></x:ExcelWorksheet>
+<x:ExcelWorksheet><x:Name>A &amp; B</x:Name></x:ExcelWorksheet>
+</x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head><frameset></=
+frameset></html>
+------=_NextPart_01
+Content-Location: file:///C:/x/book_files/sheet001.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset="utf-8"
+
+<html><body><table><tr><td>name</td><td>qty</td></tr><tr><td>=E3=82=8A=E3=
+=82=93=E3=81=94</td><td x:num=3D"3">3</td></tr><tr><td colspan=3D2>merged =
+=3D cell</td></tr></table></body></html>
+------=_NextPart_01
+Content-Location: file:///C:/x/book_files/sheet002.htm
+Content-Transfer-Encoding: base64
+Content-Type: text/html; charset="utf-8"
+
+PGh0bWw+PGJvZHk+PHRhYmxlPjx0cj48dGQ+c2Vjb25kIHNoZWV0IHdpdGggYSBsaW5lIGxvbmcg
+ZW5vdWdoIHRoYXQgcXVvdGVkLXByaW50YWJsZSBoYXMgdG8gYnJlYWsgaXQgc29mdGx5IGludG8g
+cGllY2VzPC90ZD48L3RyPjwvdGFibGU+PC9ib2R5PjwvaHRtbD4=
+
+------=_NextPart_01
+Content-Location: file:///C:/x/book_files/tabstrip.htm
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset="utf-8"
+
+<html><body><table><tr><td><a href=3D"sheet001.htm">=E5=A3=B2=E4=B8=8A</a><=
+/td></tr></table></body></html>
+------=_NextPart_01--

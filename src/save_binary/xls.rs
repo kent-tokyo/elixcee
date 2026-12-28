@@ -122,6 +122,22 @@ fn sheet_stream<'a>(
     let mut out = Vec::new();
     bof(&mut out, 0x0010);
 
+    for column in sheet.columns.iter().filter(|c| c.first <= MAX_COLUMNS) {
+        let width = column.width.unwrap_or(8.43).clamp(0.0, 255.0);
+        record(
+            &mut out,
+            0x007D,
+            &words(&[
+                (column.first - 1) as u16,
+                (column.last.min(MAX_COLUMNS) - 1) as u16,
+                (width * 256.0).round() as u16,
+                DEFAULT_XF + column.xf,
+                u16::from(column.hidden) | if column.width.is_some() { 2 } else { 0 },
+                0,
+            ]),
+        );
+    }
+
     // The used range, with the ends one past the last.
     let rows = sheet.cells.keys().map(|&(r, _)| r);
     let cols = sheet.cells.keys().map(|&(_, c)| c);
@@ -135,9 +151,31 @@ fn sheet_stream<'a>(
     ]));
     record(&mut out, 0x0200, &dimensions);
 
+    for (&row, info) in sheet.rows.iter().filter(|&(&row, _)| row <= MAX_ROWS) {
+        let height = (info.height.unwrap_or(15.0).clamp(0.0, 409.0) * 20.0).round() as u16;
+        let mut flags = 0x0100u16;
+        flags |= if info.hidden { 0x20 } else { 0 };
+        flags |= if info.height.is_some() { 0x40 } else { 0 };
+        flags |= if info.xf != 0 { 0x80 } else { 0 };
+        let xf = if info.xf == 0 {
+            15
+        } else {
+            DEFAULT_XF + info.xf
+        };
+        record(
+            &mut out,
+            0x0208,
+            &words(&[(row - 1) as u16, 0, 256, height, 0, 0, flags, xf]),
+        );
+    }
+
     for (&(row, col), &(content, format)) in &sheet.cells {
         let xf = DEFAULT_XF + format;
         let mut body = words(&[(row - 1) as u16, (col - 1) as u16, xf]);
+        let Some(content) = content else {
+            record(&mut out, 0x0201, &body);
+            continue;
+        };
         let tokens = content
             .formula
             .as_deref()
@@ -244,13 +282,51 @@ fn error_code(text: &str) -> u8 {
     }
 }
 
+/// The colors of the workbook's cell formats, as palette indices from 8.
+struct Palette(Vec<[u8; 3]>);
+
+impl Palette {
+    const SIZE: usize = 56;
+
+    fn of(book: &Book<'_>) -> Self {
+        let mut colors = Vec::new();
+        for (_, style) in &book.xfs {
+            let edges = style.borders.iter().map(|edge| edge.color);
+            for color in edges.chain([style.font.color, style.fill]).flatten() {
+                if colors.len() < Self::SIZE && !colors.contains(&color) {
+                    colors.push(color);
+                }
+            }
+        }
+        Self(colors)
+    }
+
+    /// The index of `color`, or of the nearest one kept; `automatic` if none.
+    fn index(&self, color: Option<[u8; 3]>, automatic: u16) -> u16 {
+        let Some(color) = color else {
+            return automatic;
+        };
+        let distance = |other: &[u8; 3]| -> u32 {
+            (0..3)
+                .map(|n| u32::from(color[n].abs_diff(other[n])).pow(2))
+                .sum()
+        };
+        (0..self.0.len())
+            .min_by_key(|&n| distance(&self.0[n]))
+            .map_or(automatic, |n| 8 + n as u16)
+    }
+}
+
 /// The globals substream up to the sheet list.
-fn globals_head(book: &Book<'_>) -> Result<Vec<u8>, String> {
-    if book.formats.len() + usize::from(DEFAULT_XF) >= MAX_XF {
-        return Err("too many number formats for .xls".to_string());
+fn globals_head(book: &Book<'_>, template: bool) -> Result<Vec<u8>, String> {
+    if book.xfs.len() + usize::from(DEFAULT_XF) >= MAX_XF {
+        return Err("too many cell formats for .xls".to_string());
     }
     let mut out = Vec::new();
     bof(&mut out, 0x0005);
+    if template {
+        record(&mut out, 0x0060, &[]);
+    }
     record(&mut out, 0x0042, &words(&[1200])); // UTF-16
     // Window position and size, flags, active and first tab, selected tabs,
     // tab bar ratio.
@@ -262,13 +338,41 @@ fn globals_head(book: &Book<'_>) -> Result<Vec<u8>, String> {
     );
     record(&mut out, 0x0022, &words(&[u16::from(book.date1904)]));
 
-    // Five fonts, as Excel writes (index 4 is skipped): 11pt Calibri.
-    let mut font = words(&[220, 0, 0x7FFF, 400, 0]);
-    font.extend_from_slice(&[0, 2, 0, 0]);
-    short_string(&mut font, "Calibri");
-    for _ in 0..5 {
-        record(&mut out, 0x0031, &font);
+    let palette = Palette::of(book);
+    let default = book.xfs[0].1.font.clone();
+    let mut fonts = vec![default.clone()];
+    for (_, style) in &book.xfs {
+        if !fonts.contains(&style.font) {
+            fonts.push(style.font.clone());
+        }
     }
+    let font_record = |font: &crate::reader::Font| {
+        let flags = u16::from(font.italic) << 1 | u16::from(font.strike) << 3;
+        let mut body = words(&[
+            font.height,
+            flags,
+            palette.index(font.color, 0x7FFF),
+            if font.bold { 700 } else { 400 },
+            0,
+        ]);
+        body.extend_from_slice(&[u8::from(font.underline), 2, 0, 0]);
+        short_string(&mut body, &font.name);
+        body
+    };
+    // Five fonts first, as Excel writes; index 4 is skipped, so the next
+    // one is 6.
+    for _ in 0..5 {
+        record(&mut out, 0x0031, &font_record(&default));
+    }
+    for font in &fonts[1..] {
+        record(&mut out, 0x0031, &font_record(font));
+    }
+    let font_index = |font: &crate::reader::Font| -> u16 {
+        match fonts.iter().position(|f| f == font) {
+            Some(0) | None => 0,
+            Some(n) => n as u16 + 4 + u16::from(n + 4 >= 4),
+        }
+    };
 
     for (n, code) in book.formats.iter().enumerate() {
         let units: Vec<u16> = code.encode_utf16().take(255).collect();
@@ -278,37 +382,74 @@ fn globals_head(book: &Book<'_>) -> Result<Vec<u8>, String> {
         record(&mut out, 0x041E, &body);
     }
 
-    // Font, number format, protection and parent, alignment (bottom),
-    // rotation, indent, which attributes apply, borders and fill.
-    let xf = |format: u16, flags: u16, used: u8| {
-        let mut body = words(&[0, format, flags]);
-        body.extend_from_slice(&[0x20, 0, 0, used]);
-        put_u32(&mut body, 0);
-        put_u32(&mut body, 0);
-        body.extend(words(&[0x20C0]));
+    // Font, number format, protection and parent, alignment, rotation,
+    // indent, which attributes apply, borders and fill.
+    let xf = |font: u16, format: u16, flags: u16, used: u8, style: &CellFormat| {
+        let align = style.horizontal | u8::from(style.wrap) << 3 | style.vertical.unwrap_or(2) << 4;
+        let mut body = words(&[font, format, flags]);
+        body.extend_from_slice(&[align, 0, style.indent, used]);
+        let [left, right, top, bottom] = style.borders;
+        let color = |edge: crate::reader::Edge| {
+            u32::from(if edge.line == 0 {
+                0
+            } else {
+                palette.index(edge.color, 64)
+            })
+        };
+        put_u32(
+            &mut body,
+            u32::from(left.line)
+                | u32::from(right.line) << 4
+                | u32::from(top.line) << 8
+                | u32::from(bottom.line) << 12
+                | color(left) << 16
+                | color(right) << 23,
+        );
+        let pattern = u32::from(style.fill.is_some());
+        put_u32(&mut body, color(top) | color(bottom) << 7 | pattern << 26);
+        let fore = palette.index(style.fill, 64);
+        body.extend(words(&[fore | 65 << 7]));
         body
     };
+    let plain = CellFormat::default();
     for n in 0..DEFAULT_XF {
         record(
             &mut out,
             0x00E0,
-            &xf(0, 0xFFF5, if n == 0 { 0 } else { 0xF4 }),
+            &xf(0, 0, 0xFFF5, if n == 0 { 0 } else { 0xF4 }, &plain),
         );
     }
-    record(&mut out, 0x00E0, &xf(0, 0x0001, 0));
-    for n in 0..book.formats.len() {
+    for (format, style) in &book.xfs {
+        let number = match *format {
+            0 => 0,
+            n => FIRST_CUSTOM_FORMAT + n - 1,
+        };
+        // Which of the attributes differ from the Normal style.
+        let used = u8::from(*format != 0) << 2
+            | u8::from(style.font != default) << 3
+            | u8::from(style.horizontal != 0 || style.vertical.is_some() || style.wrap) << 4
+            | u8::from(style.borders != plain.borders) << 5
+            | u8::from(style.fill.is_some()) << 6;
         record(
             &mut out,
             0x00E0,
-            &xf(FIRST_CUSTOM_FORMAT + n as u16, 0x0001, 0x04),
+            &xf(font_index(&style.font), number, 0x0001, used, style),
         );
     }
     // The built-in Normal style.
     record(&mut out, 0x0293, &[0, 0x80, 0, 0xFF]);
+    if !palette.0.is_empty() {
+        let mut body = words(&[Palette::SIZE as u16]);
+        for n in 0..Palette::SIZE {
+            let [r, g, b] = palette.0.get(n).copied().unwrap_or([0xFF; 3]);
+            body.extend_from_slice(&[r, g, b, 0]);
+        }
+        record(&mut out, 0x0092, &body);
+    }
     Ok(out)
 }
 
-pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
+pub(super) fn workbook_bytes(book: &Book<'_>, template: bool) -> Result<Vec<u8>, String> {
     for sheet in &book.sheets {
         check_size(sheet)?;
     }
@@ -330,6 +471,26 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
         })
         .collect();
 
+    // Names are encoded first: they may add sheet spans.
+    let mut defined = Vec::new();
+    for (name, local, text) in &book.names {
+        let Some(rgce) = formula::encode_name(Biff::Biff8, text, &names, &mut extern_sheets) else {
+            continue;
+        };
+        let units: Vec<u16> = name.encode_utf16().collect();
+        if units.len() > 255 {
+            continue;
+        }
+        let mut body = words(&[0]);
+        body.extend_from_slice(&[0, units.len() as u8]);
+        let tab = local.map_or(0, |n| n as u16 + 1);
+        body.extend(words(&[rgce.len() as u16, 0, tab]));
+        body.extend_from_slice(&[0, 0, 0, 0, 1]);
+        body.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        body.extend_from_slice(&rgce);
+        defined.push(body);
+    }
+
     // What follows the sheet list.
     let mut tail = Vec::new();
     if !extern_sheets.is_empty() {
@@ -345,6 +506,9 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
             record(&mut tail, if n == 0 { 0x0017 } else { CONTINUE }, chunk);
         }
     }
+    for body in &defined {
+        record(&mut tail, 0x0018, body);
+    }
     let mut table = Continued {
         kind: 0x00FC,
         body: Vec::new(),
@@ -357,7 +521,7 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
     table.flush(&mut tail);
     record(&mut tail, EOF, &[]);
 
-    let mut out = globals_head(book)?;
+    let mut out = globals_head(book, template)?;
     // Each BOUNDSHEET holds its sheet's position, after all the globals.
     let list_length: usize = names
         .iter()

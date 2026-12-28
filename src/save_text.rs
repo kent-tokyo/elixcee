@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 use crate::reader::SheetCell;
 
+mod tables;
+
 /// The largest rectangle (rows × columns) a text output spells out.
 const MAX_GRID: u64 = 50_000_000;
 
@@ -17,6 +19,12 @@ pub(super) enum TextFormat {
     Delimited(char),
     Html,
     SpreadsheetMl,
+    Json,
+    JsonLines,
+    Markdown,
+    Dbf,
+    Slk,
+    Dif,
 }
 
 impl TextFormat {
@@ -30,6 +38,12 @@ impl TextFormat {
             "tsv" | "tab" => Self::Delimited('\t'),
             "html" | "htm" => Self::Html,
             "xml" => Self::SpreadsheetMl,
+            "json" => Self::Json,
+            "jsonl" | "ndjson" => Self::JsonLines,
+            "md" | "markdown" => Self::Markdown,
+            "dbf" => Self::Dbf,
+            "slk" => Self::Slk,
+            "dif" => Self::Dif,
             _ => return None,
         })
     }
@@ -44,6 +58,15 @@ pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<
         }
         TextFormat::Html => html(vm, &Sheet::collect(vm, &vm.active_sheet)?),
         TextFormat::SpreadsheetMl => spreadsheetml(vm)?,
+        TextFormat::Json => json(vm)?,
+        TextFormat::JsonLines => json_lines(&Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::Markdown => markdown(vm)?,
+        TextFormat::Slk => tables::slk(&Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::Dif => tables::dif(&Sheet::collect(vm, &vm.active_sheet)?),
+        TextFormat::Dbf => {
+            let data = tables::dbf(&Sheet::collect(vm, &vm.active_sheet)?)?;
+            return replace_output(path, &data);
+        }
     };
     replace_output(path, text.as_bytes())
 }
@@ -199,6 +222,159 @@ fn html(vm: &Vm, sheet: &Sheet) -> String {
     }
     out.push_str("</table>\n</body>\n</html>\n");
     out
+}
+
+impl Sheet {
+    /// The last row and column that hold a cell.
+    fn extent(&self) -> (u32, u32) {
+        self.cells
+            .keys()
+            .fold((0, 0), |(rows, cols), &(r, c)| (rows.max(r), cols.max(c)))
+    }
+
+    /// A cell as plain text, a date in ISO form.
+    fn text(&self, position: (u32, u32)) -> Option<String> {
+        Some(match self.cells.get(&position)? {
+            SheetCell::Str(s) => s.to_string(),
+            SheetCell::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            SheetCell::Error(e) => e.as_str().to_string(),
+            number => self
+                .date(position)
+                .map(|date| date.replace('T', " "))
+                .or_else(|| number_text(number))?,
+        })
+    }
+
+    fn json_value(&self, position: (u32, u32), out: &mut String) {
+        match self.cells.get(&position) {
+            None => out.push_str("null"),
+            Some(SheetCell::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+            Some(cell @ (SheetCell::Integer(_) | SheetCell::Float(_))) => {
+                match (self.date(position), number_text(cell)) {
+                    (Some(date), _) => json_string(&date, out),
+                    (None, Some(number)) => out.push_str(&number),
+                    (None, None) => out.push_str("null"),
+                }
+            }
+            Some(_) => match self.text(position) {
+                Some(text) => json_string(&text, out),
+                None => out.push_str("null"),
+            },
+        }
+    }
+}
+
+fn json_string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Every sheet, each as an array of rows.
+fn json(vm: &Vm) -> Result<String, String> {
+    let mut out = String::from("{");
+    for (n, key) in vm.xl.sheet_order.iter().enumerate() {
+        let sheet = Sheet::collect(vm, key)?;
+        out.push_str(if n == 0 { "\n" } else { ",\n" });
+        json_string(&vm.sheet_display_name(key), &mut out);
+        out.push_str(": [");
+        let (rows, cols) = sheet.extent();
+        for row in 1..=rows {
+            out.push_str(if row == 1 { "\n  [" } else { ",\n  [" });
+            for col in 1..=cols {
+                if col > 1 {
+                    out.push(',');
+                }
+                sheet.json_value((row, col), &mut out);
+            }
+            out.push(']');
+        }
+        out.push_str(if rows == 0 { "]" } else { "\n]" });
+    }
+    out.push_str("\n}\n");
+    Ok(out)
+}
+
+/// One object per row under the first one, keyed by the first row. A blank
+/// or repeated heading is replaced, so no value is lost.
+fn json_lines(sheet: &Sheet) -> String {
+    let (rows, cols) = sheet.extent();
+    let mut keys: Vec<String> = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    for col in 1..=cols {
+        let base = sheet
+            .text((1, col))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| crate::a1::column_letters(col));
+        let mut key = base.clone();
+        let mut n = 2;
+        while !used.insert(key.clone()) {
+            key = format!("{base}_{n}");
+            n += 1;
+        }
+        keys.push(key);
+    }
+    let mut out = String::new();
+    for row in 2..=rows {
+        out.push('{');
+        for (col, key) in (1..=cols).zip(&keys) {
+            if col > 1 {
+                out.push(',');
+            }
+            json_string(key, &mut out);
+            out.push(':');
+            sheet.json_value((row, col), &mut out);
+        }
+        out.push_str("}\n");
+    }
+    out
+}
+
+/// Every sheet as a table under its name, the first row as the header.
+fn markdown(vm: &Vm) -> Result<String, String> {
+    let mut out = String::new();
+    for key in &vm.xl.sheet_order {
+        let sheet = Sheet::collect(vm, key)?;
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("## {}\n\n", vm.sheet_display_name(key)));
+        let (rows, cols) = sheet.extent();
+        for row in 1..=rows {
+            out.push('|');
+            for col in 1..=cols {
+                let text = sheet.text((row, col)).unwrap_or_default();
+                let start = text.len() - text.trim_start_matches(' ').len();
+                let end = text.trim_end_matches(' ').len().max(start);
+                let (lead, tail) = ("&#32;".repeat(start), "&#32;".repeat(text.len() - end));
+                let text = text[start..end]
+                    .replace('\\', "\\\\")
+                    .replace("&#32;", "\\&#32;")
+                    .replace('|', "\\|")
+                    .replace("<br", "\\<br")
+                    .replace("\r\n", "<br>")
+                    .replace(['\r', '\n'], "<br>");
+                out.push_str(&format!(" {lead}{text}{tail} |"));
+            }
+            out.push('\n');
+            if row == 1 {
+                out.push('|');
+                out.push_str(&" --- |".repeat(cols as usize));
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn spreadsheetml(vm: &Vm) -> Result<String, String> {

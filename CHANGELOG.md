@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- Read Apple Numbers (`.numbers`) documents: values, dates, durations and
+  merged ranges, one worksheet per table.
+- Read web archives (`.mht`, `.mhtml`), WPS Office `.et`/`.ett` and Gnumeric
+  `.gnumeric` workbooks.
+- Read and write `.json`, JSON Lines (`.jsonl`, `.ndjson`) and Markdown tables
+  (`.md`, `.markdown`). Output holds cached values.
+- Write dBASE `.dbf`, SYLK `.slk`, `.dif` (values of the active sheet) and
+  Excel 97-2003 `.xlt` templates.
+- `.xls` and `.xlsb` output keeps fonts, solid fills, borders, alignment,
+  column widths, row heights, hidden rows and columns, and defined names.
+- MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
+  `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
+
 ### Fixed
 - VBA `Format` with a named number format (`currency`, `fixed`, `standard`,
   `percent`, `scientific`, `yes/no`, `true/false`, `on/off`) returned the bare

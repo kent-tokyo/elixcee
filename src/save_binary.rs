@@ -1,7 +1,8 @@
 //! Binary workbook output: `.xlsb` and Excel 97-2003 `.xls`.
 //!
-//! Values, formulas, number formats, merged ranges and sheet visibility are
-//! written. A formula with no token form here (defined names, structured or
+//! Values, formulas, cell formats (font, solid fill, borders, alignment,
+//! number format), column widths, row heights, hidden rows and columns,
+//! merged ranges, defined names and sheet visibility are written. A formula with no token form here (defined names, structured or
 //! external references, array constants, functions newer than the built-in
 //! table) is left out and its cached value kept. An `.xls` sheet ends at row
 //! 65,536 and column IV; a workbook with more is refused.
@@ -9,9 +10,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
+use crate::reader::CellFormat;
 
 mod cfb;
 mod formula;
+#[cfg(not(target_family = "wasm"))]
+mod layout;
 mod xls;
 mod xlsb;
 
@@ -23,13 +27,23 @@ fn has_extension(path: &str, extension: &str) -> bool {
 }
 
 pub(super) fn is_binary_workbook_path(path: &str) -> bool {
-    has_extension(path, "xlsb") || has_extension(path, "xls")
+    ["xlsb", "xls", "xlt"]
+        .iter()
+        .any(|known| has_extension(path, known))
 }
 
 pub(super) fn save_binary_impl(vm: &Vm, path: &str) -> Result<(), String> {
-    let book = Book::from_vm(vm)?;
-    let data = if has_extension(path, "xls") {
-        xls::workbook_bytes(&book)?
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+    let mut book = Book::from_vm(vm)?;
+    // Styles and layout are what the `.xlsx` writer would save; a workbook it
+    // cannot write keeps its values.
+    #[cfg(not(target_family = "wasm"))]
+    if let Ok(layout) = layout::Layout::of(vm) {
+        book.apply(layout);
+    }
+    let template = has_extension(path, "xlt");
+    let data = if template || has_extension(path, "xls") {
+        xls::workbook_bytes(&book, template)?
     } else {
         xlsb::workbook_bytes(&book)?
     };
@@ -44,17 +58,29 @@ const MAX_MERGE_CELLS: u64 = 1_000_000;
 struct Book<'a> {
     sheets: Vec<Sheet<'a>>,
     date1904: bool,
-    /// Number format codes; cell format `n + 1` uses `formats[n]`, and cell
-    /// format 0 is General.
+    /// Number format codes; number format `n + 1` is `formats[n]`, and 0 is
+    /// General.
     formats: Vec<String>,
+    /// The cell formats cells point at: a number format and a style. The
+    /// first is the default.
+    xfs: Vec<(u16, CellFormat)>,
+    /// Defined names with the text they stand for, and the sheet a local
+    /// one belongs to.
+    names: Vec<(String, Option<usize>, String)>,
 }
 
 struct Sheet<'a> {
     name: String,
     /// 0 visible, 1 hidden, 2 very hidden.
     state: u32,
-    /// By 1-based `(row, column)`, with each cell's format index.
-    cells: BTreeMap<(u32, u32), (&'a vm::CellContent, u16)>,
+    /// By 1-based `(row, column)`, with each cell's index into `Book::xfs`.
+    /// A cell with no content has only a style.
+    cells: BTreeMap<(u32, u32), (Option<&'a vm::CellContent>, u16)>,
+    /// 1-based `(first, last)` columns with their width in characters,
+    /// whether hidden, and cell format.
+    columns: Vec<Column>,
+    /// Rows with a height, hidden flag or cell format of their own.
+    rows: BTreeMap<u32, Row>,
     merges: Vec<((u32, u32), (u32, u32))>,
 }
 
@@ -97,7 +123,7 @@ impl<'a> Book<'a> {
                         }
                         _ => 0,
                     };
-                    cells.insert(*position, (content, format));
+                    cells.insert(*position, (Some(content), format));
                 }
             }
             let merges = vm
@@ -126,15 +152,22 @@ impl<'a> Book<'a> {
                 },
                 cells,
                 merges,
+                columns: Vec::new(),
+                rows: BTreeMap::new(),
             });
         }
         if sheets.is_empty() {
             return Err("the workbook has no sheets".to_string());
         }
+        let xfs = (0..=formats.len() as u16)
+            .map(|format| (format, CellFormat::default()))
+            .collect();
         Ok(Book {
             sheets,
             date1904: vm.workbook_date1904(),
             formats,
+            xfs,
+            names: Vec::new(),
         })
     }
 
@@ -142,6 +175,23 @@ impl<'a> Book<'a> {
     fn active_sheet(&self) -> usize {
         self.sheets.iter().position(|s| s.state == 0).unwrap_or(0)
     }
+}
+
+#[derive(Clone, Copy)]
+struct Column {
+    first: u32,
+    last: u32,
+    width: Option<f64>,
+    hidden: bool,
+    xf: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Row {
+    /// In points.
+    height: Option<f64>,
+    hidden: bool,
+    xf: u16,
 }
 
 #[cfg(test)]

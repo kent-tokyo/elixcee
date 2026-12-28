@@ -204,6 +204,26 @@ pub(super) fn encode(
     sheets: &[&str],
     extern_sheets: &mut Vec<Span>,
 ) -> Option<Vec<u8>> {
+    encode_as(biff, formula, sheets, extern_sheets, Class::Value)
+}
+
+/// As [`encode`], for what a defined name stands for.
+pub(super) fn encode_name(
+    biff: Biff,
+    formula: &str,
+    sheets: &[&str],
+    extern_sheets: &mut Vec<Span>,
+) -> Option<Vec<u8>> {
+    encode_as(biff, formula, sheets, extern_sheets, Class::Reference)
+}
+
+fn encode_as(
+    biff: Biff,
+    formula: &str,
+    sheets: &[&str],
+    extern_sheets: &mut Vec<Span>,
+    class: Class,
+) -> Option<Vec<u8>> {
     let body = formula.strip_prefix('=').unwrap_or(formula);
     if body.len() > MAX_CHARS {
         return None;
@@ -230,7 +250,7 @@ pub(super) fn encode(
         out,
         extern_sheets,
     };
-    emit(&node, Class::Value, false, &mut tokens)?;
+    emit(&node, class, false, &mut tokens)?;
     out = tokens.out;
     (biff == Biff::Xlsb || out.len() <= BIFF8_MAX_TOKENS).then_some(out)
 }

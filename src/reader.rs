@@ -20,6 +20,9 @@ pub(crate) mod biff_ftab;
 mod cfb;
 pub(crate) mod fast_values;
 mod foreign;
+mod gnumeric;
+mod json_markdown;
+mod mhtml;
 mod ptg;
 mod xls;
 mod xlsb;
@@ -39,9 +42,11 @@ mod features;
 mod fragments;
 mod limits;
 mod model;
+mod numbers;
 mod ods;
 mod options;
 mod raw_zip;
+mod rich_styles;
 mod sheet;
 mod styles;
 mod tables;
@@ -56,6 +61,7 @@ pub use model::*;
 pub(crate) use ods::*;
 pub use options::*;
 pub(crate) use raw_zip::*;
+pub(crate) use rich_styles::*;
 pub(crate) use sheet::*;
 pub use styles::*;
 pub use tables::*;
@@ -100,6 +106,15 @@ pub fn read_workbook_with_options(
     let ods = is(&ODS_EXTENSIONS);
     let delimited = is(&DELIMITED_EXTENSIONS);
     // Table formats are read by their name: a `.dbf` has no text to judge.
+    if is(&["json"]) {
+        return json_markdown::read_json(path, options);
+    }
+    if is(&["jsonl", "ndjson"]) {
+        return json_markdown::read_json_lines(path, options);
+    }
+    if is(&["md", "markdown"]) {
+        return json_markdown::read_markdown(path, options);
+    }
     if is(&["dbf"]) {
         return tables_text::read_dbf(path, options);
     }
@@ -109,7 +124,13 @@ pub fn read_workbook_with_options(
     if is(&["dif"]) {
         return tables_text::read_dif(path, options);
     }
-    if !ooxml && !ods && !delimited && !is(&SNIFFED_EXTENSIONS) && !is(&BINARY_EXTENSIONS) {
+    if !ooxml
+        && !ods
+        && !delimited
+        && !is(&["numbers"])
+        && !is(&SNIFFED_EXTENSIONS)
+        && !is(&BINARY_EXTENSIONS)
+    {
         return Err(unsupported_input_extension());
     }
     // An OOXML or OpenDocument package that is a ZIP file is read as named,
@@ -129,6 +150,9 @@ pub fn read_workbook_with_options(
         foreign::SourceFormat::FlatOds => read_flat_ods(path, options),
         foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
         foreign::SourceFormat::Xls => xls::read_xls(path, options),
+        foreign::SourceFormat::Numbers => numbers::read_numbers(path, options),
+        foreign::SourceFormat::Mhtml => mhtml::read_mhtml(path, options),
+        foreign::SourceFormat::Gnumeric => gnumeric::read_gnumeric(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text if delimited => foreign::read_delimited(path, options),
@@ -138,9 +162,9 @@ pub fn read_workbook_with_options(
 
 pub(crate) const OOXML_EXTENSIONS: [&str; 5] = ["xlsx", "xlsm", "xltx", "xltm", "xlam"];
 const ODS_EXTENSIONS: [&str; 2] = ["ods", "ots"];
-const BINARY_EXTENSIONS: [&str; 4] = ["xls", "xlsb", "xlt", "xla"];
+const BINARY_EXTENSIONS: [&str; 6] = ["xls", "xlsb", "xlt", "xla", "et", "ett"];
 const DELIMITED_EXTENSIONS: [&str; 4] = ["csv", "tsv", "tab", "txt"];
-const SNIFFED_EXTENSIONS: [&str; 4] = ["fods", "html", "htm", "xml"];
+const SNIFFED_EXTENSIONS: [&str; 7] = ["fods", "html", "htm", "xml", "mht", "mhtml", "gnumeric"];
 
 pub(crate) fn has_ooxml_extension(path: &str) -> bool {
     std::path::Path::new(path)
@@ -175,7 +199,7 @@ fn is_binary_path(path: &str) -> bool {
 
 pub(crate) fn unsupported_input_extension() -> String {
     "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
-     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .dbf, .slk, or .dif"
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .mht, .mhtml, .et, .ett, .gnumeric, .numbers, .json, .jsonl, .ndjson, .md, .markdown, .dbf, .slk, or .dif"
         .to_string()
 }
 

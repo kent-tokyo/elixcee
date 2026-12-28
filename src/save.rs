@@ -72,17 +72,21 @@ pub(super) fn validate_output_extension(path: &str) -> Result<(), String> {
                 || extension.eq_ignore_ascii_case("fods")
                 || extension.eq_ignore_ascii_case("xlsb")
                 || extension.eq_ignore_ascii_case("xls")
+                || extension.eq_ignore_ascii_case("xlt")
                 || (cfg!(not(target_family = "wasm"))
-                    && ["csv", "tsv", "tab", "txt", "html", "htm", "xml"]
-                        .iter()
-                        .any(|known| extension.eq_ignore_ascii_case(known)))
+                    && [
+                        "csv", "tsv", "tab", "txt", "html", "htm", "xml", "json", "jsonl",
+                        "ndjson", "md", "markdown", "dbf", "slk", "dif",
+                    ]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known)))
         })
         .unwrap_or(false);
     if supported {
         Ok(())
     } else {
         Err(
-            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .xls, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, or .xml"
+            "unsupported output extension; use .xlsx, .xlsm, .xltx, .xltm, .xlsb, .xls, .xlt, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .json, .jsonl, .ndjson, .md, .markdown, .dbf, .slk, or .dif"
                 .to_string(),
         )
     }

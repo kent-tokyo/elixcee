@@ -756,6 +756,13 @@ pub(super) fn xlsx_workbook_date1904(xml: &str) -> bool {
     false
 }
 
+/// Whether the source keeps formulas without their results (Gnumeric), so a
+/// loaded workbook has to be recalculated to have any.
+#[doc(hidden)]
+pub fn lacks_cached_values(path: &str) -> bool {
+    lacks_ooxml_parts(path) && matches!(foreign::detect(path), Ok(foreign::SourceFormat::Gnumeric))
+}
+
 /// Read the workbook-level date system without exposing the internal XML
 /// parser to the VM. ODS and missing workbook parts use the 1900 default.
 #[allow(dead_code)]

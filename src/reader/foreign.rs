@@ -27,6 +27,12 @@ pub(crate) enum SourceFormat {
     Xlsb,
     /// An Excel 97–2003 OLE compound file with a `Workbook`/`Book` stream.
     Xls,
+    /// An Apple Numbers document (`Index/*.iwa`).
+    Numbers,
+    /// A MIME web archive (`.mht`).
+    Mhtml,
+    /// Gnumeric XML, gzip-compressed or not.
+    Gnumeric,
     Html,
     SpreadsheetMl,
     /// Delimited text (CSV/TSV).
@@ -76,6 +82,9 @@ fn describe(format: SourceFormat) -> &'static str {
         SourceFormat::FlatOds => "a flat OpenDocument (.fods) spreadsheet",
         SourceFormat::Xlsb => "a binary (.xlsb) workbook",
         SourceFormat::Xls => "an Excel 97-2003 (.xls) workbook",
+        SourceFormat::Numbers => "an Apple Numbers document",
+        SourceFormat::Mhtml => "a web archive (.mht)",
+        SourceFormat::Gnumeric => "a Gnumeric workbook",
         SourceFormat::Html => "an HTML table",
         SourceFormat::SpreadsheetMl => "an XML Spreadsheet 2003 file",
         SourceFormat::Text => "a delimited text (CSV/TSV) file",
@@ -125,8 +134,19 @@ pub(crate) fn detect(path: &str) -> Result<SourceFormat, String> {
              open it in Excel and save it as .xlsx"
         ));
     }
+    if head.starts_with(&[0x1F, 0x8B]) {
+        return Ok(SourceFormat::Gnumeric);
+    }
     let text = decode_head(&head);
     let lower = text.trim_start().to_ascii_lowercase();
+    if lower.starts_with("mime-version:")
+        || lower.starts_with("content-type:") && lower.contains("multipart/related")
+    {
+        return Ok(SourceFormat::Mhtml);
+    }
+    if lower.starts_with("<?xml") && lower.contains("<gnm:workbook") {
+        return Ok(SourceFormat::Gnumeric);
+    }
     if lower.starts_with("<?xml") || lower.starts_with("<workbook") {
         if lower.contains("<office:document")
             && lower.contains("application/vnd.oasis.opendocument.spreadsheet")
@@ -177,6 +197,9 @@ fn zip_format<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> Option<SourceForm
             format = Some(SourceFormat::Xlsb);
         } else if name == "content.xml" && format.is_none() {
             format = Some(SourceFormat::Ods);
+        } else if (name == "Index/Document.iwa" || name.ends_with("Index.zip")) && format.is_none()
+        {
+            format = Some(SourceFormat::Numbers);
         }
     }
     format
@@ -234,7 +257,7 @@ fn has_utf16_bom(bytes: &[u8]) -> bool {
 }
 
 /// The start of a text file, decoded leniently, only to look at its markup.
-fn decode_head(head: &[u8]) -> String {
+pub(super) fn decode_head(head: &[u8]) -> String {
     if has_utf16_bom(head) {
         return decode_utf16(head).unwrap_or_default();
     }
@@ -364,7 +387,7 @@ pub(super) fn sheet_name_from_path(path: &str) -> String {
 
 /// A text value as Excel types it on import: a plain number (not one with
 /// a leading zero such as a code `00123`), TRUE/FALSE, or text.
-fn typed_text_cell(text: &str) -> Option<SheetCell> {
+pub(super) fn typed_text_cell(text: &str) -> Option<SheetCell> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -550,7 +573,7 @@ pub(crate) fn read_html(path: &str, options: &ReadOptions) -> Result<Vec<Workboo
 }
 
 /// `<meta charset="...">` or `content="text/html; charset=..."`.
-fn html_charset(head: &str) -> Option<String> {
+pub(super) fn html_charset(head: &str) -> Option<String> {
     let lower = head.to_ascii_lowercase();
     let at = lower.find("charset=")? + "charset=".len();
     let rest = &head[at..];
@@ -576,7 +599,7 @@ struct OpenCell {
 /// Every `<tr>` of the document's tables, one after another on one sheet,
 /// as Excel lays them out when it opens an HTML file.
 #[allow(clippy::type_complexity)]
-fn parse_html_tables(
+pub(super) fn parse_html_tables(
     html: &str,
     budget: &ReadBudget,
 ) -> Result<

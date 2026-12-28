@@ -54,7 +54,7 @@ Other MCP clients use the same command and arguments.
 | `recalculate` | Recalculate every formula, including dynamic-array spills |
 | `run_vba` | Run a VBA Sub against a workbook in elixcee's sandboxed VM; returns messages, skipped statements and changed cells |
 | `check_vba` | Static check of VBA source without running it |
-| `save_workbook` | Save to `.xlsx`, `.xlsm`, `.ods`, `.ots` or `.fods`; refuses to replace a file unless `overwrite` is true |
+| `save_workbook` | Save to `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.ots`, `.fods`, `.xlt`, or values only to `.csv`, `.tsv`, `.html`, `.xml`, `.json`, `.jsonl`, `.md`, `.dbf`, `.slk` or `.dif`; refuses to replace a file unless `overwrite` is true |
 | `close_workbook` | Forget an open workbook without saving |
 | `validate_workbook` | Find the structural problems that make Excel offer to repair a file |
 

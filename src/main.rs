@@ -574,9 +574,29 @@ fn run_convert_command(args: &[String]) -> ! {
         decimal,
         thousands,
     };
+    // Gnumeric keeps no formula results: calculate them in a temporary .xlsx
+    // before writing text, which holds values only.
+    let calculated = (delimited::is_text_path(&output)
+        && elixcee::reader::lacks_cached_values(&input))
+    .then(|| {
+        std::env::temp_dir()
+            .join(format!("elixcee-convert-{}.xlsx", process::id()))
+            .to_string_lossy()
+            .into_owned()
+    });
     let result = if delimited::is_text_path(&output) {
-        delimited::xlsx_to_delimited(&input, &output, sheet.as_deref(), &options(&output))
-            .map(|rows| format!("{rows} row(s)"))
+        let source = match &calculated {
+            Some(temporary) => convert_workbook(&input, temporary, None).map(|_| temporary),
+            None => Ok(&input),
+        };
+        let written = source.and_then(|source| {
+            delimited::xlsx_to_delimited(source, &output, sheet.as_deref(), &options(&output))
+                .map(|rows| format!("{rows} row(s)"))
+        });
+        if let Some(temporary) = &calculated {
+            let _ = std::fs::remove_file(temporary);
+        }
+        written
     } else if text_input && xlsx_output {
         if sheet.is_some() {
             die("--sheet applies to workbook input only");
