@@ -143,8 +143,9 @@ and custom XML when lossless preservation is not available.
 
 **Input formats**: `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlam`, `.xls`/`.xlt`/`.xla`,
 `.xlsb`, `.ods`/`.ots`/`.fods`, `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and
-SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk`, `.dif` and Apple Numbers
-`.numbers`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.xls`/`.ods`/`.ots`/`.fods`,
+SpreadsheetML 2003 `.xml`, dBASE `.dbf`, SYLK `.slk`, `.dif`, Apple Numbers
+`.numbers`, web archives `.mht`/`.mhtml`, WPS Office `.et`/`.ett` and Gnumeric
+`.gnumeric`. Output is `.xlsx`/`.xlsm`/`.xltx`/`.xltm`/`.xlsb`/`.xls`/`.ods`/`.ots`/`.fods`,
 `.csv`/`.tsv`/`.tab`/`.txt`, `.html`/`.htm` and SpreadsheetML `.xml`;
 CSV, TSV, HTML and SpreadsheetML output hold cached values only (CSV, TSV and
 HTML the active sheet), and `elixcee convert` converts between any of these
@@ -161,6 +162,9 @@ CSV values are typed as `elixcee convert` types them.
 `.numbers` input gives cell values (a formula's last result), dates, durations
 and merged ranges; a sheet with several tables becomes one worksheet per table
 (`Sheet - Table`), and other styles, charts and images are not read.
+Gnumeric files keep no formula results: loading a workbook and `elixcee
+convert` calculate them, while the lighter readers (`read_values`, the CSV
+helpers) leave formula cells blank.
 
 Binary `.xlsb` and legacy `.xls` files can be read (values, formulas, number
 formats, merges, sheet visibility) and saved as `.xlsx`, in every build. Rust

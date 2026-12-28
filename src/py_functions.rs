@@ -330,6 +330,11 @@ pub(super) fn load_workbook(
         vm.load_simple_defined_names(path)
             .map_err(PyErr::new::<pyo3::exceptions::PyIOError, _>)?;
 
+        if reader::lacks_cached_values(path) {
+            // A formula this engine cannot evaluate just stays without a value.
+            let _ = vm.recalculate_all();
+        }
+
         if let Some(s) = sheet {
             vm.set_active_sheet(&s.to_lowercase())
                 .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;

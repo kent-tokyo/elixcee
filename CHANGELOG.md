@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file, following the [
 ### Added
 - Read Apple Numbers (`.numbers`) documents: values, dates, durations and
   merged ranges, one worksheet per table.
+- Read web archives (`.mht`, `.mhtml`), WPS Office `.et`/`.ett` and Gnumeric
+  `.gnumeric` workbooks.
 
 ## [1.6.0] - 2026-12-28
 

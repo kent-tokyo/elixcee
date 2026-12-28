@@ -125,6 +125,10 @@ impl Vm {
             self.binary_source_sheet_order = self.sheet_order.clone();
         }
         self.load_simple_defined_names_from_decls(&defined_names)?;
+        if reader::lacks_cached_values(path) {
+            // A formula this engine cannot evaluate just stays without a value.
+            let _ = self.recalculate_all();
+        }
         Ok(names)
     }
 

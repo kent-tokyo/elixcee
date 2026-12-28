@@ -20,6 +20,8 @@ pub(crate) mod biff_ftab;
 mod cfb;
 pub(crate) mod fast_values;
 mod foreign;
+mod gnumeric;
+mod mhtml;
 mod ptg;
 mod xls;
 mod xlsb;
@@ -137,6 +139,8 @@ pub fn read_workbook_with_options(
         foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
         foreign::SourceFormat::Xls => xls::read_xls(path, options),
         foreign::SourceFormat::Numbers => numbers::read_numbers(path, options),
+        foreign::SourceFormat::Mhtml => mhtml::read_mhtml(path, options),
+        foreign::SourceFormat::Gnumeric => gnumeric::read_gnumeric(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text if delimited => foreign::read_delimited(path, options),
@@ -146,9 +150,9 @@ pub fn read_workbook_with_options(
 
 pub(crate) const OOXML_EXTENSIONS: [&str; 5] = ["xlsx", "xlsm", "xltx", "xltm", "xlam"];
 const ODS_EXTENSIONS: [&str; 2] = ["ods", "ots"];
-const BINARY_EXTENSIONS: [&str; 4] = ["xls", "xlsb", "xlt", "xla"];
+const BINARY_EXTENSIONS: [&str; 6] = ["xls", "xlsb", "xlt", "xla", "et", "ett"];
 const DELIMITED_EXTENSIONS: [&str; 4] = ["csv", "tsv", "tab", "txt"];
-const SNIFFED_EXTENSIONS: [&str; 4] = ["fods", "html", "htm", "xml"];
+const SNIFFED_EXTENSIONS: [&str; 7] = ["fods", "html", "htm", "xml", "mht", "mhtml", "gnumeric"];
 
 pub(crate) fn has_ooxml_extension(path: &str) -> bool {
     std::path::Path::new(path)
@@ -183,7 +187,7 @@ fn is_binary_path(path: &str) -> bool {
 
 pub(crate) fn unsupported_input_extension() -> String {
     "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
-     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .numbers, .dbf, .slk, or .dif"
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .mht, .mhtml, .et, .ett, .gnumeric, .numbers, .dbf, .slk, or .dif"
         .to_string()
 }
 
