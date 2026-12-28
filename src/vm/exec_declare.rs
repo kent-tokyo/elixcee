@@ -54,7 +54,7 @@ impl Vm {
                 preserve,
             } => {
                 let bounds = self.eval_array_bounds(sizes)?;
-                if let Some(old) = self.object_arrays.get(name).cloned() {
+                if let Some(old) = self.vba.object_arrays.get(name).cloned() {
                     let mut new = self.new_object_array(bounds, old.class_name)?;
                     if *preserve {
                         if old.bounds.len() != new.bounds.len()
@@ -88,14 +88,14 @@ impl Vm {
                             }
                         }
                     }
-                    self.object_arrays.insert(name.clone(), new);
+                    self.vba.object_arrays.insert(name.clone(), new);
                     self.reclaim_unreachable_collections();
                     return Ok(());
                 }
                 if *preserve && let [bound] = bounds.as_slice() {
                     let max_elements = self.max_array_elements;
                     let existing = match self.module_variable_key(name) {
-                        Some(key) => self.module_variables.get_mut(&key),
+                        Some(key) => self.vba.module_variables.get_mut(&key),
                         None => self.variables.get_mut(name),
                     };
                     if let Some(Variant::VbaArray(array)) = existing
@@ -107,7 +107,7 @@ impl Vm {
                 }
                 if let Some(key) = self.module_variable_key(name) {
                     let new_arr = if *preserve {
-                        match self.module_variables.get(&key) {
+                        match self.vba.module_variables.get(&key) {
                             Some(Variant::VbaArray(old)) if old.rank() == bounds.len() => {
                                 redim_preserve(old, &bounds)?
                             }
@@ -118,7 +118,7 @@ impl Vm {
                     };
                     let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
-                    self.module_variables.insert(key, value);
+                    self.vba.module_variables.insert(key, value);
                     return Ok(());
                 }
                 let new_arr = if *preserve {
@@ -136,7 +136,7 @@ impl Vm {
                 self.variables.insert(name.clone(), value);
             }
             Stmt::Erase { name } => {
-                if let Some(array) = self.object_arrays.get_mut(name) {
+                if let Some(array) = self.vba.object_arrays.get_mut(name) {
                     array.elements.fill(ObjectRef::Nothing);
                     self.reclaim_unreachable_collections();
                     return Ok(());
@@ -148,7 +148,7 @@ impl Vm {
                     return Ok(());
                 }
                 if let Some(key) = self.module_variable_key(name)
-                    && let Some(Variant::VbaArray(arr)) = self.module_variables.get_mut(&key)
+                    && let Some(Variant::VbaArray(arr)) = self.vba.module_variables.get_mut(&key)
                 {
                     for v in arr.elements.iter_mut() {
                         *v = Variant::Empty;
@@ -181,14 +181,14 @@ impl Vm {
                 self.charge_retained(&v)?;
                 let idx = self.eval_array_indices(indices)?;
                 if let Some(key) = self.module_variable_key(name) {
-                    let bounds = match self.module_variables.get(&key) {
+                    let bounds = match self.vba.module_variables.get(&key) {
                         Some(Variant::VbaArray(arr)) => arr.bounds.clone(),
                         _ => return Err(format!("'{}' is not an array", name)),
                     };
                     match VbaArray::linear_index_for(&bounds, &idx) {
                         Ok(i) => {
                             if let Some(Variant::VbaArray(arr)) =
-                                self.module_variables.get_mut(&key)
+                                self.vba.module_variables.get_mut(&key)
                             {
                                 arr.elements[i] = v;
                             }
@@ -216,12 +216,12 @@ impl Vm {
                 if let Some(fields) = self.resolve_type_fields(type_name) {
                     let record = make_record_default(
                         &fields,
-                        &self.type_defs,
-                        self.current_module_scope.as_deref(),
+                        &self.vba.type_defs,
+                        self.vba.current_module_scope.as_deref(),
                     );
                     self.variables.insert(var.clone(), record);
                 } else if type_name == "currency" {
-                    if self.currency_locals.insert(var.clone()) {
+                    if self.vba.currency_locals.insert(var.clone()) {
                         self.variables.insert(var.clone(), Variant::Currency(0));
                     }
                 } else if matches!(
@@ -233,9 +233,10 @@ impl Vm {
                         | "collection"
                         | "dictionary"
                         | "scripting.dictionary"
-                ) || self.class_defs.contains_key(type_name)
+                ) || self.vba.class_defs.contains_key(type_name)
                 {
-                    self.object_variable_types
+                    self.vba
+                        .object_variable_types
                         .insert(var.clone(), type_name.clone());
                     // `Dim r As Range` declares an *object* variable holding
                     // no reference yet — real VBA's `r Is Nothing` is True
@@ -246,7 +247,8 @@ impl Vm {
                     // `Type` of the same name, so a `Type Range ... End Type`
                     // module still wins — VBA's own name resolution prefers
                     // the user type too.
-                    self.object_variables
+                    self.vba
+                        .object_variables
                         .entry(var.clone())
                         .or_insert(ObjectRef::Nothing);
                 }
@@ -257,7 +259,8 @@ impl Vm {
                 type_name,
                 value,
             } => {
-                self.object_variable_types
+                self.vba
+                    .object_variable_types
                     .insert(var.clone(), type_name.clone());
                 let value = self.eval_object_expr(value)?;
                 self.assign_object_variable(var.clone(), value)?;
@@ -274,7 +277,7 @@ impl Vm {
                         self.eval_array_bounds(sizes)?
                     };
                     let array = self.new_object_array(bounds, type_name.clone())?;
-                    self.object_arrays.insert(name.clone(), array);
+                    self.vba.object_arrays.insert(name.clone(), array);
                     return Ok(());
                 }
                 let upper = sizes
@@ -288,8 +291,8 @@ impl Vm {
                 let element = if let Some(fields) = self.resolve_type_fields(type_name) {
                     make_record_default(
                         &fields,
-                        &self.type_defs,
-                        self.current_module_scope.as_deref(),
+                        &self.vba.type_defs,
+                        self.vba.current_module_scope.as_deref(),
                     )
                 } else {
                     Variant::Empty
@@ -305,53 +308,11 @@ impl Vm {
                 if let Some(id) = self.host_variable(var) {
                     return self.host_path_set(id, fields, host_object::HostValue::Value(v));
                 }
-                if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
-                    return self.rule_property_set(rule, &fields.join("."), &v);
-                }
-                // `ws.PageSetup.Zoom = 80`, `r.Borders.LineStyle = 1`: a
-                // navigation member on a Range/Worksheet/Table variable.
-                if let Some(
-                    reference @ (ObjectRef::Range(_)
-                    | ObjectRef::Worksheet(_)
-                    | ObjectRef::Table(_)),
-                ) = self.object_variable_ref(var)
-                    && fields.len() >= 2
-                    && crate::parser::TABLE_NAV_MEMBERS.contains(&fields[0].as_str())
-                {
-                    let target = self.object_nav(reference, &fields[0], &[])?;
-                    let path = fields[1..].join(".");
-                    return match target {
-                        ObjectRef::Rule(rule) => self.rule_property_set(rule, &path, &v),
-                        ObjectRef::Range(range) if FORMAT_PROPERTIES.contains(&path.as_str()) => {
-                            self.range_format_write(&range, &path, &v)
-                        }
-                        _ => self.skip_unsupported(&format!(
-                            "property '{}.{}' is not implemented",
-                            fields[0], path
-                        )),
-                    };
-                }
-                if let Some(ObjectRef::Worksheet(_)) = self.object_variable_ref(var) {
-                    return self.skip_unsupported(&format!(
-                        "Worksheet property '{}' is not implemented",
-                        fields.join(".")
-                    ));
-                }
-                // `r.Font.Bold = True` on a Range variable.
-                if let Some(ObjectRef::Range(range)) = self.object_variable_ref(var) {
-                    let path = fields.join(".");
-                    if FORMAT_PROPERTIES.contains(&path.as_str()) {
-                        return self.range_format_write(&range, &path, &v);
-                    }
-                    // Other Range properties (`Borders.LineStyle`, ...): no
-                    // effect, but reported.
-                    return self.skip_unsupported(&format!(
-                        "Range property '{}' is not implemented",
-                        path
-                    ));
+                if let Some(done) = self.excel_variable_write_nested(var, fields, &v) {
+                    return done;
                 }
                 if let Some(key) = self.module_variable_key(var)
-                    && let Some(target) = self.module_variables.get_mut(&key)
+                    && let Some(target) = self.vba.module_variables.get_mut(&key)
                     && matches!(target, Variant::Record(_))
                 {
                     nested_set(target, fields, v);
@@ -378,6 +339,7 @@ impl Vm {
                 if let Some(key) = self.module_variable_key(name) {
                     let index_values = self.eval_array_indices(indices)?;
                     let array = self
+                        .vba
                         .module_variables
                         .get_mut(&key)
                         .ok_or_else(|| format!("'{name}' is not an array"))?;
@@ -458,10 +420,14 @@ impl Vm {
                     let static_type = if var == "me" {
                         None
                     } else {
-                        self.object_variable_types.get(var).cloned().or_else(|| {
-                            self.module_object_key(var)
-                                .and_then(|key| self.module_object_types.get(&key).cloned())
-                        })
+                        self.vba
+                            .object_variable_types
+                            .get(var)
+                            .cloned()
+                            .or_else(|| {
+                                self.module_object_key(var)
+                                    .and_then(|key| self.vba.module_object_types.get(&key).cloned())
+                            })
                     };
                     if self
                         .class_property_for(id, field, PropertyKind::Let, static_type.as_deref())
@@ -475,54 +441,10 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                if let Some(ObjectRef::Worksheet(key)) = object.clone() {
-                    self.set_worksheet_property(&Vm::sheet_key_expr(&key), field, value)?;
-                    return Ok(());
-                }
-                if let Some(ObjectRef::Table(table)) = object.clone() {
-                    return self.table_property_set(table, field, value);
-                }
-                if let Some(ObjectRef::Rule(rule)) = object.clone() {
-                    let value = self.eval_expr(value)?;
-                    return self.rule_property_set(rule, field, &value);
-                }
-                if let Some(ObjectRef::Sort(sort)) = object.clone() {
-                    let value = self.eval_expr(value)?;
-                    return self.sort_property_set(sort, field, &value);
-                }
-                if let Some(ObjectRef::Range(r)) = object.clone() {
-                    if matches!(field.as_str(), "value" | "value2" | "formula") {
-                        let v = self.eval_expr(value)?;
-                        self.write_range_ref_value(&r, field == "formula", &v)?;
-                        return Ok(());
-                    }
-                    if field == "mergecells" {
-                        let v = self.eval_expr(value)?;
-                        return self.range_merge_cells_write(&r, &v);
-                    }
-                    if field == "numberformat" || FORMAT_PROPERTIES.contains(&field.as_str()) {
-                        let v = self.eval_expr(value)?;
-                        if field == "numberformat" {
-                            let code = vba_to_str(&v);
-                            for area in &r.areas {
-                                self.set_number_format_on_sheet(
-                                    &r.sheet,
-                                    area.start_row,
-                                    area.start_col,
-                                    area.end_row,
-                                    area.end_col,
-                                    &code,
-                                );
-                            }
-                            return Ok(());
-                        }
-                        return self.range_format_write(&r, field, &v);
-                    }
-                    // Any other property: no effect, but reported.
-                    return self.skip_unsupported(&format!(
-                        "Range property '{}' is not implemented",
-                        field
-                    ));
+                if let Some(object) = &object
+                    && object.takes_excel_properties()
+                {
+                    return self.excel_variable_write(object.clone(), field, value);
                 }
                 if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     if field != "comparemode" {
@@ -533,6 +455,7 @@ impl Vm {
                         return Err("Invalid CompareMode".to_string());
                     }
                     let dictionary = self
+                        .vba
                         .dictionaries
                         .get_mut(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -547,7 +470,7 @@ impl Vm {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
                 if let Some(key) = self.module_variable_key(var)
-                    && let Some(target) = self.module_variables.get_mut(&key)
+                    && let Some(target) = self.vba.module_variables.get_mut(&key)
                     && let Variant::Record(fields) = target
                 {
                     fields.insert(field.clone(), v);

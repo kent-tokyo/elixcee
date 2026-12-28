@@ -120,7 +120,7 @@ fn build_ods_body(vm: &Vm) -> (String, String) {
 
     // Tabs in workbook order, under their display names (not the
     // lowercase keys in alphabetical order).
-    for sheet_name in &vm.sheet_order {
+    for sheet_name in &vm.xl.sheet_order {
         let escaped = attribute_escape(&vm.sheet_display_name(sheet_name));
         out.push_str(&format!("<table:table table:name=\"{escaped}\">\n"));
 
@@ -132,7 +132,7 @@ fn build_ods_body(vm: &Vm) -> (String, String) {
                 }
             }
         }
-        if let Some(merges) = vm.merged_ranges.get(sheet_name) {
+        if let Some(merges) = vm.xl.merged_ranges.get(sheet_name) {
             for &((top, left), (bottom, right)) in merges {
                 let area = u64::from(bottom.saturating_sub(top) + 1)
                     * u64::from(right.saturating_sub(left) + 1);

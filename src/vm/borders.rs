@@ -168,7 +168,8 @@ impl Vm {
     /// The border side currently pending on `(row, col)`, if a VBA or API
     /// edit set one this run.
     fn pending_border_side(&self, sheet: &str, row: u32, col: u32, side: Side) -> BorderSideEdit {
-        self.pending_style_attrs
+        self.xl
+            .pending_style_attrs
             .get(sheet)
             .and_then(|cells| cells.get(&(row, col)))
             .and_then(|edit| edit.border.as_ref())

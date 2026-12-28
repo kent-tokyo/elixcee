@@ -28,7 +28,7 @@ impl Vm {
                         end_row: r2,
                         end_col: c2,
                     })?;
-                    self.auto_event_suppression_depth += 1;
+                    self.xl.auto_event_suppression_depth += 1;
                     let result = (|| -> Result<(), String> {
                         for r in r1..=r2 {
                             for c in c1..=c2 {
@@ -37,7 +37,7 @@ impl Vm {
                         }
                         Ok(())
                     })();
-                    self.auto_event_suppression_depth -= 1;
+                    self.xl.auto_event_suppression_depth -= 1;
                     result?;
                     self.dispatch_worksheet_change_after_range_write(
                         &active,
@@ -154,7 +154,7 @@ impl Vm {
             } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
                 self.check_strict_sheet_exists(&display, &key)?;
-                if !self.sheets.contains_key(&key) {
+                if !self.xl.sheets.contains_key(&key) {
                     return Err(format!("Sheets(\"{}\"): no such sheet", display));
                 }
                 self.check_sheet_not_protected(&key, &display)?;

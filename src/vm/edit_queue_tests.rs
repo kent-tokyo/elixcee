@@ -12,7 +12,7 @@ const PIVOT: &str = "xl/pivotCache/pivotCacheDefinition1.xml";
 
 fn loaded() -> Vm {
     let mut vm = Vm::new();
-    vm.loaded_workbook_path = Some("book.xlsx".to_string());
+    vm.xl.loaded_workbook_path = Some("book.xlsx".to_string());
     vm
 }
 

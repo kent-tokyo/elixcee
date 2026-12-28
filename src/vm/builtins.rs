@@ -23,11 +23,12 @@ impl Vm {
                             .is_some_and(|id| self.class_object_field(id, name).is_some())
                 }
                 Expr::FuncCall { name, .. } => {
-                    self.user_funcs
+                    self.vba
+                        .user_funcs
                         .get(name)
                         .and_then(|function| function.return_type.as_deref())
                         .is_some_and(|type_name| self.is_object_type_name(Some(type_name)))
-                        || self.object_arrays.contains_key(name)
+                        || self.vba.object_arrays.contains_key(name)
                 }
                 _ => false,
             };
@@ -43,7 +44,7 @@ impl Vm {
             && let Some(Expr::Var(array_name)) = args.first()
         {
             let dimension = self.array_func_dimension(args.get(1))?;
-            if let Some(array) = self.object_arrays.get(array_name) {
+            if let Some(array) = self.vba.object_arrays.get(array_name) {
                 return match array.bounds.get(dimension - 1) {
                     Some(bound) => Ok(Variant::Integer(if name == "lbound" {
                         bound.lower
@@ -56,7 +57,7 @@ impl Vm {
         }
         if name == "isarray"
             && let Some(Expr::Var(array_name)) = args.first()
-            && self.object_arrays.contains_key(array_name)
+            && self.vba.object_arrays.contains_key(array_name)
         {
             return Ok(Variant::Boolean(true));
         }
@@ -90,7 +91,8 @@ impl Vm {
                 // default round-half-away-from-zero until now: `CInt(0.5)`
                 // was `1`, not real VBA's `0`.
                 let v = vals.first().ok_or("CByte/CInt/CLng requires 1 argument")?;
-                let rounded = coerce_vba_numeric(v, self.formula_locale)?.round_ties_even() as i64;
+                let rounded =
+                    coerce_vba_numeric(v, self.vba.formula_locale)?.round_ties_even() as i64;
                 let (type_name, lower, upper) = match name {
                     "cbyte" => ("Byte", 0, 255),
                     "cint" => ("Integer", i16::MIN as i64, i16::MAX as i64),
@@ -116,7 +118,7 @@ impl Vm {
                     Variant::Str(s) => match s.trim().to_lowercase().as_str() {
                         "true" => true,
                         "false" => false,
-                        _ => coerce_vba_numeric(v, self.formula_locale)? != 0.0,
+                        _ => coerce_vba_numeric(v, self.vba.formula_locale)? != 0.0,
                     },
                     other => to_f64(other)? != 0.0,
                 };
@@ -165,7 +167,7 @@ impl Vm {
             }
             "ccur" => coerce_currency(
                 vals.first().ok_or("CCur requires 1 argument")?,
-                self.formula_locale,
+                self.vba.formula_locale,
             ),
             "cvar" => Ok(vals.first().cloned().unwrap_or(Variant::Empty)),
             "atn" | "sin" | "cos" | "tan" => {
@@ -180,13 +182,13 @@ impl Vm {
             "clnglng" => {
                 let v = vals.first().ok_or("CLngLng requires 1 argument")?;
                 Ok(Variant::Integer(
-                    coerce_vba_numeric(v, self.formula_locale)?.round_ties_even() as i64,
+                    coerce_vba_numeric(v, self.vba.formula_locale)?.round_ties_even() as i64,
                 ))
             }
             "cdbl" | "csng" => {
                 let f = coerce_vba_numeric(
                     vals.first().ok_or("CDbl requires 1 argument")?,
-                    self.formula_locale,
+                    self.vba.formula_locale,
                 )?;
                 Ok(Variant::Float(f))
             }
@@ -194,7 +196,7 @@ impl Vm {
                 let value = vals.first().ok_or("CStr requires 1 argument")?;
                 let mut text = value.to_string();
                 if matches!(value, Variant::Date(_))
-                    && self.formula_locale == formula::FormulaLocale::JaJp
+                    && self.vba.formula_locale == formula::FormulaLocale::JaJp
                 {
                     text = text.replace('-', "/");
                 }
@@ -335,7 +337,8 @@ impl Vm {
                     return Err("IsMissing requires a parameter variable".to_string());
                 };
                 Ok(Variant::Boolean(
-                    self.missing_parameter_frames
+                    self.vba
+                        .missing_parameter_frames
                         .last()
                         .is_some_and(|frame| frame.contains(name)),
                 ))
@@ -348,7 +351,9 @@ impl Vm {
                         | Variant::Currency(_)
                         | Variant::Empty,
                     ) => true,
-                    Some(Variant::Str(s)) => parse_vba_numeric(s, self.formula_locale).is_some(),
+                    Some(Variant::Str(s)) => {
+                        parse_vba_numeric(s, self.vba.formula_locale).is_some()
+                    }
                     _ => false,
                 };
                 Ok(Variant::Boolean(is_numeric))
@@ -394,7 +399,7 @@ impl Vm {
                 // InStr([start,] string1, string2 [, compare])
                 let compare = match vals.get(3) {
                     Some(v) => compare_mode_arg(v)?,
-                    None => self.option_compare,
+                    None => self.vba.option_compare,
                 };
                 let (start, s1, s2) = if vals.len() >= 3 {
                     (
@@ -448,7 +453,7 @@ impl Vm {
                 };
                 let compare = match vals.get(3) {
                     Some(v) => compare_mode_arg(v)?,
-                    None => self.option_compare,
+                    None => self.vba.option_compare,
                 };
                 if n.is_empty() {
                     return Ok(Variant::Integer(if start > h.len() {
@@ -493,7 +498,7 @@ impl Vm {
                 };
                 let compare = match vals.get(5) {
                     Some(v) => compare_mode_arg(v)?,
-                    None => self.option_compare,
+                    None => self.vba.option_compare,
                 };
                 // Replacing everything, matching case: the standard search does it.
                 if start == 1
@@ -901,7 +906,7 @@ impl Vm {
                 }
                 let compare = match vals.get(2) {
                     Some(v) => compare_mode_arg(v)?,
-                    None => self.option_compare,
+                    None => self.vba.option_compare,
                 };
                 let (a, b) = (vba_to_str(&vals[0]), vba_to_str(&vals[1]));
                 let ord = match compare {
@@ -1112,20 +1117,6 @@ impl Vm {
                 vals.first(),
                 Some(Variant::Array(_) | Variant::VbaArray(_))
             ))),
-            // ── Range object (used as WSF arg) ───────────────────────────────
-            "range" => {
-                if let Some(Variant::Str(addr)) = vals.first() {
-                    let areas = self
-                        .resolve_multi_area_addr(addr)
-                        .ok_or_else(|| format!("Range: invalid address '{}'", addr))?;
-                    self.read_range_ref_value(&RangeRef {
-                        sheet: self.active_sheet.clone(),
-                        areas,
-                    })
-                } else {
-                    Err("Range: requires a string address argument".into())
-                }
-            }
             // `If MsgBox("...", vbYesNo) = vbYes Then`: nobody is there to
             // click, so the dialog's default button is the answer.
             "msgbox" => {
@@ -1135,9 +1126,9 @@ impl Vm {
                     Some(value) => to_i64_rounded(value)?,
                 };
                 self.charge_retained(message)?;
-                self.msgbox_log.push(message.to_string());
+                self.vba.msgbox_log.push(message.to_string());
                 if self.error_on_msgbox {
-                    self.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
+                    self.vba.last_runtime_failure = Some(RuntimeFailureKind::MsgBoxBlocked);
                     return Err(format!("MsgBox: {}", message));
                 }
                 if self.print_msgbox {
@@ -1150,11 +1141,9 @@ impl Vm {
             // stays blocked.
             "freefile" => Ok(Variant::Integer(1)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
-            name if name.starts_with("wsf_") => {
-                let func = &name[4..];
-                eval_wsf(func, &vals)
-            }
-            _ => Err(format!("Unknown VBA function: '{}'", name)),
+            _ => self
+                .eval_excel_builtin(name, &vals)
+                .unwrap_or_else(|| Err(format!("Unknown VBA function: '{}'", name))),
         }
     }
 }

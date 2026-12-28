@@ -144,11 +144,11 @@ pub(super) fn build_xlsx_content_types(
 /// gating logic was built for the unevidenced case.
 ///
 /// `defined_names` is `None` whenever ANY sheet present at load time is no longer in
-/// `Vm::sheets` (i.e. `Sheets(...).Delete` ran) -- a `<definedName>`'s `localSheetId` is
+/// `ExcelState::sheets` (i.e. `Sheets(...).Delete` ran) -- a `<definedName>`'s `localSheetId` is
 /// a 0-based index into `<sheets>`, so a deletion can leave every remaining
 /// `localSheetId` pointing at a different sheet than it originally meant. Caller
 /// (`save_xlsx_impl`) computes this gate, not `build_xlsx_workbook` itself, since it
-/// needs direct access to `Vm::worksheet_origins`/`Vm::sheets`. Dropping the whole
+/// needs direct access to `Vm::worksheet_origins`/`ExcelState::sheets`. Dropping the whole
 /// element rather than remapping or pruning individual names is a deliberate
 /// simplification -- see docs/xlsx-worksheet-preservation-0.10.0-design.md §10's C3
 /// entry for why partial remapping is future work, not this slice's scope.

@@ -109,7 +109,7 @@ impl Vm {
         let Some((_, attr)) = SHEET_VIEW_OPTIONS.iter().find(|(api, _)| *api == name) else {
             return Err(format!("unknown sheet view option '{name}'"));
         };
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         let text = if *attr == "zoomScale" {
@@ -121,7 +121,8 @@ impl Vm {
         } else {
             (if is_truthy(value) { "1" } else { "0" }).to_string()
         };
-        self.sheet_view_edits
+        self.xl
+            .sheet_view_edits
             .entry(key.to_string())
             .or_default()
             .insert(attr.to_string(), text);
@@ -136,7 +137,7 @@ impl Vm {
             .loaded_sheet_xml(key)?
             .and_then(|xml| reader::extract_raw_element(&xml, "sheetViews"))
             .and_then(|views| reader::extract_raw_element(&views, "sheetView"));
-        let edits = self.sheet_view_edits.get(key);
+        let edits = self.xl.sheet_view_edits.get(key);
         Ok(SHEET_VIEW_OPTIONS
             .iter()
             .map(|(api, attr)| {
@@ -155,14 +156,14 @@ impl Vm {
     }
 
     fn ensure_page_breaks_loaded(&mut self, key: &str) -> Result<(), String> {
-        if self.page_breaks.contains_key(key) {
+        if self.xl.page_breaks.contains_key(key) {
             return Ok(());
         }
         let breaks = self
             .loaded_sheet_xml(key)?
             .map(|xml| PageBreaks::from_sheet_xml(&xml))
             .unwrap_or_default();
-        self.page_breaks.insert(key.to_string(), breaks);
+        self.xl.page_breaks.insert(key.to_string(), breaks);
         Ok(())
     }
 
@@ -182,11 +183,11 @@ impl Vm {
                 if columns { "column" } else { "row" }
             ));
         }
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         self.ensure_page_breaks_loaded(key)?;
-        let breaks = self.page_breaks.get_mut(key).expect("loaded above");
+        let breaks = self.xl.page_breaks.get_mut(key).expect("loaded above");
         let set = if columns {
             &mut breaks.cols
         } else {
@@ -203,7 +204,7 @@ impl Vm {
     /// The manual page breaks of `key` (set here, else the loaded file's).
     pub fn page_breaks_on_sheet(&mut self, key: &str) -> Result<PageBreaks, String> {
         self.ensure_page_breaks_loaded(key)?;
-        Ok(self.page_breaks[key].clone())
+        Ok(self.xl.page_breaks[key].clone())
     }
 
     /// Shifts page breaks this session holds for a row/column insert/delete.
@@ -214,7 +215,7 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        let Some(breaks) = self.page_breaks.get_mut(key) else {
+        let Some(breaks) = self.xl.page_breaks.get_mut(key) else {
             return;
         };
         let set = match axis {

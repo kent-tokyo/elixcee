@@ -18,14 +18,14 @@ fn a_bulk_write_still_updates_formulas_on_other_sheets() {
     assert_eq!(vm.get_cell(1, 2), Variant::Integer(0));
 
     vm.write_rect("data", (1, 1), &column_of_ones(70_000));
-    assert!(!vm.workbook_formula_tracking_valid);
+    assert!(!vm.xl.workbook_formula_tracking_valid);
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(70_000));
     assert_eq!(vm.get_cell(1, 2), Variant::Integer(2));
 
     // A small write after it is tracked again, cell by cell.
     vm.write_rect("data", (70_000, 1), &[vec![Variant::Integer(5)]]);
-    assert!(vm.workbook_formula_tracking_valid);
+    assert!(vm.xl.workbook_formula_tracking_valid);
     vm.recalculate_all().unwrap();
     assert_eq!(vm.get_cell(1, 1), Variant::Integer(70_004));
     assert_eq!(vm.get_cell(1, 2), Variant::Integer(10));
@@ -186,25 +186,26 @@ fn a_reused_workbook_plan_matches_a_fresh_one() {
                     vm.active_sheet = previous;
                 }
                 2 => {
-                    if let Some(cells) = vm.sheets.get_mut(sheet) {
+                    if let Some(cells) = vm.xl.sheets.get_mut(sheet) {
                         cells.remove(&(row, col));
                     }
-                    vm.workbook_formula_tracking_valid = false;
+                    vm.xl.workbook_formula_tracking_valid = false;
                 }
                 3 if next(4) == 0 => {
                     let target = ["Data!A1:A4", "Data!B2:B6", "Out!A1"][next(3) as usize];
                     vm.named_ranges
                         .insert("total".to_string(), target.to_string());
-                    vm.workbook_formula_structure_dirty = true;
+                    vm.xl.workbook_formula_structure_dirty = true;
                 }
                 4 => {
                     if let Some(cell) = vm
+                        .xl
                         .sheets
                         .get_mut(sheet)
                         .and_then(|cells| cells.get_mut(&(row, col)))
                     {
                         cell.value = Variant::Integer(99);
-                        vm.workbook_formula_tracking_valid = false;
+                        vm.xl.workbook_formula_tracking_valid = false;
                     }
                 }
                 _ => {
@@ -217,11 +218,11 @@ fn a_reused_workbook_plan_matches_a_fresh_one() {
             }
             let mut fresh = vm.clone();
             let expected = fresh.recalculate_all();
-            reused += u32::from(vm.workbook_plan.is_some());
+            reused += u32::from(vm.xl.workbook_plan.is_some());
             assert_eq!(vm.recalculate_all(), expected);
             for sheet in SHEETS {
                 let values = |vm: &Vm| {
-                    vm.sheets.get(sheet).map(|cells| {
+                    vm.xl.sheets.get(sheet).map(|cells| {
                         cells
                             .iter()
                             .map(|(&key, cell)| (key, cell.value.clone(), cell.formula.clone()))

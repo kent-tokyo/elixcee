@@ -353,6 +353,7 @@ fn autofilter_criteria_of_every_kind_round_trip_through_save() {
     let mut reloaded = Vm::new();
     reloaded.load_workbook_file(path.to_str().unwrap()).unwrap();
     let af = reloaded
+        .xl
         .autofilters
         .get("sheet1")
         .expect("autofilter reloaded");
@@ -461,12 +462,12 @@ fn sort_moves_direct_styles_and_pending_formats_through_save_and_reload() {
 
     let mut vm = Vm::new();
     vm.load_workbook_file(original.to_str().unwrap()).unwrap();
-    let bold_index = vm.cell_style_indices["sheet1"][&(2, 1)];
+    let bold_index = vm.xl.cell_style_indices["sheet1"][&(2, 1)];
     vm.set_number_format_on_sheet("sheet1", 3, 1, 3, 1, "0.000");
     vm.sort_range_on_sheet("sheet1", 1, 1, 5, 2, 1, false, true);
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(100));
     assert_eq!(
-        vm.cell_style_indices["sheet1"].get(&(3, 1)),
+        vm.xl.cell_style_indices["sheet1"].get(&(3, 1)),
         Some(&bold_index)
     );
     assert_eq!(
@@ -476,7 +477,7 @@ fn sort_moves_direct_styles_and_pending_formats_through_save_and_reload() {
     assert!(vm.undo_edit());
     assert_eq!(vm.get_cell(2, 1), Variant::Integer(200));
     assert_eq!(
-        vm.cell_style_indices["sheet1"].get(&(2, 1)),
+        vm.xl.cell_style_indices["sheet1"].get(&(2, 1)),
         Some(&bold_index)
     );
     assert_eq!(
@@ -492,7 +493,7 @@ fn sort_moves_direct_styles_and_pending_formats_through_save_and_reload() {
     reloaded
         .load_workbook_file(output.to_str().unwrap())
         .unwrap();
-    let styles = &reloaded.cell_style_indices["sheet1"];
+    let styles = &reloaded.xl.cell_style_indices["sheet1"];
     for pos in [(1, 1), (3, 1), (3, 3), (5, 2)] {
         assert_eq!(styles.get(&pos), Some(&bold_index), "{pos:?}");
     }

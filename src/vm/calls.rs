@@ -31,6 +31,70 @@ impl ProcedureKind<'_> {
 }
 
 impl Vm {
+    /// Evaluates positional/named arguments against `names` (the member's
+    /// parameter names in order). `None` marks an omitted argument.
+    pub(super) fn chain_args(
+        &mut self,
+        args: &[Expr],
+        names: &[&str],
+        what: &str,
+    ) -> Result<Vec<Option<Variant>>, String> {
+        let mut out = vec![None; names.len()];
+        let mut position = 0;
+        for arg in args {
+            match arg {
+                Expr::NamedArg { name, value } => {
+                    let index = names
+                        .iter()
+                        .position(|candidate| candidate == name)
+                        .ok_or_else(|| format!("{}: unknown argument '{}'", what, name))?;
+                    out[index] = Some(self.eval_expr(value)?);
+                }
+                Expr::OmittedArg => position += 1,
+                other => {
+                    if position >= names.len() {
+                        return Err(format!("{}: too many arguments", what));
+                    }
+                    out[position] = Some(self.eval_expr(other)?);
+                    position += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `Application.Run "Macro", args...`: calls a Sub or Function by name.
+    /// A `Module1.` or `'Book.xlsm'!` prefix on the name is ignored.
+    pub(super) fn application_run(&mut self, args: &[Expr]) -> Result<Variant, String> {
+        let (target, rest) = args
+            .split_first()
+            .ok_or_else(|| "Application.Run requires a macro name".to_string())?;
+        let target = vba_to_str(&self.eval_expr(target)?);
+        let name = target
+            .rsplit('!')
+            .next()
+            .unwrap_or(&target)
+            .rsplit('.')
+            .next()
+            .unwrap_or(&target)
+            .trim()
+            .to_lowercase();
+        if name.is_empty() {
+            return Err("Application.Run requires a macro name".to_string());
+        }
+        if self.vba.user_funcs.contains_key(&name) {
+            return self.eval_expr(&Expr::FuncCall {
+                name,
+                args: rest.to_vec(),
+            });
+        }
+        self.exec_stmt_inner(&Stmt::CallSub {
+            name,
+            args: rest.to_vec(),
+        })?;
+        Ok(Variant::Empty)
+    }
+
     pub(super) fn argument_failure(
         &mut self,
         procedure: &str,
@@ -38,7 +102,7 @@ impl Vm {
         parameter: Option<&str>,
         message: String,
     ) -> String {
-        self.last_argument_failure = Some(ArgumentFailure {
+        self.vba.last_argument_failure = Some(ArgumentFailure {
             procedure: procedure.to_string(),
             parameter: parameter.map(str::to_string),
             position,
@@ -55,7 +119,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<Variant, String> {
-        coerce_declared_argument(value, type_name, self.formula_locale).map_err(|message| {
+        coerce_declared_argument(value, type_name, self.vba.formula_locale).map_err(|message| {
             self.argument_failure(
                 procedure,
                 position,
@@ -71,7 +135,7 @@ impl Vm {
             Some(Variant::Array(_) | Variant::VbaArray(_))
         ) || self
             .module_variable_key(name)
-            .and_then(|key| self.module_variables.get(&key))
+            .and_then(|key| self.vba.module_variables.get(&key))
             .is_some_and(|value| matches!(value, Variant::Array(_) | Variant::VbaArray(_)))
     }
 
@@ -192,7 +256,9 @@ impl Vm {
                 }
                 if let Some((scope, name)) = self.module_variable_key(var)
                     && matches!(
-                        self.module_variables.get(&(scope.clone(), name.clone())),
+                        self.vba
+                            .module_variables
+                            .get(&(scope.clone(), name.clone())),
                         Some(Variant::Record(_))
                     )
                 {
@@ -210,7 +276,9 @@ impl Vm {
                 }
                 if let Some((scope, name)) = self.module_variable_key(var)
                     && matches!(
-                        self.module_variables.get(&(scope.clone(), name.clone())),
+                        self.vba
+                            .module_variables
+                            .get(&(scope.clone(), name.clone())),
                         Some(Variant::Record(_))
                     )
                 {
@@ -234,11 +302,11 @@ impl Vm {
                     ) || matches!(self.variables.get(name), Some(Variant::VbaArray(_)));
                 let module_owner = self.module_variable_key(name).and_then(|(scope, key)| {
                     (matches!(
-                        self.module_variables.get(&(scope.clone(), key.clone())),
+                        self.vba.module_variables.get(&(scope.clone(), key.clone())),
                         Some(Variant::Array(values))
                             if values.iter().any(|value| matches!(value, Variant::Record(_)))
                     ) || matches!(
-                        self.module_variables.get(&(scope.clone(), key.clone())),
+                        self.vba.module_variables.get(&(scope.clone(), key.clone())),
                         Some(Variant::VbaArray(array))
                             if array
                                 .elements
@@ -278,7 +346,7 @@ impl Vm {
         } else {
             let owner = owner.strip_prefix("m:")?;
             let (scope, name) = owner.split_once(':')?;
-            self.module_variables.get(&(
+            self.vba.module_variables.get(&(
                 Some(scope.to_string()).filter(|s| !s.is_empty()),
                 name.to_string(),
             ))?
@@ -311,7 +379,7 @@ impl Vm {
         let values = if is_local {
             self.variables.get(name)?
         } else {
-            self.module_variables.get(&(
+            self.vba.module_variables.get(&(
                 Some(scope.unwrap_or_default().to_string()).filter(|s| !s.is_empty()),
                 name.to_string(),
             ))?
@@ -365,6 +433,7 @@ impl Vm {
         let values = match owner {
             ByRefArrayOwner::Local(name) => self.variables.get(name),
             ByRefArrayOwner::Module(scope, name) => self
+                .vba
                 .module_variables
                 .get(&(scope.map(str::to_string), name.to_string())),
         };
@@ -415,7 +484,7 @@ impl Vm {
             let record = if is_local {
                 self.variables.get_mut(&name)
             } else {
-                self.module_variables.get_mut(&key)
+                self.vba.module_variables.get_mut(&key)
             }
             .ok_or_else(|| format!("'{name}' is not a record"))?;
             if !matches!(record, Variant::Record(_)) {
@@ -457,7 +526,7 @@ impl Vm {
             let array = if is_local {
                 self.variables.get_mut(&name)
             } else {
-                self.module_variables.get_mut(&key)
+                self.vba.module_variables.get_mut(&key)
             }
             .ok_or_else(|| format!("'{name}' is not a record array"))?;
             let record = match array {
@@ -520,7 +589,7 @@ impl Vm {
             return Err(format!("'{name}' is not an array"));
         };
         let key = (scope.map(str::to_string), name.to_string());
-        match self.module_variables.get_mut(&key) {
+        match self.vba.module_variables.get_mut(&key) {
             Some(Variant::Array(values)) => {
                 let index = indices
                     .first()
@@ -547,7 +616,7 @@ impl Vm {
         value: Variant,
         type_name: Option<&str>,
     ) -> Result<(), String> {
-        let value = coerce_declared_argument(value, type_name, self.formula_locale)?;
+        let value = coerce_declared_argument(value, type_name, self.vba.formula_locale)?;
         self.assign_byref_target(target, value)
     }
 
@@ -561,7 +630,7 @@ impl Vm {
         params: &[String],
         targets: &[Option<String>],
     ) -> HashMap<String, String> {
-        let caller = self.suspended_frames.last();
+        let caller = self.vba.suspended_frames.last();
         params
             .iter()
             .zip(targets)
@@ -740,35 +809,38 @@ impl Vm {
                 );
             }
             ProcedureKind::ObjectFunction(return_type) => {
-                self.object_variable_types
+                self.vba
+                    .object_variable_types
                     .insert(return_name.clone(), return_type.to_string());
             }
         }
         let previous_scope = self.enter_module_scope(module_name);
-        self.call_stack.push(CallFrame {
+        self.vba.call_stack.push(CallFrame {
             procedure_name: return_name.clone(),
             error_mode: ErrorMode::Disabled,
         });
         if self.tracing() {
             self.record_trace("entry", None, format!("{} {}", kind.label(), sig.name));
         }
-        self.byref_aliases
+        self.vba
+            .byref_aliases
             .push(self.shared_byref_targets(sig.params, &scalar_targets));
-        self.object_byref_aliases
+        self.vba
+            .object_byref_aliases
             .push(alias_map(sig.params, &object_targets));
-        self.missing_parameter_frames.push(missing);
+        self.vba.missing_parameter_frames.push(missing);
         let result = self.exec_body(body, |flag| kind.exits_on(flag));
-        self.missing_parameter_frames.pop();
-        self.object_byref_aliases.pop();
-        self.byref_aliases.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.object_byref_aliases.pop();
+        self.vba.byref_aliases.pop();
         if self.tracing() {
             self.record_trace(
                 if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
+                self.vba.current_span,
                 format!("{} {}", kind.label(), sig.name),
             );
         }
-        self.call_stack.pop();
+        self.vba.call_stack.pop();
         self.leave_module_scope(previous_scope);
 
         let mut return_value = None;
@@ -777,7 +849,7 @@ impl Vm {
             ProcedureKind::Sub => {}
             ProcedureKind::Function(_) => return_value = self.variables.remove(&return_name),
             ProcedureKind::ObjectFunction(_) => {
-                return_object = self.object_variables.remove(&return_name)
+                return_object = self.vba.object_variables.remove(&return_name)
             }
         }
         let updated_scalar = self.param_values(sig.params);
@@ -821,7 +893,7 @@ impl Vm {
         // (see `exec_body`'s doc comment). Popped before propagating any
         // error, so the caller's own frame is what a failure that escapes
         // this call is actually checked against.
-        self.call_stack.push(CallFrame {
+        self.vba.call_stack.push(CallFrame {
             procedure_name: sig.name.to_string(),
             error_mode: ErrorMode::Disabled,
         });
@@ -829,29 +901,31 @@ impl Vm {
             self.record_trace("entry", None, format!("{} {}", kind.label(), sig.name));
         }
         let previous_scope = self.enter_module_scope(module_name);
-        self.missing_parameter_frames.push(missing.clone());
-        self.byref_aliases
+        self.vba.missing_parameter_frames.push(missing.clone());
+        self.vba
+            .byref_aliases
             .push(self.shared_byref_targets(sig.params, byref_targets));
-        self.active_static_names.push(Vec::new());
+        self.vba.active_static_names.push(Vec::new());
         let result = self.exec_body(body, |flag| kind.exits_on(flag));
         if self.tracing() {
             self.record_trace(
                 if result.is_ok() { "exit" } else { "failure" },
-                self.current_span,
+                self.vba.current_span,
                 format!("{} {}", kind.label(), sig.name),
             );
         }
-        let static_names = self.active_static_names.pop().unwrap_or_default();
+        let static_names = self.vba.active_static_names.pop().unwrap_or_default();
         for name in static_names {
             if let Some(value) = self.variables.get(&name).cloned() {
-                self.static_variables
+                self.vba
+                    .static_variables
                     .insert((sig.name.to_string(), name), value);
             }
         }
-        self.missing_parameter_frames.pop();
-        self.byref_aliases.pop();
+        self.vba.missing_parameter_frames.pop();
+        self.vba.byref_aliases.pop();
         self.leave_module_scope(previous_scope);
-        self.call_stack.pop();
+        self.vba.call_stack.pop();
         let return_value = match kind {
             ProcedureKind::Function(_) => self.variables.remove(sig.name),
             _ => None,
@@ -1025,7 +1099,7 @@ impl Vm {
         let mut resume_site = None;
         while i < stmts.len() {
             // Handle pending unconditional GoTo
-            if let Some(label) = self.pending_goto.take() {
+            if let Some(label) = self.vba.pending_goto.take() {
                 match stmts
                     .iter()
                     .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == &label))
@@ -1111,17 +1185,18 @@ impl Vm {
     /// shouldn't happen while any statement is executing (`call_sub_def`/
     /// `call_func_def` always push a frame first).
     pub(super) fn current_error_mode(&self) -> Option<ErrorMode> {
-        self.call_stack.last().map(|f| f.error_mode.clone())
+        self.vba.call_stack.last().map(|f| f.error_mode.clone())
     }
 
     pub(super) fn set_current_error_mode(&mut self, mode: ErrorMode) {
-        if let Some(frame) = self.call_stack.last_mut() {
+        if let Some(frame) = self.vba.call_stack.last_mut() {
             frame.error_mode = mode;
         }
     }
 
     pub(super) fn sync_object_byref_aliases_from_targets(&mut self) {
         if self
+            .vba
             .object_byref_aliases
             .last()
             .is_none_or(HashMap::is_empty)
@@ -1129,6 +1204,7 @@ impl Vm {
             return;
         }
         let aliases: Vec<(String, String)> = self
+            .vba
             .object_byref_aliases
             .last()
             .into_iter()
@@ -1149,7 +1225,7 @@ impl Vm {
         });
         for (parameter, value) in values {
             if let Some(value) = value {
-                self.object_variables.insert(parameter, value);
+                self.vba.object_variables.insert(parameter, value);
             }
         }
     }
@@ -1159,6 +1235,7 @@ impl Vm {
         before: &HashMap<String, ObjectRef>,
     ) -> Result<(), String> {
         let aliases: Vec<(String, String)> = self
+            .vba
             .object_byref_aliases
             .last()
             .into_iter()
@@ -1170,7 +1247,7 @@ impl Vm {
             .collect();
         let mut writes = Vec::new();
         for (parameter, target) in aliases {
-            let Some(value) = self.object_variables.get(&parameter).cloned() else {
+            let Some(value) = self.vba.object_variables.get(&parameter).cloned() else {
                 continue;
             };
             if before.get(&parameter) != Some(&value) {
@@ -1188,10 +1265,11 @@ impl Vm {
     }
 
     pub(super) fn sync_byref_aliases_from_targets(&mut self) {
-        if self.byref_aliases.last().is_none_or(HashMap::is_empty) {
+        if self.vba.byref_aliases.last().is_none_or(HashMap::is_empty) {
             return;
         }
         let aliases: Vec<(String, String)> = self
+            .vba
             .byref_aliases
             .last()
             .into_iter()
@@ -1222,6 +1300,7 @@ impl Vm {
         before: &HashMap<String, Variant>,
     ) -> Result<(), String> {
         let aliases: Vec<(String, String)> = self
+            .vba
             .byref_aliases
             .last()
             .into_iter()
@@ -1268,6 +1347,7 @@ impl Vm {
     pub(super) fn register_static_declaration(&mut self, declaration: &Stmt) -> Result<(), String> {
         let names = Self::static_decl_names(declaration);
         let procedure = self
+            .vba
             .call_stack
             .last()
             .map(|frame| frame.procedure_name.clone())
@@ -1275,7 +1355,7 @@ impl Vm {
         let mut needs_initialization = false;
         for name in &names {
             let key = (procedure.clone(), name.clone());
-            if let Some(value) = self.static_variables.get(&key).cloned() {
+            if let Some(value) = self.vba.static_variables.get(&key).cloned() {
                 self.variables.insert(name.clone(), value);
             } else {
                 self.variables.remove(name);
@@ -1287,10 +1367,10 @@ impl Vm {
             for name in &names {
                 let key = (procedure.clone(), name.clone());
                 let value = self.variables.get(name).cloned().unwrap_or(Variant::Empty);
-                self.static_variables.entry(key).or_insert(value);
+                self.vba.static_variables.entry(key).or_insert(value);
             }
         }
-        if let Some(frame) = self.active_static_names.last_mut() {
+        if let Some(frame) = self.vba.active_static_names.last_mut() {
             for name in names {
                 if !frame.contains(&name) {
                     frame.push(name);

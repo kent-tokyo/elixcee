@@ -2140,20 +2140,24 @@ fn row_height_and_column_width_survive_a_save_and_reload() {
             value: Variant::Integer(1),
         },
     );
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(5, 30.5);
-    vm.row_heights
+    vm.xl
+        .row_heights
         .entry("sheet1".to_string())
         .or_default()
         .insert(10, 20.0);
-    vm.sheet_visibility
+    vm.xl
+        .sheet_visibility
         .entry("sheet1".to_string())
         .or_default()
         .hidden_rows
         .push(vm::Interval { start: 10, end: 10 });
-    vm.column_widths
+    vm.xl
+        .column_widths
         .entry("sheet1".to_string())
         .or_default()
         .push((2, 2, 12.5));
@@ -2344,6 +2348,7 @@ fn create_table_from_scratch_writes_all_four_linkage_artifacts_and_round_trips()
         .expect("reload should succeed");
     let key = reloaded.resolve_sheet_key(None).unwrap();
     let tables = reloaded
+        .xl
         .tables
         .get(&key)
         .expect("table must survive reload");
@@ -2360,7 +2365,7 @@ fn create_table_from_scratch_writes_all_four_linkage_artifacts_and_round_trips()
         .load_workbook_file(path2)
         .expect("second reload should succeed");
     let key2 = reloaded2.resolve_sheet_key(None).unwrap();
-    assert_eq!(reloaded2.tables.get(&key2).unwrap().len(), 1);
+    assert_eq!(reloaded2.xl.tables.get(&key2).unwrap().len(), 1);
 
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path2);
@@ -2409,7 +2414,7 @@ fn create_table_alongside_an_existing_table_merges_rather_than_replaces() {
         .load_workbook_file(path2)
         .expect("final reload should succeed");
     let key2 = reloaded.resolve_sheet_key(None).unwrap();
-    let tables = reloaded.tables.get(&key2).unwrap();
+    let tables = reloaded.xl.tables.get(&key2).unwrap();
     assert_eq!(tables.len(), 2);
     let names: Vec<&str> = tables.iter().map(|t| t.display_name.as_str()).collect();
     assert!(names.contains(&"First"));
@@ -2632,7 +2637,7 @@ fn style_attr_edit(edit: StyleAttrEdit) -> StyleAttrEdit {
 #[test]
 fn resolve_pending_style_attrs_returns_none_with_no_pending_edits() {
     let vm = Vm::new();
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     assert!(
         resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &indices)
             .unwrap()
@@ -2666,7 +2671,7 @@ fn resolve_pending_style_attrs_mints_a_new_font_preserving_other_properties() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (new_xml, effective) = resolve_pending_style_attrs(&vm, source.as_bytes(), &indices)
         .unwrap()
         .expect("pending edit");
@@ -2693,7 +2698,7 @@ fn resolve_pending_style_attrs_mints_a_solid_fill() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (new_xml, _) = resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &indices)
         .unwrap()
         .expect("pending edit");
@@ -2732,7 +2737,7 @@ fn resolve_pending_style_attrs_reuses_a_font_dedup_not_a_duplicate() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (_, effective) = resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &indices)
         .unwrap()
         .expect("pending edit");
@@ -2756,7 +2761,7 @@ fn resolve_pending_style_attrs_never_mutates_the_index_of_an_untouched_cell() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (_, effective) = resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &indices)
         .unwrap()
         .expect("pending edit");
@@ -2830,7 +2835,7 @@ fn resolve_pending_style_attrs_alignment_merges_onto_a_real_fixture_shaped_xf() 
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (new_xml, _) = resolve_pending_style_attrs(&vm, source.as_bytes(), &indices)
         .unwrap()
         .expect("pending edit");
@@ -2880,7 +2885,7 @@ fn resolve_pending_style_attrs_applies_a_real_fixture_shaped_named_style() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (new_xml, effective) =
         resolve_pending_style_attrs(&vm, FIXTURE4_SHAPED_STYLES.as_bytes(), &indices)
             .unwrap()
@@ -2912,7 +2917,7 @@ fn resolve_pending_style_attrs_errors_on_an_unknown_named_style() {
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let err =
         resolve_pending_style_attrs(&vm, FIXTURE4_SHAPED_STYLES.as_bytes(), &indices).unwrap_err();
     assert!(
@@ -2941,7 +2946,7 @@ fn resolve_pending_style_attrs_applies_named_style_before_other_fields_on_the_sa
             ..Default::default()
         }),
     );
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let (new_xml, effective) =
         resolve_pending_style_attrs(&vm, FIXTURE4_SHAPED_STYLES.as_bytes(), &indices)
             .unwrap()
@@ -2970,19 +2975,19 @@ fn resolve_pending_style_attrs_applies_named_style_before_other_fields_on_the_sa
 #[test]
 fn resolve_pending_style_copies_returns_none_with_no_pending_edits() {
     let vm = Vm::new();
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     assert!(resolve_pending_style_copies(&vm, &indices).is_none());
 }
 
 #[test]
 fn resolve_pending_style_copies_points_dest_at_the_resolved_source_index() {
     let mut vm = Vm::new();
-    vm.cell_style_indices.insert(
+    vm.xl.cell_style_indices.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([((1, 1), 7u32)]),
     );
     vm.copy_style_on_sheet("sheet1", (1, 1), 2, 2, 2, 2);
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let effective = resolve_pending_style_copies(&vm, &indices).expect("pending copy");
     assert_eq!(effective["sheet1"][&(2, 2)], 7);
     // Source cell itself is untouched.
@@ -3013,7 +3018,7 @@ fn resolve_pending_style_copies_picks_up_a_pending_edit_on_the_source_not_just_i
     );
     vm.copy_style_on_sheet("sheet1", (1, 1), 2, 2, 2, 2);
 
-    let starting_indices = vm.cell_style_indices.clone();
+    let starting_indices = vm.xl.cell_style_indices.clone();
     let (_, style_attrs_effective) =
         resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &starting_indices)
             .unwrap()
@@ -3031,12 +3036,12 @@ fn resolve_pending_style_copies_picks_up_a_pending_edit_on_the_source_not_just_i
 #[test]
 fn resolve_pending_style_copies_never_mutates_an_untouched_cell() {
     let mut vm = Vm::new();
-    vm.cell_style_indices.insert(
+    vm.xl.cell_style_indices.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([((1, 1), 7u32), ((3, 3), 9u32)]),
     );
     vm.copy_style_on_sheet("sheet1", (1, 1), 2, 2, 2, 2);
-    let indices = vm.cell_style_indices.clone();
+    let indices = vm.xl.cell_style_indices.clone();
     let effective = resolve_pending_style_copies(&vm, &indices).expect("pending copy");
     assert_eq!(effective["sheet1"][&(3, 3)], 9);
 }
@@ -3050,8 +3055,8 @@ fn resolve_pending_row_column_styles_returns_none_with_no_pending_edits() {
         resolve_pending_row_column_styles(
             &vm,
             XLSX_STYLES.as_bytes(),
-            &vm.row_styles,
-            &vm.column_styles
+            &vm.xl.row_styles,
+            &vm.xl.column_styles
         )
         .unwrap()
         .is_none()
@@ -3075,8 +3080,8 @@ fn resolve_pending_row_column_styles_resolves_a_row_style() {
     let (new_xml, rows, cols) = resolve_pending_row_column_styles(
         &vm,
         XLSX_STYLES.as_bytes(),
-        &vm.row_styles,
-        &vm.column_styles,
+        &vm.xl.row_styles,
+        &vm.xl.column_styles,
     )
     .unwrap()
     .expect("pending row edit");
@@ -3101,8 +3106,8 @@ fn resolve_pending_row_column_styles_resolves_a_column_style() {
     let (new_xml, _, cols) = resolve_pending_row_column_styles(
         &vm,
         XLSX_STYLES.as_bytes(),
-        &vm.row_styles,
-        &vm.column_styles,
+        &vm.xl.row_styles,
+        &vm.xl.column_styles,
     )
     .unwrap()
     .expect("pending column edit");
@@ -3113,7 +3118,8 @@ fn resolve_pending_row_column_styles_resolves_a_column_style() {
 #[test]
 fn resolve_pending_row_column_styles_splits_an_existing_column_range_when_setting_one_column() {
     let mut vm = Vm::new();
-    vm.column_styles
+    vm.xl
+        .column_styles
         .insert("sheet1".to_string(), vec![(1, 10, 3u32)]);
     vm.set_column_style_on_sheet(
         "sheet1",
@@ -3129,8 +3135,8 @@ fn resolve_pending_row_column_styles_splits_an_existing_column_range_when_settin
     let (_, _, cols) = resolve_pending_row_column_styles(
         &vm,
         XLSX_STYLES.as_bytes(),
-        &vm.row_styles,
-        &vm.column_styles,
+        &vm.xl.row_styles,
+        &vm.xl.column_styles,
     )
     .unwrap()
     .expect("pending column edit");
@@ -3181,7 +3187,7 @@ fn resolve_pending_row_column_styles_chains_onto_the_style_attrs_passs_own_outpu
             ..Default::default()
         }),
     );
-    let starting_indices = vm.cell_style_indices.clone();
+    let starting_indices = vm.xl.cell_style_indices.clone();
     let (style_attrs_xml, style_attrs_effective) =
         resolve_pending_style_attrs(&vm, XLSX_STYLES.as_bytes(), &starting_indices)
             .unwrap()
@@ -3189,8 +3195,8 @@ fn resolve_pending_row_column_styles_chains_onto_the_style_attrs_passs_own_outpu
     let (_, rows, _) = resolve_pending_row_column_styles(
         &vm,
         style_attrs_xml.as_bytes(),
-        &vm.row_styles,
-        &vm.column_styles,
+        &vm.xl.row_styles,
+        &vm.xl.column_styles,
     )
     .unwrap()
     .expect("pending row edit");
@@ -3442,54 +3448,60 @@ fn a_cells_own_set_style_wins_over_its_rows_default_style_on_reload() {
 #[test]
 fn insert_rows_on_sheet_shifts_row_styles() {
     let mut vm = Vm::new();
-    vm.row_styles.insert(
+    vm.xl.row_styles.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([(5u32, 3u32)]),
     );
     vm.insert_rows_on_sheet("sheet1", 1, 2).unwrap();
-    assert_eq!(vm.row_styles.get("sheet1").unwrap().get(&7), Some(&3));
-    assert!(!vm.row_styles.get("sheet1").unwrap().contains_key(&5));
+    assert_eq!(vm.xl.row_styles.get("sheet1").unwrap().get(&7), Some(&3));
+    assert!(!vm.xl.row_styles.get("sheet1").unwrap().contains_key(&5));
 }
 
 #[test]
 fn delete_rows_on_sheet_drops_a_row_style_inside_the_deleted_band() {
     let mut vm = Vm::new();
-    vm.row_styles.insert(
+    vm.xl.row_styles.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([(5u32, 3u32)]),
     );
     vm.delete_rows_on_sheet("sheet1", 4, 3).unwrap();
-    assert!(vm.row_styles.get("sheet1").unwrap().is_empty());
+    assert!(vm.xl.row_styles.get("sheet1").unwrap().is_empty());
 }
 
 #[test]
 fn insert_cols_on_sheet_shifts_column_styles() {
     let mut vm = Vm::new();
-    vm.column_styles
+    vm.xl
+        .column_styles
         .insert("sheet1".to_string(), vec![(3, 5, 3u32)]);
     vm.insert_cols_on_sheet("sheet1", 1, 2).unwrap();
-    assert_eq!(vm.column_styles.get("sheet1").unwrap(), &vec![(5, 7, 3)]);
+    assert_eq!(vm.xl.column_styles.get("sheet1").unwrap(), &vec![(5, 7, 3)]);
 }
 
 #[test]
 fn rename_sheet_re_keys_row_styles_and_column_styles() {
     let mut vm = Vm::new();
-    vm.row_styles.insert(
+    vm.xl.row_styles.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([(3u32, 5u32)]),
     );
-    vm.column_styles
+    vm.xl
+        .column_styles
         .insert("sheet1".to_string(), vec![(1, 2, 7)]);
-    vm.pending_row_styles.insert(
+    vm.xl.pending_row_styles.insert(
         "sheet1".to_string(),
         std::collections::HashMap::from([(9u32, StyleAttrEdit::default())]),
     );
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
-    assert!(!vm.row_styles.contains_key("sheet1"));
-    assert_eq!(vm.row_styles.get("renamed").unwrap().get(&3), Some(&5));
-    assert_eq!(vm.column_styles.get("renamed").unwrap(), &vec![(1, 2, 7)]);
+    assert!(!vm.xl.row_styles.contains_key("sheet1"));
+    assert_eq!(vm.xl.row_styles.get("renamed").unwrap().get(&3), Some(&5));
+    assert_eq!(
+        vm.xl.column_styles.get("renamed").unwrap(),
+        &vec![(1, 2, 7)]
+    );
     assert!(
-        vm.pending_row_styles
+        vm.xl
+            .pending_row_styles
             .get("renamed")
             .unwrap()
             .contains_key(&9)
@@ -3503,15 +3515,16 @@ fn remove_sheet_clears_row_styles_and_column_styles() {
     // and delete a second, non-active sheet instead.
     let mut vm = Vm::new();
     vm.ensure_sheet("Sheet2");
-    vm.row_styles.insert(
+    vm.xl.row_styles.insert(
         "sheet2".to_string(),
         std::collections::HashMap::from([(3u32, 5u32)]),
     );
-    vm.column_styles
+    vm.xl
+        .column_styles
         .insert("sheet2".to_string(), vec![(1, 2, 7)]);
     vm.delete_sheet("Sheet2").unwrap();
-    assert!(!vm.row_styles.contains_key("sheet2"));
-    assert!(!vm.column_styles.contains_key("sheet2"));
+    assert!(!vm.xl.row_styles.contains_key("sheet2"));
+    assert!(!vm.xl.column_styles.contains_key("sheet2"));
 }
 
 #[test]

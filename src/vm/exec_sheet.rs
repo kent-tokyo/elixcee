@@ -62,7 +62,7 @@ impl Vm {
                     })?;
                     let prev = self.active_sheet.clone();
                     self.active_sheet = key.clone();
-                    self.auto_event_suppression_depth += 1;
+                    self.xl.auto_event_suppression_depth += 1;
                     let result = (|| -> Result<(), String> {
                         for r in r1..=r2 {
                             for c in c1..=c2 {
@@ -71,7 +71,7 @@ impl Vm {
                         }
                         Ok(())
                     })();
-                    self.auto_event_suppression_depth -= 1;
+                    self.xl.auto_event_suppression_depth -= 1;
                     let notify = result.and_then(|()| {
                         self.dispatch_worksheet_change_after_range_write(
                             &key,
@@ -162,9 +162,9 @@ impl Vm {
                 // unguarded collision silently drops the Add entirely.
                 // Probe upward from the same starting point until a free
                 // name is found.
-                let mut n = self.sheets.len() + 1;
+                let mut n = self.xl.sheets.len() + 1;
                 let mut new_name = format!("sheet{n}");
-                while self.sheets.contains_key(&new_name) {
+                while self.xl.sheets.contains_key(&new_name) {
                     n += 1;
                     new_name = format!("sheet{n}");
                 }
@@ -191,10 +191,10 @@ impl Vm {
                         None => false,
                     };
                     if !ui_only {
-                        self.protected_sheets.insert(key);
+                        self.xl.protected_sheets.insert(key);
                     }
                 } else {
-                    self.protected_sheets.remove(&key);
+                    self.xl.protected_sheets.remove(&key);
                 }
             }
             _ => unreachable!("not a sheet statement"),
