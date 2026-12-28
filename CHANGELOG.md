@@ -4,9 +4,12 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-28
+
 ### Breaking
 - `elixcee-types`: `Variant` has a new `Currency(i64)` case (units of 0.0001),
-  so exhaustive `match`es over it need another arm.
+  so exhaustive `match`es over it need another arm. `elixcee-types` is 0.7.0;
+  `elixcee-wasm` 0.1.18 and `elixcee-mcp` 0.1.8 track `elixcee` 1.6.0.
 
 ### Added
 - Per-VM formula locale, `en-US` (default) or `ja-JP`
@@ -18,6 +21,9 @@ All notable changes to this project are documented in this file, following the [
   publication.
 - `INDEX(...)` can be the right endpoint of a range, as in
   `SUM(A1:INDEX(A1:A10,4))`.
+- Experimental host API, behind the `host` cargo feature (off by default): run
+  VBA against another application's objects through the `VbaHost` trait. See
+  `docs/host-api.md`.
 - PyPI wheels for Linux on RISC-V (riscv64), CPython 3.10 and later.
 
 ### Changed
