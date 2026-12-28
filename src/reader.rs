@@ -39,6 +39,7 @@ mod features;
 mod fragments;
 mod limits;
 mod model;
+mod numbers;
 mod ods;
 mod options;
 mod raw_zip;
@@ -109,7 +110,13 @@ pub fn read_workbook_with_options(
     if is(&["dif"]) {
         return tables_text::read_dif(path, options);
     }
-    if !ooxml && !ods && !delimited && !is(&SNIFFED_EXTENSIONS) && !is(&BINARY_EXTENSIONS) {
+    if !ooxml
+        && !ods
+        && !delimited
+        && !is(&["numbers"])
+        && !is(&SNIFFED_EXTENSIONS)
+        && !is(&BINARY_EXTENSIONS)
+    {
         return Err(unsupported_input_extension());
     }
     // An OOXML or OpenDocument package that is a ZIP file is read as named,
@@ -129,6 +136,7 @@ pub fn read_workbook_with_options(
         foreign::SourceFormat::FlatOds => read_flat_ods(path, options),
         foreign::SourceFormat::Xlsb => xlsb::read_xlsb(path, options),
         foreign::SourceFormat::Xls => xls::read_xls(path, options),
+        foreign::SourceFormat::Numbers => numbers::read_numbers(path, options),
         foreign::SourceFormat::Html => foreign::read_html(path, options),
         foreign::SourceFormat::SpreadsheetMl => foreign::read_spreadsheetml(path, options),
         foreign::SourceFormat::Text if delimited => foreign::read_delimited(path, options),
@@ -175,7 +183,7 @@ fn is_binary_path(path: &str) -> bool {
 
 pub(crate) fn unsupported_input_extension() -> String {
     "unsupported input extension; use .xlsx, .xlsm, .xltx, .xltm, .xlam, .xls, .xlsb, .xlt, \
-     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .dbf, .slk, or .dif"
+     .xla, .ods, .ots, .fods, .csv, .tsv, .tab, .txt, .html, .htm, .xml, .numbers, .dbf, .slk, or .dif"
         .to_string()
 }
 

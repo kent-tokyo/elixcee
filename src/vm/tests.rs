@@ -9469,7 +9469,7 @@ fn load_workbook_file_reports_a_clear_error_for_a_missing_file() {
 fn load_workbook_file_preserves_the_safe_unsupported_extension_error() {
     let mut vm = Vm::new();
     let err = vm
-        .load_workbook_file("/sensitive/input/location/workbook.numbers")
+        .load_workbook_file("/sensitive/input/location/workbook.pages")
         .unwrap_err();
     assert_eq!(err, crate::reader::unsupported_input_extension());
     assert!(!err.contains("sensitive/input/location"));

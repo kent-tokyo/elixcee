@@ -773,7 +773,7 @@ impl Server {
             json!({
                 "name": "open_workbook",
                 "title": "Open workbook",
-                "description": "Open a workbook (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, ...) into memory and return a \
+                "description": "Open a workbook (.xlsx, .xlsm, .xls, .xlsb, .ods, .numbers, .csv, ...) into memory and return a \
                     workbook_id plus each sheet's name and used range. The file itself is not \
                     changed until save_workbook. Relative paths start at the first allowed folder.",
                 "inputSchema": {

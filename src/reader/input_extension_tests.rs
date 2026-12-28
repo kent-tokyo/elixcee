@@ -2,7 +2,7 @@ use super::read_workbook;
 
 #[test]
 fn read_workbook_rejects_unsupported_extension_before_opening() {
-    let error = match read_workbook("/definitely/not/there.numbers") {
+    let error = match read_workbook("/definitely/not/there.pages") {
         Ok(_) => panic!("unsupported extension should be rejected"),
         Err(error) => error,
     };

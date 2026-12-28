@@ -27,6 +27,8 @@ pub(crate) enum SourceFormat {
     Xlsb,
     /// An Excel 97–2003 OLE compound file with a `Workbook`/`Book` stream.
     Xls,
+    /// An Apple Numbers document (`Index/*.iwa`).
+    Numbers,
     Html,
     SpreadsheetMl,
     /// Delimited text (CSV/TSV).
@@ -76,6 +78,7 @@ fn describe(format: SourceFormat) -> &'static str {
         SourceFormat::FlatOds => "a flat OpenDocument (.fods) spreadsheet",
         SourceFormat::Xlsb => "a binary (.xlsb) workbook",
         SourceFormat::Xls => "an Excel 97-2003 (.xls) workbook",
+        SourceFormat::Numbers => "an Apple Numbers document",
         SourceFormat::Html => "an HTML table",
         SourceFormat::SpreadsheetMl => "an XML Spreadsheet 2003 file",
         SourceFormat::Text => "a delimited text (CSV/TSV) file",
@@ -177,6 +180,9 @@ fn zip_format<R: Read + Seek>(archive: &zip::ZipArchive<R>) -> Option<SourceForm
             format = Some(SourceFormat::Xlsb);
         } else if name == "content.xml" && format.is_none() {
             format = Some(SourceFormat::Ods);
+        } else if (name == "Index/Document.iwa" || name.ends_with("Index.zip")) && format.is_none()
+        {
+            format = Some(SourceFormat::Numbers);
         }
     }
     format

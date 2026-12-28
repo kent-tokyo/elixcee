@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- Read Apple Numbers (`.numbers`) documents: values, dates, durations and
+  merged ranges, one worksheet per table.
+
 ## [1.6.0] - 2026-12-28
 
 ### Breaking

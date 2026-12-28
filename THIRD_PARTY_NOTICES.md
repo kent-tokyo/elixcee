@@ -87,3 +87,13 @@ elixcee. No runtime dependency is added.
 Full license texts are available in each package's published npm tarball
 (`node_modules/ssf/LICENSE`, `node_modules/frac/LICENSE` after `npm install`) and at
 <https://www.apache.org/licenses/LICENSE-2.0>.
+
+---
+
+## numbers-parser (format reference)
+
+- **Package:** https://pypi.org/project/numbers-parser/
+- **License:** MIT, Copyright (C) 2021-present Jon Connell
+- **Used for:** the field numbers and cell storage layout of Apple's `.numbers`
+  format followed by `src/reader/numbers.rs`, and writing its test fixture. No code
+  is included or linked.
