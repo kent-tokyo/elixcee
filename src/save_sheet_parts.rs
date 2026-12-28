@@ -997,7 +997,7 @@ pub(super) fn resolve_data_validations_for_sheet(
     sheet_key: &str,
     original: Option<&str>,
 ) -> Option<String> {
-    let rules = vm.data_validations.get(sheet_key)?;
+    let rules = vm.xl.data_validations.get(sheet_key)?;
     if rules.is_empty() {
         return None;
     }
@@ -1183,7 +1183,7 @@ pub(super) fn resolve_autofilter_for_sheet(
     sheet_key: &str,
     original: Option<&str>,
 ) -> Option<String> {
-    let af = vm.autofilters.get(sheet_key)?;
+    let af = vm.xl.autofilters.get(sheet_key)?;
     let body: String = af
         .columns
         .iter()

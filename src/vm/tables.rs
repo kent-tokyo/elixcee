@@ -80,7 +80,8 @@ impl Vm {
     /// The table a `TableRef` names: by internal name first (what table
     /// objects hold), then by display name.
     fn table_index(&self, sheet: &str, name: &str) -> Result<usize, String> {
-        self.tables
+        self.xl
+            .tables
             .get(sheet)
             .and_then(|tables| {
                 tables
@@ -97,7 +98,7 @@ impl Vm {
 
     fn table_def(&self, sheet: &str, name: &str) -> Result<&TableDef, String> {
         let index = self.table_index(sheet, name)?;
-        Ok(&self.tables[sheet][index])
+        Ok(&self.xl.tables[sheet][index])
     }
 
     fn table_layout(&self, sheet: &str, name: &str) -> Result<TableLayout, String> {
@@ -131,6 +132,7 @@ impl Vm {
 
     fn list_object_item(&mut self, sheet: String, item: &Variant) -> Result<ObjectRef, String> {
         let tables = self
+            .xl
             .tables
             .get(&sheet)
             .map(Vec::as_slice)
@@ -168,7 +170,7 @@ impl Vm {
             Some(_) => return None,
             None => (text, ""),
         };
-        let tables = self.tables.get(sheet)?;
+        let tables = self.xl.tables.get(sheet)?;
         let table = tables
             .iter()
             .find(|t| t.display_name.eq_ignore_ascii_case(name))
@@ -471,7 +473,7 @@ impl Vm {
         let count = |n: usize| Ok(Variant::Integer(n as i64));
         match (&table, member) {
             (TableRef::ListObjects(sheet), "count") => {
-                count(self.tables.get(sheet).map_or(0, Vec::len))
+                count(self.xl.tables.get(sheet).map_or(0, Vec::len))
             }
             (TableRef::ListRows { sheet, name }, "count") => {
                 count(self.table_layout(sheet, name)?.data_rows() as usize)
@@ -525,7 +527,7 @@ impl Vm {
                     return Err(format!("Invalid table name '{}'", new_name));
                 }
                 let own = self.table_index(&sheet, &name)?;
-                let taken = self.tables.iter().any(|(key, tables)| {
+                let taken = self.xl.tables.iter().any(|(key, tables)| {
                     tables.iter().enumerate().any(|(i, t)| {
                         !(key == &sheet && i == own)
                             && (t.display_name.eq_ignore_ascii_case(&new_name)
@@ -535,7 +537,7 @@ impl Vm {
                 if taken {
                     return Err(format!("A table named '{}' already exists", new_name));
                 }
-                let old_name = self.tables[&sheet][own].display_name.clone();
+                let old_name = self.xl.tables[&sheet][own].display_name.clone();
                 self.edit_table_on_sheet(
                     &sheet,
                     &name,
@@ -561,14 +563,14 @@ impl Vm {
     /// table is renamed; without it the formulas point at no table.
     fn rename_table_in_formulas(&mut self, old: &str, new: &str) {
         let mut changed = false;
-        for (sheet, cells) in self.sheets.iter_mut() {
+        for (sheet, cells) in self.xl.sheets.iter_mut() {
             for (position, cell) in cells.iter_mut() {
                 let Some(formula) = cell.formula.as_deref() else {
                     continue;
                 };
                 if let Some(rewritten) = rename_table_refs(formula, old, new) {
                     cell.formula = Some(rewritten);
-                    if let Some(cache) = self.formula_ast_cache.get_mut(sheet) {
+                    if let Some(cache) = self.xl.formula_ast_cache.get_mut(sheet) {
                         cache.remove(position);
                     }
                     changed = true;
@@ -576,8 +578,8 @@ impl Vm {
             }
         }
         if changed {
-            self.formula_plan.clear();
-            self.workbook_formula_structure_dirty = true;
+            self.xl.formula_plan.clear();
+            self.xl.workbook_formula_structure_dirty = true;
         }
     }
 
@@ -643,7 +645,7 @@ impl Vm {
         }
         let new_ref = ((layout.top, layout.left), (bottom, layout.right));
         let own = self.table_index(sheet, name)?;
-        if let Some(tables) = self.tables.get(sheet)
+        if let Some(tables) = self.xl.tables.get(sheet)
             && tables
                 .iter()
                 .enumerate()
@@ -659,7 +661,7 @@ impl Vm {
         let new_ref = self.checked_table_extent(sheet, name, &layout, bottom)?;
         self.edit_table_on_sheet(sheet, name, None, Some(new_ref), None, None, &[], &[])?;
         if let Some(index) = self.table_index(sheet, name).ok()
-            && let Some(table) = self.tables.get_mut(sheet).and_then(|t| t.get_mut(index))
+            && let Some(table) = self.xl.tables.get_mut(sheet).and_then(|t| t.get_mut(index))
             && table.auto_filter_ref.is_some()
         {
             let filter_bottom = bottom - table.totals_row_count;
@@ -705,7 +707,7 @@ impl Vm {
         if row > MAX_ROW {
             return Err("the table is at the last row of the sheet".to_string());
         }
-        let below_used = self.sheets.get(sheet).is_some_and(|cells| {
+        let below_used = self.xl.sheets.get(sheet).is_some_and(|cells| {
             (layout.left..=layout.right).any(|col| {
                 cells
                     .get(&(row, col))
@@ -751,6 +753,7 @@ impl Vm {
         self.check_sheet_not_protected(sheet, sheet)?;
         let deleted = layout.first_data_row() + index - 1;
         let cells = self
+            .xl
             .sheets
             .get_mut(sheet)
             .ok_or_else(|| format!("Sheet '{}' not found", sheet))?;
@@ -762,7 +765,7 @@ impl Vm {
                 }
             }
         }
-        self.workbook_formula_structure_dirty = true;
+        self.xl.workbook_formula_structure_dirty = true;
         self.set_table_bottom(sheet, name, layout.bottom - 1)
     }
 
@@ -813,6 +816,7 @@ impl Vm {
             return Err("ListObjects.Add: the Source is on another sheet".to_string());
         }
         let existing: Vec<String> = self
+            .xl
             .tables
             .values()
             .flat_map(|tables| {
@@ -849,6 +853,7 @@ impl Vm {
     ) -> Result<Vec<ObjectRef>, String> {
         Ok(match table {
             TableRef::ListObjects(sheet) => self
+                .xl
                 .tables
                 .get(sheet)
                 .map(|tables| {
@@ -979,7 +984,7 @@ mod tests {
         assert_eq!(text(&vm, 1, 4), "Stock|$A$1:$B$3|1");
         assert_eq!(text(&vm, 2, 4), "$A$1:$B$1|$A$2:$B$3");
         assert_eq!(text(&vm, 3, 4), "ListObject|Stock");
-        let table = &vm.tables.values().next().unwrap()[0];
+        let table = &vm.xl.tables.values().next().unwrap()[0];
         assert_eq!(table.display_name, "Stock");
     }
 
@@ -1251,7 +1256,7 @@ End Sub
             got,
             [1, 20, 300, 4000].map(Variant::Integer),
             "{:?}",
-            vm.tables["sheet1"]
+            vm.xl.tables["sheet1"]
                 .iter()
                 .map(|t| &t.display_name)
                 .collect::<Vec<_>>()
@@ -1317,7 +1322,7 @@ End Sub
                 "A table named 'Table2' already exists",
             ]
         );
-        let names: Vec<&str> = vm.tables["sheet1"]
+        let names: Vec<&str> = vm.xl.tables["sheet1"]
             .iter()
             .map(|t| t.name.as_str())
             .collect();

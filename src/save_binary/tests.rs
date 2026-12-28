@@ -104,7 +104,7 @@ fn xlsb_reads_back() {
         Some("0.0%")
     );
     assert_eq!(
-        loaded.sheet_states.get("日本").map(|s| s.as_str()),
+        loaded.xl.sheet_states.get("日本").map(|s| s.as_str()),
         Some("hidden")
     );
 
@@ -158,7 +158,7 @@ fn xls_reads_back() {
         Some("0.0%")
     );
     assert_eq!(
-        loaded.sheet_states.get("日本").map(|s| s.as_str()),
+        loaded.xl.sheet_states.get("日本").map(|s| s.as_str()),
         Some("hidden")
     );
 

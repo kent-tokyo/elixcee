@@ -90,27 +90,27 @@ fn copy_sheet_carries_every_per_sheet_map() {
     let mut vm = busy_sheet();
     vm.copy_sheet("Sheet1", "Copy").unwrap();
     for (name, present) in [
-        ("cells", vm.sheets.contains_key("copy")),
-        ("freeze", vm.freeze_panes.contains_key("copy")),
-        ("hyperlinks", vm.hyperlink_edits.contains_key("copy")),
-        ("images", vm.new_images.contains_key("copy")),
+        ("cells", vm.xl.sheets.contains_key("copy")),
+        ("freeze", vm.xl.freeze_panes.contains_key("copy")),
+        ("hyperlinks", vm.xl.hyperlink_edits.contains_key("copy")),
+        ("images", vm.xl.new_images.contains_key("copy")),
         (
             "conditional formats",
-            vm.new_conditional_formats.contains_key("copy"),
+            vm.xl.new_conditional_formats.contains_key("copy"),
         ),
-        ("comments", vm.comment_edits.contains_key("copy")),
+        ("comments", vm.xl.comment_edits.contains_key("copy")),
         (
             "pending row styles",
-            vm.pending_row_styles.contains_key("copy"),
+            vm.xl.pending_row_styles.contains_key("copy"),
         ),
         (
             "pending column styles",
-            vm.pending_column_styles.contains_key("copy"),
+            vm.xl.pending_column_styles.contains_key("copy"),
         ),
     ] {
         assert!(present, "{name} not copied");
     }
-    assert_eq!(vm.sheet_order, ["sheet1", "copy"]);
+    assert_eq!(vm.xl.sheet_order, ["sheet1", "copy"]);
     assert!(vm.copy_sheet("Nope", "X").is_err());
     assert!(vm.copy_sheet("Sheet1", "copy").is_err());
 }
@@ -120,15 +120,15 @@ fn rename_sheet_rekeys_every_per_sheet_map() {
     let mut vm = busy_sheet();
     vm.ensure_sheet("Other");
     vm.rename_sheet("Sheet1", "Renamed").unwrap();
-    assert!(!vm.sheets.contains_key("sheet1"));
+    assert!(!vm.xl.sheets.contains_key("sheet1"));
     for (name, present) in [
-        ("cells", vm.sheets.contains_key("renamed")),
-        ("freeze", vm.freeze_panes.contains_key("renamed")),
-        ("hyperlinks", vm.hyperlink_edits.contains_key("renamed")),
-        ("images", vm.new_images.contains_key("renamed")),
+        ("cells", vm.xl.sheets.contains_key("renamed")),
+        ("freeze", vm.xl.freeze_panes.contains_key("renamed")),
+        ("hyperlinks", vm.xl.hyperlink_edits.contains_key("renamed")),
+        ("images", vm.xl.new_images.contains_key("renamed")),
         (
             "pending column styles",
-            vm.pending_column_styles.contains_key("renamed"),
+            vm.xl.pending_column_styles.contains_key("renamed"),
         ),
     ] {
         assert!(present, "{name} not re-keyed");
@@ -206,37 +206,38 @@ fn image_headers_give_format_and_size() {
 fn row_and_column_edits_move_pictures_formats_and_notes() {
     let mut vm = busy_sheet();
     let key = "sheet1";
-    vm.conditional_format_ranges.insert(
+    vm.xl.conditional_format_ranges.insert(
         key.into(),
         vec![vec![((1, 1), (3, 1))], vec![((2, 3), (4, 3))]],
     );
-    vm.comment_cells
+    vm.xl
+        .comment_cells
         .insert(key.into(), HashSet::from([(1, 1), (5, 3)]));
     vm.insert_rows_on_sheet(key, 1, 2).unwrap();
-    assert_eq!(vm.new_images[key][0].row, 4);
+    assert_eq!(vm.xl.new_images[key][0].row, 4);
     assert_eq!(
-        vm.new_conditional_formats[key][0].sqref,
+        vm.xl.new_conditional_formats[key][0].sqref,
         vec![((3, 1), (7, 1))]
     );
     assert_eq!(
-        vm.conditional_format_ranges[key],
+        vm.xl.conditional_format_ranges[key],
         vec![vec![((3, 1), (5, 1))], vec![((4, 3), (6, 3))]]
     );
-    assert_eq!(vm.comment_cells[key], HashSet::from([(3, 1), (7, 3)]));
+    assert_eq!(vm.xl.comment_cells[key], HashSet::from([(3, 1), (7, 3)]));
 
     // deleting column A drops what lived only there and slides the rest left
     vm.delete_cols_on_sheet(key, 1, 1).unwrap();
-    assert_eq!(vm.new_images[key][0].col, 1);
-    assert!(vm.new_conditional_formats[key].is_empty());
+    assert_eq!(vm.xl.new_images[key][0].col, 1);
+    assert!(vm.xl.new_conditional_formats[key].is_empty());
     assert_eq!(
-        vm.conditional_format_ranges[key],
+        vm.xl.conditional_format_ranges[key],
         vec![vec![((4, 2), (6, 2))]]
     );
-    assert_eq!(vm.comment_cells[key], HashSet::from([(7, 2)]));
+    assert_eq!(vm.xl.comment_cells[key], HashSet::from([(7, 2)]));
 
     // a picture over deleted rows moves to the first surviving row
     vm.delete_rows_on_sheet(key, 1, 5).unwrap();
-    assert_eq!(vm.new_images[key][0].row, 1);
+    assert_eq!(vm.xl.new_images[key][0].row, 1);
     vm.insert_cols_on_sheet(key, 1, 3).unwrap();
-    assert_eq!(vm.new_images[key][0].col, 4);
+    assert_eq!(vm.xl.new_images[key][0].col, 4);
 }

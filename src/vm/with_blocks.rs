@@ -15,7 +15,7 @@ impl Vm {
                 ObjectRef::Class(id) => WithValue::Class(
                     id,
                     match obj {
-                        ObjectExpr::Var(name) => self.object_variable_types.get(name).cloned(),
+                        ObjectExpr::Var(name) => self.vba.object_variable_types.get(name).cloned(),
                         _ => None,
                     },
                 ),
@@ -55,7 +55,7 @@ impl Vm {
                 Some(ObjectRef::Range(r)) => WithValue::Range(r),
                 Some(ObjectRef::Collection(id)) => WithValue::Collection(id),
                 Some(ObjectRef::Class(id)) => {
-                    WithValue::Class(id, self.object_variable_types.get(name).cloned())
+                    WithValue::Class(id, self.vba.object_variable_types.get(name).cloned())
                 }
                 Some(ObjectRef::Worksheet(key)) => WithValue::Sheet(key),
                 Some(ObjectRef::Nothing) => return Err(OBJECT_NOT_SET.to_string()),
@@ -90,7 +90,7 @@ impl Vm {
         value: WithValue,
         body: &[SpannedStmt],
     ) -> Result<(), String> {
-        self.with_stack.push(value);
+        self.vba.with_stack.push(value);
         let mut result = Ok(());
         for s in body {
             result = self.exec_stmt(s);
@@ -98,7 +98,7 @@ impl Vm {
                 break;
             }
         }
-        self.with_stack.pop();
+        self.vba.with_stack.pop();
         self.reclaim_unreachable_collections();
         result
     }
@@ -110,7 +110,8 @@ impl Vm {
     /// just a runtime one, since a bare `.member` can now appear anywhere a
     /// statement or expression can.
     pub(super) fn current_with(&self) -> Result<WithValue, String> {
-        self.with_stack
+        self.vba
+            .with_stack
             .last()
             .cloned()
             .ok_or_else(|| OBJECT_NOT_SET.to_string())

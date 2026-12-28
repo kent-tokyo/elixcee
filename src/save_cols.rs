@@ -11,19 +11,23 @@ pub(super) type StyleIndexMap =
     std::collections::HashMap<String, std::collections::HashMap<(u32, u32), u32>>;
 
 pub(super) fn pending_cell_style_sheets(vm: &Vm) -> std::collections::HashSet<String> {
-    vm.pending_number_formats
+    vm.xl
+        .pending_number_formats
         .keys()
-        .chain(vm.pending_style_attrs.keys())
-        .chain(vm.pending_style_copies.keys())
+        .chain(vm.xl.pending_style_attrs.keys())
+        .chain(vm.xl.pending_style_copies.keys())
         .filter(|key| {
-            vm.pending_number_formats
+            vm.xl
+                .pending_number_formats
                 .get(*key)
                 .is_some_and(|edits| !edits.is_empty())
                 || vm
+                    .xl
                     .pending_style_attrs
                     .get(*key)
                     .is_some_and(|edits| !edits.is_empty())
                 || vm
+                    .xl
                     .pending_style_copies
                     .get(*key)
                     .is_some_and(|edits| !edits.is_empty())
@@ -44,7 +48,7 @@ pub(super) fn clone_pending_cell_style_sheets(
                 sheet.clone(),
                 starting
                     .get(sheet)
-                    .or_else(|| vm.cell_style_indices.get(sheet))
+                    .or_else(|| vm.xl.cell_style_indices.get(sheet))
                     .cloned()
                     .unwrap_or_default(),
             )

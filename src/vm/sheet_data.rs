@@ -5,7 +5,8 @@ use super::*;
 impl Vm {
     /// Sheet names as the workbook shows them (original casing), in tab order.
     pub fn sheet_titles(&self) -> Vec<String> {
-        self.sheet_order
+        self.xl
+            .sheet_order
             .iter()
             .map(|key| self.sheet_display_name(key))
             .collect()
@@ -13,6 +14,7 @@ impl Vm {
 
     pub fn sheet_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
+            .xl
             .sheets
             .keys()
             .filter(|key| self.host_of_key(key).is_none())
@@ -34,16 +36,17 @@ impl Vm {
     /// an existing one; use `move_sheet` to reposition a sheet that already exists.
     pub fn ensure_sheet_at(&mut self, name: &str, index: Option<usize>) {
         let key = name.to_lowercase();
-        if !self.sheets.contains_key(&key) {
-            self.next_append_rows.remove(&key);
+        if !self.xl.sheets.contains_key(&key) {
+            self.xl.next_append_rows.remove(&key);
             match index {
                 Some(i) => self
+                    .xl
                     .sheet_order
-                    .insert(i.min(self.sheet_order.len()), key.clone()),
-                None => self.sheet_order.push(key.clone()),
+                    .insert(i.min(self.xl.sheet_order.len()), key.clone()),
+                None => self.xl.sheet_order.push(key.clone()),
             }
             // A sheet inserted inside a 3D span joins it.
-            self.workbook_formula_structure_dirty = true;
+            self.xl.workbook_formula_structure_dirty = true;
             // GitHub #2: a sheet created here (via `Sheets.Add`, or Python's
             // `set_sheet()`) has no `WorksheetOrigin` from a loaded file, so
             // `save_xlsx_impl`'s display-name fallback used the lowercased `key`
@@ -52,7 +55,7 @@ impl Vm {
             // which is exactly why this went unnoticed until a plain ASCII name was
             // tried). Recording the caller's real casing here is what that fallback
             // needs to find instead.
-            self.worksheet_origins.insert(
+            self.xl.worksheet_origins.insert(
                 key.clone(),
                 WorksheetOrigin {
                     original_display_name: Some(name.to_string()),
@@ -60,12 +63,12 @@ impl Vm {
                 },
             );
         }
-        self.sheets.entry(key).or_default();
+        self.xl.sheets.entry(key).or_default();
     }
 
     pub fn set_active_sheet(&mut self, name: &str) -> Result<(), String> {
         let key = name.to_lowercase();
-        if !self.sheets.contains_key(&key) {
+        if !self.xl.sheets.contains_key(&key) {
             return Err(format!("Sheet '{}' not found", name));
         }
         if key != self.active_sheet {
@@ -81,12 +84,13 @@ impl Vm {
     /// keep it as a small VM-side projection and leave the source XML opaque
     /// for round-trip preservation.
     pub(crate) fn load_sheet_code_names(&mut self, path: &str) -> Result<(), String> {
-        self.sheet_code_names.clear();
-        self.sheet_code_names_loaded = true;
+        self.xl.sheet_code_names.clear();
+        self.xl.sheet_code_names_loaded = true;
         if reader::lacks_ooxml_parts(path) {
             return Ok(());
         }
         let parts: Vec<(String, String)> = self
+            .xl
             .worksheet_origins
             .iter()
             .filter_map(|(sheet, origin)| {
@@ -125,7 +129,7 @@ impl Vm {
                     .and_then(|element| xml_attr_value(&element, "val"))
             });
             if let Some(code_name) = code_name.filter(|value| !value.is_empty()) {
-                self.sheet_code_names.insert(sheet.clone(), code_name);
+                self.xl.sheet_code_names.insert(sheet.clone(), code_name);
             }
         }
         Ok(())
@@ -134,13 +138,13 @@ impl Vm {
     /// Load code names from the source workbook once per loaded file. Kept
     /// lazy so plain workbook editing never reopens the package for them.
     pub(super) fn ensure_sheet_code_names_loaded(&mut self) -> Result<(), String> {
-        if self.sheet_code_names_loaded {
+        if self.xl.sheet_code_names_loaded {
             return Ok(());
         }
-        match self.loaded_workbook_path.clone() {
+        match self.xl.loaded_workbook_path.clone() {
             Some(path) => self.load_sheet_code_names(&path),
             None => {
-                self.sheet_code_names_loaded = true;
+                self.xl.sheet_code_names_loaded = true;
                 Ok(())
             }
         }
@@ -153,8 +157,8 @@ impl Vm {
     /// elixcee or saved without a VBA project) falls back to Excel's default
     /// only when it is unambiguous: a tab literally named `SheetN`.
     pub(crate) fn sheet_key_for_code_name(&self, name: &str) -> Option<String> {
-        if let Some((key, _)) = self.sheet_code_names.iter().find(|(key, code_name)| {
-            code_name.eq_ignore_ascii_case(name) && self.sheets.contains_key(*key)
+        if let Some((key, _)) = self.xl.sheet_code_names.iter().find(|(key, code_name)| {
+            code_name.eq_ignore_ascii_case(name) && self.xl.sheets.contains_key(*key)
         }) {
             return Some(key.clone());
         }
@@ -171,9 +175,10 @@ impl Vm {
             .strip_prefix("sheet")
             .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
         if is_default_shape
-            && self.sheets.contains_key(&lower)
-            && !self.sheet_code_names.contains_key(&lower)
+            && self.xl.sheets.contains_key(&lower)
+            && !self.xl.sheet_code_names.contains_key(&lower)
             && !self
+                .xl
                 .sheet_code_names
                 .values()
                 .any(|code_name| code_name.eq_ignore_ascii_case(name))
@@ -186,7 +191,7 @@ impl Vm {
     /// A sheet's `CodeName`: its recorded code name, or the tab name when it
     /// has the default `SheetN` shape and no code name is recorded, else "".
     pub(crate) fn sheet_code_name(&self, key: &str) -> String {
-        if let Some(code_name) = self.sheet_code_names.get(key) {
+        if let Some(code_name) = self.xl.sheet_code_names.get(key) {
             return code_name.clone();
         }
         let display = self.sheet_display_name(key);
@@ -201,17 +206,19 @@ impl Vm {
     /// `SheetN` with the smallest N not already used as a code name.
     pub(super) fn assign_new_sheet_code_name(&mut self, key: &str) {
         let _ = self.ensure_sheet_code_names_loaded();
-        if self.sheet_code_names.contains_key(key) {
+        if self.xl.sheet_code_names.contains_key(key) {
             return;
         }
         let taken = |n: usize, vm: &Self| {
             let candidate = format!("Sheet{n}");
-            vm.sheet_code_names
+            vm.xl
+                .sheet_code_names
                 .values()
                 .any(|code_name| code_name.eq_ignore_ascii_case(&candidate))
-                || (vm.sheets.contains_key(&candidate.to_ascii_lowercase())
+                || (vm.xl.sheets.contains_key(&candidate.to_ascii_lowercase())
                     && candidate.to_ascii_lowercase() != key
                     && !vm
+                        .xl
                         .sheet_code_names
                         .contains_key(&candidate.to_ascii_lowercase()))
         };
@@ -219,12 +226,13 @@ impl Vm {
         while taken(n, self) {
             n += 1;
         }
-        self.sheet_code_names
+        self.xl
+            .sheet_code_names
             .insert(key.to_string(), format!("Sheet{n}"));
     }
 
     pub fn get_sheet_cells(&self, name: &str) -> Option<&CellMap> {
-        self.sheets.get(&name.to_lowercase())
+        self.xl.sheets.get(&name.to_lowercase())
     }
 
     /// Resolve a simple chart formula into cached source values. Named and
@@ -256,7 +264,7 @@ impl Vm {
 
     #[cfg(feature = "python")]
     pub(crate) fn sheets(&self) -> &HashMap<String, CellMap> {
-        &self.sheets
+        &self.xl.sheets
     }
 
     /// Resolves `sheet` (`None` = active sheet) to its internal lowercase key,
@@ -273,7 +281,7 @@ impl Vm {
             None => Ok(self.active_sheet.clone()),
             Some(name) => {
                 let key = name.to_lowercase();
-                if self.sheets.contains_key(&key) {
+                if self.xl.sheets.contains_key(&key) {
                     Ok(key)
                 } else {
                     Err(format!("Sheet '{name}' not found"))
@@ -314,11 +322,11 @@ impl Vm {
     /// `sheet_used_range`'s real max, not a populated-row count -- correct on
     /// a sparse sheet (data only at row 50 appends at row 51).
     pub fn next_append_row(&mut self, key: &str) -> u32 {
-        if let Some(&row) = self.next_append_rows.get(key) {
+        if let Some(&row) = self.xl.next_append_rows.get(key) {
             return row;
         }
         let row = self.sheet_max_row(key).map_or(1, |max_r| max_r + 1);
-        self.next_append_rows.insert(key.to_string(), row);
+        self.xl.next_append_rows.insert(key.to_string(), row);
         row
     }
 
@@ -349,6 +357,7 @@ impl Vm {
             let mut missing = Vec::new();
             {
                 let cache = self
+                    .xl
                     .cell_tile_cache
                     .lock()
                     .expect("cell tile cache mutex poisoned");
@@ -367,6 +376,7 @@ impl Vm {
                 let empty = CellMap::new();
                 let cells = self.get_sheet_cells(&sheet_key).unwrap_or(&empty);
                 let mut cache = self
+                    .xl
                     .cell_tile_cache
                     .lock()
                     .expect("cell tile cache mutex poisoned");
@@ -397,7 +407,10 @@ impl Vm {
                     } else {
                         Some(CellTileValues::Sparse(populated.into_iter().collect()))
                     };
-                    let stamp = self.cell_tile_cache_clock.fetch_add(1, Ordering::Relaxed);
+                    let stamp = self
+                        .xl
+                        .cell_tile_cache_clock
+                        .fetch_add(1, Ordering::Relaxed);
                     sheet_cache.insert((tile_row, tile_col), (tile, stamp));
                     if sheet_cache.len() > MAX_CELL_TILES_PER_SHEET
                         && let Some(oldest) = sheet_cache
@@ -410,10 +423,14 @@ impl Vm {
                 }
             }
             let mut cache = self
+                .xl
                 .cell_tile_cache
                 .lock()
                 .expect("cell tile cache mutex poisoned");
-            let stamp = self.cell_tile_cache_clock.fetch_add(1, Ordering::Relaxed);
+            let stamp = self
+                .xl
+                .cell_tile_cache_clock
+                .fetch_add(1, Ordering::Relaxed);
             if let Some(sheet_cache) = cache.get_mut(&sheet_key) {
                 for tile_row in first_tile_row..=last_tile_row {
                     for tile_col in first_tile_col..=last_tile_col {
@@ -563,20 +580,20 @@ impl Vm {
             .collect::<Vec<_>>();
         self.clear_spills_overlapping_changes(&sheet_key, &mut changed);
         let formula_structure_changed =
-            self.sheets.get(&sheet_key).is_some_and(|cells| {
+            self.xl.sheets.get(&sheet_key).is_some_and(|cells| {
                 changed.iter().any(|position| {
                     cells
                         .get(position)
                         .is_some_and(|content| content.formula.is_some())
                 })
-            }) || self.formula_plan.get(&sheet_key).is_some_and(|plan| {
+            }) || self.xl.formula_plan.get(&sheet_key).is_some_and(|plan| {
                 changed
                     .iter()
                     .any(|cell| plan.cells.iter().any(|(row, col, _)| (*row, *col) == *cell))
             });
-        self.next_append_rows.remove(&sheet_key);
+        self.xl.next_append_rows.remove(&sheet_key);
         {
-            let Some(cells) = self.sheets.get_mut(&sheet_key) else {
+            let Some(cells) = self.xl.sheets.get_mut(&sheet_key) else {
                 return;
             };
             let incoming = values.iter().map(Vec::len).sum::<usize>();
@@ -597,21 +614,22 @@ impl Vm {
             // Remembering a million written cells one by one costs more than
             // the full workbook recalculation it would save: the next
             // recalculation rebuilds instead.
-            self.workbook_formula_dirty.clear();
-            self.workbook_formula_tracking_valid = false;
+            self.xl.workbook_formula_dirty.clear();
+            self.xl.workbook_formula_tracking_valid = false;
         } else {
-            self.workbook_formula_dirty
+            self.xl
+                .workbook_formula_dirty
                 .entry(sheet_key.clone())
                 .or_default()
                 .extend(changed.iter().copied());
-            self.workbook_formula_tracking_valid = true;
+            self.xl.workbook_formula_tracking_valid = true;
         }
-        self.workbook_formula_structure_dirty |= formula_structure_changed;
+        self.xl.workbook_formula_structure_dirty |= formula_structure_changed;
         self.update_cached_tiles_for_rect(&sheet_key, (r1, c1), values);
         if formula_structure_changed {
-            self.formula_plan.remove(&sheet_key);
-            self.recalc_pending.insert(sheet_key.to_string());
-            self.formula_dirty_cells.remove(&sheet_key);
+            self.xl.formula_plan.remove(&sheet_key);
+            self.xl.recalc_pending.insert(sheet_key.to_string());
+            self.xl.formula_dirty_cells.remove(&sheet_key);
         } else {
             self.mark_formula_dependents(&sheet_key, &changed);
         }
@@ -623,6 +641,7 @@ impl Vm {
         changed: &mut Vec<(u32, u32)>,
     ) {
         let anchors = self
+            .xl
             .spill_rects
             .get(sheet_key)
             .map(|rects| {
@@ -645,13 +664,14 @@ impl Vm {
         changed: &mut Vec<(u32, u32)>,
     ) {
         let Some(rect) = self
+            .xl
             .spill_rects
             .get_mut(sheet_key)
             .and_then(|rects| rects.remove(&anchor))
         else {
             return;
         };
-        if let Some(cells) = self.sheets.get_mut(sheet_key) {
+        if let Some(cells) = self.xl.sheets.get_mut(sheet_key) {
             for row_offset in 0..rect.shape.rows {
                 for col_offset in 0..rect.shape.cols {
                     let Some(position) = rect.cell_at(row_offset, col_offset) else {
@@ -663,17 +683,19 @@ impl Vm {
                 }
             }
         }
-        self.cell_tile_cache
+        self.xl
+            .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
             .remove(sheet_key);
     }
 
     pub(super) fn mark_formula_dependents(&mut self, sheet_key: &str, changed: &[(u32, u32)]) {
-        let Some(plan) = self.formula_plan.get(sheet_key) else {
+        let Some(plan) = self.xl.formula_plan.get(sheet_key) else {
             return;
         };
         let mut dirty = self
+            .xl
             .formula_dirty_cells
             .remove(sheet_key)
             .unwrap_or_default();
@@ -724,7 +746,8 @@ impl Vm {
                 }
             }
         }
-        self.formula_dirty_cells
+        self.xl
+            .formula_dirty_cells
             .insert(sheet_key.to_string(), dirty);
     }
 
@@ -740,6 +763,7 @@ impl Vm {
             return;
         }
         let mut cache = self
+            .xl
             .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned");
@@ -790,7 +814,10 @@ impl Vm {
                         }
                     }
                 }
-                *used = self.cell_tile_cache_clock.fetch_add(1, Ordering::Relaxed);
+                *used = self
+                    .xl
+                    .cell_tile_cache_clock
+                    .fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -818,6 +845,7 @@ impl Vm {
         let first_tile_col = (c1 - 1) / CELL_TILE_SIZE;
         let last_tile_col = (last_col - 1) / CELL_TILE_SIZE;
         let mut cache = self
+            .xl
             .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned");
@@ -839,7 +867,7 @@ impl Vm {
         let target_row = self.next_append_row(key);
         let advances_used_range = values.iter().any(|value| !matches!(value, Variant::Empty));
         self.write_rect(key, (target_row, 1), &[values]);
-        self.next_append_rows.insert(
+        self.xl.next_append_rows.insert(
             key.to_string(),
             if advances_used_range {
                 target_row + 1

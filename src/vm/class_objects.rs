@@ -167,27 +167,30 @@ impl Vm {
     }
 
     pub(super) fn current_class_instance_id(&self) -> Option<u64> {
-        self.current_class_instances.last().copied()
+        self.vba.current_class_instances.last().copied()
     }
 
     pub(super) fn class_field(&self, id: u64, name: &str) -> Option<Variant> {
-        self.class_instances
+        self.vba
+            .class_instances
             .get(&id)
             .and_then(|instance| instance.fields.get(name))
             .cloned()
     }
 
     pub(super) fn class_declares_field(&self, id: u64, name: &str) -> bool {
-        self.class_instances
+        self.vba
+            .class_instances
             .get(&id)
-            .and_then(|instance| self.class_defs.get(&instance.class_name))
+            .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
             .is_some_and(|definition| definition.fields.contains_key(name))
     }
 
     pub(super) fn class_field_def(&self, id: u64, name: &str) -> Option<&ClassFieldDef> {
-        self.class_instances
+        self.vba
+            .class_instances
             .get(&id)
-            .and_then(|instance| self.class_defs.get(&instance.class_name))
+            .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
             .and_then(|definition| definition.fields.get(name))
     }
 
@@ -202,7 +205,7 @@ impl Vm {
                     | "collection"
                     | "dictionary"
                     | "scripting.dictionary"
-            ) || self.class_defs.contains_key(name)
+            ) || self.vba.class_defs.contains_key(name)
         })
     }
 
@@ -248,9 +251,10 @@ impl Vm {
                 self.host_type_name(id).eq_ignore_ascii_case(expected)
             }
             (expected, ObjectRef::Class(id)) => {
-                self.class_instances.get(id).is_some_and(|instance| {
+                self.vba.class_instances.get(id).is_some_and(|instance| {
                     instance.class_name == expected
                         || self
+                            .vba
                             .class_defs
                             .get(&instance.class_name)
                             .is_some_and(|definition| {
@@ -266,8 +270,8 @@ impl Vm {
         let Some(caller) = self.current_class_instance_id() else {
             return false;
         };
-        let caller_name = self.class_instances.get(&caller).map(|v| &v.class_name);
-        let target_name = self.class_instances.get(&id).map(|v| &v.class_name);
+        let caller_name = self.vba.class_instances.get(&caller).map(|v| &v.class_name);
+        let target_name = self.vba.class_instances.get(&id).map(|v| &v.class_name);
         caller_name.is_some() && caller_name == target_name
     }
 
@@ -301,7 +305,8 @@ impl Vm {
         if !self.class_declares_field(id, name) {
             return Err(format!("Class member '{}' not found", name));
         }
-        self.class_instances
+        self.vba
+            .class_instances
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
             .fields
@@ -310,7 +315,8 @@ impl Vm {
     }
 
     pub(super) fn class_object_field(&self, id: u64, name: &str) -> Option<ObjectRef> {
-        self.class_instances
+        self.vba
+            .class_instances
             .get(&id)
             .and_then(|instance| instance.object_fields.get(name))
             .cloned()
@@ -338,7 +344,8 @@ impl Vm {
         {
             return Err(format!("Object field '{}' requires '{}'", name, type_name));
         }
-        self.class_instances
+        self.vba
+            .class_instances
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
             .object_fields
@@ -374,7 +381,7 @@ impl Vm {
             return Ok(false);
         };
         let slot = match &module_key {
-            Some(key) => self.module_variables.get(key),
+            Some(key) => self.vba.module_variables.get(key),
             None => self.variables.get(var),
         };
         let Some(Variant::Str(text)) = slot else {
@@ -390,7 +397,7 @@ impl Vm {
         self.eval_concat_tail(value, parts, &mut tail)?;
         self.check_string_len(before.len().saturating_add(tail.len()))?;
         let slot = match &module_key {
-            Some(key) => self.module_variables.get_mut(key),
+            Some(key) => self.vba.module_variables.get_mut(key),
             None => self.variables.get_mut(var),
         };
         match slot {
@@ -446,18 +453,19 @@ impl Vm {
                 name
             ));
         }
-        let value = if !self.currency_locals.is_empty() && self.currency_locals.contains(name) {
-            coerce_currency(&value, self.formula_locale)?
-        } else {
-            value
-        };
+        let value =
+            if !self.vba.currency_locals.is_empty() && self.vba.currency_locals.contains(name) {
+                coerce_currency(&value, self.xl.formula_locale)?
+            } else {
+                value
+            };
         // Reassigning a local is the common case: reuse its key.
         if let Some(slot) = self.variables.get_mut(name) {
             *slot = value;
             return Ok(());
         }
         if let Some(key) = self.module_variable_key(name) {
-            self.module_variables.insert(key, value);
+            self.vba.module_variables.insert(key, value);
             return Ok(());
         }
         if let Some(id) = self.current_class_instance_id()
@@ -470,56 +478,70 @@ impl Vm {
     }
 
     pub(super) fn is_module_constant(&self, name: &str) -> bool {
-        if self.module_constants.is_empty() {
+        if self.vba.module_constants.is_empty() {
             return false;
         }
         let key = name.to_lowercase();
-        self.module_constants.keys().any(|(scope, constant)| {
+        self.vba.module_constants.keys().any(|(scope, constant)| {
             constant == &key
-                && (scope.is_none() || scope.as_deref() == self.current_module_scope.as_deref())
+                && (scope.is_none() || scope.as_deref() == self.vba.current_module_scope.as_deref())
         })
     }
 
     pub(super) fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
-        if self.module_variables.is_empty() {
+        if self.vba.module_variables.is_empty() {
             return None;
         }
         let name = name.to_lowercase();
         let scoped = (
-            self.current_module_scope.as_deref().map(str::to_lowercase),
+            self.vba
+                .current_module_scope
+                .as_deref()
+                .map(str::to_lowercase),
             name.clone(),
         );
-        if self.module_variables.contains_key(&scoped) {
+        if self.vba.module_variables.contains_key(&scoped) {
             return Some(scoped);
         }
         let global = (None, name.clone());
-        if self.module_variables.contains_key(&global) {
+        if self.vba.module_variables.contains_key(&global) {
             return Some(global);
         }
-        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
-        self.module_variables
+        let public = (
+            self.vba.public_module_variable_scopes.get(&name)?.clone(),
+            name,
+        );
+        self.vba
+            .module_variables
             .contains_key(&public)
             .then_some(public)
     }
 
     pub(super) fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
-        if self.module_object_variables.is_empty() {
+        if self.vba.module_object_variables.is_empty() {
             return None;
         }
         let name = name.to_lowercase();
         let scoped = (
-            self.current_module_scope.as_deref().map(str::to_lowercase),
+            self.vba
+                .current_module_scope
+                .as_deref()
+                .map(str::to_lowercase),
             name.clone(),
         );
-        if self.module_object_variables.contains_key(&scoped) {
+        if self.vba.module_object_variables.contains_key(&scoped) {
             return Some(scoped);
         }
         let global = (None, name.clone());
-        if self.module_object_variables.contains_key(&global) {
+        if self.vba.module_object_variables.contains_key(&global) {
             return Some(global);
         }
-        let public = (self.public_module_variable_scopes.get(&name)?.clone(), name);
-        self.module_object_variables
+        let public = (
+            self.vba.public_module_variable_scopes.get(&name)?.clone(),
+            name,
+        );
+        self.vba
+            .module_object_variables
             .contains_key(&public)
             .then_some(public)
     }
@@ -541,11 +563,13 @@ impl Vm {
         // is built. Register this module's UDTs first so a `Public p As
         // Point` variable is initialized as a record rather than Empty.
         for td in &program.type_defs {
-            self.type_defs
+            self.vba
+                .type_defs
                 .entry(td.name.clone())
                 .or_insert_with(|| td.fields.clone());
             if let Some(module_name) = program.module_name.as_deref() {
-                self.type_defs
+                self.vba
+                    .type_defs
                     .entry(format!("{}.{}", module_name.to_lowercase(), td.name))
                     .or_insert_with(|| td.fields.clone());
             }
@@ -554,19 +578,22 @@ impl Vm {
         for variable in &program.module_variables {
             let key = (scope.clone(), variable.name.clone());
             if variable.access == AccessModifier::Public {
-                self.public_module_variable_scopes
+                self.vba
+                    .public_module_variable_scopes
                     .entry(variable.name.to_lowercase())
                     .or_insert_with(|| scope.clone());
             }
-            if self.module_variables.contains_key(&key) {
+            if self.vba.module_variables.contains_key(&key) {
                 continue;
             }
             if !variable.is_array && self.is_object_type_name(variable.type_name.as_deref()) {
                 if let Some(type_name) = variable.type_name.as_deref() {
-                    self.module_object_types
+                    self.vba
+                        .module_object_types
                         .insert(key.clone(), type_name.to_string());
                 }
-                self.module_object_variables
+                self.vba
+                    .module_object_variables
                     .entry(key)
                     .or_insert(ObjectRef::Nothing);
                 continue;
@@ -577,7 +604,11 @@ impl Vm {
                     .as_deref()
                     .and_then(|type_name| self.resolve_type_fields(type_name))
                 {
-                    make_record_default(&fields, &self.type_defs, program.module_name.as_deref())
+                    make_record_default(
+                        &fields,
+                        &self.vba.type_defs,
+                        program.module_name.as_deref(),
+                    )
                 } else {
                     Self::default_module_variable(variable.type_name.as_deref())
                 }
@@ -596,7 +627,7 @@ impl Vm {
                 {
                     let default = make_record_default(
                         &fields,
-                        &self.type_defs,
+                        &self.vba.type_defs,
                         program.module_name.as_deref(),
                     );
                     array.elements.fill(default);
@@ -604,7 +635,7 @@ impl Vm {
                 Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
-            self.module_variables.insert(key, value);
+            self.vba.module_variables.insert(key, value);
         }
         Ok(())
     }
@@ -616,10 +647,11 @@ impl Vm {
             let value = coerce_declared_argument(
                 value,
                 constant.type_name.as_deref(),
-                self.formula_locale,
+                self.xl.formula_locale,
             )?;
             self.check_variant_budget(&value)?;
-            self.module_constants
+            self.vba
+                .module_constants
                 .insert((scope.clone(), constant.name.clone()), value);
         }
         Ok(())
@@ -632,10 +664,12 @@ impl Vm {
         args: &[Variant],
     ) -> Result<(), String> {
         let instance = self
+            .vba
             .class_instances
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let definition = self
+            .vba
             .class_defs
             .get(&instance.class_name)
             .ok_or_else(|| format!("Class '{}' is not registered", instance.class_name))?;
@@ -655,9 +689,9 @@ impl Vm {
                 args.len()
             ));
         }
-        self.current_class_instances.push(id);
+        self.vba.current_class_instances.push(id);
         let result = self.call_sub_def(&sub, args);
-        self.current_class_instances.pop();
+        self.vba.current_class_instances.pop();
         result
     }
 
@@ -684,41 +718,41 @@ impl Vm {
         type_name: Option<&str>,
     ) -> Result<RuntimeArg, String> {
         if self.is_object_type_name(type_name) {
-            let reference = match expr {
-                Expr::Var(name) => self.resolve_object_name(name)?,
-                Expr::CollectionItem { target, index } => {
-                    if let Some(id) = self.collection_target_class_id(target)? {
-                        let static_type = self.collection_target_static_type(target);
-                        return self
-                            .call_property_get_object(
-                                id,
-                                "item",
-                                std::slice::from_ref(index.as_ref()),
-                                static_type.as_deref(),
-                            )
-                            .map(RuntimeArg::Object);
+            let reference =
+                match expr {
+                    Expr::Var(name) => self.resolve_object_name(name)?,
+                    Expr::CollectionItem { target, index } => {
+                        if let Some(id) = self.collection_target_class_id(target)? {
+                            let static_type = self.collection_target_static_type(target);
+                            return self
+                                .call_property_get_object(
+                                    id,
+                                    "item",
+                                    std::slice::from_ref(index.as_ref()),
+                                    static_type.as_deref(),
+                                )
+                                .map(RuntimeArg::Object);
+                        }
+                        let id = self.collection_target_id(target)?;
+                        let index = self.eval_expr(index)?;
+                        self.collection_object_value(id, &index)?
                     }
-                    let id = self.collection_target_id(target)?;
-                    let index = self.eval_expr(index)?;
-                    self.collection_object_value(id, &index)?
-                }
-                Expr::FuncCall { name, args } if self.object_arrays.contains_key(name) => {
-                    self.object_array_item(name, args)?
-                }
-                Expr::FuncCall { name, args }
-                    if self
-                        .user_funcs
-                        .get(name)
-                        .is_some_and(|f| self.is_object_type_name(f.return_type.as_deref())) =>
-                {
-                    let function = self.user_funcs[name].clone();
-                    self.call_func_object_expr(&function, args)?
-                }
-                // `Range("A1")`, `Cells(1, 2)`, `ws.Range("A1:B2")` and the like.
-                _ => self.expr_to_object(expr).map_err(|_| {
-                    "Object parameter requires an object variable or object item".to_string()
-                })?,
-            };
+                    Expr::FuncCall { name, args } if self.vba.object_arrays.contains_key(name) => {
+                        self.object_array_item(name, args)?
+                    }
+                    Expr::FuncCall { name, args }
+                        if self.vba.user_funcs.get(name).is_some_and(|f| {
+                            self.is_object_type_name(f.return_type.as_deref())
+                        }) =>
+                    {
+                        let function = self.vba.user_funcs[name].clone();
+                        self.call_func_object_expr(&function, args)?
+                    }
+                    // `Range("A1")`, `Cells(1, 2)`, `ws.Range("A1:B2")` and the like.
+                    _ => self.expr_to_object(expr).map_err(|_| {
+                        "Object parameter requires an object variable or object item".to_string()
+                    })?,
+                };
             if let Some(type_name) = type_name
                 && !self.object_ref_matches_type(&reference, type_name)
             {
@@ -744,9 +778,11 @@ impl Vm {
                     self.variables.insert(name.clone(), value);
                 }
                 RuntimeArg::Object(value) => {
-                    self.object_variables.insert(name.clone(), value);
+                    self.vba.object_variables.insert(name.clone(), value);
                     if let Some(type_name) = types.get(index).and_then(Clone::clone) {
-                        self.object_variable_types.insert(name.clone(), type_name);
+                        self.vba
+                            .object_variable_types
+                            .insert(name.clone(), type_name);
                     }
                 }
             }
@@ -759,11 +795,11 @@ impl Vm {
         {
             return Ok(ObjectRef::Class(id));
         }
-        if let Some(value) = self.object_variables.get(name) {
+        if let Some(value) = self.vba.object_variables.get(name) {
             return Ok(value.clone());
         }
         if let Some(key) = self.module_object_key(name)
-            && let Some(value) = self.module_object_variables.get(&key)
+            && let Some(value) = self.vba.module_object_variables.get(&key)
         {
             return Ok(value.clone());
         }
@@ -793,7 +829,8 @@ impl Vm {
     /// `Selection` / `ActiveCell` on the active sheet.
     pub(super) fn selection_object(&self, name: &str) -> Option<ObjectRef> {
         let selection = || {
-            self.selections
+            self.xl
+                .selections
                 .get(&self.active_sheet)
                 .cloned()
                 .unwrap_or_else(|| {
@@ -832,7 +869,7 @@ impl Vm {
         self.exec_stmt_inner(&Stmt::SheetActivate {
             sheet: Vm::sheet_key_expr(&range.sheet),
         })?;
-        self.selections.insert(range.sheet.clone(), range);
+        self.xl.selections.insert(range.sheet.clone(), range);
         Ok(())
     }
 
@@ -840,10 +877,10 @@ impl Vm {
     /// file given to `--file` / `load_workbook` (absolute), or `""` when no
     /// file was loaded, like an unsaved workbook in Excel.
     pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
-        let path = self.loaded_workbook_path.as_deref().map(|path| {
+        let path = self.xl.loaded_workbook_path.as_deref().map(|path| {
             std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
         });
-        let name = self.loaded_workbook_name.clone().unwrap_or_default();
+        let name = self.xl.loaded_workbook_name.clone().unwrap_or_default();
         match field {
             "name" => Ok(Variant::Str(name.into())),
             "path" => Ok(Variant::Str(
@@ -925,10 +962,12 @@ impl Vm {
                 self.host_type_name(id)
             }
             ObjectRef::Class(id) => self
+                .vba
                 .class_instances
                 .get(&id)
                 .map(|instance| {
-                    self.class_display_names
+                    self.vba
+                        .class_display_names
                         .get(&instance.class_name)
                         .cloned()
                         .unwrap_or_else(|| instance.class_name.clone())
@@ -940,12 +979,13 @@ impl Vm {
     }
 
     pub(super) fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
-        self.object_variables
+        self.vba
+            .object_variables
             .get(name)
             .cloned()
             .or_else(|| {
                 self.module_object_key(name)
-                    .and_then(|key| self.module_object_variables.get(&key).cloned())
+                    .and_then(|key| self.vba.module_object_variables.get(&key).cloned())
             })
             .or_else(|| {
                 // A declared variable of the same name shadows a code name.
@@ -961,19 +1001,20 @@ impl Vm {
     pub(super) fn object_target_static_type(&self, target: &ObjectTarget) -> Option<String> {
         match target {
             ObjectTarget::Variable(name) => self
+                .vba
                 .object_variable_types
                 .get(name)
                 .cloned()
                 .or_else(|| {
                     self.module_object_key(name)
-                        .and_then(|key| self.module_object_types.get(&key).cloned())
+                        .and_then(|key| self.vba.module_object_types.get(&key).cloned())
                 })
                 .or_else(|| {
                     self.current_class_instance_id()
                         .and_then(|id| self.class_field_def(id, name))
                         .and_then(|field| field.type_name.clone())
                 }),
-            ObjectTarget::CurrentWith => match self.with_stack.last() {
+            ObjectTarget::CurrentWith => match self.vba.with_stack.last() {
                 Some(WithValue::Class(_, static_type)) => static_type.clone(),
                 _ => None,
             },
@@ -985,11 +1026,12 @@ impl Vm {
         if static_type == "object" {
             return None;
         }
-        let instance = self.class_instances.get(&id)?;
+        let instance = self.vba.class_instances.get(&id)?;
         if instance.class_name == static_type {
             return None;
         }
-        self.class_defs
+        self.vba
+            .class_defs
             .get(&instance.class_name)?
             .implements
             .iter()
@@ -1004,15 +1046,18 @@ impl Vm {
         static_type: Option<&str>,
     ) -> Result<(SubDef, bool), String> {
         let instance = self
+            .vba
             .class_instances
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let definition = self
+            .vba
             .class_defs
             .get(&instance.class_name)
             .ok_or_else(|| format!("Class '{}' is not registered", instance.class_name))?;
         if let Some(interface_name) = self.interface_view(id, static_type) {
             let interface = self
+                .vba
                 .class_defs
                 .get(&interface_name)
                 .ok_or_else(|| format!("Interface '{}' is not registered", interface_name))?;
@@ -1046,15 +1091,18 @@ impl Vm {
         static_type: Option<&str>,
     ) -> Result<(FuncDef, bool), String> {
         let instance = self
+            .vba
             .class_instances
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let definition = self
+            .vba
             .class_defs
             .get(&instance.class_name)
             .ok_or_else(|| format!("Class '{}' is not registered", instance.class_name))?;
         if let Some(interface_name) = self.interface_view(id, static_type) {
             let interface = self
+                .vba
                 .class_defs
                 .get(&interface_name)
                 .ok_or_else(|| format!("Interface '{}' is not registered", interface_name))?;
@@ -1089,15 +1137,18 @@ impl Vm {
         static_type: Option<&str>,
     ) -> Result<(PropertyDef, bool), String> {
         let instance = self
+            .vba
             .class_instances
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
         let definition = self
+            .vba
             .class_defs
             .get(&instance.class_name)
             .ok_or_else(|| format!("Class '{}' is not registered", instance.class_name))?;
         if let Some(interface_name) = self.interface_view(id, static_type) {
             let interface = self
+                .vba
                 .class_defs
                 .get(&interface_name)
                 .ok_or_else(|| format!("Interface '{}' is not registered", interface_name))?;

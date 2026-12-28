@@ -35,13 +35,16 @@ impl Vm {
         target: &CollectionTarget,
     ) -> Option<String> {
         match target {
-            CollectionTarget::Variable(name) => {
-                self.object_variable_types.get(name).cloned().or_else(|| {
+            CollectionTarget::Variable(name) => self
+                .vba
+                .object_variable_types
+                .get(name)
+                .cloned()
+                .or_else(|| {
                     self.module_object_key(name)
-                        .and_then(|key| self.module_object_types.get(&key).cloned())
-                })
-            }
-            CollectionTarget::CurrentWith => match self.with_stack.last() {
+                        .and_then(|key| self.vba.module_object_types.get(&key).cloned())
+                }),
+            CollectionTarget::CurrentWith => match self.vba.with_stack.last() {
                 Some(WithValue::Class(_, static_type)) => static_type.clone(),
                 _ => None,
             },
@@ -80,6 +83,7 @@ impl Vm {
     ) -> Result<ObjectRef, String> {
         let indices = self.eval_array_indices(indices)?;
         let array = self
+            .vba
             .object_arrays
             .get(name)
             .ok_or_else(|| format!("'{}' is not an object array", name))?;
@@ -110,6 +114,7 @@ impl Vm {
     /// string key to the backing vector position.
     pub(super) fn collection_position(&self, id: u64, index: &Variant) -> Result<usize, String> {
         let collection = self
+            .vba
             .collections
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -133,7 +138,8 @@ impl Vm {
         index: &Variant,
     ) -> Result<CollectionValue, String> {
         let position = self.collection_position(id, index)?;
-        self.collections
+        self.vba
+            .collections
             .get(&id)
             .and_then(|collection| collection.items.get(position))
             .map(|entry| entry.value.clone())
@@ -194,6 +200,7 @@ impl Vm {
         key: &Variant,
     ) -> Result<CollectionValue, String> {
         let dictionary = self
+            .vba
             .dictionaries
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -212,6 +219,7 @@ impl Vm {
         v: Variant,
     ) -> Result<(), String> {
         let compare_mode = self
+            .vba
             .dictionaries
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -219,6 +227,7 @@ impl Vm {
         let key = Self::dictionary_key(key_value, compare_mode)?;
         self.charge_retained(&v)?;
         let is_new = self
+            .vba
             .dictionaries
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -226,6 +235,7 @@ impl Vm {
             .is_none();
         if is_new {
             let current_len = self
+                .vba
                 .dictionaries
                 .get(&id)
                 .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -234,6 +244,7 @@ impl Vm {
             self.check_collection_capacity(current_len)?;
         }
         let dictionary = self
+            .vba
             .dictionaries
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -257,6 +268,7 @@ impl Vm {
         key: &Variant,
     ) -> Result<Variant, String> {
         let dictionary = self
+            .vba
             .dictionaries
             .get_mut(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -355,10 +367,15 @@ impl Vm {
         var: String,
         value: ObjectRef,
     ) -> Result<(), String> {
-        let declared_type = self.object_variable_types.get(&var).cloned().or_else(|| {
-            self.module_object_key(&var)
-                .and_then(|key| self.module_object_types.get(&key).cloned())
-        });
+        let declared_type = self
+            .vba
+            .object_variable_types
+            .get(&var)
+            .cloned()
+            .or_else(|| {
+                self.module_object_key(&var)
+                    .and_then(|key| self.vba.module_object_types.get(&key).cloned())
+            });
         if let Some(type_name) = declared_type.as_deref()
             && !self.object_ref_matches_type(&value, type_name)
         {
@@ -368,15 +385,15 @@ impl Vm {
             ));
         }
         if let Some(key) = self.module_object_key(&var)
-            && !self.object_variables.contains_key(&var)
+            && !self.vba.object_variables.contains_key(&var)
         {
-            self.module_object_variables.insert(key, value);
+            self.vba.module_object_variables.insert(key, value);
         } else {
-            self.object_variables.insert(var, value);
+            self.vba.object_variables.insert(var, value);
         }
-        self.gc_pending_mutations = self.gc_pending_mutations.saturating_add(1);
-        if !self.gc_running && self.gc_pending_mutations >= 32 {
-            self.gc_pending_mutations = 0;
+        self.vba.gc_pending_mutations = self.vba.gc_pending_mutations.saturating_add(1);
+        if !self.vba.gc_running && self.vba.gc_pending_mutations >= 32 {
+            self.vba.gc_pending_mutations = 0;
             self.reclaim_unreachable_collections();
         }
         Ok(())
@@ -387,18 +404,18 @@ impl Vm {
     /// from the host API) keeps using the top-level maps. Returns whether a
     /// frame was entered, to be handed back to `leave_local_frame`.
     pub(super) fn enter_local_frame(&mut self) -> bool {
-        if self.call_stack.is_empty() {
+        if self.vba.call_stack.is_empty() {
             return false;
         }
         let caller = self.replace_local_frame(LocalFrame::default());
-        self.suspended_frames.push(caller);
+        self.vba.suspended_frames.push(caller);
         true
     }
 
     /// Ends the scope opened by `enter_local_frame`, dropping the callee's
     /// locals and restoring the caller's.
     pub(super) fn leave_local_frame(&mut self, entered: bool) {
-        if entered && let Some(caller) = self.suspended_frames.pop() {
+        if entered && let Some(caller) = self.vba.suspended_frames.pop() {
             self.replace_local_frame(caller);
         }
     }
@@ -406,13 +423,19 @@ impl Vm {
     pub(super) fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
         LocalFrame {
             variables: std::mem::replace(&mut self.variables, frame.variables),
-            currency_locals: std::mem::replace(&mut self.currency_locals, frame.currency_locals),
-            object_variables: std::mem::replace(&mut self.object_variables, frame.object_variables),
+            currency_locals: std::mem::replace(
+                &mut self.vba.currency_locals,
+                frame.currency_locals,
+            ),
+            object_variables: std::mem::replace(
+                &mut self.vba.object_variables,
+                frame.object_variables,
+            ),
             object_variable_types: std::mem::replace(
-                &mut self.object_variable_types,
+                &mut self.vba.object_variable_types,
                 frame.object_variable_types,
             ),
-            object_arrays: std::mem::replace(&mut self.object_arrays, frame.object_arrays),
+            object_arrays: std::mem::replace(&mut self.vba.object_arrays, frame.object_arrays),
         }
     }
 
@@ -420,38 +443,39 @@ impl Vm {
     /// name lvalues in the caller's scope, so alias reads and write-through
     /// during a call resolve there rather than in the callee's own frame.
     pub(super) fn with_caller_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(caller) = self.suspended_frames.pop() else {
+        let Some(caller) = self.vba.suspended_frames.pop() else {
             return f(self);
         };
         let callee = self.replace_local_frame(caller);
-        self.suspended_frames.push(callee);
+        self.vba.suspended_frames.push(callee);
         let result = f(self);
         let callee = self
+            .vba
             .suspended_frames
             .pop()
             .expect("callee frame parked by with_caller_frame");
         let caller = self.replace_local_frame(callee);
-        self.suspended_frames.push(caller);
+        self.vba.suspended_frames.push(caller);
         result
     }
 
     pub(super) fn reclaim_unreachable_collections(&mut self) {
-        if self.gc_running {
+        if self.vba.gc_running {
             return;
         }
-        self.gc_pending_mutations = 0;
-        let mut pending: Vec<ObjectRef> = self.object_variables.values().cloned().collect();
-        pending.extend(self.module_object_variables.values().cloned());
-        for array in self.object_arrays.values() {
+        self.vba.gc_pending_mutations = 0;
+        let mut pending: Vec<ObjectRef> = self.vba.object_variables.values().cloned().collect();
+        pending.extend(self.vba.module_object_variables.values().cloned());
+        for array in self.vba.object_arrays.values() {
             pending.extend(array.elements.iter().cloned());
         }
-        for frame in &self.suspended_frames {
+        for frame in &self.vba.suspended_frames {
             pending.extend(frame.object_variables.values().cloned());
             for array in frame.object_arrays.values() {
                 pending.extend(array.elements.iter().cloned());
             }
         }
-        for value in &self.with_stack {
+        for value in &self.vba.with_stack {
             match value {
                 WithValue::Collection(id) => pending.push(ObjectRef::Collection(*id)),
                 WithValue::Dictionary(id) => pending.push(ObjectRef::Dictionary(*id)),
@@ -460,13 +484,15 @@ impl Vm {
             }
         }
         pending.extend(
-            self.collection_iteration_roots
+            self.vba
+                .collection_iteration_roots
                 .iter()
                 .copied()
                 .map(ObjectRef::Collection),
         );
         pending.extend(
-            self.current_class_instances
+            self.vba
+                .current_class_instances
                 .iter()
                 .copied()
                 .map(ObjectRef::Class),
@@ -481,7 +507,7 @@ impl Vm {
                     if !reachable_collections.insert(id) {
                         continue;
                     }
-                    if let Some(collection) = self.collections.get(&id) {
+                    if let Some(collection) = self.vba.collections.get(&id) {
                         for entry in &collection.items {
                             if let CollectionValue::Object(reference) = &entry.value {
                                 pending.push(reference.clone());
@@ -493,7 +519,7 @@ impl Vm {
                     if !reachable_classes.insert(id) {
                         continue;
                     }
-                    if let Some(instance) = self.class_instances.get(&id) {
+                    if let Some(instance) = self.vba.class_instances.get(&id) {
                         pending.extend(instance.object_fields.values().cloned());
                     }
                 }
@@ -501,7 +527,7 @@ impl Vm {
                     if !reachable_dictionaries.insert(id) {
                         continue;
                     }
-                    if let Some(dictionary) = self.dictionaries.get(&id) {
+                    if let Some(dictionary) = self.vba.dictionaries.get(&id) {
                         for entry in &dictionary.entries {
                             if let CollectionValue::Object(reference) = &entry.value {
                                 pending.push(reference.clone());
@@ -520,38 +546,46 @@ impl Vm {
                 | ObjectRef::Nothing => {}
             }
         }
-        self.collections
+        self.vba
+            .collections
             .retain(|id, _| reachable_collections.contains(id));
-        self.dictionaries
+        self.vba
+            .dictionaries
             .retain(|id, _| reachable_dictionaries.contains(id));
         let unreachable: Vec<u64> = self
+            .vba
             .class_instances
             .keys()
             .copied()
-            .filter(|id| !reachable_classes.contains(id) && !self.terminating_classes.contains(id))
+            .filter(|id| {
+                !reachable_classes.contains(id) && !self.vba.terminating_classes.contains(id)
+            })
             .collect();
         if !unreachable.is_empty() {
-            self.gc_running = true;
+            self.vba.gc_running = true;
             for id in unreachable {
-                self.terminating_classes.insert(id);
+                self.vba.terminating_classes.insert(id);
                 let has_terminate = self
+                    .vba
                     .class_instances
                     .get(&id)
-                    .and_then(|instance| self.class_defs.get(&instance.class_name))
+                    .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
                     .is_some_and(|definition| definition.methods.contains_key("class_terminate"));
                 if has_terminate && let Err(error) = self.call_class_sub(id, "class_terminate", &[])
                 {
-                    self.deferred_gc_error.get_or_insert(error);
+                    self.vba.deferred_gc_error.get_or_insert(error);
                 }
             }
-            self.gc_running = false;
+            self.vba.gc_running = false;
             self.reclaim_unreachable_collections();
             return;
         }
-        self.class_instances
+        self.vba
+            .class_instances
             .retain(|id, _| reachable_classes.contains(id));
-        self.terminating_classes
-            .retain(|id| self.class_instances.contains_key(id));
+        self.vba
+            .terminating_classes
+            .retain(|id| self.vba.class_instances.contains_key(id));
     }
 
     pub(super) fn run_collection_for_each(
@@ -561,6 +595,7 @@ impl Vm {
         body: &[SpannedStmt],
     ) -> Result<(), String> {
         let values: Vec<CollectionValue> = self
+            .vba
             .collections
             .get(&id)
             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -568,7 +603,7 @@ impl Vm {
             .iter()
             .map(|entry| entry.value.clone())
             .collect();
-        self.collection_iteration_roots.push(id);
+        self.vba.collection_iteration_roots.push(id);
 
         let mut result = Ok(());
         'items: for value in values {
@@ -576,7 +611,7 @@ impl Vm {
                 result = Err(error);
                 break;
             }
-            self.object_variables.remove(var);
+            self.vba.object_variables.remove(var);
             match value {
                 CollectionValue::Scalar(value) => {
                     if let Err(error) = self.check_variant_budget(&value) {
@@ -587,7 +622,7 @@ impl Vm {
                 }
                 CollectionValue::Object(reference) => {
                     self.variables.remove(var);
-                    self.object_variables.insert(var.to_string(), reference);
+                    self.vba.object_variables.insert(var.to_string(), reference);
                 }
             }
             for statement in body {
@@ -605,7 +640,7 @@ impl Vm {
             }
         }
 
-        self.collection_iteration_roots.pop();
+        self.vba.collection_iteration_roots.pop();
         self.reclaim_unreachable_collections();
         result
     }
@@ -620,7 +655,7 @@ impl Vm {
         body: &[SpannedStmt],
     ) -> Result<(), String> {
         for value in values {
-            self.object_variables.remove(var);
+            self.vba.object_variables.remove(var);
             match value {
                 CollectionValue::Scalar(value) => {
                     self.check_variant_budget(&value)?;
@@ -628,7 +663,7 @@ impl Vm {
                 }
                 CollectionValue::Object(reference) => {
                     self.variables.remove(var);
-                    self.object_variables.insert(var.to_string(), reference);
+                    self.vba.object_variables.insert(var.to_string(), reference);
                 }
             }
             for statement in body {

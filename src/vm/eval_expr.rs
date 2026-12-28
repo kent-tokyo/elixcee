@@ -22,7 +22,7 @@ impl Vm {
                 {
                     self.check_string_len(a.len().saturating_add(b.len()))?;
                 }
-                eval_binop_with_compare(op, l, r, self.option_compare)
+                eval_binop_with_compare(op, l, r, self.vba.option_compare)
             }
             _ => self.eval_other_expr(expr),
         }
@@ -35,27 +35,31 @@ impl Vm {
             Expr::Float(f) => Ok(Variant::Float(*f)),
             Expr::Str(s) => Ok(Variant::Str(s.clone().into())),
             Expr::Bool(b) => Ok(Variant::Boolean(*b)),
-            Expr::ErrNumber => Ok(Variant::Integer(self.err_number)),
-            Expr::ErrDescription => Ok(Variant::Str(self.err_description.clone().into())),
-            Expr::ErrSource => Ok(Variant::Str(self.err_source.clone().into())),
-            Expr::ErrHelpFile => Ok(Variant::Str(self.err_help_file.clone().into())),
-            Expr::ErrHelpContext => Ok(Variant::Integer(self.err_help_context)),
+            Expr::ErrNumber => Ok(Variant::Integer(self.vba.err_number)),
+            Expr::ErrDescription => Ok(Variant::Str(self.vba.err_description.clone().into())),
+            Expr::ErrSource => Ok(Variant::Str(self.vba.err_source.clone().into())),
+            Expr::ErrHelpFile => Ok(Variant::Str(self.vba.err_help_file.clone().into())),
+            Expr::ErrHelpContext => Ok(Variant::Integer(self.vba.err_help_context)),
             Expr::Var(name) => {
                 if let Some(v) = self.variables.get(name) {
                     return Ok(v.clone());
                 }
                 if let Some(key) = self.module_variable_key(name)
-                    && let Some(v) = self.module_variables.get(&key)
+                    && let Some(v) = self.vba.module_variables.get(&key)
                 {
                     return Ok(v.clone());
                 }
                 if let Some(v) = self
+                    .vba
                     .module_constants
                     .get(&(
-                        self.current_module_scope.as_deref().map(str::to_lowercase),
+                        self.vba
+                            .current_module_scope
+                            .as_deref()
+                            .map(str::to_lowercase),
                         name.clone(),
                     ))
-                    .or_else(|| self.module_constants.get(&(None, name.clone())))
+                    .or_else(|| self.vba.module_constants.get(&(None, name.clone())))
                 {
                     return Ok(v.clone());
                 }
@@ -384,7 +388,7 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 // Without formulas there is nothing to settle, and no need to
                 // copy the sheet's name.
-                if self.formula_cells_present && !self.recalc_pending.is_empty() {
+                if self.xl.formula_cells_present && !self.xl.recalc_pending.is_empty() {
                     let active = self.active_sheet.clone();
                     self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 }
@@ -403,8 +407,8 @@ impl Vm {
             }
             Expr::FuncCall { name, args } => {
                 // A host collection's default member: `shapes(1)`.
-                if self.host.is_some()
-                    && !self.user_funcs.contains_key(name)
+                if self.vba.host.is_some()
+                    && !self.vba.user_funcs.contains_key(name)
                     && let Some(id) = self.host_variable(name)
                 {
                     return self.host_value(id, "item", args);
@@ -445,7 +449,7 @@ impl Vm {
                     }));
                 }
                 if name == "__worksheets_count" {
-                    return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                    return Ok(Variant::Integer(self.xl.sheet_order.len() as i64));
                 }
                 if name == "__workbooks_count" {
                     return Ok(Variant::Integer(self.workbooks_count()));
@@ -455,7 +459,11 @@ impl Vm {
                         return self.host_workbook_property(index, "name");
                     }
                     return Ok(Variant::Str(
-                        self.loaded_workbook_name.clone().unwrap_or_default().into(),
+                        self.xl
+                            .loaded_workbook_name
+                            .clone()
+                            .unwrap_or_default()
+                            .into(),
                     ));
                 }
                 if let Some(func) = name.strip_prefix("wsf_")
@@ -501,7 +509,7 @@ impl Vm {
                 if name == "__workbook_name" {
                     if let Some(workbook) = args.first() {
                         let requested = self.eval_expr(workbook)?;
-                        if !self.host_workbooks.is_empty()
+                        if !self.xl.host_workbooks.is_empty()
                             && let ObjectRef::HostWorkbook(index) =
                                 self.workbook_by_item(&requested)?
                         {
@@ -512,7 +520,11 @@ impl Vm {
                         }
                     }
                     return Ok(Variant::Str(
-                        self.loaded_workbook_name.clone().unwrap_or_default().into(),
+                        self.xl
+                            .loaded_workbook_name
+                            .clone()
+                            .unwrap_or_default()
+                            .into(),
                     ));
                 }
                 // Looked up once: each lookup hashes the name several times.
@@ -546,15 +558,16 @@ impl Vm {
                 }
                 if let Some(id) = self.current_class_instance_id()
                     && self
+                        .vba
                         .class_instances
                         .get(&id)
-                        .and_then(|instance| self.class_defs.get(&instance.class_name))
+                        .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
                         .is_some_and(|definition| definition.functions.contains_key(name))
                 {
                     return self.call_class_func_expr(id, name, args, None);
                 }
                 // User-defined functions take priority over built-ins
-                if let Some(func) = self.user_funcs.get(name).cloned() {
+                if let Some(func) = self.vba.user_funcs.get(name).cloned() {
                     return self.call_func_def_exprs(&func, args);
                 }
                 // Array subscript access on a plain (Range-value-read /
@@ -607,12 +620,12 @@ impl Vm {
                 }
                 if let Some(key) = self.module_variable_key(name) {
                     let idx = self.eval_array_indices(args)?;
-                    let bounds = match self.module_variables.get(&key) {
+                    let bounds = match self.vba.module_variables.get(&key) {
                         Some(Variant::VbaArray(arr)) => arr.bounds.clone(),
                         _ => return Err(format!("'{}' is not an array", name)),
                     };
                     return match VbaArray::linear_index_for(&bounds, &idx) {
-                        Ok(i) => match self.module_variables.get(&key) {
+                        Ok(i) => match self.vba.module_variables.get(&key) {
                             Some(Variant::VbaArray(arr)) => Ok(arr.elements[i].clone()),
                             _ => Err(format!("'{}' is not an array", name)),
                         },
@@ -674,6 +687,7 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 self.settle_formulas_in(&key, Rect::cell(r, c))?;
                 Ok(self
+                    .xl
                     .sheets
                     .get(&key)
                     .and_then(|s| s.get(&(r, c)))
@@ -699,7 +713,7 @@ impl Vm {
                         end_col: c2,
                     },
                 )?;
-                let cells = self.sheets.get(&key);
+                let cells = self.xl.sheets.get(&key);
                 let get = |r: u32, c: u32| {
                     cells
                         .and_then(|s| s.get(&(r, c)))
@@ -832,6 +846,7 @@ impl Vm {
                 WithValue::Collection(id) => {
                     if fields.as_slice() == ["count"] {
                         let len = self
+                            .vba
                             .collections
                             .get(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -845,6 +860,7 @@ impl Vm {
                 WithValue::Dictionary(id) => {
                     if fields.as_slice() == ["count"] {
                         let len = self
+                            .vba
                             .dictionaries
                             .get(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -974,6 +990,7 @@ impl Vm {
                         "exists" if args.len() == 1 => {
                             let key = self.eval_expr(&args[0])?;
                             let dictionary = self
+                                .vba
                                 .dictionaries
                                 .get(id)
                                 .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -981,7 +998,8 @@ impl Vm {
                             Ok(Variant::Boolean(dictionary.position(&key).is_some()))
                         }
                         "removeall" if args.is_empty() => {
-                            self.dictionaries
+                            self.vba
+                                .dictionaries
                                 .get_mut(id)
                                 .ok_or_else(|| OBJECT_NOT_SET.to_string())?
                                 .clear();
@@ -1040,10 +1058,14 @@ impl Vm {
                     let static_type = if var == "me" {
                         None
                     } else {
-                        self.object_variable_types.get(var).cloned().or_else(|| {
-                            self.module_object_key(var)
-                                .and_then(|key| self.module_object_types.get(&key).cloned())
-                        })
+                        self.vba
+                            .object_variable_types
+                            .get(var)
+                            .cloned()
+                            .or_else(|| {
+                                self.module_object_key(var)
+                                    .and_then(|key| self.vba.module_object_types.get(&key).cloned())
+                            })
                     };
                     if self
                         .class_property_for(id, field, PropertyKind::Get, static_type.as_deref())
@@ -1103,6 +1125,7 @@ impl Vm {
                 if let Some(ObjectRef::Collection(id)) = object.clone() {
                     return if field == "count" {
                         let len = self
+                            .vba
                             .collections
                             .get(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -1116,14 +1139,16 @@ impl Vm {
                 if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     return match field.as_str() {
                         "count" => Ok(Variant::Integer(
-                            self.dictionaries
+                            self.vba
+                                .dictionaries
                                 .get(&id)
                                 .ok_or(OBJECT_NOT_SET)?
                                 .entries
                                 .len() as i64,
                         )),
                         "comparemode" => Ok(Variant::Integer(
-                            self.dictionaries
+                            self.vba
+                                .dictionaries
                                 .get(&id)
                                 .ok_or(OBJECT_NOT_SET)?
                                 .compare_mode,
@@ -1136,7 +1161,7 @@ impl Vm {
                     return Ok(m.get(field).cloned().unwrap_or(Variant::Empty));
                 }
                 if let Some(key) = self.module_variable_key(var)
-                    && let Some(Variant::Record(m)) = self.module_variables.get(&key)
+                    && let Some(Variant::Record(m)) = self.vba.module_variables.get(&key)
                 {
                     return Ok(m.get(field).cloned().unwrap_or(Variant::Empty));
                 }
@@ -1240,7 +1265,7 @@ impl Vm {
                     };
                     match workbook {
                         Some(ObjectRef::Workbook) => {
-                            return Ok(Variant::Integer(self.sheet_order.len() as i64));
+                            return Ok(Variant::Integer(self.xl.sheet_order.len() as i64));
                         }
                         Some(ObjectRef::HostWorkbook(index)) => {
                             return Ok(Variant::Integer(self.host_workbook_sheet_count(index)));
@@ -1254,7 +1279,7 @@ impl Vm {
                     .cloned()
                     .or_else(|| {
                         self.module_variable_key(var)
-                            .and_then(|key| self.module_variables.get(&key).cloned())
+                            .and_then(|key| self.vba.module_variables.get(&key).cloned())
                     })
                     .unwrap_or(Variant::Empty);
                 for f in fields {
@@ -1281,7 +1306,7 @@ impl Vm {
                 let idx = to_f64(&self.eval_expr(first)?)? as usize;
                 let values = self.variables.get(name).or_else(|| {
                     self.module_variable_key(name)
-                        .and_then(|key| self.module_variables.get(&key))
+                        .and_then(|key| self.vba.module_variables.get(&key))
                 });
                 let (found, len) = match values {
                     Some(Variant::Array(arr)) => (arr.get(idx).cloned(), arr.len()),

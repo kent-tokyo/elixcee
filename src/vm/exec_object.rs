@@ -33,7 +33,8 @@ impl Vm {
                     self.worksheet_method(&key, method, args)?;
                 } else if let Some(ObjectRef::Dictionary(id)) = reference {
                     if method == "removeall" && args.is_empty() {
-                        self.dictionaries
+                        self.vba
+                            .dictionaries
                             .get_mut(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
                             .clear();
@@ -152,7 +153,8 @@ impl Vm {
                     let key_expr = key.as_ref().unwrap();
                     let key = Self::dictionary_key(
                         self.eval_expr(item)?,
-                        self.dictionaries
+                        self.vba
+                            .dictionaries
                             .get(&id)
                             .ok_or_else(|| OBJECT_NOT_SET.to_string())?
                             .compare_mode,
@@ -163,6 +165,7 @@ impl Vm {
                         self.charge_retained(value)?;
                     }
                     let current_len = self
+                        .vba
                         .dictionaries
                         .get(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -170,6 +173,7 @@ impl Vm {
                         .len();
                     self.check_collection_capacity(current_len)?;
                     let dictionary = self
+                        .vba
                         .dictionaries
                         .get_mut(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -202,6 +206,7 @@ impl Vm {
                     return Err(COLLECTION_INVALID_INDEX.to_string());
                 }
                 let current_len = self
+                    .vba
                     .collections
                     .get(&id)
                     .ok_or_else(|| OBJECT_NOT_SET.to_string())?
@@ -210,6 +215,7 @@ impl Vm {
                 self.check_collection_capacity(current_len)?;
                 if let Some(ref candidate) = key
                     && self
+                        .vba
                         .collections
                         .get(&id)
                         .is_some_and(|collection| collection.key_position(candidate).is_some())
@@ -223,7 +229,8 @@ impl Vm {
                 } else {
                     current_len
                 };
-                self.collections
+                self.vba
+                    .collections
                     .get_mut(&id)
                     .ok_or_else(|| OBJECT_NOT_SET.to_string())?
                     .insert(position, CollectionEntry { value: item, key });
@@ -238,6 +245,7 @@ impl Vm {
                 if let Some(id) = self.dictionary_target_id(target)? {
                     let key = self.eval_expr(index)?;
                     let dictionary = self
+                        .vba
                         .dictionaries
                         .get_mut(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -252,7 +260,8 @@ impl Vm {
                 let id = self.collection_target_id(target)?;
                 let index = self.eval_expr(index)?;
                 let position = self.collection_position(id, &index)?;
-                self.collections
+                self.vba
+                    .collections
                     .get_mut(&id)
                     .ok_or_else(|| OBJECT_NOT_SET.to_string())?
                     .remove(position);
@@ -406,6 +415,7 @@ impl Vm {
                 let value = self.eval_object_expr(value)?;
                 let indices = self.eval_array_indices(indices)?;
                 let (bounds, expected_type) = self
+                    .vba
                     .object_arrays
                     .get(name)
                     .map(|array| (array.bounds.clone(), array.class_name.clone()))
@@ -417,7 +427,8 @@ impl Vm {
                     ));
                 }
                 let index = VbaArray::linear_index_for(&bounds, &indices)?;
-                self.object_arrays
+                self.vba
+                    .object_arrays
                     .get_mut(name)
                     .expect("checked above")
                     .elements[index] = value;

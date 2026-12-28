@@ -54,7 +54,7 @@ impl Vm {
                 preserve,
             } => {
                 let bounds = self.eval_array_bounds(sizes)?;
-                if let Some(old) = self.object_arrays.get(name).cloned() {
+                if let Some(old) = self.vba.object_arrays.get(name).cloned() {
                     let mut new = self.new_object_array(bounds, old.class_name)?;
                     if *preserve {
                         if old.bounds.len() != new.bounds.len()
@@ -88,14 +88,14 @@ impl Vm {
                             }
                         }
                     }
-                    self.object_arrays.insert(name.clone(), new);
+                    self.vba.object_arrays.insert(name.clone(), new);
                     self.reclaim_unreachable_collections();
                     return Ok(());
                 }
                 if *preserve && let [bound] = bounds.as_slice() {
                     let max_elements = self.max_array_elements;
                     let existing = match self.module_variable_key(name) {
-                        Some(key) => self.module_variables.get_mut(&key),
+                        Some(key) => self.vba.module_variables.get_mut(&key),
                         None => self.variables.get_mut(name),
                     };
                     if let Some(Variant::VbaArray(array)) = existing
@@ -107,7 +107,7 @@ impl Vm {
                 }
                 if let Some(key) = self.module_variable_key(name) {
                     let new_arr = if *preserve {
-                        match self.module_variables.get(&key) {
+                        match self.vba.module_variables.get(&key) {
                             Some(Variant::VbaArray(old)) if old.rank() == bounds.len() => {
                                 redim_preserve(old, &bounds)?
                             }
@@ -118,7 +118,7 @@ impl Vm {
                     };
                     let value = Variant::VbaArray(Box::new(new_arr));
                     self.check_variant_budget(&value)?;
-                    self.module_variables.insert(key, value);
+                    self.vba.module_variables.insert(key, value);
                     return Ok(());
                 }
                 let new_arr = if *preserve {
@@ -136,7 +136,7 @@ impl Vm {
                 self.variables.insert(name.clone(), value);
             }
             Stmt::Erase { name } => {
-                if let Some(array) = self.object_arrays.get_mut(name) {
+                if let Some(array) = self.vba.object_arrays.get_mut(name) {
                     array.elements.fill(ObjectRef::Nothing);
                     self.reclaim_unreachable_collections();
                     return Ok(());
@@ -148,7 +148,7 @@ impl Vm {
                     return Ok(());
                 }
                 if let Some(key) = self.module_variable_key(name)
-                    && let Some(Variant::VbaArray(arr)) = self.module_variables.get_mut(&key)
+                    && let Some(Variant::VbaArray(arr)) = self.vba.module_variables.get_mut(&key)
                 {
                     for v in arr.elements.iter_mut() {
                         *v = Variant::Empty;
@@ -181,14 +181,14 @@ impl Vm {
                 self.charge_retained(&v)?;
                 let idx = self.eval_array_indices(indices)?;
                 if let Some(key) = self.module_variable_key(name) {
-                    let bounds = match self.module_variables.get(&key) {
+                    let bounds = match self.vba.module_variables.get(&key) {
                         Some(Variant::VbaArray(arr)) => arr.bounds.clone(),
                         _ => return Err(format!("'{}' is not an array", name)),
                     };
                     match VbaArray::linear_index_for(&bounds, &idx) {
                         Ok(i) => {
                             if let Some(Variant::VbaArray(arr)) =
-                                self.module_variables.get_mut(&key)
+                                self.vba.module_variables.get_mut(&key)
                             {
                                 arr.elements[i] = v;
                             }
@@ -216,12 +216,12 @@ impl Vm {
                 if let Some(fields) = self.resolve_type_fields(type_name) {
                     let record = make_record_default(
                         &fields,
-                        &self.type_defs,
-                        self.current_module_scope.as_deref(),
+                        &self.vba.type_defs,
+                        self.vba.current_module_scope.as_deref(),
                     );
                     self.variables.insert(var.clone(), record);
                 } else if type_name == "currency" {
-                    if self.currency_locals.insert(var.clone()) {
+                    if self.vba.currency_locals.insert(var.clone()) {
                         self.variables.insert(var.clone(), Variant::Currency(0));
                     }
                 } else if matches!(
@@ -233,9 +233,10 @@ impl Vm {
                         | "collection"
                         | "dictionary"
                         | "scripting.dictionary"
-                ) || self.class_defs.contains_key(type_name)
+                ) || self.vba.class_defs.contains_key(type_name)
                 {
-                    self.object_variable_types
+                    self.vba
+                        .object_variable_types
                         .insert(var.clone(), type_name.clone());
                     // `Dim r As Range` declares an *object* variable holding
                     // no reference yet — real VBA's `r Is Nothing` is True
@@ -246,7 +247,8 @@ impl Vm {
                     // `Type` of the same name, so a `Type Range ... End Type`
                     // module still wins — VBA's own name resolution prefers
                     // the user type too.
-                    self.object_variables
+                    self.vba
+                        .object_variables
                         .entry(var.clone())
                         .or_insert(ObjectRef::Nothing);
                 }
@@ -257,7 +259,8 @@ impl Vm {
                 type_name,
                 value,
             } => {
-                self.object_variable_types
+                self.vba
+                    .object_variable_types
                     .insert(var.clone(), type_name.clone());
                 let value = self.eval_object_expr(value)?;
                 self.assign_object_variable(var.clone(), value)?;
@@ -274,7 +277,7 @@ impl Vm {
                         self.eval_array_bounds(sizes)?
                     };
                     let array = self.new_object_array(bounds, type_name.clone())?;
-                    self.object_arrays.insert(name.clone(), array);
+                    self.vba.object_arrays.insert(name.clone(), array);
                     return Ok(());
                 }
                 let upper = sizes
@@ -288,8 +291,8 @@ impl Vm {
                 let element = if let Some(fields) = self.resolve_type_fields(type_name) {
                     make_record_default(
                         &fields,
-                        &self.type_defs,
-                        self.current_module_scope.as_deref(),
+                        &self.vba.type_defs,
+                        self.vba.current_module_scope.as_deref(),
                     )
                 } else {
                     Variant::Empty
@@ -351,7 +354,7 @@ impl Vm {
                     ));
                 }
                 if let Some(key) = self.module_variable_key(var)
-                    && let Some(target) = self.module_variables.get_mut(&key)
+                    && let Some(target) = self.vba.module_variables.get_mut(&key)
                     && matches!(target, Variant::Record(_))
                 {
                     nested_set(target, fields, v);
@@ -378,6 +381,7 @@ impl Vm {
                 if let Some(key) = self.module_variable_key(name) {
                     let index_values = self.eval_array_indices(indices)?;
                     let array = self
+                        .vba
                         .module_variables
                         .get_mut(&key)
                         .ok_or_else(|| format!("'{name}' is not an array"))?;
@@ -458,10 +462,14 @@ impl Vm {
                     let static_type = if var == "me" {
                         None
                     } else {
-                        self.object_variable_types.get(var).cloned().or_else(|| {
-                            self.module_object_key(var)
-                                .and_then(|key| self.module_object_types.get(&key).cloned())
-                        })
+                        self.vba
+                            .object_variable_types
+                            .get(var)
+                            .cloned()
+                            .or_else(|| {
+                                self.module_object_key(var)
+                                    .and_then(|key| self.vba.module_object_types.get(&key).cloned())
+                            })
                     };
                     if self
                         .class_property_for(id, field, PropertyKind::Let, static_type.as_deref())
@@ -533,6 +541,7 @@ impl Vm {
                         return Err("Invalid CompareMode".to_string());
                     }
                     let dictionary = self
+                        .vba
                         .dictionaries
                         .get_mut(&id)
                         .ok_or_else(|| OBJECT_NOT_SET.to_string())?;
@@ -547,7 +556,7 @@ impl Vm {
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
                 if let Some(key) = self.module_variable_key(var)
-                    && let Some(target) = self.module_variables.get_mut(&key)
+                    && let Some(target) = self.vba.module_variables.get_mut(&key)
                     && let Variant::Record(fields) = target
                 {
                     fields.insert(field.clone(), v);

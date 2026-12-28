@@ -289,7 +289,8 @@ impl Vm {
             }
             _ => Variant::Boolean(is_truthy(value)),
         };
-        self.page_setups
+        self.xl
+            .page_setups
             .entry(sheet.to_string())
             .or_default()
             .insert(property.to_string(), value);
@@ -303,7 +304,7 @@ impl Vm {
                 "PageSetup property '{property}' is not implemented"
             ));
         }
-        let set = self.page_setups.get(sheet).and_then(|p| p.get(property));
+        let set = self.xl.page_setups.get(sheet).and_then(|p| p.get(property));
         Ok(match (property, set) {
             ("printarea" | "printtitlerows" | "printtitlecolumns", Some(Variant::Str(text))) => {
                 if text.is_empty() {
@@ -341,9 +342,10 @@ impl Vm {
         if parse_range_addr(&local_address).is_some() {
             self.named_ranges.insert(name.to_lowercase(), local_address);
         }
-        self.added_names
+        self.xl
+            .added_names
             .retain(|n| !(n.name.eq_ignore_ascii_case(name) && n.local_sheet == local_sheet));
-        self.added_names.push(AddedName {
+        self.xl.added_names.push(AddedName {
             name: name.to_string(),
             local_sheet,
             refers_to,
@@ -355,10 +357,10 @@ impl Vm {
     /// sheet key: `(name, Some(text))` sets it, `(name, None)` removes it.
     pub(crate) fn print_defined_names(&self) -> Vec<(String, String, Option<String>)> {
         let mut out = Vec::new();
-        let mut keys: Vec<&String> = self.page_setups.keys().collect();
+        let mut keys: Vec<&String> = self.xl.page_setups.keys().collect();
         keys.sort();
         for key in keys {
-            let props = &self.page_setups[key];
+            let props = &self.xl.page_setups[key];
             let sheet_name = self.sheet_display_name(key);
             let qualify = |p: &str| -> Option<Option<String>> {
                 match props.get(p)? {
@@ -395,7 +397,7 @@ impl Vm {
         print_options: Option<&str>,
         header_footer: Option<&str>,
     ) -> Option<PageSetupXml> {
-        let props = self.page_setups.get(sheet)?;
+        let props = self.xl.page_setups.get(sheet)?;
         let get = |p: &str| props.get(p);
         let mut out = PageSetupXml::default();
 

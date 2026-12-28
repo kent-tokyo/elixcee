@@ -136,22 +136,22 @@ impl Vm {
     /// Makes `outlines[key]` authoritative, reading the loaded sheet's own
     /// levels the first time.
     pub(crate) fn ensure_outline_loaded(&mut self, key: &str) -> Result<(), String> {
-        if self.outlines.contains_key(key) {
+        if self.xl.outlines.contains_key(key) {
             return Ok(());
         }
         let outline = match self.loaded_sheet_xml(key)? {
             Some(xml) => SheetOutline::from_sheet_xml(&xml).unwrap_or_default(),
             None => SheetOutline::default(),
         };
-        self.outlines.insert(key.to_string(), outline);
+        self.xl.outlines.insert(key.to_string(), outline);
         Ok(())
     }
 
     /// Takes the outline levels the reader found while loading.
     pub(crate) fn set_loaded_outlines(&mut self, outlines: Vec<(String, SheetOutline)>) {
-        self.outlines.clear();
+        self.xl.outlines.clear();
         for (name, outline) in outlines {
-            self.outlines.insert(name.to_lowercase(), outline);
+            self.xl.outlines.insert(name.to_lowercase(), outline);
         }
     }
 
@@ -164,10 +164,11 @@ impl Vm {
     ) {
         // A sheet whose source can't be read any more keeps no outline.
         if self.ensure_outline_loaded(key).is_err() {
-            self.outlines
+            self.xl
+                .outlines
                 .insert(key.to_string(), SheetOutline::default());
         }
-        let Some(outline) = self.outlines.get_mut(key) else {
+        let Some(outline) = self.xl.outlines.get_mut(key) else {
             return;
         };
         match axis {
@@ -198,11 +199,11 @@ impl Vm {
                 "outline level must be 0 to {MAX_OUTLINE_LEVEL}, got {level}"
             ));
         }
-        if !self.sheets.contains_key(key) {
+        if !self.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         self.ensure_outline_loaded(key)?;
-        let outline = self.outlines.get_mut(key).expect("loaded above");
+        let outline = self.xl.outlines.get_mut(key).expect("loaded above");
         let map = if columns {
             &mut outline.cols
         } else {
@@ -245,7 +246,7 @@ impl Vm {
     /// The outline level of a row (`columns == false`) or column on `key`.
     pub fn outline_level(&mut self, key: &str, columns: bool, index: u32) -> Result<u8, String> {
         self.ensure_outline_loaded(key)?;
-        let outline = &self.outlines[key];
+        let outline = &self.xl.outlines[key];
         let map = if columns {
             &outline.cols
         } else {
@@ -291,10 +292,10 @@ mod tests {
             .unwrap();
         assert_eq!(vm.outline_level("sheet1", false, 3).unwrap(), 1);
         assert_eq!(vm.hidden_rows_on_sheet("sheet1"), vec![2, 3, 4]);
-        assert!(vm.outlines["sheet1"].rows[&5].collapsed);
+        assert!(vm.xl.outlines["sheet1"].rows[&5].collapsed);
         vm.set_outline_level("sheet1", false, 2, 4, 0, Some(false))
             .unwrap();
-        assert!(vm.outlines["sheet1"].rows.is_empty());
+        assert!(vm.xl.outlines["sheet1"].rows.is_empty());
         assert!(vm.hidden_rows_on_sheet("sheet1").is_empty());
         assert!(vm.set_outline_level("sheet1", true, 1, 2, 8, None).is_err());
         assert!(vm.set_outline_level("sheet1", true, 3, 2, 1, None).is_err());

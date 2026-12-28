@@ -67,7 +67,7 @@ impl Vm {
             let mut areas = Vec::with_capacity(range.areas.len());
             for mut area in range.areas.iter().copied() {
                 if let Some(scratch) = scratch.as_mut() {
-                    let source = self.sheets.get(&range.sheet);
+                    let source = self.xl.sheets.get(&range.sheet);
                     if area.start_col == 1 && area.end_col == MAX_WORKSHEET_COLUMN {
                         let used = source.and_then(CellMap::used_ends).map_or(1, |e| e.1);
                         area.end_col = used.max(1);
@@ -104,7 +104,7 @@ impl Vm {
         }
         let text = format!("={}({})", func.to_uppercase(), rendered.join(","));
         let result = match scratch {
-            Some(cells) => formula::with_locale(self.formula_locale, || {
+            Some(cells) => formula::with_locale(self.xl.formula_locale, || {
                 formula::evaluate_formula(&formula::parse(&text)?, &cells)
             })?,
             None => self.eval_formula_text_on(&sheet, &text)?,
@@ -140,7 +140,7 @@ impl Vm {
         if name.is_empty() {
             return Err("Application.Run requires a macro name".to_string());
         }
-        if self.user_funcs.contains_key(&name) {
+        if self.vba.user_funcs.contains_key(&name) {
             return self.eval_expr(&Expr::FuncCall {
                 name,
                 args: rest.to_vec(),
@@ -171,15 +171,16 @@ impl Vm {
     fn eval_formula_text_on(&mut self, sheet: &str, text: &str) -> Result<Variant, String> {
         let expr = formula::parse(text)?;
         let sheet_number = self
+            .xl
             .sheet_order
             .iter()
             .position(|name| name == sheet)
             .map_or(1, |index| index + 1);
         let empty = CellMap::new();
-        let cells = self.sheets.get(sheet).unwrap_or(&empty);
+        let cells = self.xl.sheets.get(sheet).unwrap_or(&empty);
         let _hidden = self.hidden_rows_guard(sheet);
-        formula::with_locale(self.formula_locale, || {
-            formula::with_sheet_context(sheet_number, self.sheet_order.len(), || {
+        formula::with_locale(self.xl.formula_locale, || {
+            formula::with_sheet_context(sheet_number, self.xl.sheet_order.len(), || {
                 formula::evaluate_formula(&expr, cells)
             })
         })
