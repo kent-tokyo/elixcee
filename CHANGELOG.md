@@ -15,6 +15,9 @@ All notable changes to this project are documented in this file, following the [
   Excel 97-2003 `.xlt` templates.
 - `.xls` and `.xlsb` output keeps fonts, solid fills, borders, alignment,
   column widths, row heights, hidden rows and columns, and defined names.
+- Optional `decrypt` feature: open password-protected `.xlsx`/`.xlsm` with
+  `reader::decrypt_workbook` or `elixcee decrypt`. Off by default; elixcee
+  still does not write encrypted files.
 - MCP `save_workbook` also saves `.csv`, `.tsv`, `.html`, `.xml`, `.json`,
   `.jsonl`, `.md`, `.dbf`, `.slk`, `.dif` and `.xlt`.
 
