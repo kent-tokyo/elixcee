@@ -18,6 +18,7 @@ All notable changes to this project are documented in this file, following the [
   publication.
 - `INDEX(...)` can be the right endpoint of a range, as in
   `SUM(A1:INDEX(A1:A10,4))`.
+- PyPI wheels for Linux on RISC-V (riscv64), CPython 3.10 and later.
 
 ### Changed
 - VBA copy and paste keeps formulas (with relative references adjusted),
