@@ -57,7 +57,7 @@
 56: PARSE unexpected token in expression: Amp
 57: OK 1,234.50 25% 2020-01-02
 58: OK x5-50
-59: OK 1|1|1|1|0|1|0|1
+59: OK 1|$1.00|1.00|1.00|50.00%|Yes|False|On
 60: OK Thursday, January 2, 2020|1/2/2020|3:04:05 PM|15:04|03:04 PM
 61: OK -1-1052
 62: OK baellohiixyz

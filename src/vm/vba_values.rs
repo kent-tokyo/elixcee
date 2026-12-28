@@ -349,20 +349,24 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
         if let Some(code) = named {
             return crate::formula::numfmt_format_number(serial, code);
         }
-        let is_named = matches!(
-            fmt_l.as_str(),
-            "currency"
-                | "fixed"
-                | "standard"
-                | "percent"
-                | "scientific"
-                | "yes/no"
-                | "true/false"
-                | "on/off"
-        );
+        // Named number formats (en-US system settings).
+        let named = match fmt_l.as_str() {
+            "currency" => Some("$#,##0.00;($#,##0.00)"),
+            "fixed" => Some("0.00"),
+            "standard" => Some("#,##0.00"),
+            "percent" => Some("0.00%"),
+            "scientific" => Some("0.00E+00"),
+            "yes/no" => Some("\"Yes\";\"Yes\";\"No\""),
+            "true/false" => Some("\"True\";\"True\";\"False\""),
+            "on/off" => Some("\"On\";\"On\";\"Off\""),
+            _ => None,
+        };
+        if let Some(code) = named {
+            return crate::formula::numfmt_format_number(serial, code);
+        }
         let code = vba_minutes_as_excel(fmt);
         let lower = code.to_ascii_lowercase();
-        if !is_named && (crate::formula::is_date_format(&code) || lower.contains("[dbnum")) {
+        if crate::formula::is_date_format(&code) || lower.contains("[dbnum") {
             return crate::formula::numfmt_format_number(serial, &code);
         }
     }

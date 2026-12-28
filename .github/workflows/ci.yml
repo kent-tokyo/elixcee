@@ -305,8 +305,8 @@ jobs:
 
       - uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: cargo llvm-cov --workspace
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - name: cargo llvm-cov --workspace --features host,legacy-formats
+        run: cargo llvm-cov --workspace --features host,legacy-formats --lcov --output-path lcov.info
 
       - uses: codecov/codecov-action@v5
         with:
