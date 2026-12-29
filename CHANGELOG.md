@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file, following the [
 - Rust API: `Vm::variables` is a `VariableMap`, hashed with foldhash. Code that
   names the old `HashMap` type, or assigns a plain `HashMap` to the field, needs
   updating. Python and the CLI are unaffected.
+- Rust API: the syntax tree types `Stmt`, `Expr`, `Program` and `ClassFieldDef`
+  are `#[non_exhaustive]`. Code outside `elixcee-vba` needs a wildcard arm to
+  match the enums and can no longer build the two structs with literals.
 
 ### Added
 - New crate `elixcee-vba` 0.1.0: the VBA lexer, parser, syntax tree and runtime.
