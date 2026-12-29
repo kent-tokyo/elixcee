@@ -7,6 +7,8 @@ pub(super) fn save_xlsx_impl(
     path: &str,
     sync: bool,
     verify_readback: bool,
+    // Stored, not compressed: for a temporary package read straight back.
+    scratch: bool,
 ) -> Result<(), String> {
     use std::collections::HashMap;
     use std::io::Read;
@@ -1490,7 +1492,7 @@ pub(super) fn save_xlsx_impl(
     // Level 2: with zlib-rs, level 1 (its "quick" strategy) costs nearly the
     // same CPU but writes about 50% more bytes. Large worksheets use level 3
     // on helper threads (below).
-    let deflated = zip_out::Method::Deflated(2);
+    let deflated = zip_out::Method::Deflated(if scratch { 0 } else { 2 });
 
     if !defer_source_static_parts {
         zip.start_file("[Content_Types].xml", deflated)
@@ -2195,7 +2197,7 @@ pub(super) fn save_xlsx_impl(
             let mut entry = zip
                 .start_parallel(
                     plan.output_part_name.as_str(),
-                    3,
+                    if scratch { 0 } else { 3 },
                     zip_out::deflate_threads(),
                     zip_out::SHEET_CHUNK_BYTES,
                 )

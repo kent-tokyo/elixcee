@@ -20,6 +20,11 @@ pub fn save_workbook_fast(vm: &Vm, path: &str) -> Result<(), String> {
     save_workbook_impl_with_sync(vm, path, false)
 }
 
+/// Write `vm` as an uncompressed `.xlsx` that is only read back and deleted.
+pub(super) fn save_scratch_xlsx(vm: &Vm, path: &str) -> Result<(), String> {
+    save_xlsx_impl(vm, path, false, false, true)
+}
+
 pub(super) fn save_workbook_impl(vm: &Vm, path: &str) -> Result<(), String> {
     save_workbook_impl_with_sync(vm, path, true)
 }
@@ -36,7 +41,7 @@ pub(super) fn save_workbook_impl_with_sync(vm: &Vm, path: &str, sync: bool) -> R
     if let Some(format) = TextFormat::for_path(path) {
         return save_text_impl(vm, path, format);
     }
-    save_xlsx_impl(vm, path, sync, false)
+    save_xlsx_impl(vm, path, sync, false, false)
 }
 
 /// Save a batch output and require the package to be readable by elixcee's own
@@ -53,7 +58,7 @@ pub(super) fn save_workbook_verified_impl(vm: &Vm, path: &str) -> Result<(), Str
     if let Some(format) = TextFormat::for_path(path) {
         return save_text_impl(vm, path, format);
     }
-    save_xlsx_impl(vm, path, true, true)
+    save_xlsx_impl(vm, path, true, true, false)
 }
 
 /// Keep the file-format contract explicit: the writer must not silently emit
