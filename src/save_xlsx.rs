@@ -1004,11 +1004,22 @@ pub(super) fn save_xlsx_impl(
         }
     }
 
-    let worksheet_plans = plan_worksheet_output(
+    let mut worksheet_plans = plan_worksheet_output(
         &sheet_names,
         &vm.xl.worksheet_origins,
         &reserved_sheet_part_numbers,
     );
+    // Part names match without regard to case: some writers store
+    // `Sheet1.xml` next to `_rels/sheet1.xml.rels`.
+    for plan in &mut worksheet_plans {
+        if !source_relationship_parts.contains_key(&plan.output_rels_name)
+            && let Some(name) = source_relationship_parts
+                .keys()
+                .find(|name| name.eq_ignore_ascii_case(&plan.output_rels_name))
+        {
+            plan.output_rels_name = name.clone();
+        }
+    }
 
     // Snapshot of which `.rels` parts genuinely survived from the SOURCE, taken before
     // 0.16.0-A3's new-table synthesis below mutates `passthrough` -- `rels_survived`
@@ -2132,7 +2143,7 @@ pub(super) fn save_xlsx_impl(
                 if vm.xl.data_validations_touched.contains(&plan.sheet_key) {
                     ext = reader::without_ext(&ext, "dataValidations");
                 }
-                ext.contains("<ext ").then_some(ext)
+                reader::has_extension(&ext).then_some(ext)
             });
         let fragments = OpaqueWorksheetFragments {
             root_attrs: root_attrs.as_deref(),

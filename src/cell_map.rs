@@ -326,6 +326,8 @@ impl CellMap {
 
     /// Mutates only the formula, leaving the cached value and its type intact.
     pub(crate) fn formula_mut(&mut self, key: &(u32, u32)) -> Option<&mut Option<String>> {
+        // `Find` indexes formula text.
+        self.cache.touch(key.0, key.1);
         self.log.note(*key);
         let row = self.row_mut(key.0)?;
         row.find(key.1).ok().map(move |i| &mut row.cells[i].formula)

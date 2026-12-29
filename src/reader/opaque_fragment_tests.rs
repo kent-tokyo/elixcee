@@ -852,3 +852,21 @@ fn root_tag_has_rid_true_for_an_rid_bearing_page_setup() {
     let xml = r#"<pageSetup paperSize="9" r:id="rId1"/>"#;
     assert!(root_tag_has_rid(xml));
 }
+
+#[test]
+fn prefixed_worksheet_extension_list_and_controls_are_found() {
+    let xml = concat!(
+        "<x:worksheet><x:sheetData/><x:controls><x:control r:id=\"rId1\"/></x:controls>",
+        "<x:extLst><x:ext uri=\"a\"><x14:dataValidations></x14:dataValidations></x:ext>",
+        "<x:ext uri=\"b\"><x14:sparklineGroups/></x:ext></x:extLst></x:worksheet>"
+    );
+    let ext = worksheet_ext_list(xml).unwrap();
+    assert!(ext.starts_with("<x:extLst>") && ext.ends_with("</x:extLst>"));
+    let kept = without_ext(&ext, "dataValidations");
+    assert!(!kept.contains("dataValidations") && kept.contains("sparklineGroups"));
+    assert!(has_extension(&kept));
+    assert_eq!(
+        worksheet_objects(xml, "controls").unwrap(),
+        "<x:controls><x:control r:id=\"rId1\"/></x:controls>"
+    );
+}

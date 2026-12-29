@@ -966,6 +966,36 @@ pub(super) struct FindSettings {
 }
 
 impl FindSettings {
+    /// The key into a [`formula::range_cache::FindIndex`] for this search, if
+    /// an index answers it: a whole cell equal to plain text.
+    pub(super) fn index_text(&self) -> Option<String> {
+        (self.whole && !self.what.contains(['*', '?', '~'])).then(|| self.folded(&self.what))
+    }
+
+    fn folded(&self, text: &str) -> String {
+        if self.match_case {
+            text.to_string()
+        } else if text.is_ascii() {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_lowercase()
+        }
+    }
+
+    /// The text `content` is indexed under; `None` for a cell that never
+    /// matches.
+    pub(super) fn indexed_text(&self, content: &CellContent) -> Option<String> {
+        match (&content.formula, self.formulas) {
+            (Some(formula), true) => Some(self.folded(formula)),
+            _ => match &content.value {
+                Variant::Empty => None,
+                Variant::Str(text) => Some(self.folded(text)),
+                Variant::Integer(n) => Some(n.to_string()),
+                value => Some(self.folded(&vba_to_str(value))),
+            },
+        }
+    }
+
     /// A test for one cell, with the pattern and a text buffer built once for
     /// the whole search.
     pub(super) fn matcher(&self) -> impl FnMut(&CellContent) -> bool + '_ {

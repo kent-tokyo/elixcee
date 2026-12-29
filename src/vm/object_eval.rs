@@ -1020,6 +1020,44 @@ impl Vm {
                 },
             ))
         };
+        // A macro that searches one range again and again gets an index.
+        if let [area] = range.areas.as_slice()
+            && !settings.by_columns
+            && let Some(wanted) = settings.index_text()
+        {
+            let key = formula::range_cache::FindKey {
+                area: (area.start_row, area.start_col, area.end_row, area.end_col),
+                formulas: settings.formulas,
+                match_case: settings.match_case,
+            };
+            let index = cells.cache.find_index(key, || {
+                let mut index = formula::range_cache::FindIndex::new();
+                for (&cell, content) in cells.iter_in(
+                    (area.start_row, area.start_col),
+                    (area.end_row, area.end_col),
+                ) {
+                    if let Some(text) = settings.indexed_text(content) {
+                        index.entry(text).or_default().push(cell);
+                    }
+                }
+                index
+            });
+            if let Some(index) = index {
+                let hits = index.get(&wanted).map_or(&[][..], Vec::as_slice);
+                let start = after.unwrap_or((area.start_row, area.start_col));
+                let found = if previous {
+                    let before = hits.partition_point(|&cell| cell < start);
+                    before
+                        .checked_sub(1)
+                        .map(|i| &hits[i])
+                        .or_else(|| hits.last())
+                } else {
+                    let past = hits.partition_point(|&cell| cell <= start);
+                    hits.get(past).or_else(|| hits.first())
+                };
+                return found.map_or(ObjectRef::Nothing, |&cell| single(cell));
+            }
+        }
         // Cells come in row order, so a forward search by rows over one area
         // is over at the first hit past `after`.
         if let [area] = range.areas.as_slice()

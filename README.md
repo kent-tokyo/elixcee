@@ -227,7 +227,8 @@ files the host did not pass in with `--workbook`).
 `elixcee check Module1.bas` reports unsupported code before running it.
 
 See the [v1 support contract](docs/v1-support-contract.md),
-[formula list](FUNCTIONS.md), [limits](docs/limits.md), and the measured
+[formula list](FUNCTIONS.md), [limits](docs/limits.md),
+[Rust API compatibility](docs/rust-api.md), and the measured
 [compatibility metrics](docs/compat-metrics.md) (parse, run, same result as
 Excel, Excel reopen) before adoption.
 
