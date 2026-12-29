@@ -32,7 +32,7 @@ pub fn vba_minutes_as_excel(fmt: &str) -> String {
 }
 
 #[doc(hidden)]
-pub fn format_vba(v: &Variant, fmt: &str) -> String {
+pub fn format_vba(v: &Variant, fmt: &str, locale: formula::FormulaLocale) -> String {
     let fmt_l = fmt.to_lowercase();
     // Named numeric formats
     if fmt_l == "general number" || fmt_l == "general" || fmt.is_empty() {
@@ -63,11 +63,14 @@ pub fn format_vba(v: &Variant, fmt: &str) -> String {
             _ => None,
         };
         if let Some(code) = named {
-            return crate::formula::numfmt_format_number(serial, code);
+            return format_vba_date(serial, code);
         }
         // Named number formats (en-US system settings).
         let named = match fmt_l.as_str() {
-            "currency" => Some("$#,##0.00;($#,##0.00)"),
+            "currency" => Some(match locale {
+                formula::FormulaLocale::EnUs => "$#,##0.00;($#,##0.00)",
+                formula::FormulaLocale::JaJp => "¥#,##0;-¥#,##0",
+            }),
             "fixed" => Some("0.00"),
             "standard" => Some("#,##0.00"),
             "percent" => Some("0.00%"),
@@ -82,64 +85,77 @@ pub fn format_vba(v: &Variant, fmt: &str) -> String {
         }
         let code = vba_minutes_as_excel(fmt);
         let lower = code.to_ascii_lowercase();
-        if crate::formula::is_date_format(&code) || lower.contains("[dbnum") {
+        if crate::formula::is_date_format(&code) {
+            return format_vba_date(serial, &code);
+        }
+        if lower.contains("[dbnum") {
             return crate::formula::numfmt_format_number(serial, &code);
         }
     }
-    // Numeric formatting for patterns like "0.00", "#,##0.00" and "0.0%".
+    // Numeric patterns ("00000", "¥#,##0", "0.0%", "0;(0)") use the same
+    // engine as the worksheet's TEXT.
     let num = match v {
         Variant::Integer(n) => *n as f64,
         Variant::Float(f) => *f,
         Variant::Currency(value) => elixcee_types::currency_to_f64(*value),
         _ => return vba_to_str(v),
     };
-    let percent = fmt.contains('%');
-    let num_part: &str = fmt.split('%').next().unwrap_or("");
-    let thousands = num_part.contains(',');
-    let dec_places = num_part
-        .find('.')
-        .map(|i| {
-            num_part[i + 1..]
-                .chars()
-                .filter(|c| *c == '0' || *c == '#')
-                .count()
-        })
-        .unwrap_or(0);
-    let scaled = if percent { num * 100.0 } else { num };
-    // Round first, so the carry from the decimals reaches the integer part
-    // before the thousands separators are inserted.
-    let rounded = format!("{:.prec$}", scaled.abs(), prec = dec_places);
-    let (int_part, frac_part) = match rounded.split_once('.') {
-        Some((i, f)) => (i.to_string(), Some(f.to_string())),
-        None => (rounded.clone(), None),
-    };
-    let int_text = if thousands {
-        let digits: Vec<char> = int_part.chars().collect();
-        let mut out = String::new();
-        for (i, c) in digits.iter().enumerate() {
-            if i > 0 && (digits.len() - i).is_multiple_of(3) {
-                out.push(',');
+    crate::formula::numfmt_format_number(num, &literal_letters(fmt))
+}
+
+/// In a VBA numeric format `e` and `g` are ordinary text (except `E+`/`E-`),
+/// while the worksheet engine reads them as Japanese era codes.
+fn literal_letters(fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut chars = fmt.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if !quoted => {
+                out.push(c);
+                out.extend(chars.next());
+                continue;
             }
-            out.push(*c);
+            'e' | 'E' if !quoted && matches!(chars.peek(), Some('+' | '-')) => {}
+            'e' | 'E' | 'g' | 'G' if !quoted => out.push('\\'),
+            _ => {}
         }
-        out
-    } else {
-        int_part
-    };
-    let is_zero = rounded.chars().all(|c| c == '0' || c == '.');
-    let mut out = String::new();
-    if scaled < 0.0 && !is_zero {
-        out.push('-');
-    }
-    out.push_str(&int_text);
-    if let Some(f) = frac_part {
-        out.push('.');
-        out.push_str(&f);
-    }
-    if percent {
-        out.push('%');
+        out.push(c);
     }
     out
+}
+
+/// Formats a VBA date serial with a worksheet date code. VBA counts from
+/// 1899-12-30 while the worksheet engine follows Excel's 1900 calendar, so
+/// the two differ by one day before 1900-03-01.
+fn format_vba_date(serial: f64, code: &str) -> String {
+    if !(0.0..61.0).contains(&serial) {
+        return crate::formula::numfmt_format_number(serial, code);
+    }
+    if serial >= 2.0 {
+        return crate::formula::numfmt_format_number(serial - 1.0, code);
+    }
+    // 1899-12-30 and -31 are outside the engine's calendar; 2017 has the
+    // same weekdays, so format that year and write 1899 for it.
+    let mut with_year = String::new();
+    let mut chars = code.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || !matches!(c, 'y' | 'Y') {
+            with_year.push(c);
+            continue;
+        }
+        let mut run = 1;
+        while chars.next_if(|next| matches!(next, 'y' | 'Y')).is_some() {
+            run += 1;
+        }
+        with_year.push_str(if run > 2 { "\"1899\"" } else { "\"99\"" });
+    }
+    crate::formula::numfmt_format_number(serial + 43099.0, &with_year)
 }
 
 /// Numeric text accepted by VBA's conversion functions and IsNumeric.

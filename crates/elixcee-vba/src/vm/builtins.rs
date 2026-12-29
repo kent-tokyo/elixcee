@@ -732,7 +732,7 @@ impl<X: Backend> Engine<X> {
                 } else {
                     String::new()
                 };
-                let mut text = format_vba(v, &fmt);
+                let mut text = format_vba(v, &fmt, self.vba.formula_locale);
                 // Japanese VBA writes an era's first year as 元年.
                 if self.vba.formula_locale == formula::FormulaLocale::JaJp && fmt.contains("ggg") {
                     for era in ["明治", "大正", "昭和", "平成", "令和"] {

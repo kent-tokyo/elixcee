@@ -56,7 +56,7 @@
 55: OK True
 56: PARSE unexpected token in expression: Amp
 57: OK 1,234.50 25% 2020-01-02
-58: OK x5-50
+58: OK x005(5)zero
 59: OK 1|$1.00|1.00|1.00|50.00%|Yes|False|On
 60: OK Thursday, January 2, 2020|1/2/2020|3:04:05 PM|15:04|03:04 PM
 61: OK -1-1052
@@ -158,7 +158,7 @@
 157: OK 55baABq
 158: OK 2020-02-29|60|2021-02-01|1.0416666666666667
 159: OK 20212313233
-160: OK 50%1,234,567x3-1
+160: OK 50%1,234,567x003(1)
 161: OK 241.234100010
 162: PARSE expected newline, got LParen
 163: OK TrueTrues0
