@@ -2,11 +2,9 @@
 
 use std::io::{Cursor, Write};
 
-use zip::CompressionMethod;
-use zip::write::ZipWriter;
-
 use super::formula::Biff;
 use super::*;
+use crate::zip_out::{self, Method, SHEET_CHUNK_BYTES, ZipOut};
 
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -34,9 +32,15 @@ fn put_u32(out: &mut Vec<u8>, value: u32) {
 }
 
 fn put_text(out: &mut Vec<u8>, text: &str) {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    put_u32(out, units.len() as u32);
-    out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    // The count goes first; patch it once the units are written.
+    let at = out.len();
+    put_u32(out, 0);
+    let mut units = 0u32;
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+        units += 1;
+    }
+    out[at..at + 4].copy_from_slice(&units.to_le_bytes());
 }
 
 /// A record holding just a count, then the records it counts, then its end.
@@ -322,6 +326,7 @@ fn sheet_part<'a>(
     };
     let mut pending = row_numbers.into_iter().peekable();
     let mut current = 0;
+    let mut body = Vec::new();
     for (&(row, col), &(content, format)) in &sheet.cells {
         if row != current {
             current = row;
@@ -329,7 +334,7 @@ fn sheet_part<'a>(
                 row_header(&mut out, next);
             }
         }
-        let mut body = Vec::new();
+        body.clear();
         put_u32(&mut body, col - 1);
         put_u32(&mut body, u32::from(format));
         let Some(content) = content else {
@@ -585,13 +590,32 @@ pub(super) fn workbook_bytes(book: &Book<'_>) -> Result<Vec<u8>, String> {
     ];
     all.append(&mut parts);
 
-    let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (name, data) in &all {
-        zip.start_file(name.as_str(), options)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(data).map_err(|e| e.to_string())?;
+    zip_parts(&all).map_err(|e| e.to_string())
+}
+
+/// Parts at least this large are deflated on helper threads.
+const PARALLEL_PART_BYTES: usize = 1024 * 1024;
+/// Level of the small parts, and of large ones (the level the `.xlsx` writer
+/// gives large sheets: much faster than 6 for a somewhat larger file).
+const LEVEL: u32 = 6;
+const LARGE_PART_LEVEL: u32 = 3;
+
+fn zip_parts(parts: &[(String, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
+    let mut zip = ZipOut::new(Cursor::new(Vec::<u8>::new()));
+    for (name, data) in parts {
+        if cfg!(not(target_family = "wasm")) && data.len() >= PARALLEL_PART_BYTES {
+            let mut entry = zip.start_parallel(
+                name,
+                LARGE_PART_LEVEL,
+                zip_out::deflate_threads(),
+                SHEET_CHUNK_BYTES,
+            )?;
+            entry.write_all(data)?;
+            zip = entry.finish()?;
+        } else {
+            zip.start_file(name, Method::Deflated(LEVEL))?;
+            zip.write_all(data)?;
+        }
     }
-    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+    Ok(zip.finish()?.into_inner())
 }

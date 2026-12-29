@@ -484,10 +484,15 @@ impl<'xml> XmlBudgetValidator<'xml> {
 }
 
 pub(super) fn validate_xml_preamble(name: &str, xml: &str) -> Result<(), String> {
-    if xml
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
+    // Control characters are C0, DEL and C1 (`C2 80..9F` in UTF-8), so a
+    // byte scan finds them without decoding the text.
+    let bytes = xml.as_bytes();
+    let control = bytes.iter().enumerate().any(|(i, &b)| {
+        (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+            || b == 0x7F
+            || (b == 0xC2 && bytes.get(i + 1).is_some_and(|&n| (0x80..0xA0).contains(&n)))
+    });
+    if control {
         return Err(format!(
             "XML document contains a forbidden control character: {name}"
         ));

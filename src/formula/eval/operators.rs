@@ -534,6 +534,43 @@ pub(super) fn as_f64(v: &Variant) -> Option<f64> {
     }
 }
 
+/// Calls `f` for every position of the rectangle, row by row, with the empty
+/// value where there is no cell. A whole row is read at once instead of
+/// looking each column up.
+pub(super) fn for_each_in_rows(
+    cells: &CellMap,
+    (r1, c1): (u32, u32),
+    (r2, c2): (u32, u32),
+    mut f: impl FnMut(&Variant),
+) {
+    let width = (c2 - c1) as usize + 1;
+    if width == 1 {
+        let empty = Variant::Empty;
+        (r1..=r2).for_each(|row| f(cell_ref(cells, row, c1).unwrap_or(&empty)));
+        return;
+    }
+    for row in r1..=r2 {
+        let (keys, contents) = cells.row_span(row, c1, c2);
+        if keys.len() == width {
+            contents.iter().for_each(|cell| f(&cell.value));
+            continue;
+        }
+        let mut done = 0;
+        for (&(_, col), cell) in keys.iter().zip(contents) {
+            while done < (col - c1) as usize {
+                f(&Variant::Empty);
+                done += 1;
+            }
+            f(&cell.value);
+            done += 1;
+        }
+        while done < width {
+            f(&Variant::Empty);
+            done += 1;
+        }
+    }
+}
+
 /// Expand a single formula argument into a flat list of Variant values.
 /// Range → all cells row-major. Scalar → single value.
 pub(super) fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<Variant>, String> {
@@ -550,11 +587,9 @@ pub(super) fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<
                 ));
             }
             let mut vals = Vec::with_capacity((rows * cols) as usize);
-            for row in *rmin..=*rmax {
-                for col in *cmin..=*cmax {
-                    vals.push(cell_val(cells, row, col));
-                }
-            }
+            for_each_in_rows(cells, (*rmin, *cmin), (*rmax, *cmax), |value| {
+                vals.push(value.clone());
+            });
             Ok(vals)
         }
         FormulaExpr::FuncCall { name, args }

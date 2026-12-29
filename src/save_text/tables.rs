@@ -36,7 +36,7 @@ pub(super) fn slk(sheet: &Sheet) -> String {
         rows.max(1) - 1,
         cols.max(1) - 1
     ));
-    for (&(row, col), cell) in &sheet.cells {
+    for (&(row, col), cell) in sheet.cells.iter() {
         if let Some(code) = sheet.formats.get(&(row, col))
             && let Ok(index) = pictures.binary_search(&code.as_str())
         {
@@ -115,20 +115,24 @@ struct CodePage {
 
 impl CodePage {
     /// Windows-1252 if it holds every text, else Shift_JIS, else UTF-8.
-    fn for_texts(texts: &[String]) -> Self {
+    fn for_texts(texts: &[Option<String>]) -> Self {
         #[cfg(feature = "legacy-formats")]
         for (language, encoding) in [
             (0x57, encoding_rs::WINDOWS_1252),
             (0x13, encoding_rs::SHIFT_JIS),
         ] {
-            if texts.iter().all(|text| !encoding.encode(text).2) {
+            if texts
+                .iter()
+                .flatten()
+                .all(|text| text.is_ascii() || !encoding.encode(text).2)
+            {
                 return Self {
                     language,
                     encoding: Some(encoding),
                 };
             }
         }
-        let ascii = texts.iter().all(|text| text.is_ascii());
+        let ascii = texts.iter().flatten().all(|text| text.is_ascii());
         Self {
             language: if ascii { 0x57 } else { 0 },
             #[cfg(feature = "legacy-formats")]
@@ -166,6 +170,7 @@ fn dbf_date(sheet: &Sheet, position: (u32, u32)) -> Option<String> {
 
 fn field(
     sheet: &Sheet,
+    texts: &[Option<String>],
     page: &CodePage,
     col: u32,
     rows: u32,
@@ -175,9 +180,11 @@ fn field(
     let (mut length, mut decimals, mut digits) = (1, 0, 1);
     for row in 2..=rows {
         let position = (row, col);
-        let Some(cell) = sheet.cells.get(&position) else {
+        let Some(index) = sheet.cells.index_of(&position) else {
             continue;
         };
+        let cell = &sheet.cells.0[index].1;
+        let text = texts[index].as_deref().unwrap_or_default();
         let found = match cell {
             SheetCell::Bool(_) => Kind::Logical,
             SheetCell::Integer(_) | SheetCell::Float(_) if dbf_date(sheet, position).is_some() => {
@@ -192,13 +199,18 @@ fn field(
             Some(kind) if kind != found => Kind::Character,
             _ => found,
         });
-        if let Some(number) = number_text(cell) {
-            let (whole, fraction) = number.split_once('.').unwrap_or((&number, ""));
+        // Only a number field uses these, and it holds no dates, so a
+        // number's text is the number itself.
+        if matches!(cell, SheetCell::Integer(_) | SheetCell::Float(_)) {
+            let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
             digits = digits.max(whole.len());
             decimals = decimals.max(fraction.len());
         }
-        let text = sheet.text(position).unwrap_or_default();
-        length = length.max(page.encode(&text).len());
+        length = length.max(if text.is_ascii() {
+            text.len()
+        } else {
+            page.encode(text).len()
+        });
     }
     let mut kind = kind.unwrap_or(Kind::Character);
     // A numeric field holds 20 characters.
@@ -231,10 +243,11 @@ pub(super) fn dbf(sheet: &Sheet) -> Result<Vec<u8>, String> {
     if cols == 0 || cols > MAX_FIELDS {
         return Err(format!("a .dbf table takes 1 to {MAX_FIELDS} columns"));
     }
-    let texts: Vec<String> = sheet
+    // Each cell's text, made once and reused for measuring and writing.
+    let texts: Vec<Option<String>> = sheet
         .cells
         .keys()
-        .filter_map(|&position| sheet.text(position))
+        .map(|&position| sheet.text(position))
         .collect();
     let page = CodePage::for_texts(&texts);
     let mut names = std::collections::HashSet::new();
@@ -253,7 +266,7 @@ pub(super) fn dbf(sheet: &Sheet) -> Result<Vec<u8>, String> {
             name.extend_from_slice(suffix.as_bytes());
             n += 1;
         }
-        fields.push(field(sheet, &page, col, rows, name)?);
+        fields.push(field(sheet, &texts, &page, col, rows, name)?);
     }
     let record_length = 1 + fields.iter().map(|f| f.length).sum::<usize>();
     let header_length = 32 + fields.len() * 32 + 1;
@@ -288,14 +301,16 @@ pub(super) fn dbf(sheet: &Sheet) -> Result<Vec<u8>, String> {
         out.push(b' '); // Not deleted.
         for (col, field) in (1u32..).zip(&fields) {
             let position = (row, col);
-            let cell = sheet.cells.get(&position);
+            let index = sheet.cells.index_of(&position);
+            let cell = index.map(|i| &sheet.cells.0[i].1);
+            let text = || index.and_then(|i| texts[i].as_deref()).unwrap_or_default();
             let value = match (field.kind, cell) {
                 (_, None) => Vec::new(),
                 (Kind::Logical, Some(SheetCell::Bool(b))) => vec![if *b { b'T' } else { b'F' }],
                 (Kind::Date, _) => dbf_date(sheet, position).unwrap_or_default().into_bytes(),
-                (Kind::Number, Some(cell)) => {
+                (Kind::Number, Some(_)) => {
                     // Pad to the field's decimals so the column lines up.
-                    let mut text = number_text(cell).unwrap_or_default();
+                    let mut text = text().to_string();
                     if field.decimals > 0 {
                         let written = text.split_once('.').map_or(0, |(_, f)| f.len());
                         if written == 0 {
@@ -305,7 +320,7 @@ pub(super) fn dbf(sheet: &Sheet) -> Result<Vec<u8>, String> {
                     }
                     text.into_bytes()
                 }
-                _ => page.encode(&sheet.text(position).unwrap_or_default()),
+                _ => page.encode(text()),
             };
             let padding = " ".repeat(field.length.saturating_sub(value.len()));
             // Numbers sit on the right of their field, everything else left.

@@ -104,10 +104,22 @@ pub(super) fn func_extended_trig(
 // ── Info ──────────────────────────────────────────────────────────────────────
 
 pub(super) fn func_countblank(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    let n = collect_all(args, cells)?
-        .into_iter()
-        .filter(|v| matches!(v, Variant::Empty) || matches!(v, Variant::Str(s) if s.is_empty()))
-        .count();
+    let blank =
+        |v: &Variant| matches!(v, Variant::Empty) || matches!(v, Variant::Str(s) if s.is_empty());
+    let ranges: Option<Vec<_>> = args.iter().map(plain_range).collect();
+    let n = match ranges {
+        Some(ranges) if !ranges.is_empty() => {
+            let mut n = 0;
+            for (first, last) in ranges {
+                for_each_in_rows(cells, first, last, |v| n += usize::from(blank(v)));
+            }
+            n
+        }
+        _ => collect_all(args, cells)?
+            .iter()
+            .filter(|v| blank(v))
+            .count(),
+    };
     Ok(Variant::Integer(n as i64))
 }
 

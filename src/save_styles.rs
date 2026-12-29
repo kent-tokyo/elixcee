@@ -52,12 +52,20 @@ pub(super) fn resolve_pending_number_formats(
     let mut effective =
         clone_pending_cell_style_sheets(vm, &vm.xl.cell_style_indices, &pending_sheets);
 
+    // A range shares one format, so the record for a given starting index and
+    // format is worked out once.
+    let mut resolved: std::collections::HashMap<(u32, &str), u32> = Default::default();
     for (sheet_key, edits) in &vm.xl.pending_number_formats {
         if edits.is_empty() {
             continue;
         }
         let sheet_indices = effective.entry(sheet_key.clone()).or_default();
         for (&(row, col), format_code) in edits {
+            let current = sheet_indices.get(&(row, col)).copied().unwrap_or(0);
+            if let Some(&index) = resolved.get(&(current, format_code.as_str())) {
+                sheet_indices.insert((row, col), index);
+                continue;
+            }
             let num_fmt_id = match reader::resolve_number_format_id(format_code, &custom_formats) {
                 reader::ResolvedNumFmt::Existing(id) => id,
                 reader::ResolvedNumFmt::New(id) => {
@@ -69,9 +77,8 @@ pub(super) fn resolve_pending_number_formats(
                     id
                 }
             };
-            let current_index = sheet_indices.get(&(row, col)).copied().unwrap_or(0) as usize;
             let current_xf = xfs
-                .get(current_index)
+                .get(current as usize)
                 .cloned()
                 .unwrap_or_else(|| "<xf/>".to_string());
             let candidate = reader::with_num_fmt_id(&current_xf, num_fmt_id);
@@ -82,6 +89,7 @@ pub(super) fn resolve_pending_number_formats(
                     (xfs.len() - 1) as u32
                 }
             };
+            resolved.insert((current, format_code.as_str()), new_index);
             sheet_indices.insert((row, col), new_index);
         }
     }
@@ -394,6 +402,10 @@ pub(super) fn resolve_pending_style_attrs(
     let pending_sheets = pending_cell_style_sheets(vm);
     let mut effective = clone_pending_cell_style_sheets(vm, starting_indices, &pending_sheets);
 
+    // Cells styled together share their starting index and edit; the record
+    // for such a pair is built once. Only a few are remembered, so a sheet of
+    // all-different edits costs no more than before.
+    let mut resolved: Vec<(usize, &vm::StyleAttrEdit, u32)> = Vec::new();
     for (sheet_key, edits) in &vm.xl.pending_style_attrs {
         if edits.is_empty() {
             continue;
@@ -401,16 +413,28 @@ pub(super) fn resolve_pending_style_attrs(
         let sheet_indices = effective.entry(sheet_key.clone()).or_default();
         for (&(row, col), edit) in edits {
             let current_index = sheet_indices.get(&(row, col)).copied().unwrap_or(0) as usize;
-            let new_index = apply_style_edit_to_xf(
-                current_index,
-                edit,
-                &mut xfs,
-                &mut fonts,
-                &mut fills,
-                &mut borders,
-                &cell_style_xfs,
-                &xml,
-            )?;
+            let known = resolved
+                .iter()
+                .find(|&&(index, seen, _)| index == current_index && seen == edit);
+            let new_index = match known {
+                Some(&(_, _, index)) => index,
+                None => {
+                    let index = apply_style_edit_to_xf(
+                        current_index,
+                        edit,
+                        &mut xfs,
+                        &mut fonts,
+                        &mut fills,
+                        &mut borders,
+                        &cell_style_xfs,
+                        &xml,
+                    )?;
+                    if resolved.len() < 64 {
+                        resolved.push((current_index, edit, index));
+                    }
+                    index
+                }
+            };
             sheet_indices.insert((row, col), new_index);
         }
     }

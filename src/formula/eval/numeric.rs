@@ -1,6 +1,7 @@
 //! SUBTOTAL and further numeric functions.
 
 use super::*;
+use crate::vm::CellContent;
 
 // ── SUBTOTAL ──────────────────────────────────────────────────────────────────
 
@@ -43,16 +44,35 @@ pub(super) fn collect_aggregate_values(
                     if skip_row.as_ref().is_some_and(|skipped| skipped(row)) {
                         continue;
                     }
-                    for col in *cmin..=*cmax {
-                        if ignore_nested
-                            && cells
-                                .get(&(row, col))
-                                .and_then(|cell| cell.formula.as_deref())
+                    let nested = |cell: &CellContent| {
+                        ignore_nested
+                            && cell
+                                .formula
+                                .as_deref()
                                 .is_some_and(is_nested_aggregate_formula)
-                        {
-                            continue;
+                    };
+                    // One column is one lookup; a wider row is read at once.
+                    if cmin == cmax {
+                        match cells.get(&(row, *cmin)) {
+                            Some(cell) if nested(cell) => {}
+                            Some(cell) => values.push(cell.value.clone()),
+                            None => values.push(Variant::Empty),
                         }
-                        values.push(cell_val(cells, row, col));
+                        continue;
+                    }
+                    let (keys, contents) = cells.row_span(row, *cmin, *cmax);
+                    let mut next = *cmin;
+                    for (&(_, col), cell) in keys.iter().zip(contents) {
+                        for _ in next..col {
+                            values.push(Variant::Empty);
+                        }
+                        next = col + 1;
+                        if !nested(cell) {
+                            values.push(cell.value.clone());
+                        }
+                    }
+                    for _ in next..=*cmax {
+                        values.push(Variant::Empty);
                     }
                 }
             }
@@ -64,6 +84,17 @@ pub(super) fn collect_aggregate_values(
         }
     }
     Ok(values)
+}
+
+/// The corners of a range argument that `collect_values` accepts.
+pub(super) fn plain_range(expr: &FormulaExpr) -> Option<((u32, u32), (u32, u32))> {
+    let FormulaExpr::Range { c1, r1, c2, r2, .. } = expr else {
+        return None;
+    };
+    let (rmin, rmax) = (*r1.min(r2), *r1.max(r2));
+    let (cmin, cmax) = (*c1.min(c2), *c1.max(c2));
+    let size = (u64::from(rmax - rmin) + 1) * (u64::from(cmax - cmin) + 1);
+    (size <= 1_000_000).then_some(((rmin, cmin), (rmax, cmax)))
 }
 
 pub(super) fn aggregate_option(expr: &FormulaExpr, cells: &CellMap) -> Result<u32, String> {
@@ -789,14 +820,31 @@ pub(super) fn func_sumproduct(args: &[FormulaExpr], cells: &CellMap) -> Result<V
     // Text, logical values and blanks count as 0, even text that reads as a
     // number; an error value is the result.
     let mut arrays: Vec<Vec<f64>> = Vec::with_capacity(args.len());
+    let number = |value: &Variant| match value {
+        Variant::Date(d) => *d as f64,
+        value => as_f64(value).unwrap_or(0.0),
+    };
     for arg in args {
+        // A plain range is read in place, without copying its values first.
+        if let Some(((r1, c1), (r2, c2))) = plain_range(arg) {
+            let mut numbers = Vec::with_capacity((r2 - r1 + 1) as usize * (c2 - c1 + 1) as usize);
+            let mut error = None;
+            for_each_in_rows(cells, (r1, c1), (r2, c2), |value| match value {
+                Variant::Error(e) if error.is_none() => error = Some(e.clone()),
+                value => numbers.push(number(value)),
+            });
+            if let Some(error) = error {
+                return Ok(Variant::Error(error));
+            }
+            arrays.push(numbers);
+            continue;
+        }
         let values = flatten_values(collect_values(arg, cells)?);
         let mut numbers = Vec::with_capacity(values.len());
         for value in &values {
             numbers.push(match value {
                 Variant::Error(error) => return Ok(Variant::Error(error.clone())),
-                Variant::Date(d) => *d as f64,
-                value => as_f64(value).unwrap_or(0.0),
+                value => number(value),
             });
         }
         arrays.push(numbers);

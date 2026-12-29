@@ -486,6 +486,28 @@ pub(super) fn is_weekend_intl(serial: i64, mask: &[bool; 7]) -> bool {
     mask[mask_idx]
 }
 
+/// The working days in `lo..=hi`: whole weeks are counted at once, then the
+/// few days left over, and the holidays that fall on a working day are taken
+/// off.
+pub(super) fn count_workdays(
+    lo: i64,
+    hi: i64,
+    mask: &[bool; 7],
+    holidays: &std::collections::HashSet<i64>,
+) -> i64 {
+    let days = hi - lo + 1;
+    let weeks = days / 7;
+    let per_week = mask.iter().filter(|&&weekend| !weekend).count() as i64;
+    let rest = (lo + weeks * 7..=hi)
+        .filter(|&d| !is_weekend_intl(d, mask))
+        .count() as i64;
+    let taken = holidays
+        .iter()
+        .filter(|&&d| lo <= d && d <= hi && !is_weekend_intl(d, mask))
+        .count() as i64;
+    weeks * per_week + rest - taken
+}
+
 pub(super) fn func_networkdays_intl(
     args: &[FormulaExpr],
     cells: &CellMap,
@@ -519,10 +541,9 @@ pub(super) fn func_networkdays_intl(
     if hi.saturating_sub(lo) > MAX_DAY_SPAN {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let count: i64 = (lo..=hi)
-        .filter(|&d| !is_weekend_intl(d, &mask) && !holidays.contains(&d))
-        .count() as i64;
-    Ok(Variant::Integer(count * sign))
+    Ok(Variant::Integer(
+        count_workdays(lo, hi, &mask, &holidays) * sign,
+    ))
 }
 
 pub(super) fn func_workday_intl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
