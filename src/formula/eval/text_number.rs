@@ -160,7 +160,18 @@ pub(super) fn date(s: &str) -> Option<f64> {
             .then(|| t.parse::<u32>().ok())
             .flatten()
     };
+    // A date typed without its year is in the current year.
+    let this_year = || serial_to_ymd(super::reference::today_serial()).0 as u32;
     let (year, month, day) = match parts.as_slice() {
+        [m, d] if month_number(m).is_some() && d.len() <= 2 => {
+            (this_year(), month_number(m)?, number(d)?)
+        }
+        [d, m] if month_number(m).is_some() && d.len() <= 2 => {
+            (this_year(), month_number(m)?, number(d)?)
+        }
+        [m, d] if s.contains('/') && m.len() <= 2 && d.len() <= 2 => {
+            (this_year(), number(m)?, number(d)?)
+        }
         [y, m, d] if y.len() == 4 && number(y).is_some() => (
             number(y)?,
             number(m).or_else(|| month_number(m))?,
