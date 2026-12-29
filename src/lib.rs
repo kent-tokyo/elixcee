@@ -327,3 +327,8 @@ mod drawing_rewrite_sweep_tests;
 mod lib_helper_tests;
 #[cfg(test)]
 mod save_edit_tests;
+
+/// Runs the code in `docs/host-api.md`.
+#[cfg(all(doctest, feature = "host"))]
+#[doc = include_str!("../docs/host-api.md")]
+pub struct HostApiDocs;

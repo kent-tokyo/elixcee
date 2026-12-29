@@ -160,11 +160,17 @@ impl<X: Backend> Engine<X> {
                         .map(|property| ((property.name.clone(), property.kind), property.clone()))
                         .collect(),
                     implements: program.implements.clone(),
+                    events: program
+                        .events
+                        .iter()
+                        .map(|event| (event.name.clone(), event.clone()))
+                        .collect(),
                 },
             );
             self.vba.user_funcs.clear();
             self.vba.user_subs.clear();
         } else {
+            reject_events_outside_class(program)?;
             self.vba.user_funcs = program
                 .funcs
                 .iter()
@@ -251,6 +257,27 @@ impl<X: Backend> Engine<X> {
         modules: &[(String, Program)],
         entrypoint: &str,
         allow_worksheet_change_collision: bool,
+    ) -> Result<(), String> {
+        self.run_modules(modules, allow_worksheet_change_collision, |vm, modules| {
+            let sub = match parser::resolve_entrypoint(modules, entrypoint) {
+                EntrypointResolution::Found(sub) => sub.clone(),
+                EntrypointResolution::NotFound => {
+                    return Err(format!("Sub '{}' not found", entrypoint));
+                }
+            };
+            X::excel_before_entry(vm);
+            vm.call_sub_def(&sub, &[])
+                .and_then(|()| X::excel_after_entry(vm))
+        })
+    }
+
+    /// Loads `modules` as one project, then runs `entry` in it.
+    #[doc(hidden)]
+    pub fn run_modules(
+        &mut self,
+        modules: &[(String, Program)],
+        allow_worksheet_change_collision: bool,
+        entry: impl FnOnce(&mut Self, &[(String, Program)]) -> Result<(), String>,
     ) -> Result<(), String> {
         X::excel_before_load(self);
         self.vba.dir_listing = None;
@@ -389,9 +416,15 @@ impl<X: Backend> Engine<X> {
                             })
                             .collect(),
                         implements: program.implements.clone(),
+                        events: program
+                            .events
+                            .iter()
+                            .map(|event| (event.name.clone(), event.clone()))
+                            .collect(),
                     },
                 );
             } else {
+                reject_events_outside_class(program)?;
                 for f in &program.funcs {
                     self.vba
                         .user_funcs
@@ -447,16 +480,7 @@ impl<X: Backend> Engine<X> {
             }
         }
 
-        let sub = match parser::resolve_entrypoint(&modules, entrypoint) {
-            EntrypointResolution::Found(sub) => sub.clone(),
-            EntrypointResolution::NotFound => {
-                return Err(format!("Sub '{}' not found", entrypoint));
-            }
-        };
-        X::excel_before_entry(self);
-        let result = self
-            .call_sub_def(&sub, &[])
-            .and_then(|()| X::excel_after_entry(self));
+        let result = entry(self, &modules);
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -495,4 +519,11 @@ impl<X: Backend> Engine<X> {
             self.vba.last_error_evidence = Some(evidence);
         }
     }
+}
+
+fn reject_events_outside_class(program: &Program) -> Result<(), String> {
+    if !program.events.is_empty() || program.module_variables.iter().any(|v| v.with_events) {
+        return Err("Event and WithEvents are only valid in a class module".to_string());
+    }
+    Ok(())
 }

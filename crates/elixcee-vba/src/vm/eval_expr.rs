@@ -86,6 +86,10 @@ impl<X: Backend> Engine<X> {
                     // Compare modes
                     "vbbinarycompare" => Variant::Integer(0),
                     "vbtextcompare" => Variant::Integer(1),
+                    "vbmethod" => Variant::Integer(1),
+                    "vbget" => Variant::Integer(2),
+                    "vblet" => Variant::Integer(4),
+                    "vbset" => Variant::Integer(8),
                     "vbdatabasecompare" => Variant::Integer(2),
                     // StrConv
                     "vbuppercase" => Variant::Integer(1),
@@ -236,6 +240,14 @@ impl<X: Backend> Engine<X> {
                     && let Some(id) = self.host_variable(name)
                 {
                     return self.host_value(id, "item", args);
+                }
+                if name == "__typeof"
+                    && let [object, Expr::Str(type_name)] = args.as_slice()
+                {
+                    return self.type_of(object, type_name);
+                }
+                if name == "callbyname" && !self.vba.user_funcs.contains_key(name) {
+                    return self.call_by_name(args);
                 }
                 if (name.starts_with("__") || name.starts_with("wsf_") || name.starts_with("app_"))
                     && let Some(value) = X::eval_excel_call(self, name, args)?

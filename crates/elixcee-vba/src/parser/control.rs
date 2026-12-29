@@ -64,6 +64,14 @@ impl Parser {
         if self.at_host_chain() {
             return Ok(ForEachSource::Expr(self.parse_expr()?));
         }
+        // `For Each s In .Shapes`
+        if *self.peek() == Tok::Dot && self.host_chain_members().is_some() {
+            return Ok(ForEachSource::Expr(Expr::ObjectRead {
+                object: Box::new(self.parse_host_object()?),
+                member: String::new(),
+                args: Vec::new(),
+            }));
+        }
         if self.is_ident("range") {
             let start = self.pos;
             let slots = self.range_addr_slots.len();

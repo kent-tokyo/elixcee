@@ -241,6 +241,21 @@ impl<X: Backend> Engine<X> {
                 }
                 return X::workbook_method(self, workbook, method, args);
             }
+            Stmt::RaiseEvent { name, args } => {
+                return self.raise_event(name, args);
+            }
+            Stmt::HostPropertySet {
+                object,
+                property,
+                args,
+                value,
+            } => {
+                let object = X::eval_object_expr(self, object)?;
+                let id = host_object::host_id(&object)
+                    .ok_or_else(|| format!("'{property}(…) =' needs a host object"))?;
+                let value = host_object::HostValue::Value(self.eval_expr(value)?);
+                return self.host_set(id, property, args, value);
+            }
             Stmt::DebugPrint { values } => {
                 let mut fields = Vec::with_capacity(values.len());
                 for value in values {
@@ -287,6 +302,8 @@ impl<X: Backend> Engine<X> {
                 }
                 if self.call_procedure_statement(name, args)? {
                     // A user procedure, which wins over a built-in name.
+                } else if name == "callbyname" {
+                    self.call_by_name(args)?;
                 } else if name == "randomize" && args.len() <= 1 {
                     let seed = match args.first() {
                         Some(arg) => Some(to_f64(&self.eval_expr(arg)?)?),

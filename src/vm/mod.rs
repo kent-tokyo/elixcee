@@ -136,7 +136,7 @@ mod history;
 /// Experimental: drive a host application's objects from VBA.
 #[cfg(feature = "host")]
 pub mod host {
-    pub use elixcee_vba::vm::{HostError, HostValue, VbaHost};
+    pub use elixcee_vba::vm::{HostError, HostEvent, HostEventOutcome, HostValue, VbaHost};
 }
 
 mod model;
@@ -395,6 +395,10 @@ pub use state::ExcelState;
 /// throwaway `Vm` + zero-arg probe call is cheap and has no second source
 /// of truth to go stale.
 pub fn is_known_builtin_function(name: &str) -> bool {
+    // Evaluated by the runtime itself, not by the function table.
+    if matches!(name, "__typeof" | "callbyname") {
+        return true;
+    }
     let mut vm = Vm::new();
     match vm.eval_vba_func(name, &[]) {
         Ok(_) => true,

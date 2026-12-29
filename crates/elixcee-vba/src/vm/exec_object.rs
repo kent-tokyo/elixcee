@@ -296,6 +296,14 @@ impl<X: Backend> Engine<X> {
                 args,
                 value,
             } => {
+                if let ObjectTarget::Variable(name) = target
+                    && self.object_variable_ref(name).is_none()
+                    && matches!(self.variables.get(name), Some(Variant::Record(_)))
+                {
+                    return Err(
+                        "Object members of a user-defined type are not supported".to_string()
+                    );
+                }
                 let reference = self.object_target_ref(target)?;
                 if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
                     let object = X::eval_object_expr(self, value)?;

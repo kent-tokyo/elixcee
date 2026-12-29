@@ -427,6 +427,14 @@ impl Parser {
         let start = self.pos;
         let slots = self.range_addr_slots.len();
         let first = self.parse_simple_stmt_no_eol();
+        let after_first = self.pos;
+        // A host chain has one grammar; don't retry it as a Range chain.
+        self.pos = start;
+        let host_chain = self.at_host_chain();
+        self.pos = after_first;
+        if host_chain {
+            return first;
+        }
         let retry = match &first {
             Err(_) | Ok(Stmt::Unsupported { .. }) => true,
             Ok(_) => !self.is_stmt_end() && !self.is_ident("else"),
@@ -554,13 +562,28 @@ impl Parser {
                     args: vec![Expr::Str(s)],
                 })
             }
-            Tok::Ident(_) if self.at_host_chain() => {
+            Tok::Ident(_) | Tok::Dot if self.at_host_chain() => {
                 let (object, member, args) = self.parse_host_chain()?;
                 Ok(Expr::ObjectRead {
                     object: Box::new(object),
                     member,
                     args,
                 })
+            }
+            Tok::Ident(ref s)
+                if s == "typeof" && matches!(self.peek_at(1), Tok::Ident(_) | Tok::Dot) =>
+            {
+                self.advance();
+                let object = self.parse_concat()?;
+                self.expect_ident("is")?;
+                let type_name = self.consume_qualified_type_name()?;
+                Ok(Expr::FuncCall {
+                    name: "__typeof".to_string(),
+                    args: vec![object, Expr::Str(type_name)],
+                })
+            }
+            Tok::Ident(ref s) if s == "addressof" && matches!(self.peek_at(1), Tok::Ident(_)) => {
+                Err("AddressOf is not supported".to_string())
             }
             Tok::Ident(ref s) => {
                 let s = s.clone();
@@ -590,6 +613,10 @@ impl Parser {
                     }
                     "worksheets" | "sheets" => self.parse_sheet_cell_read(),
                     "workbooks" => self.parse_workbook_qualified_read(),
+                    // `s.Init Application`: the host's application object itself.
+                    "application" if self.host_mode && *self.peek_at(1) != Tok::Dot => {
+                        self.parse_ident_expr()
+                    }
                     "application" => self.parse_application_wsf_expr(),
                     "worksheetfunction" => self.parse_wsf_expr(),
                     // `ActiveSheet.Range(...)`/`.Cells(...)` (Milestone B7c

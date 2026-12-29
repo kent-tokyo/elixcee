@@ -437,6 +437,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::Unsupported { .. } => {}
             Stmt::ErrClear => {}
             Stmt::ErrRaise { .. } => {}
+            Stmt::RaiseEvent { .. } | Stmt::HostPropertySet { .. } => {}
             other => debug_assert!(false, "unhandled {other:?}"),
         }
     }
@@ -542,7 +543,9 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::ArrayRecordSet { .. }
         | Stmt::Unsupported { .. }
         | Stmt::ErrClear
-        | Stmt::ErrRaise { .. } => vec![],
+        | Stmt::ErrRaise { .. }
+        | Stmt::RaiseEvent { .. }
+        | Stmt::HostPropertySet { .. } => vec![],
         _ => {
             debug_assert!(false, "unhandled {stmt:?}");
             Vec::new()
@@ -1775,6 +1778,17 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             if let Some(e) = help_context {
                 out.push(e);
             }
+        }
+        Stmt::RaiseEvent { args, .. } => out.extend(args),
+        Stmt::HostPropertySet {
+            object,
+            args,
+            value,
+            ..
+        } => {
+            collect_object_exprs(object, out);
+            out.extend(args);
+            out.push(value);
         }
         _ => debug_assert!(false, "unhandled {stmt:?}"),
     }

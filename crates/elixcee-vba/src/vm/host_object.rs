@@ -56,6 +56,38 @@ impl From<&str> for HostError {
     }
 }
 
+/// An event of a host object, delivered to the macro's `WithEvents` variables.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HostEvent {
+    /// The id of the object raising the event.
+    pub source: u64,
+    /// The event's name, such as `ShapeAdded`.
+    pub name: String,
+    pub args: Vec<HostValue>,
+}
+
+impl HostEvent {
+    pub fn new(source: u64, name: impl Into<String>, args: Vec<HostValue>) -> Self {
+        Self {
+            source,
+            name: name.into(),
+            args,
+        }
+    }
+}
+
+/// What the handlers of a [`HostEvent`] did.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct HostEventOutcome {
+    /// How many handlers ran.
+    pub handlers: usize,
+    /// The result of the last handler that is a `Function`, for events that
+    /// ask a question such as Visio's `QueryCancel…`.
+    pub value: Option<Variant>,
+}
+
 /// What a host application implements.
 ///
 /// Object ids are chosen by the host and must be below `1 << 63`. Names
@@ -97,6 +129,28 @@ pub trait VbaHost: Send {
         Err(HostError::new(438, "Object is not a collection"))
     }
 
+    /// The parameter names of `member`, lowercased and in order, so that
+    /// named arguments can be passed by position.
+    fn parameter_names(&mut self, object: u64, member: &str) -> Option<Vec<String>> {
+        let _ = (object, member);
+        None
+    }
+
+    /// Whether a declared type that is neither a VBA type nor one of the
+    /// macro's own names one of the host's object types (`As Visio.Page`).
+    /// Return `false` for the host's enumeration types.
+    fn is_object_type(&mut self, name: &str) -> bool {
+        let _ = name;
+        true
+    }
+
+    /// Events that happened in the host during the last `get` or `set`, such
+    /// as a shape the macro just added. They are delivered before the macro
+    /// goes on.
+    fn take_events(&mut self) -> Vec<HostEvent> {
+        Vec::new()
+    }
+
     /// What `TypeName` returns, also matched against declared types.
     fn type_name(&mut self, object: u64) -> String {
         let _ = object;
@@ -112,6 +166,17 @@ fn host_object(id: u64) -> Result<ObjectRef, String> {
         return Err("Host object ids must be below 1 << 63".to_string());
     }
     Ok(ObjectRef::Class(id | HOST_BIT))
+}
+
+fn runtime_args(args: &[HostValue]) -> Result<Vec<RuntimeArg>, String> {
+    args.iter()
+        .map(|arg| {
+            Ok(match arg {
+                HostValue::Value(value) => RuntimeArg::Scalar(value.clone()),
+                HostValue::Object(id) => RuntimeArg::Object(host_object(*id)?),
+            })
+        })
+        .collect()
 }
 
 /// The host id behind `reference`, if it is a host object.
@@ -145,16 +210,115 @@ impl<X: Backend> Engine<X> {
         if !self.enable_events || !program.subs.iter().any(|sub| sub.name == lower) {
             return Ok(false);
         }
-        let args = args
-            .iter()
-            .map(|arg| {
-                Ok(match arg {
-                    HostValue::Value(value) => RuntimeArg::Scalar(value.clone()),
-                    HostValue::Object(id) => RuntimeArg::Object(host_object(*id)?),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let args = runtime_args(args)?;
         self.run_entry(program, name, args).map(|()| true)
+    }
+
+    /// [`run_host_sub`](Self::run_host_sub) for a project of several
+    /// modules, such as `ThisDocument`, standard modules and classes. `name`
+    /// may be qualified (`ThisDocument.Document_ShapeAdded`). Module
+    /// variables and the objects they hold stay for later calls.
+    #[cfg(feature = "host")]
+    pub fn run_host_sub_multi(
+        &mut self,
+        modules: &[(String, Program)],
+        name: &str,
+        args: &[HostValue],
+    ) -> Result<bool, String> {
+        if !self.enable_events {
+            return Ok(false);
+        }
+        let values = runtime_args(args)?;
+        let mut found = false;
+        self.run_modules(modules, false, |vm, modules| {
+            let parser::EntrypointResolution::Found(sub) =
+                parser::resolve_entrypoint(modules, name)
+            else {
+                return Ok(());
+            };
+            found = true;
+            let sub = sub.clone();
+            vm.call_sub_with_values(&sub, values)
+        })?;
+        Ok(found)
+    }
+
+    /// Delivers an event of a host object to every `WithEvents` variable that
+    /// holds it, oldest object first. Run a macro that connects the variables
+    /// before raising events.
+    #[cfg(feature = "host")]
+    pub fn raise_host_event(
+        &mut self,
+        modules: &[(String, Program)],
+        event: &HostEvent,
+    ) -> Result<HostEventOutcome, String> {
+        let mut outcome = HostEventOutcome::default();
+        self.run_modules(modules, false, |vm, _| {
+            outcome = vm.dispatch_host_event(event)?;
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+
+    fn dispatch_host_event(&mut self, event: &HostEvent) -> Result<HostEventOutcome, String> {
+        let mut outcome = HostEventOutcome::default();
+        if !self.enable_events {
+            return Ok(outcome);
+        }
+        let source = host_object(event.source)?;
+        let name = event.name.to_lowercase();
+        let mut handlers: Vec<(u64, String)> = Vec::new();
+        for (&sink, instance) in &self.vba.class_instances {
+            let Some(definition) = self.vba.class_defs.get(&instance.class_name) else {
+                continue;
+            };
+            for (field, value) in &instance.object_fields {
+                let handler = format!("{field}_{name}");
+                if *value == source
+                    && definition.fields.get(field).is_some_and(|f| f.with_events)
+                    && (definition.methods.contains_key(&handler)
+                        || definition.functions.contains_key(&handler))
+                {
+                    handlers.push((sink, handler));
+                }
+            }
+        }
+        handlers.sort();
+        for (sink, handler) in handlers {
+            // An earlier handler may have released this object.
+            let Some(definition) = self
+                .vba
+                .class_instances
+                .get(&sink)
+                .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
+            else {
+                continue;
+            };
+            let sub = definition.methods.get(&handler).cloned();
+            let func = definition.functions.get(&handler).cloned();
+            let args = runtime_args(&event.args)?;
+            self.check_call_depth()?;
+            self.vba.current_class_instances.push(sink);
+            let result = match (sub, func) {
+                (Some(sub), _) => self.call_sub_with_values(&sub, args),
+                (None, Some(func)) => self
+                    .call_func_with_values(&func, args)
+                    .map(|value| outcome.value = Some(value)),
+                (None, None) => Ok(()),
+            };
+            self.vba.current_class_instances.pop();
+            result?;
+            outcome.handlers += 1;
+        }
+        Ok(outcome)
+    }
+
+    /// Delivers the events the host queued during a call.
+    fn deliver_events(&mut self, events: Vec<HostEvent>) -> Result<(), String> {
+        for event in events {
+            self.dispatch_host_event(&event)?;
+        }
+        Ok(())
     }
 
     fn with_host<T>(&self, f: impl FnOnce(&mut dyn VbaHost) -> T) -> Result<T, String> {
@@ -211,9 +375,155 @@ impl<X: Backend> Engine<X> {
     }
 
     fn host_invoke(&mut self, id: u64, member: &str, args: &[Expr]) -> Result<HostValue, String> {
+        let ordered;
+        let args = if args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. })) {
+            ordered = self.host_positional(id, member, args)?;
+            &ordered[..]
+        } else {
+            args
+        };
         let args = self.host_args(args)?;
-        self.with_host(|host| host.get(id, member, &args))?
-            .map_err(|error| self.host_error(error))
+        let (result, events) =
+            self.with_host(|host| (host.get(id, member, &args), host.take_events()))?;
+        self.deliver_events(events)?;
+        result.map_err(|error| self.host_error(error))
+    }
+
+    fn host_write(
+        &mut self,
+        id: u64,
+        member: &str,
+        args: &[HostValue],
+        value: HostValue,
+    ) -> Result<(), String> {
+        let (result, events) =
+            self.with_host(|host| (host.set(id, member, args, value), host.take_events()))?;
+        self.deliver_events(events)?;
+        result.map_err(|error| self.host_error(error))
+    }
+
+    /// Reorders `name:=value` arguments by the host's parameter names.
+    /// Parameters left out in between arrive as `Empty`.
+    fn host_positional(
+        &mut self,
+        id: u64,
+        member: &str,
+        args: &[Expr],
+    ) -> Result<Vec<Expr>, String> {
+        let names = self
+            .with_host(|host| host.parameter_names(id, member))?
+            .ok_or_else(|| {
+                self.host_error(HostError::new(
+                    448,
+                    format!("'{member}' doesn't take named arguments"),
+                ))
+            })?;
+        let mut slots: Vec<Option<Expr>> = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let (at, value) = match arg {
+                Expr::NamedArg { name, value } => (
+                    names.iter().position(|n| n == name).ok_or_else(|| {
+                        self.host_error(HostError::new(
+                            448,
+                            format!("Named argument '{name}' not found"),
+                        ))
+                    })?,
+                    value.as_ref(),
+                ),
+                value => (index, value),
+            };
+            if slots.len() <= at {
+                slots.resize(at + 1, None);
+            }
+            if slots[at].replace(value.clone()).is_some() {
+                return Err(format!("Argument {} of '{member}' is given twice", at + 1));
+            }
+        }
+        Ok(slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Expr::OmittedArg))
+            .collect())
+    }
+
+    /// `CallByName(object, name, callType, args…)`.
+    #[doc(hidden)]
+    pub fn call_by_name(&mut self, args: &[Expr]) -> Result<Variant, String> {
+        let [object, member, call_type, rest @ ..] = args else {
+            return Err("CallByName needs an object, a name and a call type".to_string());
+        };
+        let object = X::expr_to_object(self, object)?;
+        let member = vba_to_str(&self.eval_expr(member)?).to_lowercase();
+        // VbMethod = 1, VbGet = 2, VbLet = 4, VbSet = 8
+        let call_type = to_f64(&self.eval_expr(call_type)?)? as i64;
+        if let Some(id) = host_id(&object) {
+            return match (call_type, rest) {
+                (1 | 2, _) => match self.host_invoke(id, &member, rest)? {
+                    HostValue::Value(value) => Ok(value),
+                    HostValue::Object(_) => Err(format!("'{member}' is an object; use Set")),
+                },
+                (4, [args @ .., value]) => {
+                    let value = HostValue::Value(self.eval_expr(value)?);
+                    self.host_set(id, &member, args, value)?;
+                    Ok(Variant::Empty)
+                }
+                _ => Err(format!(
+                    "CallByName: call type {call_type} is not supported"
+                )),
+            };
+        }
+        let ObjectRef::Class(id) = object else {
+            return Err("CallByName works on class and host objects only".to_string());
+        };
+        match (call_type, rest) {
+            (1, _) if self.class_sub_for(id, &member, None).is_ok() => {
+                self.call_class_sub_expr(id, &member, rest, None)?;
+                Ok(Variant::Empty)
+            }
+            (1, _) => self.call_class_func_expr(id, &member, rest, None),
+            (2, _)
+                if self
+                    .class_property_for(id, &member, PropertyKind::Get, None)
+                    .is_ok() =>
+            {
+                self.call_property_get_scalar(id, &member, rest, None)
+            }
+            (2, []) => {
+                let field = self
+                    .class_field_def(id, &member)
+                    .map(|field| field.access)
+                    .ok_or_else(|| format!("Class member '{member}' not found"))?;
+                self.enforce_access(id, &member, field)?;
+                Ok(self.class_field(id, &member).unwrap_or(Variant::Empty))
+            }
+            (4, [args @ .., value])
+                if self
+                    .class_property_for(id, &member, PropertyKind::Let, None)
+                    .is_ok() =>
+            {
+                self.call_property_let_expr(id, &member, args, value, None)?;
+                Ok(Variant::Empty)
+            }
+            (4, [value]) => {
+                let value = self.eval_expr(value)?;
+                self.set_class_field(id, &member, value)?;
+                Ok(Variant::Empty)
+            }
+            _ => Err(format!(
+                "CallByName: call type {call_type} is not supported"
+            )),
+        }
+    }
+
+    /// `TypeOf object Is TypeName`.
+    #[doc(hidden)]
+    pub fn type_of(&mut self, object: &Expr, type_name: &str) -> Result<Variant, String> {
+        let reference = X::expr_to_object(self, object)?;
+        if reference == ObjectRef::Nothing {
+            return Err(OBJECT_NOT_SET.to_string());
+        }
+        Ok(Variant::Boolean(
+            self.object_ref_matches_type(&reference, type_name),
+        ))
     }
 
     /// `member` of a host object, used as a value.
@@ -282,8 +592,7 @@ impl<X: Backend> Engine<X> {
         value: HostValue,
     ) -> Result<(), String> {
         let (id, member) = self.host_walk(id, path)?;
-        self.with_host(|host| host.set(id, member, &[], value))?
-            .map_err(|error| self.host_error(error))
+        self.host_write(id, member, &[], value)
     }
 
     #[doc(hidden)]
@@ -295,8 +604,7 @@ impl<X: Backend> Engine<X> {
         value: HostValue,
     ) -> Result<(), String> {
         let args = self.host_args(args)?;
-        self.with_host(|host| host.set(id, member, &args, value))?
-            .map_err(|error| self.host_error(error))
+        self.host_write(id, member, &args, value)
     }
 
     #[doc(hidden)]
@@ -394,6 +702,32 @@ impl<X: Backend> Engine<X> {
         self.host_collection_value(value)
     }
 
+    /// Whether `name` declares a variable that holds a host object.
+    #[doc(hidden)]
+    pub fn is_host_type(&self, name: &str) -> bool {
+        self.vba.host.is_some()
+            && !matches!(
+                name,
+                "integer"
+                    | "long"
+                    | "longlong"
+                    | "longptr"
+                    | "single"
+                    | "double"
+                    | "currency"
+                    | "boolean"
+                    | "string"
+                    | "date"
+                    | "variant"
+                    | "byte"
+                    | "decimal"
+            )
+            && self.resolve_type_fields(name).is_none()
+            && self
+                .with_host(|host| host.is_object_type(name))
+                .unwrap_or(false)
+    }
+
     #[doc(hidden)]
     pub fn host_type_name(&self, id: u64) -> String {
         self.with_host(|host| host.type_name(id))
@@ -406,6 +740,7 @@ impl<X: Backend> Engine<X> {
     pub fn host_chain(&self, expr: &Expr) -> Option<ObjectExpr> {
         self.vba.host.as_ref()?;
         let chain = match expr {
+            Expr::ObjectRead { object, member, .. } if member.is_empty() => (**object).clone(),
             Expr::RecordGet { var, field } => ObjectExpr::Nav {
                 base: Box::new(ObjectExpr::Var(var.clone())),
                 member: field.clone(),
@@ -426,7 +761,22 @@ impl<X: Backend> Engine<X> {
         loop {
             match root {
                 ObjectExpr::Nav { base, .. } => root = base,
-                ObjectExpr::MethodCall {
+                ObjectExpr::Member {
+                    target: ObjectTarget::CurrentWith,
+                    ..
+                }
+                | ObjectExpr::MethodCall {
+                    target: ObjectTarget::CurrentWith,
+                    ..
+                } => {
+                    return matches!(self.current_with(), Ok(WithValue::Object(_)))
+                        .then_some(chain);
+                }
+                ObjectExpr::ObjectArrayItem { name, .. } if self.host_variable(name).is_none() => {
+                    return Some(chain);
+                }
+                ObjectExpr::ObjectArrayItem { name, .. }
+                | ObjectExpr::MethodCall {
                     target: ObjectTarget::Variable(name),
                     ..
                 }

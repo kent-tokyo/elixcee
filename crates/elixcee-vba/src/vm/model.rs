@@ -748,6 +748,7 @@ pub struct ClassDefinition {
     pub functions: HashMap<String, FuncDef>,
     pub properties: HashMap<(String, PropertyKind), PropertyDef>,
     pub implements: Vec<String>,
+    pub events: HashMap<String, EventDef>,
 }
 
 #[derive(Debug, Clone)]
