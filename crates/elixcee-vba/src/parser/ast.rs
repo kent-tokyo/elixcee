@@ -48,6 +48,7 @@ pub enum XlEndProp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Expr {
     Integer(i64),
     Float(f64),
@@ -509,6 +510,7 @@ pub struct ArrayDim {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Stmt {
     /// `Debug.Print` output, captured by the VM's diagnostic sink.
     DebugPrint {
@@ -970,6 +972,7 @@ pub enum AccessModifier {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ClassFieldDef {
     pub name: String,
     pub type_name: Option<String>,
@@ -1070,6 +1073,7 @@ pub struct TypeDef {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Program {
     pub subs: Vec<SubDef>,
     pub funcs: Vec<FuncDef>,
