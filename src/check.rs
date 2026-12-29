@@ -437,6 +437,7 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::Unsupported { .. } => {}
             Stmt::ErrClear => {}
             Stmt::ErrRaise { .. } => {}
+            other => debug_assert!(false, "unhandled {other:?}"),
         }
     }
 }
@@ -542,6 +543,10 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::Unsupported { .. }
         | Stmt::ErrClear
         | Stmt::ErrRaise { .. } => vec![],
+        _ => {
+            debug_assert!(false, "unhandled {stmt:?}");
+            Vec::new()
+        }
     }
 }
 
@@ -1056,6 +1061,10 @@ fn find_undeclared_var<'a>(
         }
         Expr::RecordGet { var, .. } | Expr::RecordGetNested { var, .. } => {
             (!known(var)).then_some(var.as_str())
+        }
+        _ => {
+            debug_assert!(false, "unhandled {expression:?}");
+            None
         }
     }
 }
@@ -1767,6 +1776,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
                 out.push(e);
             }
         }
+        _ => debug_assert!(false, "unhandled {stmt:?}"),
     }
 }
 
@@ -2203,6 +2213,7 @@ fn walk_expr(
         | Expr::ErrSource
         | Expr::ErrHelpFile
         | Expr::ErrHelpContext => {}
+        _ => debug_assert!(false, "unhandled {expr:?}"),
     }
 }
 
