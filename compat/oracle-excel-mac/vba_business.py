@@ -13,7 +13,9 @@ import vba_oracle
 HERE = Path(__file__).resolve().parent
 CASES = HERE / "vba" / "business-cases.json"
 RESULTS = HERE / "results" / "vba-business-2026-12-28.jsonl"
-EXPECTED_CASES = 178
+# Not recorded: `cdec` does not compile in Excel for Mac, and `gen_add_sheet`
+# counts the sheets of the runner's own host workbook.
+EXPECTED_CASES = 179
 
 # Differ in both modes.
 KNOWN = {

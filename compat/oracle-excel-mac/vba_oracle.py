@@ -232,7 +232,9 @@ def elixcee_outcome(
 
 
 def cells_of(vm: Any) -> dict[str, dict[str, Any]]:
-    return {a1(row, col): runner.normalize_elixcee(value) for (row, col), value in sorted(vm.cells().items())}
+    # The first sheet, as the Excel runner reads it, whatever the macro activated.
+    cells = vm.get_sheet(vm.sheet_titles()[0])
+    return {a1(row, col): runner.normalize_elixcee(value) for (row, col), value in sorted(cells.items())}
 
 
 # ── comparison ───────────────────────────────────────────────────────────────
