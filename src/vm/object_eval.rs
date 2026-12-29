@@ -1047,7 +1047,10 @@ impl Vm {
                 let start = after.unwrap_or((area.start_row, area.start_col));
                 let found = if previous {
                     let before = hits.partition_point(|&cell| cell < start);
-                    before.checked_sub(1).map(|i| &hits[i]).or_else(|| hits.last())
+                    before
+                        .checked_sub(1)
+                        .map(|i| &hits[i])
+                        .or_else(|| hits.last())
                 } else {
                     let past = hits.partition_point(|&cell| cell <= start);
                     hits.get(past).or_else(|| hits.first())

@@ -473,6 +473,35 @@ jobs:
       - name: cargo deny
         run: cargo deny check
 
+  # Public Rust API changes in this pull request (docs/rust-api.md). Compared
+  # with the base commit, so an earlier, intended break is not reported again.
+  semver:
+    if: >-
+      github.event_name == 'pull_request' &&
+      !contains(github.event.pull_request.labels.*.name, 'breaking-change')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+
+      - name: cargo semver-checks
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          cargo semver-checks --baseline-rev "$BASE" --release-type minor
+          -p elixcee -p elixcee-types -p elixcee-vba
+
   # The oldest Rust the published crates claim to build on. The versions come
   # from `rust-version` in Cargo.toml, so the claim and this check can't drift.
   minimum-rust:

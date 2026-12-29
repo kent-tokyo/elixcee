@@ -161,8 +161,7 @@ impl MapCache {
         // Dropped with the mark, so a macro that writes into the range between
         // searches goes on scanning and never rebuilds.
         if !kept.finds.is_empty() {
-            kept.finds
-                .retain(|key, _| !covers(&[key.area], row, col));
+            kept.finds.retain(|key, _| !covers(&[key.area], row, col));
         }
         let entries = &mut kept.entries;
         if !entries.is_empty() {

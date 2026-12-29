@@ -182,7 +182,9 @@ pub(crate) fn extract_raw_element(xml: &str, local_name: &str) -> Option<String>
 /// namespace prefix the root uses (`<x:extLst>`).
 pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
     let root_close = xml.rfind("</")?;
-    let prefix = xml[root_close + 2..].trim_end().strip_suffix("worksheet>")?;
+    let prefix = xml[root_close + 2..]
+        .trim_end()
+        .strip_suffix("worksheet>")?;
     let body = xml[..root_close].trim_end();
     let close = format!("</{prefix}extLst>");
     if !body.ends_with(&close) {
@@ -214,7 +216,9 @@ pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
 pub(crate) fn worksheet_objects(xml: &str, local_name: &str) -> Option<String> {
     // The elements may carry the prefix the root uses (`<x:controls>`).
     let root_close = xml.rfind("</")?;
-    let prefix = xml[root_close + 2..].trim_end().strip_suffix("worksheet>")?;
+    let prefix = xml[root_close + 2..]
+        .trim_end()
+        .strip_suffix("worksheet>")?;
     let at = xml.find(&format!("<{prefix}{local_name}>"))?;
     let before = xml[..at].trim_end();
     let wrapped = before
