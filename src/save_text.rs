@@ -81,9 +81,12 @@ pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<
 struct Cells(Vec<((u32, u32), SheetCell)>);
 
 impl Cells {
+    fn index_of(&self, position: &(u32, u32)) -> Option<usize> {
+        self.0.binary_search_by_key(position, |&(p, _)| p).ok()
+    }
+
     fn get(&self, position: &(u32, u32)) -> Option<&SheetCell> {
-        let index = self.0.binary_search_by_key(position, |&(p, _)| p).ok()?;
-        Some(&self.0[index].1)
+        Some(&self.0[self.index_of(position)?].1)
     }
 
     fn keys(&self) -> impl Iterator<Item = &(u32, u32)> {
