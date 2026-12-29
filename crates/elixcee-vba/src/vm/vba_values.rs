@@ -158,6 +158,50 @@ fn format_vba_date(serial: f64, code: &str) -> String {
     crate::formula::numfmt_format_number(serial + 43099.0, &with_year)
 }
 
+/// What Excel stores when a macro assigns `text` to a cell: it reads the text
+/// as if it had been typed, so numbers, booleans and dates convert and a
+/// leading apostrophe keeps the rest as text. `today` is the VBA serial used
+/// for a month/day without a year.
+#[doc(hidden)]
+pub fn excel_cell_input(text: &str, locale: formula::FormulaLocale, today: i64) -> Variant {
+    if let Some(rest) = text.strip_prefix('\'') {
+        return Variant::Str(rest.into());
+    }
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Variant::Boolean(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Variant::Boolean(false);
+    }
+    let (number, scale) = match trimmed.strip_suffix('%') {
+        Some(number) => (number, 0.01),
+        None => (trimmed, 1.0),
+    };
+    if let Some(value) = parse_vba_numeric(number, locale) {
+        return Variant::Float(value * scale);
+    }
+    if trimmed.contains(['/', '-', '年']) {
+        let mut date = trimmed.to_string();
+        let mut parts = trimmed.split('/');
+        if let (Some(month), Some(day), None) = (parts.next(), parts.next(), parts.next())
+            && month.len() <= 2
+            && day.len() <= 2
+        {
+            let year = vba_ymd_from_days(today).0;
+            date = format!("{year}/{month}/{day}");
+        }
+        if let Some(serial) = parse_vba_date_string(&date) {
+            return if serial.fract() == 0.0 {
+                Variant::Date(serial as i64)
+            } else {
+                Variant::Float(serial)
+            };
+        }
+    }
+    Variant::Str(text.into())
+}
+
 /// Numeric text accepted by VBA's conversion functions and IsNumeric.
 #[doc(hidden)]
 pub fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f64> {
@@ -222,7 +266,19 @@ pub fn coerce_currency(value: &Variant, locale: formula::FormulaLocale) -> Resul
 }
 
 fn scale_currency_float(value: f64) -> Result<i64, String> {
-    let scaled = (value * elixcee_types::CURRENCY_SCALE as f64).round_ties_even();
+    let factor = elixcee_types::CURRENCY_SCALE as f64;
+    let product = value * factor;
+    let mut scaled = product.round_ties_even();
+    // `1.23445 * 10000` rounds to exactly ...4.5 although the double is above
+    // it: decide such a tie by what the multiplication lost.
+    if (product - product.trunc()).abs() == 0.5 {
+        let lost = value.mul_add(factor, -product);
+        if lost > 0.0 {
+            scaled = product.ceil();
+        } else if lost < 0.0 {
+            scaled = product.floor();
+        }
+    }
     if (i64::MIN as f64..-(i64::MIN as f64)).contains(&scaled) {
         Ok(scaled as i64)
     } else {

@@ -1166,7 +1166,10 @@ impl<X: Backend> Engine<X> {
                 break; // other exit kinds bubble up
             }
 
+            let outer = self.vba.resume_handler.take();
+            self.vba.resume_handler = self.resume_handler_for(stmts, i, &is_exit);
             let result = self.exec_stmt(&stmts[i]); // per-stmt catch preserves resume_next behavior
+            self.vba.resume_handler = outer;
             match result {
                 Ok(()) => {
                     if matches!(self.exit_flag, Some(ExitKind::Resume { .. })) {
@@ -1223,6 +1226,105 @@ impl<X: Backend> Engine<X> {
             i += 1;
         }
         Ok(())
+    }
+
+    fn resume_handler_for<F>(
+        &self,
+        stmts: &[SpannedStmt],
+        index: usize,
+        is_exit: &F,
+    ) -> Option<ResumeHandler>
+    where
+        F: Fn(&ExitKind) -> bool,
+    {
+        if !matches!(
+            stmts[index].stmt,
+            Stmt::For { .. }
+                | Stmt::ForEach { .. }
+                | Stmt::DoLoop { .. }
+                | Stmt::If { .. }
+                | Stmt::SelectCase { .. }
+                | Stmt::With { .. }
+                | Stmt::WithSheet { .. }
+        ) {
+            return None;
+        }
+        let Some(ErrorMode::GoTo(label)) = self.current_error_mode() else {
+            return None;
+        };
+        let start = stmts
+            .iter()
+            .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == &label))?;
+        let tail = &stmts[start..];
+        let resumes = tail
+            .iter()
+            .any(|s| matches!(s.stmt, Stmt::Resume { label: None, .. }));
+        let jumps = tail
+            .iter()
+            .any(|s| matches!(s.stmt, Stmt::GoTo(_) | Stmt::Resume { label: Some(_), .. }));
+        if !resumes || jumps {
+            return None;
+        }
+        Some(ResumeHandler {
+            depth: self.vba.call_stack.len(),
+            label,
+            body: tail.into(),
+            exit: if is_exit(&ExitKind::Function) {
+                ExitKind::Function
+            } else {
+                ExitKind::Sub
+            },
+        })
+    }
+
+    /// Runs one statement of a block, handling its error on the spot when the
+    /// procedure's handler resumes.
+    #[doc(hidden)]
+    pub fn exec_nested(&mut self, stmt: &SpannedStmt) -> Result<(), String> {
+        let mut error = match self.exec_stmt(stmt) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        loop {
+            let Some(handler) = self.vba.resume_handler.clone() else {
+                return Err(error);
+            };
+            if self.strict_resolution
+                || error.starts_with(UNSUPPORTED_PREFIX)
+                || handler.depth != self.vba.call_stack.len()
+                || !matches!(self.current_error_mode(), Some(ErrorMode::GoTo(l)) if l == handler.label)
+            {
+                return Err(error);
+            }
+            self.set_current_error_mode(ErrorMode::Disabled);
+            self.record_error(&error);
+            for statement in handler.body.iter() {
+                self.exec_stmt(statement)?;
+                if self.exit_flag.is_some() {
+                    break;
+                }
+            }
+            match self.exit_flag {
+                Some(ExitKind::Resume { next, .. }) => {
+                    self.exit_flag = None;
+                    self.set_current_error_mode(ErrorMode::GoTo(handler.label.clone()));
+                    self.clear_vba_error();
+                    if next {
+                        return Ok(());
+                    }
+                    match self.exec_stmt(stmt) {
+                        Ok(()) => return Ok(()),
+                        Err(again) => error = again,
+                    }
+                }
+                // `Exit Sub` and the like leave the procedure.
+                Some(_) => return Ok(()),
+                None => {
+                    self.exit_flag = Some(handler.exit);
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// The innermost (currently-executing) call frame's `ErrorMode` — the

@@ -907,6 +907,14 @@ impl PyVm {
         Ok(())
     }
 
+    /// Make macros behave like Excel where elixcee's default differs: a cell
+    /// reads assigned text as typed input, comparison is Binary without
+    /// ``Option Compare``, ``TypeName(1)`` is ``Integer`` and using a missing
+    /// sheet raises error 9. Off by default.
+    pub(super) fn set_excel_compat(&mut self, enabled: bool) {
+        self.inner.set_excel_compat(enabled);
+    }
+
     /// Re-evaluate all cells that have a stored formula.
     pub(super) fn recalculate(&mut self) -> PyResult<()> {
         self.inner

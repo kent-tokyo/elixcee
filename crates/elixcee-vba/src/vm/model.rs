@@ -27,6 +27,20 @@ pub struct CallFrame {
     pub error_mode: ErrorMode,
 }
 
+/// An `On Error GoTo` handler that ends in `Resume` / `Resume Next`, kept
+/// while a block statement runs: an error inside the block runs the handler
+/// there, so that resuming continues the loop instead of leaving it.
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct ResumeHandler {
+    /// Call depth of the procedure that owns the handler.
+    pub depth: usize,
+    pub label: String,
+    pub body: std::sync::Arc<[SpannedStmt]>,
+    /// How falling off the end of the handler leaves the procedure.
+    pub exit: ExitKind,
+}
+
 /// The full set of values `Err.Raise` supplies — real VBA's own five
 /// `Err` properties, minus `Number`/`Description`'s own doc (see
 /// `Vm::err_number`) since those two aren't new here.
@@ -628,61 +642,107 @@ pub fn normalize_optional_args(
     Ok(normalized)
 }
 
-/// The canonical name of a declared scalar type whose values are converted on
-/// every assignment. `Date` and `Variant` are not converted.
+/// A declared scalar type whose values are converted on every assignment.
+/// `Date` and `Variant` are not converted.
 #[doc(hidden)]
-pub fn scalar_type(name: &str) -> Option<&'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarType {
+    Byte,
+    Integer,
+    Long,
+    LongLong,
+    Single,
+    Double,
+    Currency,
+    Boolean,
+    Str,
+}
+
+#[doc(hidden)]
+pub fn scalar_type(name: &str) -> Option<ScalarType> {
+    use ScalarType::*;
     [
-        "byte", "integer", "long", "longlong", "single", "double", "currency", "boolean", "string",
+        ("byte", Byte),
+        ("integer", Integer),
+        ("long", Long),
+        ("longlong", LongLong),
+        ("single", Single),
+        ("double", Double),
+        ("currency", Currency),
+        ("boolean", Boolean),
+        ("string", Str),
     ]
     .into_iter()
-    .find(|ty| name.eq_ignore_ascii_case(ty))
+    .find(|(n, _)| name.eq_ignore_ascii_case(n))
+    .map(|(_, ty)| ty)
 }
 
 /// Converts `value` for a variable declared `As <ty>`, raising VBA's own
 /// Overflow / Type mismatch / Invalid use of Null.
 #[doc(hidden)]
+#[inline]
 pub fn coerce_to_scalar_type(
     value: Variant,
-    ty: &'static str,
+    ty: ScalarType,
     locale: formula::FormulaLocale,
 ) -> Result<Variant, String> {
-    let (lower, upper) = match ty {
-        "byte" => (0, 255),
-        "integer" => (i16::MIN as i64, i16::MAX as i64),
-        "long" => (i32::MIN as i64, i32::MAX as i64),
-        _ => (i64::MIN, i64::MAX),
-    };
-    let integral = matches!(ty, "byte" | "integer" | "long" | "longlong");
+    // Values that already have the declared type, the common case.
+    match (&value, ty) {
+        (Variant::Integer(n), ScalarType::Long)
+            if (i32::MIN as i64..=i32::MAX as i64).contains(n) =>
+        {
+            Ok(value)
+        }
+        (Variant::Float(_), ScalarType::Double) | (Variant::Str(_), ScalarType::Str) => Ok(value),
+        _ => convert_to_scalar_type(value, ty, locale),
+    }
+}
+
+fn convert_to_scalar_type(
+    value: Variant,
+    ty: ScalarType,
+    locale: formula::FormulaLocale,
+) -> Result<Variant, String> {
     match &value {
         Variant::Null => return Err("Invalid use of Null".into()),
-        Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) => {
+        Variant::Array(_) | Variant::VbaArray(_) | Variant::Record(_) | Variant::Error(_) => {
             return Err("Type mismatch".into());
         }
-        Variant::Integer(n) if integral && (lower..=upper).contains(n) => return Ok(value),
-        Variant::Str(_) if ty == "string" => return Ok(value),
-        Variant::Float(_) if ty == "double" => return Ok(value),
-        Variant::Error(_) => return Err("Type mismatch".into()),
         _ => {}
     }
-    match ty {
-        "string" => Ok(Variant::Str(vba_to_str(&value).into())),
-        "currency" => coerce_currency(&value, locale),
-        "boolean" => match &value {
-            Variant::Boolean(_) => Ok(value),
-            Variant::Str(text) if text.eq_ignore_ascii_case("true") => Ok(Variant::Boolean(true)),
-            Variant::Str(text) if text.eq_ignore_ascii_case("false") => Ok(Variant::Boolean(false)),
-            _ => Ok(Variant::Boolean(coerce_vba_numeric(&value, locale)? != 0.0)),
-        },
-        "single" | "double" => Ok(Variant::Float(coerce_vba_numeric(&value, locale)?)),
-        _ => {
-            let number = coerce_vba_numeric(&value, locale)?.round_ties_even();
-            if !(number >= lower as f64 && number <= upper as f64) {
-                return Err("Overflow".into());
-            }
-            Ok(Variant::Integer(number as i64))
+    let (lower, upper) = match ty {
+        ScalarType::Str => return Ok(Variant::Str(vba_to_str(&value).into())),
+        ScalarType::Currency => return coerce_currency(&value, locale),
+        ScalarType::Boolean => {
+            return match &value {
+                Variant::Boolean(_) => Ok(value),
+                Variant::Str(text) if text.eq_ignore_ascii_case("true") => {
+                    Ok(Variant::Boolean(true))
+                }
+                Variant::Str(text) if text.eq_ignore_ascii_case("false") => {
+                    Ok(Variant::Boolean(false))
+                }
+                _ => Ok(Variant::Boolean(coerce_vba_numeric(&value, locale)? != 0.0)),
+            };
         }
+        ScalarType::Single | ScalarType::Double => {
+            return Ok(Variant::Float(coerce_vba_numeric(&value, locale)?));
+        }
+        ScalarType::Byte => (0, 255),
+        ScalarType::Integer => (i16::MIN as i64, i16::MAX as i64),
+        ScalarType::Long => (i32::MIN as i64, i32::MAX as i64),
+        ScalarType::LongLong => (i64::MIN, i64::MAX),
+    };
+    if let Variant::Integer(n) = value
+        && (lower..=upper).contains(&n)
+    {
+        return Ok(value);
     }
+    let number = coerce_vba_numeric(&value, locale)?.round_ties_even();
+    if !(number >= lower as f64 && number <= upper as f64) {
+        return Err("Overflow".into());
+    }
+    Ok(Variant::Integer(number as i64))
 }
 
 #[doc(hidden)]
@@ -959,7 +1019,7 @@ pub enum WithValue {
 #[doc(hidden)]
 pub struct LocalFrame {
     pub variables: VariableMap,
-    pub typed_locals: HashMap<String, &'static str>,
+    pub typed_locals: foldhash::HashMap<String, ScalarType>,
     pub object_variables: HashMap<String, ObjectRef>,
     pub object_variable_types: HashMap<String, String>,
     pub object_arrays: HashMap<String, ObjectArray>,

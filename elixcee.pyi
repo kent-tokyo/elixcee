@@ -467,6 +467,15 @@ class Vm:
     def set_formula_locale(self, locale: Literal["en-US", "ja-JP"]) -> None:
         """Choose the worksheet formula and VBA conversion locale. Recalculate to refresh cached values."""
         ...
+    def set_excel_compat(self, enabled: bool) -> None:
+        """Make macros behave like Excel where elixcee's default differs.
+
+        A cell reads assigned text as typed input (``"1,000"`` becomes a
+        number), comparison is Binary without ``Option Compare``,
+        ``TypeName(1)`` is ``Integer`` and using a missing sheet raises
+        error 9. Off by default.
+        """
+        ...
     def recalculate(self) -> None:
         """Re-evaluate all cells that have a stored formula.
 

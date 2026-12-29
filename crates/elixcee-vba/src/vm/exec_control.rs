@@ -27,7 +27,7 @@ impl<X: Backend> Engine<X> {
                     self.check_deadline()?;
                     self.set_loop_counter(var, as_int_if_whole(i));
                     for s in body {
-                        self.exec_stmt(s)?;
+                        self.exec_nested(s)?;
                         if matches!(self.exit_flag, Some(ExitKind::For)) {
                             self.exit_flag = None;
                             exited = true;
@@ -68,7 +68,7 @@ impl<X: Backend> Engine<X> {
                                 ObjectRef::Range(X::active_cell_range(self, r, c)),
                             )?;
                             for s in body {
-                                self.exec_stmt(s)?;
+                                self.exec_nested(s)?;
                                 if matches!(self.exit_flag, Some(ExitKind::For)) {
                                     self.exit_flag = None;
                                     break 'fe_range;
@@ -181,7 +181,7 @@ impl<X: Backend> Engine<X> {
                     else_body
                 };
                 for s in branch {
-                    self.exec_stmt(s)?;
+                    self.exec_nested(s)?;
                     if self.exit_flag.is_some() {
                         return Ok(());
                     }
@@ -209,7 +209,7 @@ impl<X: Backend> Engine<X> {
                 'do_loop: while check(self, pre_cond)? {
                     self.check_deadline()?;
                     for s in body {
-                        self.exec_stmt(s)?;
+                        self.exec_nested(s)?;
                         if matches!(self.exit_flag, Some(ExitKind::Do)) {
                             self.exit_flag = None;
                             break 'do_loop;
@@ -277,7 +277,7 @@ impl<X: Backend> Engine<X> {
                         };
                         if hit {
                             for s in body {
-                                self.exec_stmt(s)?;
+                                self.exec_nested(s)?;
                             }
                             matched = true;
                             break 'outer;
@@ -286,7 +286,7 @@ impl<X: Backend> Engine<X> {
                 }
                 if !matched {
                     for s in else_body {
-                        self.exec_stmt(s)?;
+                        self.exec_nested(s)?;
                     }
                 }
             }

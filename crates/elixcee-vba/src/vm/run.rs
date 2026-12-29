@@ -110,7 +110,7 @@ impl<X: Backend> Engine<X> {
         self.vba.call_stack.clear();
         self.vba.typed_locals.clear();
         self.vba.option_base = program.option_base;
-        self.vba.option_compare = program.option_compare;
+        self.vba.option_compare = self.vba.effective_compare(program.option_compare);
         self.vba.option_compare_by_module.clear();
         if let Some(module) = program.module_name.as_deref() {
             self.vba

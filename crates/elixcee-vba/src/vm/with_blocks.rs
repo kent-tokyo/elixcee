@@ -83,7 +83,7 @@ impl<X: Backend> Engine<X> {
         self.vba.with_stack.push(value);
         let mut result = Ok(());
         for s in body {
-            result = self.exec_stmt(s);
+            result = self.exec_nested(s);
             if result.is_err() || self.exit_flag.is_some() {
                 break;
             }

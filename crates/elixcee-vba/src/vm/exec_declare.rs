@@ -224,7 +224,7 @@ impl<X: Backend> Engine<X> {
                 } else if let Some(ty) = scalar_type(type_name) {
                     if self.vba.typed_locals.insert(var.clone(), ty).is_none() {
                         self.variables
-                            .insert(var.clone(), Self::default_module_variable(Some(ty)));
+                            .insert(var.clone(), Self::default_module_variable(Some(type_name)));
                     }
                 } else if self.is_object_type_name(Some(type_name)) {
                     self.vba

@@ -463,7 +463,7 @@ impl<X: Backend> Engine<X> {
         if !self.vba.typed_locals.is_empty()
             && let Some(ty) = self.vba.typed_locals.get(name)
         {
-            value = coerce_to_scalar_type(value, ty, self.vba.formula_locale)?;
+            value = coerce_to_scalar_type(value, *ty, self.vba.formula_locale)?;
         }
         // Reassigning a local is the common case: reuse its key.
         if let Some(slot) = self.variables.get_mut(name) {
@@ -472,7 +472,7 @@ impl<X: Backend> Engine<X> {
         }
         if let Some(key) = self.module_variable_key(name) {
             if let Some(ty) = self.vba.module_variable_types.get(&key) {
-                value = coerce_to_scalar_type(value, ty, self.vba.formula_locale)?;
+                value = coerce_to_scalar_type(value, *ty, self.vba.formula_locale)?;
             }
             self.vba.module_variables.insert(key, value);
             return Ok(());
