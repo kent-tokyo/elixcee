@@ -178,19 +178,27 @@ pub(crate) fn extract_raw_element(xml: &str, local_name: &str) -> Option<String>
 }
 
 /// The `<extLst>` that is a direct child of `<worksheet>`: the last element,
-/// not one inside a rule or a table of rules.
+/// not one inside a rule or a table of rules. The elements may carry the
+/// namespace prefix the root uses (`<x:extLst>`).
 pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
-    let body = xml[..xml.rfind("</worksheet>")?].trim_end();
-    if !body.ends_with("</extLst>") {
+    let root_close = xml.rfind("</")?;
+    let prefix = xml[root_close + 2..].trim_end().strip_suffix("worksheet>")?;
+    let body = xml[..root_close].trim_end();
+    let close = format!("</{prefix}extLst>");
+    if !body.ends_with(&close) {
         return None;
     }
+    let open = format!("<{prefix}extLst");
     let mut depth = 0usize;
     let mut end = body.len();
     while let Some(at) = body[..end].rfind('<') {
         let tag = &body[at..];
-        if tag.starts_with("</extLst>") {
+        if tag.starts_with(&close) {
             depth += 1;
-        } else if tag.starts_with("<extLst>") || tag.starts_with("<extLst ") {
+        } else if tag
+            .strip_prefix(&open)
+            .is_some_and(|rest| rest.starts_with(['>', ' ']))
+        {
             depth = depth.checked_sub(1)?;
             if depth == 0 {
                 return Some(tag.to_string());
@@ -204,13 +212,16 @@ pub(crate) fn worksheet_ext_list(xml: &str) -> Option<String> {
 /// A worksheet's `<oleObjects>` or `<controls>`, with the
 /// `<mc:AlternateContent>` Excel wraps it in.
 pub(crate) fn worksheet_objects(xml: &str, local_name: &str) -> Option<String> {
-    let at = xml.find(&format!("<{local_name}>"))?;
+    // The elements may carry the prefix the root uses (`<x:controls>`).
+    let root_close = xml.rfind("</")?;
+    let prefix = xml[root_close + 2..].trim_end().strip_suffix("worksheet>")?;
+    let at = xml.find(&format!("<{prefix}{local_name}>"))?;
     let before = xml[..at].trim_end();
     let wrapped = before
         .rfind('<')
         .is_some_and(|tag| before[tag..].starts_with("<mc:Choice"));
     if !wrapped {
-        let close = format!("</{local_name}>");
+        let close = format!("</{prefix}{local_name}>");
         let end = at + xml[at..].find(&close)? + close.len();
         return Some(xml[at..end].to_string());
     }
@@ -234,21 +245,31 @@ pub(crate) fn worksheet_objects(xml: &str, local_name: &str) -> Option<String> {
 
 /// `ext_lst` without the `<ext>` that holds `<x14:{holder}>`.
 pub(crate) fn without_ext(ext_lst: &str, holder: &str) -> String {
+    // The prefix of the list itself, which its `<ext>` children share.
+    let prefix = ext_lst
+        .split_once("extLst")
+        .map_or("", |(before, _)| before.trim_start_matches('<'));
     let Some(found) = ext_lst.find(&format!(":{holder}")) else {
         return ext_lst.to_string();
     };
-    let Some(start) = ext_lst[..found].rfind("<ext ") else {
+    let Some(start) = ext_lst[..found].rfind(&format!("<{prefix}ext ")) else {
         return ext_lst.to_string();
     };
     let close = format!(":{holder}>");
     let Some(holder_end) = ext_lst.rfind(&close) else {
         return ext_lst.to_string();
     };
-    let Some(end) = ext_lst[holder_end..].find("</ext>") else {
+    let ext_close = format!("</{prefix}ext>");
+    let Some(end) = ext_lst[holder_end..].find(&ext_close) else {
         return ext_lst.to_string();
     };
-    let end = holder_end + end + "</ext>".len();
+    let end = holder_end + end + ext_close.len();
     format!("{}{}", &ext_lst[..start], &ext_lst[end..])
+}
+
+/// Whether an extension list still has an extension in it.
+pub(crate) fn has_extension(ext_lst: &str) -> bool {
+    ext_lst.contains("<ext ") || ext_lst.contains(":ext ")
 }
 
 /// Extracts every raw, byte-for-byte `<local_name ..>...</local_name>`/`<local_name ../>`
