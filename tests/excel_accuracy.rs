@@ -54,6 +54,21 @@ fn parity_value(value: &Variant) -> serde_json::Value {
     }
 }
 
+/// Moves a 2026 date serial to the same day of the current year.
+fn same_day_this_year(serial_2026: i64) -> i64 {
+    let mut vm = Vm::new();
+    let day = serial_2026 - 46022; // 46023 is 2026-01-01
+    let program = elixcee::parser::parse(&format!(
+        "Sub S()\nCells(1, 1).Value = CLng(DateSerial(Year(Date), 1, {day}))\nEnd Sub"
+    ))
+    .unwrap();
+    vm.run_sub(&program, "S").unwrap();
+    match vm.get_sheet_cells("Sheet1").unwrap()[&(1, 1)].value {
+        Variant::Integer(n) => n,
+        ref other => panic!("not a date serial: {other:?}"),
+    }
+}
+
 /// Every formula of a probe that counts as evidence: its row, whether elixcee
 /// agrees with Excel, and a line describing the difference.
 fn compare(
@@ -98,6 +113,15 @@ fn compare(
         if skip(row, formula, want) {
             continue;
         }
+        // Recorded in 2026: a date typed without a year is in the current one.
+        let this_year;
+        let want = match formula {
+            "\"1/2\"+0" | "VALUE(\"Mar 5\")" => {
+                this_year = same_day_this_year(want.parse().unwrap()).to_string();
+                this_year.as_str()
+            }
+            _ => want,
+        };
         let got = cells.get(&(row, 26)).map(|cell| &cell.value);
         let matched = matches(got, kind, want);
         let platform_difference = known_libm_difference(workbook, address, got, want);

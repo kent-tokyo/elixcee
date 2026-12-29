@@ -285,7 +285,9 @@ pub(super) fn func_forecast_ets_seasonality(
             );
         }
     }
-    Ok(Variant::Integer(forecast_ets_seasonality(&values) as i64))
+    // A period of 1 means no season was found, which Excel reports as 0.
+    let period = forecast_ets_seasonality(&values) as i64;
+    Ok(Variant::Integer(if period == 1 { 0 } else { period }))
 }
 
 pub(super) fn forecast_ets_requested_seasonality(
