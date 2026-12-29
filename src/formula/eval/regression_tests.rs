@@ -836,3 +836,85 @@ fn array_valued_arguments() {
     }
     assert_eq!(got, include_str!("array_arguments_expected.txt"));
 }
+
+/// Counting whole weeks at once must agree with walking the days.
+#[test]
+fn workday_count_matches_a_day_by_day_walk() {
+    use super::datetime::{count_workdays, is_weekend_intl};
+    let masks = [
+        [false, false, false, false, false, true, true],
+        [true, false, false, false, false, false, false],
+        [false, false, false, false, false, false, false],
+    ];
+    let holidays: std::collections::HashSet<i64> = [45000, 45001, 45005, 45012, 45100].into();
+    for mask in masks {
+        for lo in 45000..45010i64 {
+            for length in [0, 1, 6, 7, 8, 13, 14, 100] {
+                let hi = lo + length;
+                let walked = (lo..=hi)
+                    .filter(|&d| !is_weekend_intl(d, &mask) && !holidays.contains(&d))
+                    .count() as i64;
+                assert_eq!(
+                    count_workdays(lo, hi, &mask, &holidays),
+                    walked,
+                    "{lo}..={hi}"
+                );
+            }
+        }
+    }
+}
+
+/// XMATCH and XLOOKUP build a hash index on the second use of a range; it must
+/// find the same first and last positions as a scan.
+#[test]
+fn indexed_exact_match_agrees_with_a_scan() {
+    use crate::vm::CellContent;
+    let mut cells = CellMap::new();
+    let value = |row: u32| match row % 7 {
+        0 => Variant::Str(format!("Name{}", row % 40).into()),
+        1 => Variant::Str(format!("{}", row % 30).into()),
+        2 => Variant::Integer(i64::from(row % 30)),
+        3 => Variant::Float(f64::from(row % 30)),
+        4 => Variant::Date(i64::from(row % 30)),
+        5 => Variant::Boolean(row % 2 == 0),
+        _ => Variant::Empty,
+    };
+    for row in 1..=200u32 {
+        cells.insert(
+            (row, 1),
+            CellContent {
+                value: value(row),
+                formula: None,
+            },
+        );
+    }
+    let keys = [
+        "\"name3\"",
+        "\"NAME39\"",
+        "\"7\"",
+        "7",
+        "29.0",
+        "\"nothing\"",
+        "999",
+    ];
+    for key in keys {
+        let wanted = evaluate(&fparse(&format!("={key}")).unwrap(), &cells).unwrap();
+        let hit = |row: &u32| super::operators::variant_eq(&value(*row), &wanted);
+        for (mode, expected) in [
+            ("1", (1..=200).find(hit)),
+            ("-1", (1..=200).rev().find(hit)),
+        ] {
+            let formula = fparse(&format!("=XMATCH({key},A1:A200,0,{mode})")).unwrap();
+            let expected = expected.map_or(Variant::Error(ExcelError::NA), |row| {
+                Variant::Integer(i64::from(row))
+            });
+            for _ in 0..3 {
+                assert_eq!(
+                    evaluate(&formula, &cells).unwrap(),
+                    expected,
+                    "{key} {mode}"
+                );
+            }
+        }
+    }
+}
