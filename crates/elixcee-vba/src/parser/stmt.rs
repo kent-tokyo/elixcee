@@ -464,9 +464,11 @@ impl Parser {
                     });
                 }
                 // Keep declarations whose type affects runtime assignment.
-                if matches!(type_name.as_str(), "object" | "currency")
-                    || !Self::is_vba_builtin_type(&type_name)
-                {
+                // `As String * 10` stays untyped: fixed-length strings are
+                // not modeled.
+                let typed = !matches!(type_name.as_str(), "variant" | "date" | "decimal")
+                    && *self.peek() != Tok::Star;
+                if typed {
                     return Ok(Stmt::DimRecord { var, type_name });
                 }
             }

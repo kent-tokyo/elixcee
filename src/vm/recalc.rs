@@ -81,6 +81,33 @@ impl Vm {
 
     /// Selects the locale for worksheet functions. Call
     /// [`recalculate_all`](Self::recalculate_all) to refresh cached results.
+    /// Makes macros behave like Excel where elixcee's default differs: a cell
+    /// reads assigned text as typed input (`"1,000"` becomes a number),
+    /// comparison is Binary without `Option Compare`, `TypeName(1)` is
+    /// `Integer` and using a missing sheet raises error 9. Off by default.
+    pub fn set_excel_compat(&mut self, enabled: bool) {
+        self.0.vba.excel_compat = enabled;
+    }
+
+    /// The value a macro's write stores in a cell.
+    pub(super) fn cell_input(&self, value: &Variant) -> Option<Variant> {
+        if !self.0.vba.excel_compat || self.0.vba.call_stack.is_empty() {
+            return None;
+        }
+        let today = unix_epoch_days() as i64 + 25569;
+        match value {
+            Variant::Str(text) => Some(excel_cell_input(text, self.0.vba.formula_locale, today)),
+            Variant::Array(items) => Some(Variant::Array(
+                items
+                    .iter()
+                    .map(|item| self.cell_input(item).unwrap_or_else(|| item.clone()))
+                    .collect::<Vec<_>>()
+                    .into(),
+            )),
+            _ => None,
+        }
+    }
+
     pub fn set_formula_locale(&mut self, locale: formula::FormulaLocale) {
         if self.0.vba.formula_locale != locale {
             self.0.vba.formula_locale = locale;

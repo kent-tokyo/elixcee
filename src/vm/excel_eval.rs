@@ -185,6 +185,12 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 let sheet = self.0.active_sheet.clone();
                 let result = match (dir, prop) {
+                    // The fast path does not know about hidden rows.
+                    (XlDir::Up, XlEndProp::Row)
+                        if !self.hidden_rows_on_sheet(&sheet).is_empty() =>
+                    {
+                        self.range_end(&sheet, r, c, -4162)?.0
+                    }
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
                     // Ctrl+Down/Right: the end of the filled block, or the
                     // next filled cell, or the sheet edge

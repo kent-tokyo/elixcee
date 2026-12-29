@@ -634,7 +634,7 @@ fn test_single_line_if_end_to_end() {
         "    result = m\n",
         "End Sub\n",
     ));
-    assert_eq!(vm.variables["result"], Variant::Integer(9));
+    assert_eq!(vm.variables["result"], Variant::Float(9.0));
 }
 
 #[test]
@@ -1909,7 +1909,7 @@ fn typed_function_multiple_params_and_double_return_type() {
     let vm = run(
         "Function Helper(x As Double, y As Double) As Double\n    Helper = x * x + y\nEnd Function\nSub MySub()\n    Range(\"A1\").Value = Helper(2, 3)\nEnd Sub\n",
     );
-    assert_eq!(vm.get_cell(1, 1), Variant::Integer(7));
+    assert_eq!(vm.get_cell(1, 1), Variant::Float(7.0));
 }
 
 // ── vb constants ─────────────────────────────────────────────────────────
@@ -8887,9 +8887,10 @@ fn test_dim_without_type_registers_an_empty_variable() {
 }
 
 #[test]
-fn test_dim_as_builtin_type_also_registers_an_empty_variable() {
-    let vm = run("Sub MySub()\n    Dim x As Integer\n    a = IsEmpty(x)\nEnd Sub\n");
-    assert_eq!(vm.variables["a"], Variant::Boolean(true));
+fn test_dim_as_builtin_type_registers_the_type_default() {
+    let vm = run("Sub MySub()\n    Dim x As Integer\n    a = IsEmpty(x)\n    b = x\nEnd Sub\n");
+    assert_eq!(vm.variables["a"], Variant::Boolean(false));
+    assert_eq!(vm.variables["b"], Variant::Integer(0));
 }
 
 #[test]
@@ -8901,7 +8902,7 @@ fn test_dim_multi_declarator_registers_every_bare_name() {
         "    b = IsEmpty(y)\n",
         "End Sub\n",
     ));
-    assert_eq!(vm.variables["a"], Variant::Boolean(true));
+    assert_eq!(vm.variables["a"], Variant::Boolean(false));
     assert_eq!(vm.variables["b"], Variant::Boolean(true));
 }
 

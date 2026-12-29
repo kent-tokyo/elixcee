@@ -842,10 +842,9 @@ impl<X: Backend> Engine<X> {
             // the return value starts as its type's default, so the body can
             // read it before assigning (`F = F + x`) and an unassigned Long is 0
             ProcedureKind::Function(return_type) => {
-                self.variables.insert(
-                    return_name.clone(),
-                    Self::default_module_variable(return_type),
-                );
+                let initial = Self::default_module_variable(return_type);
+                self.register_scalar_type(&return_name, return_type, &initial);
+                self.variables.insert(return_name.clone(), initial);
             }
             ProcedureKind::ObjectFunction(return_type) => {
                 self.vba
@@ -917,14 +916,14 @@ impl<X: Backend> Engine<X> {
             self.check_variant_budget(value)?;
         }
         let entered_frame = self.enter_local_frame();
-        for (p, v) in sig.params.iter().zip(args) {
+        for (index, (p, v)) in sig.params.iter().zip(args).enumerate() {
+            self.register_scalar_type(p, sig.types.get(index).and_then(|t| t.as_deref()), &v);
             self.variables.insert(p.clone(), v);
         }
         if let ProcedureKind::Function(return_type) = kind {
-            self.variables.insert(
-                sig.name.to_string(),
-                Self::default_module_variable(return_type),
-            );
+            let initial = Self::default_module_variable(return_type);
+            self.register_scalar_type(sig.name, return_type, &initial);
+            self.variables.insert(sig.name.to_string(), initial);
         }
         // A fresh frame per call — real VBA's `On Error` scope is the
         // procedure, not the call site, so this callee starts with no
@@ -1167,7 +1166,10 @@ impl<X: Backend> Engine<X> {
                 break; // other exit kinds bubble up
             }
 
+            let outer = self.vba.resume_handler.take();
+            self.vba.resume_handler = self.resume_handler_for(stmts, i, &is_exit);
             let result = self.exec_stmt(&stmts[i]); // per-stmt catch preserves resume_next behavior
+            self.vba.resume_handler = outer;
             match result {
                 Ok(()) => {
                     if matches!(self.exit_flag, Some(ExitKind::Resume { .. })) {
@@ -1224,6 +1226,105 @@ impl<X: Backend> Engine<X> {
             i += 1;
         }
         Ok(())
+    }
+
+    fn resume_handler_for<F>(
+        &self,
+        stmts: &[SpannedStmt],
+        index: usize,
+        is_exit: &F,
+    ) -> Option<ResumeHandler>
+    where
+        F: Fn(&ExitKind) -> bool,
+    {
+        if !matches!(
+            stmts[index].stmt,
+            Stmt::For { .. }
+                | Stmt::ForEach { .. }
+                | Stmt::DoLoop { .. }
+                | Stmt::If { .. }
+                | Stmt::SelectCase { .. }
+                | Stmt::With { .. }
+                | Stmt::WithSheet { .. }
+        ) {
+            return None;
+        }
+        let Some(ErrorMode::GoTo(label)) = self.current_error_mode() else {
+            return None;
+        };
+        let start = stmts
+            .iter()
+            .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == &label))?;
+        let tail = &stmts[start..];
+        let resumes = tail
+            .iter()
+            .any(|s| matches!(s.stmt, Stmt::Resume { label: None, .. }));
+        let jumps = tail
+            .iter()
+            .any(|s| matches!(s.stmt, Stmt::GoTo(_) | Stmt::Resume { label: Some(_), .. }));
+        if !resumes || jumps {
+            return None;
+        }
+        Some(ResumeHandler {
+            depth: self.vba.call_stack.len(),
+            label,
+            body: tail.into(),
+            exit: if is_exit(&ExitKind::Function) {
+                ExitKind::Function
+            } else {
+                ExitKind::Sub
+            },
+        })
+    }
+
+    /// Runs one statement of a block, handling its error on the spot when the
+    /// procedure's handler resumes.
+    #[doc(hidden)]
+    pub fn exec_nested(&mut self, stmt: &SpannedStmt) -> Result<(), String> {
+        let mut error = match self.exec_stmt(stmt) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        loop {
+            let Some(handler) = self.vba.resume_handler.clone() else {
+                return Err(error);
+            };
+            if self.strict_resolution
+                || error.starts_with(UNSUPPORTED_PREFIX)
+                || handler.depth != self.vba.call_stack.len()
+                || !matches!(self.current_error_mode(), Some(ErrorMode::GoTo(l)) if l == handler.label)
+            {
+                return Err(error);
+            }
+            self.set_current_error_mode(ErrorMode::Disabled);
+            self.record_error(&error);
+            for statement in handler.body.iter() {
+                self.exec_stmt(statement)?;
+                if self.exit_flag.is_some() {
+                    break;
+                }
+            }
+            match self.exit_flag {
+                Some(ExitKind::Resume { next, .. }) => {
+                    self.exit_flag = None;
+                    self.set_current_error_mode(ErrorMode::GoTo(handler.label.clone()));
+                    self.clear_vba_error();
+                    if next {
+                        return Ok(());
+                    }
+                    match self.exec_stmt(stmt) {
+                        Ok(()) => return Ok(()),
+                        Err(again) => error = again,
+                    }
+                }
+                // `Exit Sub` and the like leave the procedure.
+                Some(_) => return Ok(()),
+                None => {
+                    self.exit_flag = Some(handler.exit);
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// The innermost (currently-executing) call frame's `ErrorMode` — the
@@ -1398,6 +1499,22 @@ impl<X: Backend> Engine<X> {
         }
     }
 
+    fn register_static_types(&mut self, declaration: &Stmt) {
+        match declaration {
+            Stmt::DimRecord { var, type_name } => {
+                if let Some(ty) = scalar_type(type_name) {
+                    self.vba.typed_locals.insert(var.clone(), ty);
+                }
+            }
+            Stmt::DimMulti(declarations) => {
+                for declaration in declarations {
+                    self.register_static_types(declaration);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[doc(hidden)]
     pub fn register_static_declaration(&mut self, declaration: &Stmt) -> Result<(), String> {
         let names = Self::static_decl_names(declaration);
@@ -1416,6 +1533,9 @@ impl<X: Backend> Engine<X> {
                 self.variables.remove(name);
                 needs_initialization = true;
             }
+        }
+        if !needs_initialization {
+            self.register_static_types(declaration);
         }
         if needs_initialization {
             self.exec_stmt_inner(declaration)?;

@@ -212,12 +212,16 @@ def a1(row: int, col: int) -> str:
     return f"{letters}{row}"
 
 
-def elixcee_outcome(source: str, entrypoint: str, locale: str | None = None) -> dict[str, Any]:
+def elixcee_outcome(
+    source: str, entrypoint: str, locale: str | None = None, excel_compat: bool = False
+) -> dict[str, Any]:
     import elixcee  # noqa: PLC0415
 
     vm = elixcee.Vm()
     if locale is not None:
         vm.set_formula_locale(locale)
+    if excel_compat:
+        vm.set_excel_compat(True)
     try:
         vm.run(source, entrypoint, 10_000)
     except Exception as exc:  # noqa: BLE001 - every elixcee failure is an outcome
@@ -228,7 +232,9 @@ def elixcee_outcome(source: str, entrypoint: str, locale: str | None = None) -> 
 
 
 def cells_of(vm: Any) -> dict[str, dict[str, Any]]:
-    return {a1(row, col): runner.normalize_elixcee(value) for (row, col), value in sorted(vm.cells().items())}
+    # The first sheet, as the Excel runner reads it, whatever the macro activated.
+    cells = vm.get_sheet(vm.sheet_titles()[0])
+    return {a1(row, col): runner.normalize_elixcee(value) for (row, col), value in sorted(cells.items())}
 
 
 # ── comparison ───────────────────────────────────────────────────────────────

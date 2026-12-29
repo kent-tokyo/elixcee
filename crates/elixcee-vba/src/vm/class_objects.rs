@@ -459,18 +459,21 @@ impl<X: Backend> Engine<X> {
                 name
             ));
         }
-        let value =
-            if !self.vba.currency_locals.is_empty() && self.vba.currency_locals.contains(name) {
-                coerce_currency(&value, self.vba.formula_locale)?
-            } else {
-                value
-            };
+        let mut value = value;
+        if !self.vba.typed_locals.is_empty()
+            && let Some(ty) = self.vba.typed_locals.get(name)
+        {
+            value = coerce_to_scalar_type(value, *ty, self.vba.formula_locale)?;
+        }
         // Reassigning a local is the common case: reuse its key.
         if let Some(slot) = self.variables.get_mut(name) {
             *slot = value;
             return Ok(());
         }
         if let Some(key) = self.module_variable_key(name) {
+            if let Some(ty) = self.vba.module_variable_types.get(&key) {
+                value = coerce_to_scalar_type(value, *ty, self.vba.formula_locale)?;
+            }
             self.vba.module_variables.insert(key, value);
             return Ok(());
         }
@@ -646,6 +649,11 @@ impl<X: Backend> Engine<X> {
                 Variant::VbaArray(Box::new(array))
             };
             self.check_variant_budget(&value)?;
+            if !variable.is_array
+                && let Some(ty) = variable.type_name.as_deref().and_then(scalar_type)
+            {
+                self.vba.module_variable_types.insert(key.clone(), ty);
+            }
             self.vba.module_variables.insert(key, value);
         }
         Ok(())
@@ -791,6 +799,11 @@ impl<X: Backend> Engine<X> {
         for (index, (name, value)) in names.iter().zip(values).enumerate() {
             match value {
                 RuntimeArg::Scalar(value) => {
+                    self.register_scalar_type(
+                        name,
+                        types.get(index).and_then(|t| t.as_deref()),
+                        &value,
+                    );
                     self.variables.insert(name.clone(), value);
                 }
                 RuntimeArg::Object(value) => {
@@ -802,6 +815,17 @@ impl<X: Backend> Engine<X> {
                     }
                 }
             }
+        }
+    }
+
+    /// Records the declared type of a parameter or return variable, so later
+    /// assignments to it are converted. Array values keep their own type.
+    #[doc(hidden)]
+    pub fn register_scalar_type(&mut self, name: &str, type_name: Option<&str>, value: &Variant) {
+        if !matches!(value, Variant::Array(_) | Variant::VbaArray(_))
+            && let Some(ty) = type_name.and_then(scalar_type)
+        {
+            self.vba.typed_locals.insert(name.to_string(), ty);
         }
     }
 

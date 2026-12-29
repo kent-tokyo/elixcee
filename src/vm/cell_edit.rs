@@ -28,6 +28,7 @@ impl Vm {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
         self.charge_retained(&value)?;
+        let value = self.cell_input(&value).unwrap_or(value);
         let value = worksheet_scalar(value);
         self.record_cell_edit_history(
             sheet,
@@ -158,6 +159,8 @@ impl Vm {
             }
             _ => value,
         };
+        let typed = self.cell_input(value);
+        let value = typed.as_ref().unwrap_or(value);
         let incoming = match value {
             Variant::Array(values) => {
                 let expected = area.rows() as usize * area.cols() as usize;

@@ -341,7 +341,9 @@ impl Vm {
         requested: &str,
         key: &str,
     ) -> Result<(), String> {
-        if self.0.strict_resolution && !self.0.xl.sheets.contains_key(key) {
+        if (self.0.strict_resolution || self.0.vba.excel_compat)
+            && !self.0.xl.sheets.contains_key(key)
+        {
             let available = self.sheet_names();
             let evidence = ResolutionEvidence {
                 expression: format!("Worksheets(\"{}\")", requested),

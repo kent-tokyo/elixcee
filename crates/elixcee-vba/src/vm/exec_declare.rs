@@ -221,9 +221,10 @@ impl<X: Backend> Engine<X> {
                         self.vba.current_module_scope.as_deref(),
                     );
                     self.variables.insert(var.clone(), record);
-                } else if type_name == "currency" {
-                    if self.vba.currency_locals.insert(var.clone()) {
-                        self.variables.insert(var.clone(), Variant::Currency(0));
+                } else if let Some(ty) = scalar_type(type_name) {
+                    if self.vba.typed_locals.insert(var.clone(), ty).is_none() {
+                        self.variables
+                            .insert(var.clone(), Self::default_module_variable(Some(type_name)));
                     }
                 } else if self.is_object_type_name(Some(type_name)) {
                     self.vba

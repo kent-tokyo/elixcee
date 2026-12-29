@@ -41,6 +41,28 @@ impl<X: Backend> Engine<X> {
         {
             return Ok(Variant::Str(type_name.into()));
         }
+        if name == "typename"
+            && self.vba.excel_compat
+            && let [Expr::Integer(n)] = args
+            && i16::try_from(*n).is_ok()
+        {
+            return Ok(Variant::Str("Integer".into()));
+        }
+        // A variable declared `As Integer` reports its declared type.
+        if name == "typename"
+            && let [Expr::Var(var)] = args
+            && let Some(ty @ (ScalarType::Byte | ScalarType::Integer)) =
+                self.vba.typed_locals.get(var).copied()
+        {
+            return Ok(Variant::Str(
+                if ty == ScalarType::Byte {
+                    "Byte"
+                } else {
+                    "Integer"
+                }
+                .into(),
+            ));
+        }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()
         {
@@ -732,7 +754,7 @@ impl<X: Backend> Engine<X> {
                 } else {
                     String::new()
                 };
-                let mut text = format_vba(v, &fmt);
+                let mut text = format_vba(v, &fmt, self.vba.formula_locale);
                 // Japanese VBA writes an era's first year as 元年.
                 if self.vba.formula_locale == formula::FormulaLocale::JaJp && fmt.contains("ggg") {
                     for era in ["明治", "大正", "昭和", "平成", "令和"] {

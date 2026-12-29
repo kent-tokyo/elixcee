@@ -1,5 +1,5 @@
 0: OK TT23$A$1:$C$3$A$2:$C$3$A$1:$C$1
-1: ERR ListObject property 'showtotals' can't be set [True]
+1: OK True | $A$4:$C$4True
 2: OK $A$2:$C$222Name$B$2:$B$3$B$1:$B$3
 3: ERR Subscript out of range []
 4: ERR Subscript out of range []
@@ -10,7 +10,7 @@
 9: PARSE expected newline, got Dot
 10: ERR Subscript out of range [3 | 4 | 3 | 3]
 11: ERR Subscript out of range []
-12: ERR ListObject property 'showtotals' can't be set []
+12: OK 
 13: ERR expected a Range [$A$1:$C$5]
 14: OK 1
 15: OK 1Name

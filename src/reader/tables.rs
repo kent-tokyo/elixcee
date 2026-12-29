@@ -73,6 +73,7 @@ pub(crate) enum TableEditOp {
     ResizeAutoFilter(MergeRect),
     SetStyle(Option<String>),
     SetTotalsRowShown(bool),
+    SetTotalsRowCount(u32),
     AddColumn(String),
     RemoveColumn(String),
     /// Sets (replacing any existing entry for the same `col_offset`) one
@@ -132,6 +133,9 @@ pub(crate) fn apply_table_edits(table_xml: &str, edits: &[TableEditOp]) -> Strin
             }
             TableEditOp::SetTotalsRowShown(shown) => {
                 with_attr(&xml, "totalsRowShown", if *shown { "1" } else { "0" })
+            }
+            TableEditOp::SetTotalsRowCount(count) => {
+                with_attr(&xml, "totalsRowCount", &count.to_string())
             }
             TableEditOp::AddColumn(name) => {
                 let mut spans = extract_records(&xml, "tableColumns", "tableColumn");

@@ -528,12 +528,124 @@ impl Vm {
                 self.rename_table_in_formulas(&old_name, &new_name);
                 Ok(())
             }
+            (TableRef::ListObject { sheet, name }, "showtotals") => {
+                let value = self.eval_expr(value)?;
+                self.set_show_totals(&sheet, &name, is_truthy(&value))
+            }
             (table, property) => Err(format!(
                 "{} property '{}' can't be set",
                 table_type_name(&table),
                 property
             )),
         }
+    }
+
+    /// `ListObject.ShowTotals = x`: adds or removes the row below the data,
+    /// with Excel's default label and a SUBTOTAL over the last column.
+    fn set_show_totals(&mut self, sheet: &str, name: &str, show: bool) -> Result<(), String> {
+        let layout = self.table_layout(sheet, name)?;
+        if show == (layout.totals_rows > 0) {
+            return Ok(());
+        }
+        self.check_sheet_not_protected(sheet, sheet)?;
+        let row = if show {
+            layout.bottom + 1
+        } else {
+            layout.bottom
+        };
+        if row > MAX_ROW {
+            return Err("the table is at the last row of the sheet".to_string());
+        }
+        let used = self.0.xl.sheets.get(sheet).is_some_and(|cells| {
+            (layout.left..=layout.right).any(|col| {
+                cells
+                    .get(&(row, col))
+                    .is_some_and(|c| !matches!(c.value, Variant::Empty) || c.formula.is_some())
+            })
+        });
+        if show && used {
+            return Err("ShowTotals: the row below the table is not empty".to_string());
+        }
+        let bottom = if show { row } else { row - 1 };
+        let new_ref = self.checked_table_extent(sheet, name, &layout, bottom)?;
+        let index = self.table_index(sheet, name)?;
+        if let Some(table) = self
+            .0
+            .xl
+            .tables
+            .get_mut(sheet)
+            .and_then(|tables| tables.get_mut(index))
+        {
+            table.totals_row_count = u32::from(show);
+            table
+                .pending_edits
+                .push(TableEditOp::SetTotalsRowCount(table.totals_row_count));
+        }
+        self.edit_table_on_sheet(sheet, name, None, Some(new_ref), None, None, &[], &[])?;
+        self.0.xl.workbook_formula_structure_dirty = true;
+        if !show {
+            if let Some(cells) = self.0.xl.sheets.get_mut(sheet) {
+                for col in layout.left..=layout.right {
+                    cells.remove(&(row, col));
+                }
+            }
+            return Ok(());
+        }
+        let table = self.table_def(sheet, name)?;
+        let table_name = table.display_name.clone();
+        let column = table
+            .columns
+            .last()
+            .map(|c| c.name.clone())
+            .ok_or_else(|| "the table has no columns".to_string())?;
+        let numeric = (layout.first_data_row()..=layout.bottom).any(|r| {
+            let value = self
+                .0
+                .xl
+                .sheets
+                .get(sheet)
+                .and_then(|cells| cells.get(&(r, layout.right)))
+                .map(|cell| &cell.value);
+            matches!(
+                value,
+                Some(
+                    Variant::Integer(_)
+                        | Variant::Float(_)
+                        | Variant::Currency(_)
+                        | Variant::Date(_)
+                )
+            )
+        });
+        if layout.columns() > 1 {
+            let label = match self.0.vba.formula_locale {
+                formula::FormulaLocale::JaJp => "集計",
+                formula::FormulaLocale::EnUs => "Total",
+            };
+            self.set_cell_value_on_sheet(sheet, row, layout.left, Variant::Str(label.into()))?;
+        }
+        let escaped: String = column
+            .chars()
+            .flat_map(|c| {
+                matches!(c, '[' | ']' | '#' | '\'')
+                    .then_some('\'')
+                    .into_iter()
+                    .chain([c])
+            })
+            .collect();
+        let formula = format!(
+            "=SUBTOTAL({},{table_name}[{escaped}])",
+            if numeric { 109 } else { 103 }
+        );
+        let target = RangeRef::single(
+            sheet.to_string(),
+            Rect {
+                start_row: row,
+                start_col: layout.right,
+                end_row: row,
+                end_col: layout.right,
+            },
+        );
+        self.write_range_ref_value(&target, true, &Variant::Str(formula.into()))
     }
 
     /// Excel rewrites `Old[Column]` to `New[Column]` in every formula when a

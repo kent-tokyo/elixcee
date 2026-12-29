@@ -100,6 +100,9 @@ fn usage() -> ! {
            --external-links <preserve|reject>  External-link policy (default: preserve; never fetches URLs)\n\
          --formula-locale <en-US|ja-JP>  Locale for worksheet functions and VBA\n\
          \x20                  text conversions (default: en-US)\n\
+           --excel-compat   Behave like Excel where the defaults differ: cells read\n\
+         \x20                assigned text as typed input, comparison is Binary,\n\
+         \x20                TypeName(1) is Integer, a missing sheet is error 9\n\
            --output <path>  Save result cells to spreadsheet (.xlsx / .xlsm / .ods)\n\
            --trace <id>     Enable bounded redaction-safe execution trace\n\
            --cancel-file <path>  Cancel the run when this host-owned file exists\n\
@@ -1542,6 +1545,7 @@ fn main() {
     let mut external_links = reader::ExternalLinksPolicy::Preserve;
     let mut inputs: Vec<String> = Vec::new();
     let mut fail_on_unsupported = false;
+    let mut excel_compat = false;
     let mut host_workbooks: Vec<String> = Vec::new();
     let mut allow_dir: Option<String> = None;
     let mut formula_locale: Option<FormulaLocale> = None;
@@ -1594,6 +1598,7 @@ fn main() {
                     .cloned()
                     .or_else(|| die("--cancel-file requires a path"));
             }
+            "--excel-compat" => excel_compat = true,
             "--debug-assert" => {
                 i += 1;
                 debug_assert_policy = match args.get(i).map(String::as_str) {
@@ -1664,6 +1669,7 @@ fn main() {
     vm.fail_on_unsupported = fail_on_unsupported;
     vm.input_box_responses = inputs.into();
     vm.set_formula_locale(formula_locale.unwrap_or_default());
+    vm.set_excel_compat(excel_compat);
     if let Some(dir) = allow_dir.as_deref()
         && let Err(err) = vm.allow_dir(dir)
     {

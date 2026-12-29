@@ -326,7 +326,7 @@ impl<X: Backend> Engine<X> {
                 .option_compare_by_module
                 .get(&module.to_lowercase())
         {
-            self.vba.option_compare = *mode;
+            self.vba.option_compare = self.vba.effective_compare(*mode);
         }
         previous
     }

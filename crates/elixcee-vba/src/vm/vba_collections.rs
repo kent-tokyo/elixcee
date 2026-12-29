@@ -442,10 +442,7 @@ impl<X: Backend> Engine<X> {
     pub fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
         LocalFrame {
             variables: std::mem::replace(&mut self.variables, frame.variables),
-            currency_locals: std::mem::replace(
-                &mut self.vba.currency_locals,
-                frame.currency_locals,
-            ),
+            typed_locals: std::mem::replace(&mut self.vba.typed_locals, frame.typed_locals),
             object_variables: std::mem::replace(
                 &mut self.vba.object_variables,
                 frame.object_variables,

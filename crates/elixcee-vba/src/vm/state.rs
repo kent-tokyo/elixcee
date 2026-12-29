@@ -1,12 +1,30 @@
 use super::*;
 
 /// State of the VBA language runtime. Nothing here knows about worksheets.
+impl VbaState {
+    /// The comparison mode a module runs with.
+    pub fn effective_compare(&self, mode: OptionCompare) -> OptionCompare {
+        match mode {
+            OptionCompare::Legacy if self.excel_compat => OptionCompare::Binary,
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone)]
 #[doc(hidden)]
 pub struct VbaState {
     /// Locale for number, date and currency text conversions.
     pub formula_locale: formula::FormulaLocale,
-    pub currency_locals: HashSet<String>,
+    /// Scalar variables of the current frame declared with a type.
+    /// Follow Excel where elixcee's default differs: cells read assigned text
+    /// as typed input, comparison is Binary without `Option Compare`, small
+    /// integer literals are `Integer` and a missing sheet is an error.
+    pub excel_compat: bool,
+    pub resume_handler: Option<ResumeHandler>,
+    pub typed_locals: foldhash::HashMap<String, ScalarType>,
+    /// Declared types of module-level scalar variables.
+    pub module_variable_types: HashMap<(Option<String>, String), ScalarType>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
     /// They stay separate from `variables` so VBA cannot accidentally assign
     /// through the ordinary mutable-variable path.
@@ -226,7 +244,10 @@ impl VbaState {
     pub fn new() -> Self {
         Self {
             formula_locale: formula::FormulaLocale::default(),
-            currency_locals: HashSet::new(),
+            excel_compat: false,
+            resume_handler: None,
+            typed_locals: Default::default(),
+            module_variable_types: HashMap::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
             module_object_variables: HashMap::new(),

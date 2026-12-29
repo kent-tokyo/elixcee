@@ -56,7 +56,7 @@
 55: OK True
 56: PARSE unexpected token in expression: Amp
 57: OK 1,234.50 25% 2020-01-02
-58: OK x5-50
+58: OK x005(5)zero
 59: OK 1|$1.00|1.00|1.00|50.00%|Yes|False|On
 60: OK Thursday, January 2, 2020|1/2/2020|3:04:05 PM|15:04|03:04 PM
 61: OK -1-1052
@@ -74,7 +74,7 @@
 73: OK 513srccustom | 0
 74: ERR Subscript out of range []
 75: ERR boom []
-76: OK 
+76: ERR Overflow []
 77: OK abcdef
 78: OK 6
 79: OK 1
@@ -158,7 +158,7 @@
 157: OK 55baABq
 158: OK 2020-02-29|60|2021-02-01|1.0416666666666667
 159: OK 20212313233
-160: OK 50%1,234,567x3-1
+160: OK 50%1,234,567x003(1)
 161: OK 241.234100010
 162: PARSE expected newline, got LParen
 163: OK TrueTrues0
@@ -168,7 +168,7 @@
 167: ERR Unable to get the vlookup property of the WorksheetFunction class (#N/A) []
 168: OK 3333 | 10485761638422
 169: OK w
-170: ERR ListObject property 'showtotals' can't be set []
+170: ERR expected a scalar value, got 1 []
 171: ERR ListObject property 'showautofilter' can't be set []
 172: ERR Range.End requires a direction [$A$2$B$1$A$2$A$2$A$2:$B$2$A$1:$A$2]
 173: OK 4

@@ -300,8 +300,9 @@ fn test_dim_is_noop() {
     let body = parse_body("Sub MySub()\n    Dim x As Integer\n    x = 42\nEnd Sub\n");
     assert_eq!(
         body[0],
-        Stmt::DimBare {
-            var: "x".to_string()
+        Stmt::DimRecord {
+            var: "x".to_string(),
+            type_name: "integer".to_string()
         }
     );
 }
@@ -311,11 +312,13 @@ fn test_dim_multi_declarator_all_builtin() {
     assert_eq!(
         body[0],
         Stmt::DimMulti(vec![
-            Stmt::DimBare {
-                var: "a".to_string()
+            Stmt::DimRecord {
+                var: "a".to_string(),
+                type_name: "integer".to_string()
             },
-            Stmt::DimBare {
-                var: "b".to_string()
+            Stmt::DimRecord {
+                var: "b".to_string(),
+                type_name: "string".to_string()
             },
         ])
     );
@@ -329,8 +332,9 @@ fn test_dim_multi_declarator_mixed_record_type() {
     assert_eq!(
         body[0],
         Stmt::DimMulti(vec![
-            Stmt::DimBare {
-                var: "a".to_string()
+            Stmt::DimRecord {
+                var: "a".to_string(),
+                type_name: "integer".to_string()
             },
             Stmt::DimRecord {
                 var: "b".to_string(),
@@ -359,8 +363,9 @@ fn test_dim_multi_declarator_three_way_with_array() {
     assert_eq!(
         body[0],
         Stmt::DimMulti(vec![
-            Stmt::DimBare {
-                var: "a".to_string()
+            Stmt::DimRecord {
+                var: "a".to_string(),
+                type_name: "integer".to_string()
             },
             Stmt::DimArray {
                 name: "b".to_string(),
@@ -455,8 +460,9 @@ fn test_dim_fixed_length_string_mixed_with_comma_declarator() {
             Stmt::DimBare {
                 var: "s".to_string()
             },
-            Stmt::DimBare {
-                var: "i".to_string()
+            Stmt::DimRecord {
+                var: "i".to_string(),
+                type_name: "integer".to_string()
             },
         ])
     );
@@ -1303,8 +1309,9 @@ fn test_static_dim_inside_sub() {
     assert_eq!(
         body[0],
         Stmt::StaticDecl {
-            declaration: Box::new(Stmt::DimBare {
-                var: "counter".into()
+            declaration: Box::new(Stmt::DimRecord {
+                var: "counter".into(),
+                type_name: "long".into()
             })
         }
     );

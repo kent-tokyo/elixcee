@@ -68,6 +68,12 @@ applies to that VM and is not saved in the file. Choose it when loading with
 `elixcee.Vm(formula_locale="ja-JP")`), read it back with `vm.formula_locale`,
 and pass `--formula-locale ja-JP` to the CLI. The default is `en-US`.
 
+Where VBA defaults differ from Excel, `vm.set_excel_compat(True)` (CLI:
+`--excel-compat`) follows Excel: a cell reads assigned text as typed input
+(`"10"` becomes a number), string comparison is Binary, `TypeName(1)` is
+`Integer`, and writing to a missing sheet is error 9. It is off by default in
+1.x and planned as the default in 2.0.
+
 Coming from openpyxl? `import elixcee.openpyxl as openpyxl` gives the familiar
 `wb["Sheet"]["A1"].value` object API on top of the same engine; see the
 [migration guide](docs/openpyxl-migration.md). For pandas,
