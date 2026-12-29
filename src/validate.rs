@@ -9,6 +9,7 @@
 //! A clean result does not prove Excel will open a file without a prompt; it
 //! rules out the failures listed here.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -240,7 +241,7 @@ impl Findings {
 struct Package<'a> {
     parts: &'a [String],
     part_set: &'a HashSet<String>,
-    docs: &'a HashMap<String, Doc>,
+    docs: &'a HashMap<String, Doc<'a>>,
 }
 
 impl Package<'_> {
@@ -248,7 +249,7 @@ impl Package<'_> {
         self.part_set.contains(&part.to_ascii_lowercase())
     }
 
-    fn doc(&self, part: &str) -> Option<&Doc> {
+    fn doc(&self, part: &str) -> Option<&'_ Doc<'_>> {
         self.docs.get(part).or_else(|| {
             self.docs
                 .iter()
@@ -261,47 +262,58 @@ impl Package<'_> {
 // ── a small XML parser: well-formedness plus an element tree ─────────────────
 
 #[derive(Debug)]
-struct Element {
-    name: String,
-    attrs: Vec<(String, String)>,
-    children: Vec<usize>,
+struct Element<'a> {
+    name: &'a str,
+    attrs: Vec<(&'a str, Cow<'a, str>)>,
+    first_child: u32,
+    last_child: u32,
+    next_sibling: u32,
     /// Concatenated character data directly inside this element.
-    text: String,
+    text: Cow<'a, str>,
 }
 
-impl Element {
-    fn local(&self) -> &str {
-        local_name(&self.name)
+/// No child or sibling. The root is element 0, which is neither.
+const NONE: u32 = 0;
+
+impl<'a> Element<'a> {
+    fn local(&self) -> &'a str {
+        local_name(self.name)
     }
 
     fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_ref())
     }
 }
 
 #[derive(Debug)]
-struct Doc {
-    nodes: Vec<Element>,
+struct Doc<'a> {
+    nodes: Vec<Element<'a>>,
 }
 
-impl Doc {
-    fn root(&self) -> &Element {
+impl<'a> Doc<'a> {
+    fn root(&self) -> &Element<'a> {
         &self.nodes[0]
     }
 
-    fn children<'a>(&'a self, el: &'a Element) -> impl Iterator<Item = &'a Element> + 'a {
-        el.children.iter().map(move |&i| &self.nodes[i])
+    fn children<'s>(&'s self, el: &Element<'a>) -> impl Iterator<Item = &'s Element<'a>> + 's {
+        let mut next = el.first_child;
+        std::iter::from_fn(move || {
+            (next != NONE).then(|| {
+                let child = &self.nodes[next as usize];
+                next = child.next_sibling;
+                child
+            })
+        })
     }
 
-    fn child<'a>(&'a self, el: &'a Element, local: &str) -> Option<&'a Element> {
+    fn child<'s>(&'s self, el: &Element<'a>, local: &'s str) -> Option<&'s Element<'a>> {
         self.children(el).find(|c| c.local() == local)
     }
 
-    /// Every element in document order.
-    fn all(&self) -> impl Iterator<Item = &Element> {
+    fn all(&self) -> impl Iterator<Item = &Element<'a>> {
         self.nodes.iter()
     }
 
@@ -330,7 +342,7 @@ pub(crate) fn check_well_formed(text: &str) -> Result<(), String> {
     parse(text).map(|_| ())
 }
 
-fn parse(text: &str) -> Result<Doc, String> {
+fn parse(text: &str) -> Result<Doc<'_>, String> {
     let bytes = text.as_bytes();
     let mut nodes: Vec<Element> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
@@ -344,7 +356,7 @@ fn parse(text: &str) -> Result<Doc, String> {
             match stack.last() {
                 Some(&top) => {
                     check_text(chunk).map_err(|m| format!("line {}: {m}", line_of(i)))?;
-                    nodes[top].text.push_str(chunk);
+                    append(&mut nodes[top].text, chunk);
                 }
                 None => {
                     if !chunk.trim().is_empty() {
@@ -380,7 +392,7 @@ fn parse(text: &str) -> Result<Doc, String> {
                 .find("]]>")
                 .ok_or_else(|| format!("line {}: unterminated CDATA", line_of(i)))?;
             let top = *stack.last().unwrap();
-            nodes[top].text.push_str(&rest[9..end]);
+            append(&mut nodes[top].text, &rest[9..end]);
             i += end + 3;
         } else if rest.starts_with("<!") {
             if !nodes.is_empty() {
@@ -422,11 +434,17 @@ fn parse(text: &str) -> Result<Doc, String> {
             nodes.push(Element {
                 name,
                 attrs,
-                children: Vec::new(),
-                text: String::new(),
+                first_child: NONE,
+                last_child: NONE,
+                next_sibling: NONE,
+                text: Cow::Borrowed(""),
             });
             if let Some(&parent) = stack.last() {
-                nodes[parent].children.push(index);
+                let index = index as u32;
+                match std::mem::replace(&mut nodes[parent].last_child, index) {
+                    NONE => nodes[parent].first_child = index,
+                    previous => nodes[previous as usize].next_sibling = index,
+                }
             }
             if self_closing {
                 if stack.is_empty() {
@@ -458,10 +476,18 @@ pub(crate) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':') || (c as u32) >= 0xB7
 }
 
-/// A start tag: name, attributes, whether it is self-closing, and its length.
-type StartTag = (String, Vec<(String, String)>, bool, usize);
+fn append<'a>(text: &mut Cow<'a, str>, more: &'a str) {
+    if text.is_empty() {
+        *text = Cow::Borrowed(more);
+    } else {
+        text.to_mut().push_str(more);
+    }
+}
 
-fn parse_start_tag(s: &str) -> Result<StartTag, String> {
+/// A start tag: name, attributes, whether it is self-closing, and its length.
+type StartTag<'a> = (&'a str, Vec<(&'a str, Cow<'a, str>)>, bool, usize);
+
+fn parse_start_tag(s: &str) -> Result<StartTag<'_>, String> {
     let bytes = s.as_bytes();
     let mut i = 1;
     let name_start = i;
@@ -471,8 +497,8 @@ fn parse_start_tag(s: &str) -> Result<StartTag, String> {
     if i == name_start {
         return Err("'<' not followed by an element name".into());
     }
-    let name = s[name_start..i].to_string();
-    let mut attrs: Vec<(String, String)> = Vec::new();
+    let name = &s[name_start..i];
+    let mut attrs: Vec<(&str, Cow<'_, str>)> = Vec::new();
     loop {
         let ws_start = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -499,7 +525,7 @@ fn parse_start_tag(s: &str) -> Result<StartTag, String> {
         if i == attr_start {
             return Err(format!("bad attribute in <{name}>"));
         }
-        let attr = s[attr_start..i].to_string();
+        let attr = &s[attr_start..i];
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -532,7 +558,12 @@ fn parse_start_tag(s: &str) -> Result<StartTag, String> {
 
 /// Checks entity references and characters that XML 1.0 forbids.
 fn check_text(s: &str) -> Result<(), String> {
-    for c in s.chars() {
+    // Only a control byte or a U+FFxx lead byte can start a forbidden
+    // character, so most text is passed without decoding it.
+    let suspicious = s
+        .bytes()
+        .any(|b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0xEF);
+    for c in s.chars().take(if suspicious { usize::MAX } else { 0 }) {
         let code = c as u32;
         if code < 0x20 && !matches!(c, '\t' | '\n' | '\r') {
             return Err(format!(
@@ -565,11 +596,11 @@ fn check_text(s: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn unescape(s: &str) -> String {
+fn unescape(s: &str) -> Cow<'_, str> {
     if !s.contains('&') {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
-    crate::reader::xml_unescape(s)
+    Cow::Owned(crate::reader::xml_unescape(s))
 }
 
 // ── package: content types and relationships ─────────────────────────────────
@@ -1164,7 +1195,7 @@ fn rel_attr<'a>(el: &'a Element, prefixes: &HashSet<String>, local: &str) -> Opt
             name.split_once(':')
                 .is_some_and(|(prefix, l)| l == local && prefixes.contains(prefix))
         })
-        .map(|(_, v)| v.as_str())
+        .map(|(_, v)| v.as_ref())
 }
 
 #[derive(Clone, Copy)]
