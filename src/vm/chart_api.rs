@@ -23,7 +23,7 @@ impl Vm {
         no_source: &str,
         bad_path: &str,
     ) -> Result<(), String> {
-        if self.xl.loaded_workbook_path.is_none() {
+        if self.0.xl.loaded_workbook_path.is_none() {
             return Err(no_source.to_string());
         }
         if !(part.starts_with(dir) && part.ends_with(".xml")) {
@@ -43,7 +43,8 @@ impl Vm {
 
     /// The pending data-labels edit for `chart_part`, created empty.
     fn data_labels_edit(&mut self, chart_part: &str) -> &mut ChartDataLabelsEdit {
-        self.xl
+        self.0
+            .xl
             .chart_data_labels_edits
             .entry(chart_part.to_string())
             .or_default()
@@ -51,7 +52,8 @@ impl Vm {
 
     /// The pending edit for one series of `chart_part`, created empty.
     fn series_edit(&mut self, chart_part: &str, series_index: usize) -> &mut ChartSeriesEdit {
-        self.xl
+        self.0
+            .xl
             .chart_series_edits
             .entry(chart_part.to_string())
             .or_default()
@@ -143,8 +145,8 @@ impl Vm {
                 "chart title must be 1..=16384 bytes without control characters".to_string(),
             );
         }
-        let index = self.xl.chart_creations.len() + 1;
-        self.xl.chart_creations.push(ChartCreation {
+        let index = self.0.xl.chart_creations.len() + 1;
+        self.0.xl.chart_creations.push(ChartCreation {
             drawing_part: drawing_part.to_string(),
             chart_type,
             categories: categories.to_string(),
@@ -331,7 +333,8 @@ impl Vm {
             first_style: first.style,
             options,
         };
-        self.xl
+        self.0
+            .xl
             .new_charts
             .entry(key.to_string())
             .or_default()
@@ -362,6 +365,7 @@ impl Vm {
         let category_cache = self.chart_cache_values(categories);
         let value_cache = self.chart_cache_values(values);
         let chart = self
+            .0
             .xl
             .chart_creations
             .get_mut(index)
@@ -594,7 +598,8 @@ impl Vm {
             "chart_part must be an xl/charts/*.xml path",
         )?;
         let color = rgb_hex(color, "line")?;
-        self.xl
+        self.0
+            .xl
             .chart_series_line_color_edits
             .entry(chart_part.to_string())
             .or_default()
@@ -618,7 +623,8 @@ impl Vm {
             "chart_part must be an xl/charts/*.xml path",
         )?;
         let color = rgb_hex(color, "fill")?;
-        self.xl
+        self.0
+            .xl
             .chart_series_fill_color_edits
             .entry(chart_part.to_string())
             .or_default()
@@ -642,7 +648,7 @@ impl Vm {
         if text.chars().any(|c| c.is_control()) {
             return Err("chart title contains a control character".to_string());
         }
-        self.xl.chart_title_edits.insert(
+        self.0.xl.chart_title_edits.insert(
             chart_part.to_string(),
             ChartTitleEdit {
                 text: text.to_string(),
@@ -657,7 +663,7 @@ impl Vm {
         chart_part: &str,
         position: &str,
     ) -> Result<(), String> {
-        if self.xl.loaded_workbook_path.is_none() {
+        if self.0.xl.loaded_workbook_path.is_none() {
             return Err(
                 "chart legend position edits require a loaded XLSX/XLSM workbook".to_string(),
             );
@@ -668,7 +674,7 @@ impl Vm {
         if !matches!(position, "b" | "tr" | "r" | "l" | "t") {
             return Err("chart legend position must be one of b, tr, r, l, t".to_string());
         }
-        self.xl.chart_legend_position_edits.insert(
+        self.0.xl.chart_legend_position_edits.insert(
             chart_part.to_string(),
             ChartLegendPositionEdit {
                 position: position.to_string(),
@@ -689,7 +695,8 @@ impl Vm {
         if !(1..=48).contains(&style) {
             return Err("chart style must be in the range 1..=48".to_string());
         }
-        self.xl
+        self.0
+            .xl
             .chart_style_edits
             .insert(chart_part.to_string(), ChartStyleEdit { style });
         Ok(())
@@ -715,7 +722,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .chart_axis_title_edits
             .entry(chart_part.to_string())
             .or_default()
@@ -729,7 +737,7 @@ impl Vm {
         chart_part: &str,
         overlay: bool,
     ) -> Result<(), String> {
-        if self.xl.loaded_workbook_path.is_none() {
+        if self.0.xl.loaded_workbook_path.is_none() {
             return Err(
                 "chart legend overlay edits require a loaded XLSX/XLSM workbook".to_string(),
             );
@@ -737,7 +745,8 @@ impl Vm {
         if !(chart_part.starts_with("xl/charts/") && chart_part.ends_with(".xml")) {
             return Err("chart_part must be an xl/charts/*.xml path".to_string());
         }
-        self.xl
+        self.0
+            .xl
             .chart_legend_overlay_edits
             .insert(chart_part.to_string(), ChartLegendOverlayEdit { overlay });
         Ok(())
@@ -958,7 +967,7 @@ impl Vm {
             if sheet.chars().any(|c| c.is_control()) {
                 return Err("Pivot worksheet source sheet contains a control character".to_string());
             }
-            if !self.xl.sheets.contains_key(&sheet.to_lowercase()) {
+            if !self.0.xl.sheets.contains_key(&sheet.to_lowercase()) {
                 return Err(format!(
                     "Pivot worksheet source sheet '{}' not found",
                     sheet
@@ -973,7 +982,7 @@ impl Vm {
         {
             return Err("Pivot worksheet source ref must be a valid A1 range".to_string());
         }
-        self.xl.pivot_source_edits.insert(
+        self.0.xl.pivot_source_edits.insert(
             cache_part.to_string(),
             PivotWorksheetSourceEdit {
                 sheet: sheet.map(ToOwned::to_owned),
@@ -1000,6 +1009,7 @@ impl Vm {
             "cache_part must be an xl/pivotCache/*.xml path",
         )?;
         let edit = self
+            .0
             .xl
             .pivot_source_edits
             .entry(cache_part.to_string())
@@ -1037,6 +1047,7 @@ impl Vm {
             );
         }
         let edit = self
+            .0
             .xl
             .pivot_source_edits
             .entry(cache_part.to_string())
@@ -1073,7 +1084,8 @@ impl Vm {
         if to_row < from_row || to_col < from_col {
             return Err("drawing anchor end cell must not precede start cell".to_string());
         }
-        self.xl
+        self.0
+            .xl
             .drawing_anchor_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1108,7 +1120,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_name_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1135,7 +1148,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_description_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1160,7 +1174,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_title_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1187,7 +1202,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_text_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1215,7 +1231,8 @@ impl Vm {
                     .to_string(),
             );
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_text_run_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1234,7 +1251,8 @@ impl Vm {
             drawing_part,
             "drawing shape edits require a loaded XLSX/XLSM workbook",
         )?;
-        self.xl
+        self.0
+            .xl
             .drawing_shape_hidden_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1260,7 +1278,8 @@ impl Vm {
         if !(0..=359).contains(&degrees) {
             return Err("drawing shape rotation must be an integer in 0..=359 degrees".to_string());
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_rotation_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1284,7 +1303,8 @@ impl Vm {
         if flip_horizontal.is_none() && flip_vertical.is_none() {
             return Err("at least one drawing shape flip value is required".to_string());
         }
-        self.xl
+        self.0
+            .xl
             .drawing_shape_flip_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1317,7 +1337,8 @@ impl Vm {
         } else {
             color.to_ascii_uppercase()
         };
-        self.xl
+        self.0
+            .xl
             .drawing_shape_fill_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1351,7 +1372,8 @@ impl Vm {
         } else {
             color.to_ascii_uppercase()
         };
-        self.xl
+        self.0
+            .xl
             .drawing_shape_line_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1377,7 +1399,8 @@ impl Vm {
             );
         }
         let width_emu = (width_points * 12_700.0).round() as u32;
-        self.xl
+        self.0
+            .xl
             .drawing_shape_line_width_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1417,7 +1440,8 @@ impl Vm {
         else {
             return Err("drawing shape line dash is not a valid DrawingML preset dash".to_string());
         };
-        self.xl
+        self.0
+            .xl
             .drawing_shape_line_dash_edits
             .entry(drawing_part.to_string())
             .or_default()
@@ -1599,7 +1623,8 @@ impl Vm {
         else {
             return Err("drawing shape geometry is not a supported preset".to_string());
         };
-        self.xl
+        self.0
+            .xl
             .drawing_shape_geometry_edits
             .entry(drawing_part.to_string())
             .or_default()

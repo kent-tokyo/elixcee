@@ -3,7 +3,8 @@
 use super::*;
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn call_class_sub_expr(
+    #[doc(hidden)]
+    pub fn call_class_sub_expr(
         &mut self,
         id: u64,
         method: &str,
@@ -98,7 +99,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn call_class_func_expr(
+    #[doc(hidden)]
+    pub fn call_class_func_expr(
         &mut self,
         id: u64,
         method: &str,
@@ -163,7 +165,8 @@ impl<X: Backend> Engine<X> {
         result.map(|_| value)
     }
 
-    pub(super) fn call_class_object_func_expr(
+    #[doc(hidden)]
+    pub fn call_class_object_func_expr(
         &mut self,
         id: u64,
         method: &str,
@@ -245,7 +248,8 @@ impl<X: Backend> Engine<X> {
         Ok(value)
     }
 
-    pub(super) fn call_property_get_scalar(
+    #[doc(hidden)]
+    pub fn call_property_get_scalar(
         &mut self,
         id: u64,
         name: &str,
@@ -311,7 +315,8 @@ impl<X: Backend> Engine<X> {
         result.map(|_| value)
     }
 
-    pub(super) fn call_property_get_object(
+    #[doc(hidden)]
+    pub fn call_property_get_object(
         &mut self,
         id: u64,
         name: &str,
@@ -385,7 +390,8 @@ impl<X: Backend> Engine<X> {
         Ok(value)
     }
 
-    pub(super) fn call_property_let(
+    #[doc(hidden)]
+    pub fn call_property_let(
         &mut self,
         id: u64,
         name: &str,
@@ -459,7 +465,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn call_property_let_expr(
+    #[doc(hidden)]
+    pub fn call_property_let_expr(
         &mut self,
         id: u64,
         name: &str,
@@ -484,7 +491,8 @@ impl<X: Backend> Engine<X> {
         self.call_property_let(id, name, args, value, value_target, static_type)
     }
 
-    pub(super) fn call_property_set(
+    #[doc(hidden)]
+    pub fn call_property_set(
         &mut self,
         id: u64,
         name: &str,
@@ -563,7 +571,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn call_property_set_expr(
+    #[doc(hidden)]
+    pub fn call_property_set_expr(
         &mut self,
         id: u64,
         name: &str,
@@ -599,7 +608,8 @@ impl<X: Backend> Engine<X> {
         self.call_property_set(id, name, args, value, value_target, static_type)
     }
 
-    pub(super) fn validate_and_bind_implements(&mut self) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn validate_and_bind_implements(&mut self) -> Result<(), String> {
         let class_names: Vec<String> = self.vba.class_defs.keys().cloned().collect();
         for class_name in class_names {
             let implemented = self

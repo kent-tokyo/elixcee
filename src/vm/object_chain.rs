@@ -26,7 +26,7 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_nav(id, member, args);
         }
         match object {
@@ -326,6 +326,7 @@ impl Vm {
             other => return Err(format!("Range.End: unknown direction {}", other)),
         };
         let filled: BTreeSet<u32> = self
+            .0
             .xl
             .sheets
             .get(sheet)
@@ -374,7 +375,7 @@ impl Vm {
     /// `Range.CurrentRegion`: grows `start` while any cell touching its
     /// border (diagonals included) is filled.
     pub(super) fn current_region(&self, sheet: &str, start: Rect) -> Rect {
-        let Some(cells) = self.xl.sheets.get(sheet) else {
+        let Some(cells) = self.0.xl.sheets.get(sheet) else {
             return start;
         };
         let filled = |row: u32, col: u32| {
@@ -474,7 +475,7 @@ impl Vm {
     /// given one (at the end when neither is given), which becomes the
     /// active sheet, as in Excel.
     pub(super) fn sheets_add(&mut self, args: &[Expr]) -> Result<ObjectRef, String> {
-        let active = self.active_sheet.clone();
+        let active = self.0.active_sheet.clone();
         self.reject_host_structure_edit(&active, "adding a sheet")?;
         let mut before = None;
         let mut after = None;
@@ -501,6 +502,7 @@ impl Vm {
                         return Err(format!("Worksheets.Add: {} must be a Worksheet", slot));
                     };
                     let index = self
+                        .0
                         .xl
                         .sheet_order
                         .iter()
@@ -521,16 +523,16 @@ impl Vm {
                 other => return Err(format!("Worksheets.Add: unknown argument '{}'", other)),
             }
         }
-        let mut n = self.xl.sheets.len() + 1;
+        let mut n = self.0.xl.sheets.len() + 1;
         let mut name = format!("sheet{n}");
-        while self.xl.sheets.contains_key(&name) {
+        while self.0.xl.sheets.contains_key(&name) {
             n += 1;
             name = format!("sheet{n}");
         }
         // Excel names the new tab `SheetN`; the key stays lowercase.
         self.ensure_sheet_at(&format!("Sheet{n}"), before.or(after));
         self.assign_new_sheet_code_name(&name);
-        self.active_sheet = name.clone();
+        self.0.active_sheet = name.clone();
         Ok(ObjectRef::Worksheet(name))
     }
 
@@ -584,7 +586,7 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<Variant, String> {
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_value(id, member, args);
         }
         match object {
@@ -593,7 +595,7 @@ impl Vm {
                 "name" | "index" | "visible" | "codename" => {
                     self.eval_worksheet_property(&Vm::sheet_key_expr(&key), member)
                 }
-                "autofiltermode" => Ok(Variant::Boolean(self.xl.autofilters.contains_key(&key))),
+                "autofiltermode" => Ok(Variant::Boolean(self.0.xl.autofilters.contains_key(&key))),
                 "filtermode" => Ok(Variant::Boolean(self.worksheet_filter_mode(&key))),
                 _ if NAV_MEMBERS.contains(&member) => {
                     let next = self.worksheet_nav(key, member, args)?;
@@ -611,10 +613,7 @@ impl Vm {
                     return self.object_member_value(next, "", &[]);
                 }
                 if member.is_empty() {
-                    return Err(format!(
-                        "{} has no default value",
-                        range_rules::rule_type_name(&rule)
-                    ));
+                    return Err(format!("{} has no default value", rule_type_name(&rule)));
                 }
                 self.rule_member_value(rule, member)
             }
@@ -627,7 +626,7 @@ impl Vm {
                     // A table object's default value: its range's.
                     return Err(format!(
                         "{} has no default value; read .Range.Value",
-                        tables::table_type_name(&table)
+                        table_type_name(&table)
                     ));
                 }
                 self.table_member_value(table, member)
@@ -638,10 +637,7 @@ impl Vm {
                     return self.object_member_value(next, "", &[]);
                 }
                 if member.is_empty() {
-                    return Err(format!(
-                        "{} has no default value",
-                        range_sort::sort_type_name(&sort)
-                    ));
+                    return Err(format!("{} has no default value", sort_type_name(&sort)));
                 }
                 self.sort_member_value(sort, member)
             }
@@ -662,7 +658,7 @@ impl Vm {
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
         let cell = |vm: &Self| {
-            vm.xl
+            vm.0.xl
                 .sheets
                 .get(&range.sheet)
                 .and_then(|cells| cells.get(&(first.start_row, first.start_col)))
@@ -690,7 +686,7 @@ impl Vm {
             }
             "hasformula" => {
                 no_args(args, "Range.HasFormula")?;
-                let cells = self.xl.sheets.get(&range.sheet);
+                let cells = self.0.xl.sheets.get(&range.sheet);
                 let mut with = 0usize;
                 let total = range.cell_count();
                 for area in &range.areas {
@@ -804,12 +800,14 @@ impl Vm {
     }
 
     pub(super) fn range_number_format(&self, sheet: &str, row: u32, col: u32) -> Option<String> {
-        self.xl
+        self.0
+            .xl
             .pending_number_formats
             .get(sheet)
             .and_then(|formats| formats.get(&(row, col)))
             .or_else(|| {
-                self.xl
+                self.0
+                    .xl
                     .cell_number_formats
                     .get(sheet)
                     .and_then(|formats| formats.get(&(row, col)))
@@ -826,8 +824,8 @@ impl Vm {
         value: &Expr,
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
-        if let Some(id) = host_object::host_id(&object) {
-            let value = host_object::HostValue::Value(self.eval_expr(value)?);
+        if let Some(id) = host_id(&object) {
+            let value = elixcee_vba::vm::HostValue::Value(self.eval_expr(value)?);
             return self.host_set(id, property, &[], value);
         }
         match object {
@@ -907,7 +905,7 @@ impl Vm {
         args: &[Expr],
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_call(id, method, args);
         }
         let range = match object {
@@ -972,7 +970,7 @@ impl Vm {
                         })?;
                     }
                 }
-                self.xl.clipboard = None;
+                self.0.xl.clipboard = None;
                 Ok(())
             }
             "copy" => {
@@ -1120,7 +1118,7 @@ impl Vm {
         // A method the statement parser hands straight back to
         // `range_object_method` would recurse until the stack overflows.
         let running = format!("{TEMP_PREFIX}running {rest}");
-        if self.variables.contains_key(&running) {
+        if self.0.variables.contains_key(&running) {
             let method = rest.split(' ').next().unwrap_or(rest);
             return Err(format!("Range method '{method}' is not implemented"));
         }
@@ -1129,7 +1127,7 @@ impl Vm {
         let names: Vec<String> = bindings.iter().map(|(name, _)| name.clone()).collect();
         let previous: Vec<Option<Variant>> = bindings
             .into_iter()
-            .map(|(name, value)| self.variables.insert(name, value))
+            .map(|(name, value)| self.0.variables.insert(name, value))
             .collect();
         let result = self.with_active_sheet(&range.sheet, |vm| {
             body.iter()
@@ -1138,10 +1136,10 @@ impl Vm {
         for (name, previous) in names.into_iter().zip(previous) {
             match previous {
                 Some(value) => {
-                    self.variables.insert(name, value);
+                    self.0.variables.insert(name, value);
                 }
                 None => {
-                    self.variables.remove(&name);
+                    self.0.variables.remove(&name);
                 }
             }
         }
@@ -1154,12 +1152,12 @@ impl Vm {
         sheet: &str,
         f: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
-        if self.active_sheet == sheet {
+        if self.0.active_sheet == sheet {
             return f(self);
         }
-        let previous = std::mem::replace(&mut self.active_sheet, sheet.to_string());
+        let previous = std::mem::replace(&mut self.0.active_sheet, sheet.to_string());
         let result = f(self);
-        self.active_sheet = previous;
+        self.0.active_sheet = previous;
         result
     }
 
@@ -1184,7 +1182,7 @@ impl Vm {
                 self.eval_object_expr(&ObjectExpr::RangeLit(addr))
             }
             Expr::CellRead { row, col } => {
-                let sheet = self.active_sheet.clone();
+                let sheet = self.0.active_sheet.clone();
                 self.worksheet_nav(sheet, "cells", &[(**row).clone(), (**col).clone()])
             }
             Expr::SheetRangeRead { sheet, addr } => {

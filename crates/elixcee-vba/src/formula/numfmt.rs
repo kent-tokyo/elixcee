@@ -239,7 +239,7 @@ const ERA_START_YEARS: [i32; 5] = [2019, 1989, 1926, 1912, 1868];
 
 /// Whether `code` formats numbers as dates or times (its first section has
 /// a date or time part), the way Excel decides a cell holds a date.
-pub(crate) fn is_date_format(code: &str) -> bool {
+pub fn is_date_format(code: &str) -> bool {
     split_sections(code)
         .first()
         .and_then(|section| parse_section(section, FormulaLocale::EnUs))
@@ -247,7 +247,7 @@ pub(crate) fn is_date_format(code: &str) -> bool {
 }
 
 /// Format `n` with an Excel number-format code.
-pub(crate) fn format_number(n: f64, code: &str) -> String {
+pub fn format_number(n: f64, code: &str) -> String {
     NumberFormat::parse(code, FormulaLocale::EnUs)
         .and_then(|format| format.number(n))
         .unwrap_or_else(|| "#".repeat(8))
@@ -257,15 +257,15 @@ pub(crate) fn format_number(n: f64, code: &str) -> String {
 const MAX_DATE_SERIAL: f64 = 2_958_466.0;
 
 /// Format text with an Excel number-format code.
-pub(crate) fn format_text(text: &str, code: &str) -> String {
+pub fn format_text(text: &str, code: &str) -> String {
     NumberFormat::parse(code, FormulaLocale::EnUs)
         .map_or_else(|| text.to_string(), |format| format.text(text))
 }
 
-pub(crate) struct NumberFormat(Vec<Section>);
+pub struct NumberFormat(Vec<Section>);
 
 impl NumberFormat {
-    pub(crate) fn parse(code: &str, language: FormulaLocale) -> Option<Self> {
+    pub fn parse(code: &str, language: FormulaLocale) -> Option<Self> {
         split_sections(code)
             .iter()
             .map(|section| parse_section(section, language))
@@ -274,7 +274,7 @@ impl NumberFormat {
     }
 
     /// Returns `None` if a date/time section gets an out-of-range serial.
-    pub(crate) fn number(&self, n: f64) -> Option<String> {
+    pub fn number(&self, n: f64) -> Option<String> {
         let (section, value, show_minus) = choose_section(&self.0, n);
         if is_date_time(&section.toks) {
             let serial = if show_minus { -value } else { value };
@@ -286,7 +286,7 @@ impl NumberFormat {
     }
 
     /// Only a section containing `@` (or the fourth section) formats text.
-    pub(crate) fn text(&self, text: &str) -> String {
+    pub fn text(&self, text: &str) -> String {
         let section = self
             .0
             .get(3)
@@ -1373,7 +1373,7 @@ fn render_date_time(section: &Section, serial: f64) -> String {
 
 /// Excel's `General` format: up to 11 characters, switching to scientific
 /// notation for very large or small magnitudes.
-pub(crate) fn general(n: f64) -> String {
+pub fn general(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
@@ -1532,7 +1532,8 @@ mod tests {
     /// (docs/measurements/excel-mac-locale-names-2026-12-16.json).
     #[test]
     fn european_locales_match_excel() {
-        let doc = include_str!("../../docs/measurements/excel-mac-locale-names-2026-12-16.json");
+        let doc =
+            include_str!("../../../../docs/measurements/excel-mac-locale-names-2026-12-16.json");
         // Each locale is one line of the file: `"40E": {"a": "...", ...}`.
         let mut checked = 0;
         for line in doc.lines().filter(|l| l.contains("\"g\": \"1,234.50\"")) {

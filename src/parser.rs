@@ -10,4 +10,3 @@ pub use elixcee_vba::parser::{
 };
 
 // Shared with the runtime; not part of the public API.
-pub(crate) use elixcee_vba::parser::{normalize_range_span, range_addr_part};

@@ -4,7 +4,8 @@ use super::*;
 
 impl<X: Backend> Engine<X> {
     /// `d.Count`, `d.Keys`, `d.Items` as values.
-    pub(super) fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
         let dictionary = self.vba.dictionaries.get(&id).ok_or(OBJECT_NOT_SET)?;
         match member {
             "count" => Ok(Variant::Integer(dictionary.entries.len() as i64)),
@@ -32,7 +33,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn collection_target_id(&self, target: &CollectionTarget) -> Result<u64, String> {
+    #[doc(hidden)]
+    pub fn collection_target_id(&self, target: &CollectionTarget) -> Result<u64, String> {
         match target {
             CollectionTarget::Variable(var) => self.collection_id(var),
             CollectionTarget::CurrentWith => match self.current_with()? {
@@ -42,10 +44,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn dictionary_target_id(
-        &self,
-        target: &CollectionTarget,
-    ) -> Result<Option<u64>, String> {
+    #[doc(hidden)]
+    pub fn dictionary_target_id(&self, target: &CollectionTarget) -> Result<Option<u64>, String> {
         match target {
             CollectionTarget::Variable(name) => Ok(match self.object_variable_ref(name) {
                 Some(ObjectRef::Dictionary(id)) => Some(id),
@@ -59,10 +59,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn collection_target_static_type(
-        &self,
-        target: &CollectionTarget,
-    ) -> Option<String> {
+    #[doc(hidden)]
+    pub fn collection_target_static_type(&self, target: &CollectionTarget) -> Option<String> {
         match target {
             CollectionTarget::Variable(name) => self
                 .vba
@@ -80,7 +78,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn new_object_array(
+    #[doc(hidden)]
+    pub fn new_object_array(
         &self,
         bounds: Vec<ArrayBound>,
         class_name: String,
@@ -105,11 +104,8 @@ impl<X: Backend> Engine<X> {
         })
     }
 
-    pub(super) fn object_array_item(
-        &mut self,
-        name: &str,
-        indices: &[Expr],
-    ) -> Result<ObjectRef, String> {
+    #[doc(hidden)]
+    pub fn object_array_item(&mut self, name: &str, indices: &[Expr]) -> Result<ObjectRef, String> {
         let indices = self.eval_array_indices(indices)?;
         let array = self
             .vba
@@ -120,7 +116,8 @@ impl<X: Backend> Engine<X> {
         Ok(array.elements[index].clone())
     }
 
-    pub(super) fn collection_target_class_id(
+    #[doc(hidden)]
+    pub fn collection_target_class_id(
         &self,
         target: &CollectionTarget,
     ) -> Result<Option<u64>, String> {
@@ -141,7 +138,8 @@ impl<X: Backend> Engine<X> {
 
     /// Resolves VBA Collection's 1-based numeric index or case-insensitive
     /// string key to the backing vector position.
-    pub(super) fn collection_position(&self, id: u64, index: &Variant) -> Result<usize, String> {
+    #[doc(hidden)]
+    pub fn collection_position(&self, id: u64, index: &Variant) -> Result<usize, String> {
         let collection = self
             .vba
             .collections
@@ -161,11 +159,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn collection_value(
-        &self,
-        id: u64,
-        index: &Variant,
-    ) -> Result<CollectionValue, String> {
+    #[doc(hidden)]
+    pub fn collection_value(&self, id: u64, index: &Variant) -> Result<CollectionValue, String> {
         let position = self.collection_position(id, index)?;
         self.vba
             .collections
@@ -175,18 +170,16 @@ impl<X: Backend> Engine<X> {
             .ok_or_else(|| COLLECTION_INVALID_INDEX.to_string())
     }
 
-    pub(super) fn collection_scalar_value(
-        &self,
-        id: u64,
-        index: &Variant,
-    ) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn collection_scalar_value(&self, id: u64, index: &Variant) -> Result<Variant, String> {
         match self.collection_value(id, index)? {
             CollectionValue::Scalar(value) => Ok(value),
             CollectionValue::Object(_) => Err("Object required Set assignment".to_string()),
         }
     }
 
-    pub(super) fn dictionary_id(&self, var: &str) -> Result<u64, String> {
+    #[doc(hidden)]
+    pub fn dictionary_id(&self, var: &str) -> Result<u64, String> {
         match self.object_variable_ref(var).as_ref() {
             Some(ObjectRef::Dictionary(id)) => Ok(*id),
             Some(_) => Err(format!("'{}' is not a Dictionary object variable", var)),
@@ -194,7 +187,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn dictionary_key(value: Variant, compare_mode: i64) -> Result<String, String> {
+    #[doc(hidden)]
+    pub fn dictionary_key(value: Variant, compare_mode: i64) -> Result<String, String> {
         let (kind, key) = match value {
             Variant::Str(key) => ("s", key.into()),
             Variant::Integer(value) => ("i", value.to_string()),
@@ -217,17 +211,15 @@ impl<X: Backend> Engine<X> {
         Ok(format!("{kind}:{key}"))
     }
 
-    pub(super) fn dictionary_display_key(key: &str) -> String {
+    #[doc(hidden)]
+    pub fn dictionary_display_key(key: &str) -> String {
         key.split_once(':')
             .map(|(_, value)| value.to_string())
             .unwrap_or_else(|| key.to_string())
     }
 
-    pub(super) fn dictionary_value(
-        &self,
-        id: u64,
-        key: &Variant,
-    ) -> Result<CollectionValue, String> {
+    #[doc(hidden)]
+    pub fn dictionary_value(&self, id: u64, key: &Variant) -> Result<CollectionValue, String> {
         let dictionary = self
             .vba
             .dictionaries
@@ -241,7 +233,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `d(key) = v` / `d.Item(key) = v`: update or add.
-    pub(super) fn dictionary_set(
+    #[doc(hidden)]
+    pub fn dictionary_set(
         &mut self,
         id: u64,
         key_value: Variant,
@@ -291,11 +284,8 @@ impl<X: Backend> Engine<X> {
     /// `d(key)` / `d.Item(key)` read. A key that isn't there is added with
     /// an Empty value, as Scripting.Dictionary does, so the common
     /// `d(k) = d(k) + x` running-total idiom works.
-    pub(super) fn dictionary_scalar_value(
-        &mut self,
-        id: u64,
-        key: &Variant,
-    ) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn dictionary_scalar_value(&mut self, id: u64, key: &Variant) -> Result<Variant, String> {
         let dictionary = self
             .vba
             .dictionaries
@@ -315,11 +305,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn collection_object_value(
-        &self,
-        id: u64,
-        index: &Variant,
-    ) -> Result<ObjectRef, String> {
+    #[doc(hidden)]
+    pub fn collection_object_value(&self, id: u64, index: &Variant) -> Result<ObjectRef, String> {
         match self.collection_value(id, index)? {
             CollectionValue::Object(ObjectRef::Nothing) => Err(OBJECT_NOT_SET.to_string()),
             CollectionValue::Object(reference) => Ok(reference),
@@ -331,7 +318,8 @@ impl<X: Backend> Engine<X> {
     /// expression, but a bare Set-assigned object variable or another
     /// Collection item keeps object identity instead of being coerced to a
     /// scalar Variant.
-    pub(super) fn eval_collection_value(&mut self, expr: &Expr) -> Result<CollectionValue, String> {
+    #[doc(hidden)]
+    pub fn eval_collection_value(&mut self, expr: &Expr) -> Result<CollectionValue, String> {
         if let Expr::Var(name) = expr
             && let Some(reference) = self.object_variable_ref(name)
         {
@@ -363,7 +351,8 @@ impl<X: Backend> Engine<X> {
         Ok(CollectionValue::Scalar(self.eval_expr(expr)?))
     }
 
-    pub(super) fn collection_key(value: Variant) -> Result<String, String> {
+    #[doc(hidden)]
+    pub fn collection_key(value: Variant) -> Result<String, String> {
         let key = match value {
             Variant::Str(value) => value,
             other => vba_to_str(&other).into(),
@@ -374,7 +363,8 @@ impl<X: Backend> Engine<X> {
         Ok(key.into())
     }
 
-    pub(super) fn check_collection_capacity(&self, current_len: usize) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn check_collection_capacity(&self, current_len: usize) -> Result<(), String> {
         if let Some(limit) = self.max_array_elements
             && current_len >= limit
         {
@@ -391,11 +381,8 @@ impl<X: Backend> Engine<X> {
     /// or class instance not reachable from a variable, active execution
     /// root, or reachable Collection. Graph reachability handles aliases
     /// and Collection cycles.
-    pub(super) fn assign_object_variable(
-        &mut self,
-        var: String,
-        value: ObjectRef,
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn assign_object_variable(&mut self, var: String, value: ObjectRef) -> Result<(), String> {
         let declared_type = self
             .vba
             .object_variable_types
@@ -432,7 +419,8 @@ impl<X: Backend> Engine<X> {
     /// procedure is running (the entry point of a run, or an event fired
     /// from the host API) keeps using the top-level maps. Returns whether a
     /// frame was entered, to be handed back to `leave_local_frame`.
-    pub(super) fn enter_local_frame(&mut self) -> bool {
+    #[doc(hidden)]
+    pub fn enter_local_frame(&mut self) -> bool {
         if self.vba.call_stack.is_empty() {
             return false;
         }
@@ -443,13 +431,15 @@ impl<X: Backend> Engine<X> {
 
     /// Ends the scope opened by `enter_local_frame`, dropping the callee's
     /// locals and restoring the caller's.
-    pub(super) fn leave_local_frame(&mut self, entered: bool) {
+    #[doc(hidden)]
+    pub fn leave_local_frame(&mut self, entered: bool) {
         if entered && let Some(caller) = self.vba.suspended_frames.pop() {
             self.replace_local_frame(caller);
         }
     }
 
-    pub(super) fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
+    #[doc(hidden)]
+    pub fn replace_local_frame(&mut self, frame: LocalFrame) -> LocalFrame {
         LocalFrame {
             variables: std::mem::replace(&mut self.variables, frame.variables),
             currency_locals: std::mem::replace(
@@ -471,7 +461,8 @@ impl<X: Backend> Engine<X> {
     /// Runs `f` against the calling procedure's locals. ByRef parameters
     /// name lvalues in the caller's scope, so alias reads and write-through
     /// during a call resolve there rather than in the callee's own frame.
-    pub(super) fn with_caller_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    #[doc(hidden)]
+    pub fn with_caller_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let Some(caller) = self.vba.suspended_frames.pop() else {
             return f(self);
         };
@@ -488,7 +479,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn reclaim_unreachable_collections(&mut self) {
+    #[doc(hidden)]
+    pub fn reclaim_unreachable_collections(&mut self) {
         if self.vba.gc_running {
             return;
         }
@@ -617,7 +609,8 @@ impl<X: Backend> Engine<X> {
             .retain(|id| self.vba.class_instances.contains_key(id));
     }
 
-    pub(super) fn run_collection_for_each(
+    #[doc(hidden)]
+    pub fn run_collection_for_each(
         &mut self,
         var: &str,
         id: u64,
@@ -677,7 +670,8 @@ impl<X: Backend> Engine<X> {
     /// Iterate over a Dictionary's start-of-iteration value snapshot. The
     /// snapshot keeps additions/removals in the body from changing the set
     /// of values being visited, while object-valued items retain identity.
-    pub(super) fn run_dictionary_for_each(
+    #[doc(hidden)]
+    pub fn run_dictionary_for_each(
         &mut self,
         var: &str,
         values: Vec<CollectionValue>,

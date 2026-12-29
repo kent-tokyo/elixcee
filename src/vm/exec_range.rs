@@ -6,14 +6,16 @@ impl Vm {
     pub(super) fn exec_range_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::RangeName { addr, name } => {
-                self.named_ranges.insert(name.to_lowercase(), addr.clone());
+                self.0
+                    .named_ranges
+                    .insert(name.to_lowercase(), addr.clone());
             }
             Stmt::RangeWrite {
                 addr,
                 is_formula,
                 value,
             } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
@@ -28,7 +30,7 @@ impl Vm {
                         end_row: r2,
                         end_col: c2,
                     })?;
-                    self.xl.auto_event_suppression_depth += 1;
+                    self.0.xl.auto_event_suppression_depth += 1;
                     let result = self.fill_formula(
                         Rect {
                             start_row: r1,
@@ -38,7 +40,7 @@ impl Vm {
                         },
                         &s,
                     );
-                    self.xl.auto_event_suppression_depth -= 1;
+                    self.0.xl.auto_event_suppression_depth -= 1;
                     result?;
                     self.dispatch_worksheet_change_after_range_write(
                         &active,
@@ -50,7 +52,7 @@ impl Vm {
                         },
                     )?;
                 } else {
-                    let sheet = self.active_sheet.clone();
+                    let sheet = self.0.active_sheet.clone();
                     self.set_scalar_range_on_sheet(
                         &sheet,
                         Rect {
@@ -70,7 +72,7 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeClear: invalid address '{}'", addr))?;
-                let sheet = self.active_sheet.clone();
+                let sheet = self.0.active_sheet.clone();
                 self.clear_range_on_sheet(
                     &sheet,
                     Rect {
@@ -88,7 +90,7 @@ impl Vm {
                 col_off,
                 value,
             } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 let v = self.eval_expr(value)?;
                 let (base_r, base_c) = parse_cell_addr(addr)
@@ -106,7 +108,7 @@ impl Vm {
                 self.set_cell_value_on_sheet(&active, row as u32, col as u32, v)?;
             }
             Stmt::RangeDelete { addr, axis } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 // `Range("A:C")` / `Range("2:3")` -- a whole-column/-row address
                 // names its own axis, whatever qualifier came with it.
@@ -122,7 +124,7 @@ impl Vm {
                 }
             }
             Stmt::RangeInsert { addr, axis } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 if let Some((axis, start, count)) = parse_whole_line_spec(addr) {
                     return self.delete_or_insert_lines(axis, start, count, false);
@@ -136,13 +138,13 @@ impl Vm {
                 }
             }
             Stmt::RowColDelete { axis, index } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 let (start, count) = self.resolve_row_col_index(*axis, index, "RowColDelete")?;
                 return self.delete_or_insert_lines(*axis, start, count, true);
             }
             Stmt::RowColInsert { axis, index } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.check_sheet_not_protected(&active, &active)?;
                 let (start, count) = self.resolve_row_col_index(*axis, index, "RowColInsert")?;
                 return self.delete_or_insert_lines(*axis, start, count, false);
@@ -155,7 +157,7 @@ impl Vm {
             } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
                 self.check_strict_sheet_exists(&display, &key)?;
-                if !self.xl.sheets.contains_key(&key) {
+                if !self.0.xl.sheets.contains_key(&key) {
                     return Err(format!("Sheets(\"{}\"): no such sheet", display));
                 }
                 self.check_sheet_not_protected(&key, &display)?;
@@ -172,7 +174,7 @@ impl Vm {
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeSort: invalid address '{}'", addr))?;
                 let range = RangeRef::single(
-                    self.active_sheet.clone(),
+                    self.0.active_sheet.clone(),
                     Rect {
                         start_row: r1,
                         start_col: c1,
@@ -183,7 +185,7 @@ impl Vm {
                 self.range_sort(range, args)?;
             }
             Stmt::RangeAutoFilter { addr, args } => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeAutoFilter: invalid address '{}'", addr))?;
@@ -204,7 +206,7 @@ impl Vm {
                     .ok_or_else(|| format!("RangeCopy: invalid source range '{}'", src))?;
                 // `resolve_multi_area_addr` never returns `Some(vec![])` — every
                 // comma-separated piece (at least 1) must itself parse.
-                let sheet = self.active_sheet.clone();
+                let sheet = self.0.active_sheet.clone();
                 self.copy_areas_to_clipboard(sheet, areas, src.clone());
                 if let Some(dst_addr) = dst {
                     self.do_paste(dst_addr, PasteOptions::default())?;
@@ -229,13 +231,13 @@ impl Vm {
             Stmt::SheetRangePaste { sheet, dest_addr } => {
                 let (key, display) = self.resolve_sheet_expr(sheet)?;
                 self.check_strict_sheet_exists(&display, &key)?;
-                let prev = self.active_sheet.clone();
-                if !self.strict_resolution {
+                let prev = self.0.active_sheet.clone();
+                if !self.0.strict_resolution {
                     self.ensure_sheet(&key);
                 }
-                self.active_sheet = key;
+                self.0.active_sheet = key;
                 let result = self.do_paste(dest_addr, PasteOptions::default());
-                self.active_sheet = prev;
+                self.0.active_sheet = prev;
                 result?;
             }
             _ => unreachable!("not a range statement"),

@@ -16,12 +16,12 @@ impl Vm {
     /// or none of those hidden rows/columns actually overlap the copied
     /// range.
     pub fn hidden_cells_observation(&self) -> Option<HiddenCellsObservation> {
-        let clip = self.xl.clipboard.as_ref()?;
+        let clip = self.0.xl.clipboard.as_ref()?;
         if clip.areas.len() != 1 {
             return None;
         }
         let rect = clip.areas[0];
-        let visibility = self.xl.sheet_visibility.get(&clip.src_sheet)?;
+        let visibility = self.0.xl.sheet_visibility.get(&clip.src_sheet)?;
 
         let hidden_rows: Vec<Interval> = visibility
             .hidden_rows
@@ -91,13 +91,13 @@ impl Vm {
         path: &str,
         options: &reader::ReadOptions,
     ) -> Result<Vec<String>, String> {
-        self.xl.loaded_workbook_name = std::path::Path::new(path)
+        self.0.xl.loaded_workbook_name = std::path::Path::new(path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string());
-        self.xl.loaded_workbook_path = Some(path.to_string());
-        self.xl.loaded_sheet_shells.clear();
-        self.xl.sheet_code_names_loaded = false;
-        self.xl.external_links_policy = options.external_links;
+        self.0.xl.loaded_workbook_path = Some(path.to_string());
+        self.0.xl.loaded_sheet_shells.clear();
+        self.0.xl.sheet_code_names_loaded = false;
+        self.0.xl.external_links_policy = options.external_links;
         let workbook = reader::read_workbook_for_vm(path, options).map_err(|error| {
             if error.starts_with("unsupported input extension") {
                 error
@@ -107,12 +107,12 @@ impl Vm {
         })?;
         let (sheets, date1904, defined_names) =
             (workbook.sheets, workbook.date1904, workbook.defined_names);
-        self.xl.loaded_sheet_shells = workbook.sheet_shells;
+        self.0.xl.loaded_sheet_shells = workbook.sheet_shells;
         self.set_loaded_outlines(workbook.sheet_outlines);
         if sheets.is_empty() {
             return Err("workbook has no sheets".to_string());
         }
-        self.xl.workbook_date1904 = date1904;
+        self.0.xl.workbook_date1904 = date1904;
         let names = self.populate_from_loaded(sheets);
         self.set_loaded_rich_strings(workbook.sheet_rich_strings);
         self.set_loaded_opaque_errors(workbook.opaque_errors);
@@ -121,8 +121,8 @@ impl Vm {
             self.queue_loaded_number_formats_for_save();
         }
         if reader::lacks_ooxml_parts(path) {
-            self.xl.binary_source_defined_names = defined_names.clone();
-            self.xl.binary_source_sheet_order = self.xl.sheet_order.clone();
+            self.0.xl.binary_source_defined_names = defined_names.clone();
+            self.0.xl.binary_source_sheet_order = self.0.xl.sheet_order.clone();
         }
         self.load_simple_defined_names_from_decls(&defined_names)?;
         if reader::lacks_cached_values(path) {
@@ -137,7 +137,7 @@ impl Vm {
         sheets: Vec<(String, std::collections::HashSet<(u32, u32)>)>,
     ) {
         for (key, positions) in sheets {
-            if let Some(cells) = self.xl.sheets.get_mut(&key) {
+            if let Some(cells) = self.0.xl.sheets.get_mut(&key) {
                 cells.implicit_intersection = true;
                 cells.array_formulas = positions;
             }
@@ -146,7 +146,7 @@ impl Vm {
 
     pub(crate) fn set_loaded_opaque_errors(&mut self, sheets: reader::SheetErrorCells) {
         for (key, positions) in sheets {
-            if let Some(cells) = self.xl.sheets.get_mut(&key) {
+            if let Some(cells) = self.0.xl.sheets.get_mut(&key) {
                 cells.opaque_errors = positions;
             }
         }
@@ -154,7 +154,7 @@ impl Vm {
 
     #[cfg(feature = "python")]
     pub(crate) fn opaque_error_cells(&self, sheet: &str) -> Vec<(u32, u32)> {
-        self.xl.sheets.get(sheet).map_or_else(Vec::new, |cells| {
+        self.0.xl.sheets.get(sheet).map_or_else(Vec::new, |cells| {
             cells.opaque_errors.iter().copied().collect()
         })
     }
@@ -163,7 +163,7 @@ impl Vm {
     /// openpyxl stores a string that names one.
     #[cfg(feature = "python")]
     pub(crate) fn mark_error_cell(&mut self, sheet: &str, position: (u32, u32)) {
-        if let Some(cells) = self.xl.sheets.get_mut(sheet) {
+        if let Some(cells) = self.0.xl.sheets.get_mut(sheet) {
             cells.opaque_errors.insert(position);
         }
     }
@@ -171,12 +171,12 @@ impl Vm {
     /// Whether the loaded workbook declares Excel's 1904 date system.
     /// `false` is the default for new VMs and 1900-system workbooks.
     pub fn workbook_date1904(&self) -> bool {
-        self.xl.workbook_date1904
+        self.0.xl.workbook_date1904
     }
 
     #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) fn set_workbook_date1904(&mut self, value: bool) {
-        self.xl.workbook_date1904 = value;
+        self.0.xl.workbook_date1904 = value;
     }
 
     /// Import the deliberately small, address-only subset of OOXML defined
@@ -185,12 +185,12 @@ impl Vm {
     /// `defined_names()` but are not silently converted into a wrong address.
     #[allow(dead_code)]
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
-        self.xl.loaded_named_ranges.clear();
-        self.xl.scoped_named_ranges.clear();
+        self.0.xl.loaded_named_ranges.clear();
+        self.0.xl.scoped_named_ranges.clear();
         if reader::lacks_ooxml_parts(path) {
             let declarations = reader::binary_defined_names(path)?;
-            self.xl.binary_source_defined_names = declarations.clone();
-            self.xl.binary_source_sheet_order = self.xl.sheet_order.clone();
+            self.0.xl.binary_source_defined_names = declarations.clone();
+            self.0.xl.binary_source_sheet_order = self.0.xl.sheet_order.clone();
             return self.load_simple_defined_names_from_decls(&declarations);
         }
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
@@ -216,13 +216,13 @@ impl Vm {
         &mut self,
         declarations: &[reader::XlsxDefinedName],
     ) -> Result<(), String> {
-        self.xl.loaded_named_ranges.clear();
-        self.xl.scoped_named_ranges.clear();
-        self.xl.loaded_local_names = declarations
+        self.0.xl.loaded_named_ranges.clear();
+        self.0.xl.scoped_named_ranges.clear();
+        self.0.xl.loaded_local_names = declarations
             .iter()
             .filter(|decl| !decl.name.starts_with("_xlnm."))
             .filter_map(|decl| {
-                let sheet = self.xl.sheet_order.get(decl.local_sheet_id?)?;
+                let sheet = self.0.xl.sheet_order.get(decl.local_sheet_id?)?;
                 Some((sheet.clone(), decl.name.clone(), decl.raw_text.clone()))
             })
             .collect();
@@ -254,16 +254,18 @@ impl Vm {
                 continue;
             }
             if let Some(local_sheet_id) = decl.local_sheet_id {
-                let Some(sheet) = self.xl.sheet_order.get(local_sheet_id) else {
+                let Some(sheet) = self.0.xl.sheet_order.get(local_sheet_id) else {
                     continue;
                 };
-                self.xl
+                self.0
+                    .xl
                     .scoped_named_ranges
                     .entry(sheet.clone())
                     .or_default()
                     .insert(name, address.to_string());
             } else {
-                self.xl
+                self.0
+                    .xl
                     .loaded_named_ranges
                     .insert(name, address.to_string());
             }
@@ -308,10 +310,10 @@ impl Vm {
     /// readable.
     pub fn defined_names(&self) -> Result<HashMap<String, String>, String> {
         let mut names = self.loaded_defined_names()?;
-        for removed in &self.xl.removed_names {
+        for removed in &self.0.xl.removed_names {
             names.retain(|name, _| !name.eq_ignore_ascii_case(&removed.name));
         }
-        for added in &self.xl.added_names {
+        for added in &self.0.xl.added_names {
             names.retain(|name, _| !name.eq_ignore_ascii_case(&added.name));
             names.insert(added.name.clone(), added.refers_to.clone());
         }
@@ -322,6 +324,7 @@ impl Vm {
     #[cfg(feature = "python")]
     pub(crate) fn local_defined_names(&self, sheet: &str) -> HashMap<String, String> {
         let mut names: HashMap<String, String> = self
+            .0
             .xl
             .loaded_local_names
             .iter()
@@ -329,10 +332,10 @@ impl Vm {
             .map(|(_, name, text)| (name.clone(), text.clone()))
             .collect();
         let here = |n: &&page_setup::AddedName| n.local_sheet.as_deref() == Some(sheet);
-        for removed in self.xl.removed_names.iter().filter(here) {
+        for removed in self.0.xl.removed_names.iter().filter(here) {
             names.retain(|name, _| !name.eq_ignore_ascii_case(&removed.name));
         }
-        for added in self.xl.added_names.iter().filter(here) {
+        for added in self.0.xl.added_names.iter().filter(here) {
             names.retain(|name, _| !name.eq_ignore_ascii_case(&added.name));
             names.insert(added.name.clone(), added.refers_to.clone());
         }
@@ -340,7 +343,7 @@ impl Vm {
     }
 
     pub(super) fn loaded_defined_names(&self) -> Result<HashMap<String, String>, String> {
-        let Some(path) = self.xl.loaded_workbook_path.as_deref() else {
+        let Some(path) = self.0.xl.loaded_workbook_path.as_deref() else {
             return Ok(HashMap::new());
         };
         let Some(bytes) = reader::read_raw_zip_entry_if_present(path, "xl/workbook.xml")
@@ -382,16 +385,16 @@ impl Vm {
         &mut self,
         sheets: Vec<(WorkbookSheet, Option<reader::CellList>)>,
     ) -> Vec<String> {
-        self.xl.sheets.clear();
-        self.xl.sheet_order.clear();
-        self.xl.next_append_rows.clear();
-        self.xl.formula_ast_cache.clear();
-        self.xl.loaded_named_ranges.clear();
-        self.xl.scoped_named_ranges.clear();
+        self.0.xl.sheets.clear();
+        self.0.xl.sheet_order.clear();
+        self.0.xl.next_append_rows.clear();
+        self.0.xl.formula_ast_cache.clear();
+        self.0.xl.loaded_named_ranges.clear();
+        self.0.xl.scoped_named_ranges.clear();
         let mut names = Vec::with_capacity(sheets.len());
         for (mut sheet_data, cell_list) in sheets {
             self.ensure_sheet(&sheet_data.name);
-            let prev = self.active_sheet.clone();
+            let prev = self.0.active_sheet.clone();
             // Lowercased, matching `active_sheet`'s documented invariant —
             // `ensure_sheet` already lowercases the stored key, so leaving
             // this un-lowercased (as the pre-extraction code did) meant
@@ -400,10 +403,11 @@ impl Vm {
             // confirmed via a hand-crafted .xlsx with a sheet named "Input"
             // that panicked with "active sheet must exist" before this fix).
             let key = sheet_data.name.to_lowercase();
-            self.active_sheet = key.clone();
+            self.0.active_sheet = key.clone();
             let mut formulas = std::mem::take(&mut sheet_data.formulas);
             let source_cells = std::mem::take(&mut sheet_data.cells);
             let target_cells = self
+                .0
                 .xl
                 .sheets
                 .get_mut(&key)
@@ -464,24 +468,27 @@ impl Vm {
                     },
                 );
             }
-            self.active_sheet = prev;
+            self.0.active_sheet = prev;
             if !sheet_data.merged_ranges.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .merged_ranges
                     .insert(key.clone(), sheet_data.merged_ranges);
             }
             if !sheet_data.raw_style_indices.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .cell_style_indices
                     .insert(key.clone(), sheet_data.raw_style_indices);
             }
             if !sheet_data.cell_number_formats.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .cell_number_formats
                     .insert(key.clone(), sheet_data.cell_number_formats);
             }
             if !sheet_data.hidden_rows.is_empty() || !sheet_data.hidden_columns.is_empty() {
-                self.xl.sheet_visibility.insert(
+                self.0.xl.sheet_visibility.insert(
                     key.clone(),
                     SheetVisibility {
                         hidden_rows: sheet_data
@@ -499,48 +506,55 @@ impl Vm {
             }
             let state = SheetState::from_attr(sheet_data.sheet_state.as_deref());
             if state != SheetState::Visible {
-                self.xl.sheet_states.insert(key.clone(), state);
+                self.0.xl.sheet_states.insert(key.clone(), state);
             }
             if !sheet_data.row_heights.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .row_heights
                     .insert(key.clone(), sheet_data.row_heights);
             }
             if !sheet_data.column_widths.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .column_widths
                     .insert(key.clone(), sheet_data.column_widths);
             }
             if !sheet_data.row_styles.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .row_styles
                     .insert(key.clone(), sheet_data.row_styles);
             }
             if !sheet_data.column_styles.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .column_styles
                     .insert(key.clone(), sheet_data.column_styles);
             }
             if !sheet_data.tables.is_empty() {
-                self.xl.tables.insert(key.clone(), sheet_data.tables);
+                self.0.xl.tables.insert(key.clone(), sheet_data.tables);
             }
             if !sheet_data.data_validations.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .data_validations
                     .insert(key.clone(), sheet_data.data_validations);
             }
             if !sheet_data.conditional_format_ranges.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .conditional_format_ranges
                     .insert(key.clone(), sheet_data.conditional_format_ranges);
             }
             if !sheet_data.comment_cells.is_empty() {
-                self.xl
+                self.0
+                    .xl
                     .comment_cells
                     .insert(key.clone(), sheet_data.comment_cells.into_iter().collect());
             }
             if !sheet_data.comment_notes.is_empty() {
-                self.xl.source_comments.insert(
+                self.0.xl.source_comments.insert(
                     key.clone(),
                     sheet_data
                         .comment_notes
@@ -558,9 +572,9 @@ impl Vm {
                 );
             }
             if let Some(af) = sheet_data.autofilter {
-                self.xl.autofilters.insert(key.clone(), af);
+                self.0.xl.autofilters.insert(key.clone(), af);
             }
-            self.xl.worksheet_origins.insert(
+            self.0.xl.worksheet_origins.insert(
                 key.clone(),
                 WorksheetOrigin {
                     original_sheet_id: sheet_data.sheet_id,
@@ -589,15 +603,16 @@ impl Vm {
             name.to_lowercase().into()
         };
         let key: &str = &key;
-        if !self.xl.recalc_pending.contains(key) {
-            self.xl.recalc_pending.insert(key.to_string());
+        if !self.0.xl.recalc_pending.contains(key) {
+            self.0.xl.recalc_pending.insert(key.to_string());
         }
-        self.xl
+        self.0
+            .xl
             .cell_tile_cache
             .lock()
             .expect("cell tile cache mutex poisoned")
             .remove(key);
-        self.xl.next_append_rows.remove(key);
-        self.xl.sheets.get_mut(key)
+        self.0.xl.next_append_rows.remove(key);
+        self.0.xl.sheets.get_mut(key)
     }
 }

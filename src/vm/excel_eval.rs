@@ -12,8 +12,8 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 // Without formulas there is nothing to settle, and no need to
                 // copy the sheet's name.
-                if self.xl.formula_cells_present && !self.xl.recalc_pending.is_empty() {
-                    let active = self.active_sheet.clone();
+                if self.0.xl.formula_cells_present && !self.0.xl.recalc_pending.is_empty() {
+                    let active = self.0.active_sheet.clone();
                     self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 }
                 Ok(self.get_cell(r, c))
@@ -22,7 +22,7 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = self
                     .resolve_range_addr(addr)
                     .ok_or_else(|| format!("RangeRead: invalid address '{}'", addr))?;
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.settle_formulas_in(
                     &active,
                     Rect {
@@ -71,6 +71,7 @@ impl Vm {
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 self.settle_formulas_in(&key, Rect::cell(r, c))?;
                 Ok(self
+                    .0
                     .xl
                     .sheets
                     .get(&key)
@@ -97,7 +98,7 @@ impl Vm {
                         end_col: c2,
                     },
                 )?;
-                let cells = self.xl.sheets.get(&key);
+                let cells = self.0.xl.sheets.get(&key);
                 let get = |r: u32, c: u32| {
                     cells
                         .and_then(|s| s.get(&(r, c)))
@@ -106,7 +107,7 @@ impl Vm {
                 };
                 if r1 == r2 && c1 == c2 {
                     Ok(get(r1, c1))
-                } else if let Some(limit) = self.max_array_elements
+                } else if let Some(limit) = self.0.max_array_elements
                     && u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1) > limit as u64
                 {
                     Err(format!(
@@ -133,7 +134,7 @@ impl Vm {
             // as `WorkbookQualifiedSheet` above — `resolve_sheet_expr`
             // intercepts `ActiveSheetRef` before it ever reaches here, for
             // every use the parser actually produces (Milestone B7c item 6).
-            Expr::ActiveSheetRef => Ok(Variant::Str(self.active_sheet.clone().into())),
+            Expr::ActiveSheetRef => Ok(Variant::Str(self.0.active_sheet.clone().into())),
             // Same "only meaningful wrapped inside a sheet-access node"
             // story as `ActiveSheetRef` above — `resolve_sheet_expr`
             // intercepts `ObjectVarSheet` before it ever reaches here, for
@@ -182,7 +183,7 @@ impl Vm {
             } => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
-                let sheet = self.active_sheet.clone();
+                let sheet = self.0.active_sheet.clone();
                 let result = match (dir, prop) {
                     (XlDir::Up, XlEndProp::Row) => self.last_nonempty_row(c, r),
                     // Ctrl+Down/Right: the end of the filled block, or the
@@ -242,7 +243,7 @@ impl Vm {
             })));
         }
         if name == "__worksheets_count" {
-            return Ok(Some(Variant::Integer(self.xl.sheet_order.len() as i64)));
+            return Ok(Some(Variant::Integer(self.0.xl.sheet_order.len() as i64)));
         }
         if name == "__workbooks_count" {
             return Ok(Some(Variant::Integer(self.workbooks_count())));
@@ -252,7 +253,8 @@ impl Vm {
                 return self.host_workbook_property(index, "name").map(Some);
             }
             return Ok(Some(Variant::Str(
-                self.xl
+                self.0
+                    .xl
                     .loaded_workbook_name
                     .clone()
                     .unwrap_or_default()
@@ -291,7 +293,7 @@ impl Vm {
         if name == "__workbook_name" {
             if let Some(workbook) = args.first() {
                 let requested = self.eval_expr(workbook)?;
-                if !self.xl.host_workbooks.is_empty()
+                if !self.0.xl.host_workbooks.is_empty()
                     && let ObjectRef::HostWorkbook(index) = self.workbook_by_item(&requested)?
                 {
                     return self.host_workbook_property(index, "name").map(Some);
@@ -301,7 +303,8 @@ impl Vm {
                 }
             }
             return Ok(Some(Variant::Str(
-                self.xl
+                self.0
+                    .xl
                     .loaded_workbook_name
                     .clone()
                     .unwrap_or_default()
@@ -337,7 +340,7 @@ impl Vm {
             return Some(Err(format!("Range: invalid address '{}'", addr)));
         };
         Some(self.read_range_ref_value(&RangeRef {
-            sheet: self.active_sheet.clone(),
+            sheet: self.0.active_sheet.clone(),
             areas,
         }))
     }

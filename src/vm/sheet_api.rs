@@ -70,7 +70,7 @@ impl Vm {
         // insert an empty Vec for `key` even on a rejected merge, a state
         // mutation on a failure path this project's validate-before-
         // committing convention rules out.
-        if let Some(existing) = self.xl.merged_ranges.get(key)
+        if let Some(existing) = self.0.xl.merged_ranges.get(key)
             && let Some(&conflict) = existing.iter().find(|&&m| rects_overlap(m, new_rect))
         {
             return Err(format!(
@@ -79,7 +79,8 @@ impl Vm {
                 crate::merge_rect_to_a1(&conflict)
             ));
         }
-        self.xl
+        self.0
+            .xl
             .merged_ranges
             .entry(key.to_string())
             .or_default()
@@ -101,11 +102,11 @@ impl Vm {
         c2: u32,
     ) -> Result<(), String> {
         let target = ((r1, c1), (r2, c2));
-        let before = self.xl.merged_ranges.get(key).map_or(0, |v| v.len());
-        if let Some(merges) = self.xl.merged_ranges.get_mut(key) {
+        let before = self.0.xl.merged_ranges.get(key).map_or(0, |v| v.len());
+        if let Some(merges) = self.0.xl.merged_ranges.get_mut(key) {
             merges.retain(|&m| m != target);
         }
-        let after = self.xl.merged_ranges.get(key).map_or(0, |v| v.len());
+        let after = self.0.xl.merged_ranges.get(key).map_or(0, |v| v.len());
         if after == before {
             return Err(format!(
                 "no merge found at {} on sheet '{}'",
@@ -135,11 +136,13 @@ impl Vm {
         format_code: &str,
     ) {
         let formats = self
+            .0
             .xl
             .cell_number_formats
             .entry(key.to_string())
             .or_default();
         let pending = self
+            .0
             .xl
             .pending_number_formats
             .entry(key.to_string())
@@ -159,8 +162,9 @@ impl Vm {
     /// for the next save: such a source has no `xl/styles.xml` whose cell formats the
     /// writer could carry over.
     pub(crate) fn queue_loaded_number_formats_for_save(&mut self) {
-        for (key, formats) in &self.xl.cell_number_formats {
+        for (key, formats) in &self.0.xl.cell_number_formats {
             let pending = self
+                .0
                 .xl
                 .pending_number_formats
                 .entry(key.clone())
@@ -192,6 +196,7 @@ impl Vm {
         edit: &StyleAttrEdit,
     ) {
         let pending = self
+            .0
             .xl
             .pending_style_attrs
             .entry(key.to_string())
@@ -212,6 +217,7 @@ impl Vm {
     /// `resolve_pending_style_attrs` at save time.
     pub fn set_row_style_on_sheet(&mut self, key: &str, row: u32, edit: &StyleAttrEdit) {
         let pending = self
+            .0
             .xl
             .pending_row_styles
             .entry(key.to_string())
@@ -224,6 +230,7 @@ impl Vm {
     /// comment.
     pub fn set_column_style_on_sheet(&mut self, key: &str, col: u32, edit: &StyleAttrEdit) {
         let pending = self
+            .0
             .xl
             .pending_column_styles
             .entry(key.to_string())
@@ -251,6 +258,7 @@ impl Vm {
         c2: u32,
     ) {
         let pending = self
+            .0
             .xl
             .pending_style_copies
             .entry(key.to_string())
@@ -293,9 +301,14 @@ impl Vm {
             dirty: false,
             raw_span,
         };
-        let rules = self.xl.data_validations.entry(key.to_string()).or_default();
+        let rules = self
+            .0
+            .xl
+            .data_validations
+            .entry(key.to_string())
+            .or_default();
         rules.push(rule);
-        self.xl.data_validations_touched.insert(key.to_string());
+        self.0.xl.data_validations_touched.insert(key.to_string());
         rules.len() - 1
     }
 
@@ -311,6 +324,7 @@ impl Vm {
         index: usize,
     ) -> Result<(), String> {
         let rules = self
+            .0
             .xl
             .data_validations
             .get_mut(key)
@@ -322,7 +336,7 @@ impl Vm {
             ));
         }
         rules.remove(index);
-        self.xl.data_validations_touched.insert(key.to_string());
+        self.0.xl.data_validations_touched.insert(key.to_string());
         Ok(())
     }
 
@@ -332,14 +346,14 @@ impl Vm {
     /// hidden). Replaces any existing autofilter on this sheet outright (real Excel only
     /// ever has one at a time, per `CT_Worksheet`'s own `maxOccurs="1"`).
     pub fn add_autofilter_on_sheet(&mut self, key: &str, ref_range: MergeRect) {
-        self.xl.autofilters.insert(
+        self.0.xl.autofilters.insert(
             key.to_string(),
             AutoFilterDef {
                 ref_range,
                 columns: Vec::new(),
             },
         );
-        self.xl.autofilters_touched.insert(key.to_string());
+        self.0.xl.autofilters_touched.insert(key.to_string());
     }
 
     /// Turns off `key`'s autofilter entirely (0.16.0-B) -- a no-op if none exists.
@@ -351,13 +365,13 @@ impl Vm {
     /// from "hidden by an explicit hide call"), an accepted limitation matching this
     /// project's minimalism bias, not fixed here.
     pub fn remove_autofilter_on_sheet(&mut self, key: &str) {
-        let Some(af) = self.xl.autofilters.remove(key) else {
+        let Some(af) = self.0.xl.autofilters.remove(key) else {
             return;
         };
         let ((r1, _), (r2, _)) = af.ref_range;
         let shown: Vec<_> = ((r1 + 1)..=r2).map(|row| (row, false)).collect();
         self.set_rows_hidden_on_sheet(key, &shown);
-        self.xl.autofilters_touched.insert(key.to_string());
+        self.0.xl.autofilters_touched.insert(key.to_string());
     }
 
     /// Sets (replacing any existing criteria on the same column, matching real Excel's
@@ -376,6 +390,7 @@ impl Vm {
         criteria: FilterCriteria,
     ) -> Result<(), String> {
         let af = self
+            .0
             .xl
             .autofilters
             .get_mut(key)
@@ -402,7 +417,7 @@ impl Vm {
                 dirty: false,
             }),
         }
-        self.xl.autofilters_touched.insert(key.to_string());
+        self.0.xl.autofilters_touched.insert(key.to_string());
         self.reapply_autofilter_hide_state(key);
         Ok(())
     }
@@ -420,12 +435,13 @@ impl Vm {
         col_offset: u32,
     ) -> Result<(), String> {
         let af = self
+            .0
             .xl
             .autofilters
             .get_mut(key)
             .ok_or_else(|| format!("sheet '{key}' has no autofilter"))?;
         af.columns.retain(|c| c.col_offset != col_offset);
-        self.xl.autofilters_touched.insert(key.to_string());
+        self.0.xl.autofilters_touched.insert(key.to_string());
         self.reapply_autofilter_hide_state(key);
         Ok(())
     }
@@ -445,7 +461,7 @@ impl Vm {
     /// precomputed in its own pass first, unlike every other criteria type (evaluable
     /// per-row independently via `filter_column_matches`).
     pub(super) fn reapply_autofilter_hide_state(&mut self, key: &str) {
-        let Some(af) = self.xl.autofilters.get(key).cloned() else {
+        let Some(af) = self.0.xl.autofilters.get(key).cloned() else {
             return;
         };
         self.evaluate_and_hide_rows(key, af.ref_range, &af.columns);
@@ -458,7 +474,7 @@ impl Vm {
     /// evaluate against) -- callers (`set_table_filter_column_on_sheet`) already reject
     /// that case before ever reaching here.
     pub(super) fn reapply_table_autofilter_hide_state(&mut self, key: &str, table_idx: usize) {
-        let Some(table) = self.xl.tables.get(key).and_then(|ts| ts.get(table_idx)) else {
+        let Some(table) = self.0.xl.tables.get(key).and_then(|ts| ts.get(table_idx)) else {
             return;
         };
         let Some(ref_range) = table.auto_filter_ref else {
@@ -490,7 +506,7 @@ impl Vm {
     ) {
         let ((r1, c1), (r2, _)) = ref_range;
         // The filtered sheet's own cells, not the active sheet's.
-        let cells = self.xl.sheets.get(key);
+        let cells = self.0.xl.sheets.get(key);
         let cell = |row: u32, col: u32| {
             cells
                 .and_then(|cells| cells.get(&(row, col)))
@@ -563,6 +579,7 @@ impl Vm {
     /// intervals are searched and rewritten once, not once per row.
     pub(crate) fn set_rows_hidden_on_sheet(&mut self, key: &str, changes: &[(u32, bool)]) {
         let current = self
+            .0
             .xl
             .sheet_visibility
             .get(key)
@@ -594,7 +611,12 @@ impl Vm {
             return;
         }
         show.sort_unstable();
-        let vis = self.xl.sheet_visibility.entry(key.to_string()).or_default();
+        let vis = self
+            .0
+            .xl
+            .sheet_visibility
+            .entry(key.to_string())
+            .or_default();
         if !show.is_empty() {
             let mut kept = Vec::with_capacity(vis.hidden_rows.len());
             for iv in &vis.hidden_rows {
@@ -639,7 +661,7 @@ impl Vm {
     /// fixture evidence anyone actually does this).
     pub fn hidden_rows_on_sheet(&self, key: &str) -> Vec<u32> {
         let mut set = std::collections::BTreeSet::new();
-        if let Some(vis) = self.xl.sheet_visibility.get(key) {
+        if let Some(vis) = self.0.xl.sheet_visibility.get(key) {
             for iv in &vis.hidden_rows {
                 set.extend(iv.start..=iv.end);
             }
@@ -650,7 +672,7 @@ impl Vm {
     /// Column-axis mirror of `hidden_rows_on_sheet`.
     pub fn hidden_columns_on_sheet(&self, key: &str) -> Vec<u32> {
         let mut set = std::collections::BTreeSet::new();
-        if let Some(vis) = self.xl.sheet_visibility.get(key) {
+        if let Some(vis) = self.0.xl.sheet_visibility.get(key) {
             for iv in &vis.hidden_columns {
                 set.extend(iv.start..=iv.end);
             }
@@ -665,7 +687,7 @@ impl Vm {
     /// just returns `None`, no existence check -- sheet-name validation happens at
     /// the PyO3 boundary (`resolve_sheet_key`), matching this family's convention.
     pub fn row_height_on_sheet(&self, key: &str, row: u32) -> Option<f64> {
-        self.xl.row_heights.get(key)?.get(&row).copied()
+        self.0.xl.row_heights.get(key)?.get(&row).copied()
     }
 
     /// Column-axis mirror of `row_height_on_sheet`. `col`'s explicit width in
@@ -673,7 +695,8 @@ impl Vm {
     /// is range-shaped (`(min, max, width)`, like `hidden_columns`), so this scans
     /// for the range containing `col` rather than a direct map lookup.
     pub fn column_width_on_sheet(&self, key: &str, col: u32) -> Option<f64> {
-        self.xl
+        self.0
+            .xl
             .column_widths
             .get(key)?
             .iter()
@@ -686,14 +709,15 @@ impl Vm {
     pub fn set_row_height_on_sheet(&mut self, key: &str, row: u32, height: Option<f64>) {
         match height {
             Some(h) => {
-                self.xl
+                self.0
+                    .xl
                     .row_heights
                     .entry(key.to_string())
                     .or_default()
                     .insert(row, h);
             }
             None => {
-                if let Some(heights) = self.xl.row_heights.get_mut(key) {
+                if let Some(heights) = self.0.xl.row_heights.get_mut(key) {
                     heights.remove(&row);
                 }
             }
@@ -711,7 +735,7 @@ impl Vm {
         last: u32,
         width: Option<f64>,
     ) {
-        let existing = self.xl.column_widths.remove(key).unwrap_or_default();
+        let existing = self.0.xl.column_widths.remove(key).unwrap_or_default();
         let mut ranges: Vec<(u32, u32, f64)> = Vec::with_capacity(existing.len() + 2);
         for (min, max, w) in existing {
             if max < first || min > last {
@@ -737,7 +761,7 @@ impl Vm {
             }
         }
         if !merged.is_empty() {
-            self.xl.column_widths.insert(key.to_string(), merged);
+            self.0.xl.column_widths.insert(key.to_string(), merged);
         }
     }
 
@@ -750,7 +774,8 @@ impl Vm {
         col: u32,
         link: Option<HyperlinkSpec>,
     ) {
-        self.xl
+        self.0
+            .xl
             .hyperlink_edits
             .entry(key.to_string())
             .or_default()
@@ -760,12 +785,14 @@ impl Vm {
     /// Adds a conditional-format rule to `key`, written on save after any rules
     /// the sheet already has.
     pub fn add_conditional_format_on_sheet(&mut self, key: &str, rule: ConditionalFormatRule) {
-        self.xl
+        self.0
+            .xl
             .conditional_format_ranges
             .entry(key.to_string())
             .or_default()
             .push(rule.sqref.clone());
-        self.xl
+        self.0
+            .xl
             .new_conditional_formats
             .entry(key.to_string())
             .or_default()
@@ -774,7 +801,8 @@ impl Vm {
 
     /// Queues a picture anchored at 1-based `(image.row, image.col)` of `key`.
     pub fn add_image_on_sheet(&mut self, key: &str, image: ImageSpec) {
-        self.xl
+        self.0
+            .xl
             .new_images
             .entry(key.to_string())
             .or_default()
@@ -784,9 +812,12 @@ impl Vm {
     /// Drops every conditional-format rule on `key`: the loaded file's and any
     /// added with `add_conditional_format_on_sheet`.
     pub fn clear_conditional_formats_on_sheet(&mut self, key: &str) {
-        self.xl.conditional_format_ranges.remove(key);
-        self.xl.new_conditional_formats.remove(key);
-        self.xl.conditional_formats_cleared.insert(key.to_string());
+        self.0.xl.conditional_format_ranges.remove(key);
+        self.0.xl.new_conditional_formats.remove(key);
+        self.0
+            .xl
+            .conditional_formats_cleared
+            .insert(key.to_string());
     }
 
     /// Sets (`Some`) or removes (`None`) the note on 1-based `(row, col)` of
@@ -798,13 +829,14 @@ impl Vm {
         col: u32,
         note: Option<CommentSpec>,
     ) {
-        let cells = self.xl.comment_cells.entry(key.to_string()).or_default();
+        let cells = self.0.xl.comment_cells.entry(key.to_string()).or_default();
         if note.is_some() {
             cells.insert((row, col));
         } else {
             cells.remove(&(row, col));
         }
-        self.xl
+        self.0
+            .xl
             .comment_edits
             .entry(key.to_string())
             .or_default()
@@ -815,6 +847,7 @@ impl Vm {
     /// edits.
     pub fn comment_on_sheet(&self, key: &str, row: u32, col: u32) -> Option<CommentSpec> {
         match self
+            .0
             .xl
             .comment_edits
             .get(key)
@@ -822,6 +855,7 @@ impl Vm {
         {
             Some(edit) => edit.clone(),
             None => self
+                .0
                 .xl
                 .source_comments
                 .get(key)
@@ -833,12 +867,13 @@ impl Vm {
     /// Every note currently on `key`, sorted by `(row, col)`.
     pub fn comments_on_sheet(&self, key: &str) -> Vec<((u32, u32), CommentSpec)> {
         let mut out: std::collections::BTreeMap<(u32, u32), CommentSpec> = self
+            .0
             .xl
             .source_comments
             .get(key)
             .map(|m| m.iter().map(|(k, v)| (*k, v.clone())).collect())
             .unwrap_or_default();
-        if let Some(edits) = self.xl.comment_edits.get(key) {
+        if let Some(edits) = self.0.xl.comment_edits.get(key) {
             for (pos, edit) in edits {
                 match edit {
                     Some(note) => {
@@ -858,20 +893,21 @@ impl Vm {
     /// Panes" at that cell). `None`, or `Some((1, 1))`, removes the freeze.
     pub fn set_freeze_panes_on_sheet(&mut self, key: &str, top_left: Option<(u32, u32)>) {
         let top_left = top_left.filter(|&(row, col)| row > 1 || col > 1);
-        self.xl.freeze_panes.insert(key.to_string(), top_left);
+        self.0.xl.freeze_panes.insert(key.to_string(), top_left);
     }
 
     /// The effective freeze-pane top-left cell on `key`: the value set by
     /// `set_freeze_panes_on_sheet` in this session if any, otherwise the frozen
     /// `<pane>` of the loaded `.xlsx`/`.xlsm` worksheet, otherwise `None`.
     pub fn freeze_panes_on_sheet(&self, key: &str) -> Result<Option<(u32, u32)>, String> {
-        if let Some(&value) = self.xl.freeze_panes.get(key) {
+        if let Some(&value) = self.0.xl.freeze_panes.get(key) {
             return Ok(value);
         }
-        let Some(path) = self.xl.loaded_workbook_path.as_deref() else {
+        let Some(path) = self.0.xl.loaded_workbook_path.as_deref() else {
             return Ok(None);
         };
         let Some(part) = self
+            .0
             .xl
             .worksheet_origins
             .get(key)
@@ -911,7 +947,7 @@ impl Vm {
     /// this session: `Some(Some((row, col)))` frozen, `Some(None)` explicitly
     /// unfrozen, `None` when not set here (the loaded file's own view is kept).
     pub fn freeze_panes_override(&self, key: &str) -> Option<Option<(u32, u32)>> {
-        self.xl.freeze_panes.get(key).copied()
+        self.0.xl.freeze_panes.get(key).copied()
     }
 
     /// Hides or unhides a single row on `key`. Hiding an already-hidden row
@@ -925,6 +961,7 @@ impl Vm {
     /// convention.
     pub fn set_row_hidden_on_sheet(&mut self, key: &str, row: u32, hidden: bool) {
         let was_hidden = self
+            .0
             .xl
             .sheet_visibility
             .get(key)
@@ -933,12 +970,17 @@ impl Vm {
             return;
         }
         if hidden {
-            let vis = self.xl.sheet_visibility.entry(key.to_string()).or_default();
+            let vis = self
+                .0
+                .xl
+                .sheet_visibility
+                .entry(key.to_string())
+                .or_default();
             vis.hidden_rows.push(Interval {
                 start: row,
                 end: row,
             });
-        } else if let Some(vis) = self.xl.sheet_visibility.get_mut(key) {
+        } else if let Some(vis) = self.0.xl.sheet_visibility.get_mut(key) {
             vis.hidden_rows = remove_unit_from_intervals(&vis.hidden_rows, row);
         }
         // SUBTOTAL and AGGREGATE read hidden rows, so every formula must be
@@ -949,12 +991,13 @@ impl Vm {
     /// Forgets every incremental-recalculation plan, so the next
     /// recalculation evaluates every formula again.
     pub(crate) fn invalidate_formula_results(&mut self) {
-        self.xl.formula_plan.clear();
-        self.xl.formula_dirty_cells.clear();
-        self.xl.workbook_formula_tracking_valid = false;
-        self.xl
+        self.0.xl.formula_plan.clear();
+        self.0.xl.formula_dirty_cells.clear();
+        self.0.xl.workbook_formula_tracking_valid = false;
+        self.0
+            .xl
             .recalc_pending
-            .extend(self.xl.sheet_order.iter().cloned());
+            .extend(self.0.xl.sheet_order.iter().cloned());
     }
 
     /// Before a macro reads a cell: in automatic calculation, recalculates
@@ -962,19 +1005,19 @@ impl Vm {
     /// done after each edit. Only cancellation is reported; any other
     /// recalculation failure leaves the cached values, as before.
     pub(super) fn refresh_formulas_for_read(&mut self) -> Result<(), String> {
-        if self.xl.recalc_pending.is_empty() {
+        if self.0.xl.recalc_pending.is_empty() {
             return Ok(());
         }
-        if !self.xl.formula_cells_present || self.calc_mode != CalculationMode::Automatic {
-            if !self.xl.formula_cells_present {
-                self.xl.recalc_pending.clear();
+        if !self.0.xl.formula_cells_present || self.0.calc_mode != CalculationMode::Automatic {
+            if !self.0.xl.formula_cells_present {
+                self.0.xl.recalc_pending.clear();
             }
             return Ok(());
         }
-        let mut pending: Vec<String> = self.xl.recalc_pending.drain().collect();
+        let mut pending: Vec<String> = self.0.xl.recalc_pending.drain().collect();
         pending.sort();
         for sheet in pending {
-            if !self.xl.sheets.contains_key(&sheet) {
+            if !self.0.xl.sheets.contains_key(&sheet) {
                 continue;
             }
             match self.with_active_sheet(&sheet, |vm| vm.recalculate_all()) {
@@ -982,7 +1025,7 @@ impl Vm {
                 _ => {}
             }
         }
-        self.xl.recalc_pending.clear();
+        self.0.xl.recalc_pending.clear();
         Ok(())
     }
 
@@ -997,21 +1040,21 @@ impl Vm {
         host: &str,
     ) -> Option<std::rc::Rc<formula::HiddenRows>> {
         let mut sheets = HashMap::new();
-        for (key, vis) in &self.xl.sheet_visibility {
+        for (key, vis) in &self.0.xl.sheet_visibility {
             if vis.hidden_rows.is_empty() {
                 continue;
             }
             let mut filter_spans = Vec::new();
-            if let Some(af) = self.xl.autofilters.get(key)
+            if let Some(af) = self.0.xl.autofilters.get(key)
                 && !af.columns.is_empty()
             {
                 let ((r1, _), (r2, _)) = af.ref_range;
                 filter_spans.push((r1 + 1, r2));
             }
-            if let Some(&((r1, _), (r2, _))) = self.xl.advanced_filters.get(key) {
+            if let Some(&((r1, _), (r2, _))) = self.0.xl.advanced_filters.get(key) {
                 filter_spans.push((r1 + 1, r2));
             }
-            for table in self.xl.tables.get(key).into_iter().flatten() {
+            for table in self.0.xl.tables.get(key).into_iter().flatten() {
                 if let Some(((r1, _), (r2, _))) = table.auto_filter_ref
                     && !table.autofilter_columns.is_empty()
                 {
@@ -1038,14 +1081,19 @@ impl Vm {
     /// Column-axis mirror of `set_row_hidden_on_sheet`.
     pub fn set_column_hidden_on_sheet(&mut self, key: &str, col: u32, hidden: bool) {
         if hidden {
-            let vis = self.xl.sheet_visibility.entry(key.to_string()).or_default();
+            let vis = self
+                .0
+                .xl
+                .sheet_visibility
+                .entry(key.to_string())
+                .or_default();
             if !interval_list_contains(&vis.hidden_columns, col) {
                 vis.hidden_columns.push(Interval {
                     start: col,
                     end: col,
                 });
             }
-        } else if let Some(vis) = self.xl.sheet_visibility.get_mut(key) {
+        } else if let Some(vis) = self.0.xl.sheet_visibility.get_mut(key) {
             vis.hidden_columns = remove_unit_from_intervals(&vis.hidden_columns, col);
         }
     }
@@ -1056,11 +1104,12 @@ impl Vm {
     /// always a mismatch). No workbook loaded yet is never a match.
     pub(super) fn workbook_matches(&self, requested: &Variant) -> bool {
         match requested {
-            Variant::Integer(1) => self.xl.loaded_workbook_name.is_some(),
+            Variant::Integer(1) => self.0.xl.loaded_workbook_name.is_some(),
             Variant::Integer(_) => false,
             other => {
                 let name = vba_to_str(other).to_lowercase();
-                self.xl
+                self.0
+                    .xl
                     .loaded_workbook_name
                     .as_deref()
                     .is_some_and(|n| n.to_lowercase() == name)

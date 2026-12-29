@@ -3,7 +3,8 @@
 use super::*;
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn eval_vba_func(&mut self, name: &str, args: &[Expr]) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn eval_vba_func(&mut self, name: &str, args: &[Expr]) -> Result<Variant, String> {
         if name == "inputbox" {
             if args.is_empty() {
                 // Zero-argument probe from `is_known_builtin_function`.

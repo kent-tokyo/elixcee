@@ -5,11 +5,12 @@ use super::*;
 
 /// The parts of a `SubDef`/`FuncDef` that argument binding reads.
 #[derive(Clone, Copy)]
-pub(super) struct Signature<'a> {
-    pub(super) name: &'a str,
-    pub(super) params: &'a [String],
-    pub(super) types: &'a [Option<String>],
-    pub(super) modes: &'a [ParamMode],
+#[doc(hidden)]
+pub struct Signature<'a> {
+    pub name: &'a str,
+    pub params: &'a [String],
+    pub types: &'a [Option<String>],
+    pub modes: &'a [ParamMode],
 }
 
 impl<'a> From<&'a SubDef> for Signature<'a> {
@@ -44,7 +45,8 @@ impl<'a> Signature<'a> {
     }
 
     /// The number of required arguments, when `count` arguments don't fit.
-    pub(super) fn arity_mismatch(&self, count: usize) -> Option<usize> {
+    #[doc(hidden)]
+    pub fn arity_mismatch(&self, count: usize) -> Option<usize> {
         let has_param_array = self
             .modes
             .iter()
@@ -83,7 +85,8 @@ fn is_scalar_type_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn optional_default(mode: &ParamMode) -> Option<Option<&Expr>> {
+#[doc(hidden)]
+pub fn optional_default(mode: &ParamMode) -> Option<Option<&Expr>> {
     match mode {
         ParamMode::OptionalByRef(default) | ParamMode::OptionalByVal(default) => {
             Some(default.as_ref())
@@ -95,7 +98,8 @@ pub(super) fn optional_default(mode: &ParamMode) -> Option<Option<&Expr>> {
 /// Which caller the shared binder is working for: they differ in how failures
 /// are reported and in whether object arguments are written back.
 #[derive(Clone, Copy)]
-pub(super) enum Binder<'a> {
+#[doc(hidden)]
+pub enum Binder<'a> {
     /// A standard-module procedure; failures are recorded for diagnostics.
     Module,
     /// A class Function, named as the call spells it.
@@ -104,15 +108,17 @@ pub(super) enum Binder<'a> {
     ClassObject(&'a str),
 }
 
-pub(super) struct BoundArgs {
-    pub(super) values: Vec<RuntimeArg>,
-    pub(super) scalar_targets: Vec<Option<String>>,
-    pub(super) object_targets: Vec<Option<String>>,
-    pub(super) missing: HashSet<String>,
+#[doc(hidden)]
+pub struct BoundArgs {
+    pub values: Vec<RuntimeArg>,
+    pub scalar_targets: Vec<Option<String>>,
+    pub object_targets: Vec<Option<String>>,
+    pub missing: HashSet<String>,
 }
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn missing_argument(&mut self, sig: Signature<'_>, index: usize) -> String {
+    #[doc(hidden)]
+    pub fn missing_argument(&mut self, sig: Signature<'_>, index: usize) -> String {
         self.argument_failure(
             sig.name,
             index + 1,
@@ -123,7 +129,8 @@ impl<X: Backend> Engine<X> {
 
     /// Evaluates the call-site arguments of a procedure whose parameters may
     /// hold object references.
-    pub(super) fn bind_object_args(
+    #[doc(hidden)]
+    pub fn bind_object_args(
         &mut self,
         sig: Signature<'_>,
         args: &[Expr],
@@ -268,7 +275,8 @@ impl<X: Backend> Engine<X> {
     /// Binds the arguments of a Property procedure, which is positional and
     /// reports failures under `label` ("Property Get", ...).
     #[allow(clippy::type_complexity)]
-    pub(super) fn bind_property_args(
+    #[doc(hidden)]
+    pub fn bind_property_args(
         &mut self,
         label: &str,
         name: &str,
@@ -302,7 +310,8 @@ impl<X: Backend> Engine<X> {
 
     /// Switches to the callee's module, returning what
     /// [`Vm::leave_module_scope`] needs to switch back.
-    pub(super) fn enter_module_scope(
+    #[doc(hidden)]
+    pub fn enter_module_scope(
         &mut self,
         module_name: &Option<String>,
     ) -> (Option<String>, OptionCompare) {
@@ -322,18 +331,21 @@ impl<X: Backend> Engine<X> {
         previous
     }
 
-    pub(super) fn leave_module_scope(&mut self, previous: (Option<String>, OptionCompare)) {
+    #[doc(hidden)]
+    pub fn leave_module_scope(&mut self, previous: (Option<String>, OptionCompare)) {
         (self.vba.current_module_scope, self.vba.option_compare) = previous;
     }
 
-    pub(super) fn param_values(&self, params: &[String]) -> Vec<Option<Variant>> {
+    #[doc(hidden)]
+    pub fn param_values(&self, params: &[String]) -> Vec<Option<Variant>> {
         params
             .iter()
             .map(|name| self.variables.get(name).cloned())
             .collect()
     }
 
-    pub(super) fn param_objects(&self, params: &[String]) -> Vec<Option<ObjectRef>> {
+    #[doc(hidden)]
+    pub fn param_objects(&self, params: &[String]) -> Vec<Option<ObjectRef>> {
         params
             .iter()
             .map(|name| self.vba.object_variables.get(name).cloned())
@@ -341,7 +353,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// Stores the parameters' final values into the caller's ByRef targets.
-    pub(super) fn write_back_scalars(
+    #[doc(hidden)]
+    pub fn write_back_scalars(
         &mut self,
         targets: &[Option<String>],
         mut updated: Vec<Option<Variant>>,
@@ -361,7 +374,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn write_back_objects(
+    #[doc(hidden)]
+    pub fn write_back_objects(
         &mut self,
         targets: &[Option<String>],
         mut updated: Vec<Option<ObjectRef>>,
@@ -378,7 +392,8 @@ impl<X: Backend> Engine<X> {
 }
 
 /// Parameter-to-caller-target alias map for the statement-boundary sync.
-pub(super) fn alias_map(params: &[String], targets: &[Option<String>]) -> HashMap<String, String> {
+#[doc(hidden)]
+pub fn alias_map(params: &[String], targets: &[Option<String>]) -> HashMap<String, String> {
     targets
         .iter()
         .enumerate()

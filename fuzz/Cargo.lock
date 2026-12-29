@@ -122,6 +122,7 @@ name = "elixcee-vba"
 version = "0.1.0"
 dependencies = [
  "elixcee-types",
+ "foldhash",
 ]
 
 [[package]]

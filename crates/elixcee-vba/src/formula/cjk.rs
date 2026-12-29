@@ -104,7 +104,7 @@ const KANA: &[(char, char, char)] = &[
 ];
 
 /// `ASC`, `StrConv(s, vbNarrow)`: full-width to half-width.
-pub(crate) fn to_halfwidth(s: &str) -> String {
+pub fn to_halfwidth(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let cp = c as u32;
@@ -126,7 +126,7 @@ pub(crate) fn to_halfwidth(s: &str) -> String {
 
 /// `JIS`/`DBCS`, `StrConv(s, vbWide)`: half-width to full-width. A
 /// half-width kana followed by `ﾞ` or `ﾟ` becomes one voiced kana.
-pub(crate) fn to_fullwidth(s: &str) -> String {
+pub fn to_fullwidth(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() * 2);
     let mut i = 0;
@@ -164,7 +164,7 @@ pub(crate) fn to_fullwidth(s: &str) -> String {
 }
 
 /// `StrConv(s, vbKatakana)`: hiragana to katakana.
-pub(crate) fn to_katakana(s: &str) -> String {
+pub fn to_katakana(s: &str) -> String {
     s.chars()
         .map(|c| match c as u32 {
             cp @ (0x3041..=0x3096 | 0x309D..=0x309E) => char::from_u32(cp + 0x60).unwrap_or(c),
@@ -174,7 +174,7 @@ pub(crate) fn to_katakana(s: &str) -> String {
 }
 
 /// `StrConv(s, vbHiragana)`: katakana to hiragana.
-pub(crate) fn to_hiragana(s: &str) -> String {
+pub fn to_hiragana(s: &str) -> String {
     s.chars()
         .map(|c| match c as u32 {
             cp @ (0x30A1..=0x30F6 | 0x30FD..=0x30FE) => char::from_u32(cp - 0x60).unwrap_or(c),
@@ -186,7 +186,7 @@ pub(crate) fn to_hiragana(s: &str) -> String {
 /// Bytes a character takes in a double-byte (Shift_JIS-like) code page, as
 /// `LENB`, `LEFTB`, `MIDB`, ... count them: ASCII and half-width katakana
 /// take one byte, other characters two per UTF-16 code unit.
-pub(crate) fn dbcs_width(c: char) -> usize {
+pub fn dbcs_width(c: char) -> usize {
     let cp = c as u32;
     if cp <= 0x7F || (0xFF61..=0xFF9F).contains(&cp) {
         1
@@ -198,13 +198,13 @@ pub(crate) fn dbcs_width(c: char) -> usize {
 /// Length in UTF-16 code units, which is how Excel's `LEN` and VBA's `Len`
 /// count: a character outside the Basic Multilingual Plane (𠮷, emoji)
 /// counts as two.
-pub(crate) fn utf16_len(s: &str) -> usize {
+pub fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
 /// Characters 128–159 of Windows-1252, which `CHAR` returns for those codes
 /// (Unicode puts invisible control characters there).
-pub(crate) fn cp1252_high(code: u32) -> Option<char> {
+pub fn cp1252_high(code: u32) -> Option<char> {
     const TABLE: [char; 32] = [
         '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž',
         '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}',
@@ -217,7 +217,7 @@ pub(crate) fn cp1252_high(code: u32) -> Option<char> {
 
 /// Full-width digits, signs and separators read as their ASCII forms, so
 /// `VALUE("１２３")` is 123 as in Excel on a Japanese system.
-pub(crate) fn normalize_fullwidth_number(s: &str) -> Option<String> {
+pub fn normalize_fullwidth_number(s: &str) -> Option<String> {
     if !s
         .chars()
         .any(|c| ('\u{FF01}'..='\u{FF5E}').contains(&c) || c == '\u{3000}')
@@ -251,7 +251,7 @@ pub(crate) fn normalize_fullwidth_number(s: &str) -> Option<String> {
 /// Upper case one character at a time, as Excel's `UPPER` and VBA's `UCase`
 /// do: a letter whose upper case is longer stays as it is (`ß` stays `ß`,
 /// not `SS`), so the text keeps its length.
-pub(crate) fn excel_upper(s: &str) -> String {
+pub fn excel_upper(s: &str) -> String {
     s.chars()
         .map(|c| {
             let mut upper = c.to_uppercase();
@@ -265,7 +265,7 @@ pub(crate) fn excel_upper(s: &str) -> String {
 
 /// Lower case one character at a time, as Excel's `LOWER` and VBA's
 /// `LCase` do: `İ` becomes `i`, without a combining dot.
-pub(crate) fn excel_lower(s: &str) -> String {
+pub fn excel_lower(s: &str) -> String {
     s.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()
