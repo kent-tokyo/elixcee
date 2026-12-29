@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Records `ArrayIndexOutOfBounds` evidence and returns the same
     /// message string every array-access site has always returned — a pure
     /// addition (the error was already unconditionally hard, in every

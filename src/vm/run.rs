@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Dispatch one explicitly requested, zero-argument event procedure.
     ///
     /// Returns `true` when the handler ran and `false` when events are
@@ -69,7 +69,7 @@ impl Vm {
         sub_name: &str,
         args: Vec<RuntimeArg>,
     ) -> Result<(), String> {
-        self.excel_before_run();
+        X::excel_before_run(self);
         self.vba.dir_listing = None;
         // Each run starts with a clean message log — otherwise a Vm reused
         // across multiple run_sub calls (e.g. from the Python bindings)
@@ -219,13 +219,13 @@ impl Vm {
             .get(&name)
             .ok_or_else(|| format!("Sub '{}' not found", sub_name))?
             .clone();
-        self.excel_before_entry();
+        X::excel_before_entry(self);
         let result = if args.is_empty() {
             self.call_sub_def(&sub, &[])
         } else {
             self.call_sub_with_values(&sub, args)
         }
-        .and_then(|()| self.excel_after_entry());
+        .and_then(|()| X::excel_after_entry(self));
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result
@@ -253,7 +253,7 @@ impl Vm {
         entrypoint: &str,
         allow_worksheet_change_collision: bool,
     ) -> Result<(), String> {
-        self.excel_before_load();
+        X::excel_before_load(self);
         self.vba.dir_listing = None;
         self.vba.last_runtime_failure = None;
         let sub_collisions = parser::find_cross_module_sub_collisions(modules);
@@ -457,10 +457,10 @@ impl Vm {
                 return Err(format!("Sub '{}' not found", entrypoint));
             }
         };
-        self.excel_before_entry();
+        X::excel_before_entry(self);
         let result = self
             .call_sub_def(&sub, &[])
-            .and_then(|()| self.excel_after_entry());
+            .and_then(|()| X::excel_after_entry(self));
         self.capture_runtime_failure(&result);
         self.reclaim_unreachable_collections();
         result

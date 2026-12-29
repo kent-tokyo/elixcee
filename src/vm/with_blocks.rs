@@ -2,11 +2,11 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Evaluates a `With` block's target once, on block entry.
     pub(super) fn eval_with_target(&mut self, target: &WithTarget) -> Result<WithValue, String> {
         Ok(match target {
-            WithTarget::Object(obj) => match self.eval_object_expr(obj)? {
+            WithTarget::Object(obj) => match X::eval_object_expr(self, obj)? {
                 reference if host_object::host_id(&reference).is_some() => {
                     WithValue::Object(reference)
                 }
@@ -32,7 +32,7 @@ impl Vm {
             WithTarget::Cells(row, col) => {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
-                WithValue::Range(self.active_cell_range(r, c))
+                WithValue::Range(X::active_cell_range(self, r, c))
             }
             // A bare identifier: the parser can't know its type, so decide
             // here. An object variable wins over a same-named record, the
@@ -61,7 +61,7 @@ impl Vm {
                 Some(ObjectRef::Dictionary(id)) => WithValue::Dictionary(id),
                 None => WithValue::Record(name.clone()),
             },
-            WithTarget::Format { object, group } => match self.eval_object_expr(object)? {
+            WithTarget::Format { object, group } => match X::eval_object_expr(self, object)? {
                 ObjectRef::Range(range) => WithValue::Format(range, group.clone()),
                 ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
                 _ => return Err(format!("With .{group} requires a Range")),
@@ -117,7 +117,7 @@ impl Vm {
     ) -> Result<(), String> {
         self.check_variant_budget(&v)?;
         if let WithMember::Cells { fields, .. } | WithMember::Range { fields, .. } = member {
-            self.excel_with_write_qualified(member, fields, &v)?;
+            X::excel_with_write_qualified(self, member, fields, &v)?;
             return Ok(());
         }
         let WithMember::Fields(fields) = member else {
@@ -125,7 +125,7 @@ impl Vm {
         };
         match self.current_with()? {
             value @ (WithValue::Range(_) | WithValue::Format(..) | WithValue::Sheet(_)) => {
-                self.excel_with_write(value, fields, v)?;
+                X::excel_with_write(self, value, fields, v)?;
             }
             WithValue::Class(id, static_type) => {
                 let field = fields
@@ -144,7 +144,7 @@ impl Vm {
                 if let Some(id) = host_object::host_id(&reference) {
                     return self.host_path_set(id, fields, host_object::HostValue::Value(v));
                 }
-                self.excel_object_write(reference, &fields.join("."), v)?;
+                X::excel_object_write(self, reference, &fields.join("."), v)?;
             }
             WithValue::Collection(_) | WithValue::Dictionary(_) | WithValue::Unmodeled => {}
             WithValue::Record(var) => {
