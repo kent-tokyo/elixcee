@@ -74,7 +74,7 @@
 73: OK 513srccustom | 0
 74: ERR Subscript out of range []
 75: ERR boom []
-76: OK 
+76: ERR Overflow []
 77: OK abcdef
 78: OK 6
 79: OK 1

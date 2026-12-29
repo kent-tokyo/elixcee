@@ -108,7 +108,7 @@ impl<X: Backend> Engine<X> {
         // one — call_sub_def pushes the entrypoint's own frame below, so
         // this only needs to be empty, not seeded.
         self.vba.call_stack.clear();
-        self.vba.currency_locals.clear();
+        self.vba.typed_locals.clear();
         self.vba.option_base = program.option_base;
         self.vba.option_compare = program.option_compare;
         self.vba.option_compare_by_module.clear();
@@ -361,7 +361,7 @@ impl<X: Backend> Engine<X> {
         self.vba.deferred_gc_error = None;
         self.vba.instruction_count = 0;
         self.vba.call_stack.clear();
-        self.vba.currency_locals.clear();
+        self.vba.typed_locals.clear();
         self.check_variable_budget()?;
         // Real VBA scopes `Option Base` per module; this codebase's `Vm`
         // is a single flat namespace across every loaded module (same

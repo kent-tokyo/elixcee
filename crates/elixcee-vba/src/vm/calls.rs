@@ -842,10 +842,9 @@ impl<X: Backend> Engine<X> {
             // the return value starts as its type's default, so the body can
             // read it before assigning (`F = F + x`) and an unassigned Long is 0
             ProcedureKind::Function(return_type) => {
-                self.variables.insert(
-                    return_name.clone(),
-                    Self::default_module_variable(return_type),
-                );
+                let initial = Self::default_module_variable(return_type);
+                self.register_scalar_type(&return_name, return_type, &initial);
+                self.variables.insert(return_name.clone(), initial);
             }
             ProcedureKind::ObjectFunction(return_type) => {
                 self.vba
@@ -917,14 +916,14 @@ impl<X: Backend> Engine<X> {
             self.check_variant_budget(value)?;
         }
         let entered_frame = self.enter_local_frame();
-        for (p, v) in sig.params.iter().zip(args) {
+        for (index, (p, v)) in sig.params.iter().zip(args).enumerate() {
+            self.register_scalar_type(p, sig.types.get(index).and_then(|t| t.as_deref()), &v);
             self.variables.insert(p.clone(), v);
         }
         if let ProcedureKind::Function(return_type) = kind {
-            self.variables.insert(
-                sig.name.to_string(),
-                Self::default_module_variable(return_type),
-            );
+            let initial = Self::default_module_variable(return_type);
+            self.register_scalar_type(sig.name, return_type, &initial);
+            self.variables.insert(sig.name.to_string(), initial);
         }
         // A fresh frame per call — real VBA's `On Error` scope is the
         // procedure, not the call site, so this callee starts with no
@@ -1398,6 +1397,22 @@ impl<X: Backend> Engine<X> {
         }
     }
 
+    fn register_static_types(&mut self, declaration: &Stmt) {
+        match declaration {
+            Stmt::DimRecord { var, type_name } => {
+                if let Some(ty) = scalar_type(type_name) {
+                    self.vba.typed_locals.insert(var.clone(), ty);
+                }
+            }
+            Stmt::DimMulti(declarations) => {
+                for declaration in declarations {
+                    self.register_static_types(declaration);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[doc(hidden)]
     pub fn register_static_declaration(&mut self, declaration: &Stmt) -> Result<(), String> {
         let names = Self::static_decl_names(declaration);
@@ -1416,6 +1431,9 @@ impl<X: Backend> Engine<X> {
                 self.variables.remove(name);
                 needs_initialization = true;
             }
+        }
+        if !needs_initialization {
+            self.register_static_types(declaration);
         }
         if needs_initialization {
             self.exec_stmt_inner(declaration)?;
