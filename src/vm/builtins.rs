@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn eval_vba_func(&mut self, name: &str, args: &[Expr]) -> Result<Variant, String> {
         if name == "inputbox" {
             if args.is_empty() {
@@ -1163,8 +1163,7 @@ impl Vm {
             // stays blocked.
             "freefile" => Ok(Variant::Integer(1)),
             // ── WorksheetFunction.*  ─────────────────────────────────────────
-            _ => self
-                .eval_excel_builtin(name, &vals)
+            _ => X::eval_excel_builtin(self, name, &vals)
                 .unwrap_or_else(|| Err(format!("Unknown VBA function: '{}'", name))),
         }
     }

@@ -111,7 +111,7 @@ pub(super) struct BoundArgs {
     pub(super) missing: HashSet<String>,
 }
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn missing_argument(&mut self, sig: Signature<'_>, index: usize) -> String {
         self.argument_failure(
             sig.name,

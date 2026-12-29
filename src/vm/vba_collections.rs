@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// `d.Count`, `d.Keys`, `d.Items` as values.
     pub(super) fn dictionary_property(&mut self, id: u64, member: &str) -> Result<Variant, String> {
         let dictionary = self.vba.dictionaries.get(&id).ok_or(OBJECT_NOT_SET)?;

@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Drain and return every MsgBox message recorded since the last call
     /// (or since `run_sub` started, since `run_sub` clears the log first).
     pub fn take_messages(&mut self) -> Vec<String> {

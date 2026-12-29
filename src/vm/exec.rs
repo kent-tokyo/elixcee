@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn exec_stmt(&mut self, spanned: &SpannedStmt) -> Result<(), String> {
         if self.exit_flag.is_some() {
             return Ok(());
@@ -69,7 +69,7 @@ impl Vm {
             self.filled_range_addr_stmt(spanned)
                 .and_then(|stmt| self.exec_stmt_inner(&stmt))
         }
-        .and_then(|()| self.check_cell_budget());
+        .and_then(|()| X::check_cell_budget(self));
         if result.is_ok()
             && let Some(error) = self.vba.deferred_gc_error.take()
         {
@@ -154,7 +154,7 @@ impl Vm {
             && let Ok(index) = index.parse::<usize>()
             && let Some(key) = spanned.range_addrs.get(index)
         {
-            let (key, _) = self.resolve_sheet_expr(key)?;
+            let (key, _) = X::resolve_sheet_expr(self, key)?;
             *sheet_name = key;
             return Ok(stmt);
         }
@@ -213,14 +213,14 @@ impl Vm {
                 property,
                 value,
             } => {
-                return self.exec_object_property_set(object, property, value);
+                return X::exec_object_property_set(self, object, property, value);
             }
             Stmt::ObjectMethod {
                 object,
                 method,
                 args,
             } => {
-                return self.exec_object_method(object, method, args);
+                return X::exec_object_method(self, object, method, args);
             }
             Stmt::WorkbookMethod {
                 workbook,
@@ -229,13 +229,15 @@ impl Vm {
             } => {
                 let workbook = match workbook {
                     ObjectExpr::Var(name) if name == "thisworkbook" => ObjectRef::Workbook,
-                    ObjectExpr::Var(name) if name == "activeworkbook" => self.active_workbook_ref(),
-                    other => self.eval_object_expr(other)?,
+                    ObjectExpr::Var(name) if name == "activeworkbook" => {
+                        X::active_workbook_ref(self)
+                    }
+                    other => X::eval_object_expr(self, other)?,
                 };
                 if method.is_empty() {
                     return Ok(());
                 }
-                return self.workbook_method(workbook, method, args);
+                return X::workbook_method(self, workbook, method, args);
             }
             Stmt::DebugPrint { values } => {
                 let mut fields = Vec::with_capacity(values.len());
@@ -262,14 +264,14 @@ impl Vm {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 let v = self.eval_expr(value)?;
-                self.set_cell_value(r, c, v)?;
+                X::set_cell_value(self, r, c, v)?;
             }
             Stmt::SetCalcMode(mode) => {
                 let m = match mode {
                     CalcModeValue::Automatic => CalculationMode::Automatic,
                     CalcModeValue::Manual => CalculationMode::Manual,
                 };
-                self.set_calc_mode(m)?;
+                X::set_calc_mode(self, m)?;
             }
             Stmt::CallSub { name, args } => {
                 if !self.call_procedure_statement(name, args)? {
@@ -298,7 +300,7 @@ impl Vm {
             }
             Stmt::SetAppProp { prop, value } => {
                 let v = self.eval_expr(value)?;
-                self.excel_app_property_set(prop, &v);
+                X::excel_app_property_set(self, prop, &v);
                 if prop == "enableevents" {
                     self.enable_events = is_truthy(&v);
                 }
@@ -361,7 +363,7 @@ impl Vm {
             | Stmt::RangeCopy { .. }
             | Stmt::RangeObjectCopy { .. }
             | Stmt::RangePaste { .. }
-            | Stmt::SheetRangePaste { .. } => self.exec_range_stmt(stmt)?,
+            | Stmt::SheetRangePaste { .. } => X::exec_range_stmt(self, stmt)?,
             Stmt::ObjectMethodCall { .. }
             | Stmt::CollectionAdd { .. }
             | Stmt::CollectionRemove { .. }
@@ -376,7 +378,7 @@ impl Vm {
             | Stmt::WithSheet { .. }
             | Stmt::SheetsAdd
             | Stmt::SheetsDelete { .. }
-            | Stmt::SheetProtection { .. } => self.exec_sheet_stmt(stmt)?,
+            | Stmt::SheetProtection { .. } => X::exec_sheet_stmt(self, stmt)?,
             Stmt::Dim
             | Stmt::StaticDecl { .. }
             | Stmt::DimBare { .. }

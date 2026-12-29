@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<Variant, String> {
         // Literals, locals and operators are handled here, in a small stack
         // frame; everything else is in `eval_other_expr`.
@@ -64,7 +64,7 @@ impl Vm {
                     return Ok(v.clone());
                 }
                 if let Some(ObjectRef::Range(range)) = self.object_variable_ref(name).as_ref() {
-                    return self.read_range_ref_value(range);
+                    return X::read_range_ref_value(self, range);
                 }
                 if let Some(id) = self.current_class_instance_id()
                     && self.class_declares_field(id, name)
@@ -217,12 +217,12 @@ impl Vm {
             | Expr::CellsFind { .. }
             | Expr::RowsCount
             | Expr::ColsCount
-            | Expr::CellsEndProp { .. } => self.eval_excel_expr(expr),
+            | Expr::CellsEndProp { .. } => X::eval_excel_expr(self, expr),
             Expr::ObjectRead {
                 object,
                 member,
                 args,
-            } => self.eval_object_read(object, member, args),
+            } => X::eval_object_read(self, object, member, args),
             Expr::WithRangeAddrs { addrs, expr } => {
                 let values = self.eval_range_addrs(addrs)?;
                 let mut expr = expr.as_ref().clone();
@@ -238,7 +238,7 @@ impl Vm {
                     return self.host_value(id, "item", args);
                 }
                 if (name.starts_with("__") || name.starts_with("wsf_") || name.starts_with("app_"))
-                    && let Some(value) = self.eval_excel_call(name, args)?
+                    && let Some(value) = X::eval_excel_call(self, name, args)?
                 {
                     return Ok(value);
                 }
@@ -260,7 +260,7 @@ impl Vm {
                         return Err("Is Nothing needs one object".to_string());
                     };
                     return Ok(Variant::Boolean(matches!(
-                        self.expr_to_object(object)?,
+                        X::expr_to_object(self, object)?,
                         ObjectRef::Nothing
                     )));
                 }
@@ -268,15 +268,15 @@ impl Vm {
                     let [lhs, rhs] = args.as_slice() else {
                         return Err("Is needs two objects".to_string());
                     };
-                    let lhs = self.expr_to_object(lhs)?;
-                    let rhs = self.expr_to_object(rhs)?;
+                    let lhs = X::expr_to_object(self, lhs)?;
+                    let rhs = X::expr_to_object(self, rhs)?;
                     return Ok(Variant::Boolean(lhs == rhs));
                 }
                 // Looked up once: each lookup hashes the name several times.
                 let object = self.object_variable_ref(name.as_str());
                 if let Some(ObjectRef::Range(range)) = &object {
                     let item = self.range_default_item(range, args)?;
-                    return self.read_range_ref_value(&item);
+                    return X::read_range_ref_value(self, &item);
                 }
                 // Collection's default member: `items(1)` is the same as
                 // `items.Item(1)`. Object variables take precedence over a
@@ -385,10 +385,10 @@ impl Vm {
             Expr::WithDot(fields) => match self.current_with()? {
                 WithValue::Object(reference) => match host_object::host_id(&reference) {
                     Some(id) => self.host_path_value(id, fields),
-                    None => self.object_member_value(reference, &fields.join("."), &[]),
+                    None => X::object_member_value(self, reference, &fields.join("."), &[]),
                 },
                 value @ (WithValue::Range(_) | WithValue::Format(..) | WithValue::Sheet(_)) => {
-                    self.excel_with_member(value, fields)
+                    X::excel_with_member(self, value, fields)
                 }
                 WithValue::Record(var) => {
                     let mut cur = self.variables.get(&var).cloned().unwrap_or(Variant::Empty);
@@ -485,7 +485,7 @@ impl Vm {
                 if let Some(range) = self.collection_target_range_ref(target)? {
                     let item =
                         self.range_default_item(&range, std::slice::from_ref(index.as_ref()))?;
-                    return self.read_range_ref_value(&item);
+                    return X::read_range_ref_value(self, &item);
                 }
                 if let Some(id) = self.collection_target_class_id(target)? {
                     let static_type = self.collection_target_static_type(target);
@@ -540,10 +540,10 @@ impl Vm {
                     && matches!(method.as_str(), "item" | "cells")
                 {
                     let item = self.range_default_item(range, args)?;
-                    return self.read_range_ref_value(&item);
+                    return X::read_range_ref_value(self, &item);
                 }
                 if let Some(object @ (ObjectRef::Range(_) | ObjectRef::Worksheet(_))) = reference {
-                    return self.object_member_value(object, method, args);
+                    return X::object_member_value(self, object, method, args);
                 }
                 let Some(ObjectRef::Class(id)) = reference else {
                     return Err(format!(
@@ -615,7 +615,7 @@ impl Vm {
                         .class_field(id, field)
                         .ok_or_else(|| format!("Class member '{}' not found", field));
                 }
-                if let Some(value) = self.excel_variable_read(object.as_ref(), var, field) {
+                if let Some(value) = X::excel_variable_read(self, object.as_ref(), var, field) {
                     return value;
                 }
                 if let Some(ObjectRef::Collection(id)) = object.clone() {
@@ -670,7 +670,7 @@ impl Vm {
                 if let Some(id) = self.host_variable(var) {
                     return self.host_path_value(id, fields);
                 }
-                if let Some(value) = self.excel_variable_read_nested(var, fields) {
+                if let Some(value) = X::excel_variable_read_nested(self, var, fields) {
                     return value;
                 }
                 let mut cur = self

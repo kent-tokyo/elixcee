@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn exec_control_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::For {
@@ -52,20 +52,19 @@ impl Vm {
             }
             Stmt::ForEach { var, source, body } => match source {
                 ForEachSource::Range(range_addr) => {
-                    let ((r1, c1), (r2, c2)) = self
-                        .resolve_range_addr(range_addr)
+                    let ((r1, c1), (r2, c2)) = X::resolve_range_addr(self, range_addr)
                         .ok_or_else(|| format!("ForEach: invalid range '{}'", range_addr))?;
                     'fe_range: for r in r1..=r2 {
                         for c in c1..=c2 {
                             self.check_deadline()?;
-                            let v = self.get_cell(r, c);
+                            let v = X::get_cell(self, r, c);
                             self.check_variant_budget(&v)?;
                             self.variables.insert(var.clone(), v);
                             // A Range iteration variable exposes both its
                             // default value and the single-cell Range object.
                             self.assign_object_variable(
                                 var.clone(),
-                                ObjectRef::Range(self.active_cell_range(r, c)),
+                                ObjectRef::Range(X::active_cell_range(self, r, c)),
                             )?;
                             for s in body {
                                 self.exec_stmt(s)?;
@@ -106,16 +105,16 @@ impl Vm {
                     }
                 }
                 ForEachSource::Worksheets => {
-                    let values = self.excel_sheets_to_visit(None)?;
+                    let values = X::excel_sheets_to_visit(self, None)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::WorkbookWorksheets(name) => {
-                    let values = self.excel_sheets_to_visit(Some(name))?;
+                    let values = X::excel_sheets_to_visit(self, Some(name))?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) if self.host_chain(source).is_some() => {
                     let chain = self.host_chain(source).expect("checked by the guard");
-                    let object = self.eval_object_expr(&chain)?;
+                    let object = X::eval_object_expr(self, &chain)?;
                     let id = host_object::host_id(&object)
                         .ok_or_else(|| "For Each needs a host collection".to_string())?;
                     let values = self.host_items(id)?;
@@ -128,7 +127,7 @@ impl Vm {
                     ) || matches!(source, Expr::WithRangeAddrs { expr, .. }
                         if matches!(expr.as_ref(), Expr::ObjectRead { member, .. } if member.is_empty())) =>
                 {
-                    let values = self.excel_items_to_visit(source)?;
+                    let values = X::excel_items_to_visit(self, source)?;
                     self.run_dictionary_for_each(var, values, body)?;
                 }
                 ForEachSource::Expr(source) => {
@@ -192,19 +191,20 @@ impl Vm {
                 post_cond,
                 body,
             } => {
-                let check = |vm: &mut Vm, cond: &Option<(bool, Expr)>| -> Result<bool, String> {
-                    match cond {
-                        None => Ok(true),
-                        Some((is_until, expr)) => {
-                            let v = vm.eval_expr(expr)?;
-                            Ok(if *is_until {
-                                !is_truthy(&v)
-                            } else {
-                                is_truthy(&v)
-                            })
+                let check =
+                    |vm: &mut Engine<X>, cond: &Option<(bool, Expr)>| -> Result<bool, String> {
+                        match cond {
+                            None => Ok(true),
+                            Some((is_until, expr)) => {
+                                let v = vm.eval_expr(expr)?;
+                                Ok(if *is_until {
+                                    !is_truthy(&v)
+                                } else {
+                                    is_truthy(&v)
+                                })
+                            }
                         }
-                    }
-                };
+                    };
                 'do_loop: while check(self, pre_cond)? {
                     self.check_deadline()?;
                     for s in body {

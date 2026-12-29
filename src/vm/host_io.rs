@@ -52,7 +52,7 @@ const VB_DIRECTORY: i64 = 16;
 
 pub(crate) const DIR_DISABLED: &str = "SECURITY: blocked external VBA effect: Dir reads the file system and is disabled; the host can enable it for one directory (CLI --allow-dir <dir>, Rust Vm::allow_dir)";
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Allow `Dir` to list files under `base` (and its subdirectories) only.
     /// Relative `Dir` paths resolve against `base`; paths that leave it are
     /// refused. Never available in WebAssembly.
@@ -90,8 +90,8 @@ impl Vm {
         if application && request.input_type & 8 != 0 {
             return match answer {
                 InputBoxAnswer::Text(text) => {
-                    let range = self.input_box_range_ref(&text)?;
-                    self.read_range_ref_value(&range)
+                    let range = X::input_box_range_ref(self, &text)?;
+                    X::read_range_ref_value(self, &range)
                 }
                 InputBoxAnswer::Value(value) => Ok(value),
                 InputBoxAnswer::Cancel => Ok(Variant::Boolean(false)),

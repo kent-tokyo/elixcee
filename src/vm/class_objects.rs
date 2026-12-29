@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Rejects a member access through an object variable that holds no live
     /// reference (`Dim r As Range` with no `Set`, or an explicit `Set r =
     /// Nothing`) with real VBA's own error-91 wording.
@@ -36,13 +36,13 @@ impl Vm {
         match target {
             ObjectTarget::Variable(var) => {
                 if var == "activesheet" {
-                    return Ok(Some(self.active_sheet_ref()));
+                    return Ok(Some(X::active_sheet_ref(self)));
                 }
                 if var == "thisworkbook" {
                     return Ok(Some(ObjectRef::Workbook));
                 }
                 if var == "activeworkbook" {
-                    return Ok(Some(self.active_workbook_ref()));
+                    return Ok(Some(X::active_workbook_ref(self)));
                 }
                 let value = self.resolve_object_name(var)?;
                 if value == ObjectRef::Nothing {
@@ -749,7 +749,7 @@ impl Vm {
                         self.call_func_object_expr(&function, args)?
                     }
                     // `Range("A1")`, `Cells(1, 2)`, `ws.Range("A1:B2")` and the like.
-                    _ => self.expr_to_object(expr).map_err(|_| {
+                    _ => X::expr_to_object(self, expr).map_err(|_| {
                         "Object parameter requires an object variable or object item".to_string()
                     })?,
                 };
@@ -808,10 +808,10 @@ impl Vm {
         {
             return Ok(value);
         }
-        if let Some(reference) = self.selection_object(name) {
+        if let Some(reference) = X::selection_object(self, name) {
             return Ok(reference);
         }
-        if let Some(key) = self.sheet_key_for_code_name(name) {
+        if let Some(key) = X::sheet_key_for_code_name(self, name) {
             return Ok(ObjectRef::Worksheet(key));
         }
         if let Some(reference) = self.host_global(name) {
@@ -820,7 +820,7 @@ impl Vm {
         // Same as `Set ws = ActiveSheet` / `Set wb = ThisWorkbook`, so the
         // built-in objects can be passed as arguments too.
         match name {
-            "activesheet" => Ok(self.active_sheet_ref()),
+            "activesheet" => Ok(X::active_sheet_ref(self)),
             "thisworkbook" | "activeworkbook" => Ok(ObjectRef::Workbook),
             _ => Err(format!("Object variable '{}' is not set", name)),
         }
@@ -838,9 +838,9 @@ impl Vm {
                         return Ok(None);
                     }
                     match name.as_str() {
-                        "activesheet" => self.active_sheet_ref(),
+                        "activesheet" => X::active_sheet_ref(self),
                         "thisworkbook" => ObjectRef::Workbook,
-                        "activeworkbook" => self.active_workbook_ref(),
+                        "activeworkbook" => X::active_workbook_ref(self),
                         "activecell" | "selection" => {
                             return Ok(Some("Range".to_string()));
                         }
@@ -851,7 +851,7 @@ impl Vm {
             // `Range("A1")` and `Range("A1").Value` share one AST node, so
             // a bare range literal keeps reporting its value's type.
             Expr::ObjectRead { member, args, .. } if member.is_empty() && args.is_empty() => {
-                self.expr_to_object(arg)?
+                X::expr_to_object(self, arg)?
             }
             // `TypeName(r.Offset(1))`
             Expr::ObjectMethodCall {
@@ -917,8 +917,8 @@ impl Vm {
                 if self.variables.contains_key(name) {
                     return None;
                 }
-                self.selection_object(name)
-                    .or_else(|| self.sheet_key_for_code_name(name).map(ObjectRef::Worksheet))
+                X::selection_object(self, name)
+                    .or_else(|| X::sheet_key_for_code_name(self, name).map(ObjectRef::Worksheet))
                     .or_else(|| self.host_global(name))
             })
     }
