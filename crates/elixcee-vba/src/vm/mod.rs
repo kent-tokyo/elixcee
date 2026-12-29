@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::formula;
 use crate::parser::ast::{
-    AccessModifier, ArrayDim, CalcModeValue, CaseMatch, ClassFieldDef, CollectionTarget, Expr,
-    ForEachSource, FuncDef, NAV_MEMBERS, ObjectExpr, ObjectTarget, OptionCompare, ParamMode,
+    AccessModifier, ArrayDim, CalcModeValue, CaseMatch, ClassFieldDef, CollectionTarget, EventDef,
+    Expr, ForEachSource, FuncDef, NAV_MEMBERS, ObjectExpr, ObjectTarget, OptionCompare, ParamMode,
     Program, PropertyDef, PropertyKind, RANGE_ADDR_SLOT, SourceSpan, SpannedStmt, Stmt, SubDef,
     VbaBinOp, WithMember, WithTarget,
 };

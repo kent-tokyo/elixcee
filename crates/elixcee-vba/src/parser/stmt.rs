@@ -4,6 +4,11 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_stmt(&mut self) -> Result<Option<Stmt>, String> {
+        if *self.peek() == Tok::Dot && self.at_host_chain() {
+            let s = self.parse_host_stmt()?;
+            self.eat_stmt_end()?;
+            return Ok(Some(s));
+        }
         // The tok at this point is not a Newline (caller skips those)
         match self.peek() {
             Tok::Eof | Tok::Newline => return Ok(None),
@@ -121,6 +126,7 @@ impl Parser {
 
         match first.as_str() {
             "exit" => self.parse_exit(),
+            "raiseevent" if matches!(self.peek_at(1), Tok::Ident(_)) => self.parse_raise_event(),
             "on" if self.is_ident_at(1, "error") => self.parse_on_error(),
             "goto" => {
                 self.advance();
@@ -253,6 +259,19 @@ impl Parser {
             }
             _ => self.parse_ident_stmt(),
         }
+    }
+
+    /// `RaiseEvent Name` or `RaiseEvent Name(a, b)`.
+    pub(super) fn parse_raise_event(&mut self) -> Result<Stmt, String> {
+        self.expect_ident("raiseevent")?;
+        let name = self.consume_ident()?;
+        let mut args = Vec::new();
+        if *self.peek() == Tok::LParen {
+            self.advance();
+            args = self.parse_arg_list()?;
+            self.expect_tok(Tok::RParen)?;
+        }
+        Ok(Stmt::RaiseEvent { name, args })
     }
 
     // ── Control flow ───────────────────────────────────────────────────────────
@@ -578,15 +597,11 @@ impl Parser {
             });
         }
         self.expect_tok(Tok::Eq)?;
-        if self.at_host_chain() {
-            let (base, member, args) = self.parse_host_chain()?;
+        if self.at_host_chain() || (*self.peek() == Tok::Dot && self.host_chain_members().is_some())
+        {
             return Ok(Stmt::Set {
                 var,
-                value: ObjectExpr::Nav {
-                    base: Box::new(base),
-                    member,
-                    args,
-                },
+                value: self.parse_host_object()?,
             });
         }
         let rhs_name = match self.peek() {

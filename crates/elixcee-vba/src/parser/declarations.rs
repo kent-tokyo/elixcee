@@ -8,6 +8,7 @@ impl Parser {
         let mut subs = vec![];
         let mut funcs = vec![];
         let mut properties = vec![];
+        let mut events = vec![];
         let mut type_defs = vec![];
         let mut module_diagnostics: Vec<(String, SourceSpan)> = vec![];
         let mut module_name: Option<String> = None;
@@ -103,6 +104,7 @@ impl Parser {
                     && !self.is_ident("function")
                     && !self.is_ident("property")
                     && !self.is_ident("type")
+                    && !self.is_ident("event")
                 {
                     // A plain `Public x As Long`/`Static y` etc.
                     // is a harmless no-op (no separate module scope exists;
@@ -130,6 +132,8 @@ impl Parser {
                 funcs.push(self.parse_func(access)?);
             } else if self.is_ident("property") {
                 properties.push(self.parse_property(access)?);
+            } else if self.is_ident("event") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                events.push(self.parse_event(access)?);
             } else if self.is_ident("type") {
                 type_defs.push(self.parse_type_def()?);
             } else if self.is_ident("implements") {
@@ -170,6 +174,7 @@ impl Parser {
             subs,
             funcs,
             properties,
+            events,
             type_defs,
             is_class_module,
             class_fields,
@@ -215,6 +220,11 @@ impl Parser {
         access: AccessModifier,
     ) -> Result<(), String> {
         loop {
+            let with_events =
+                self.is_ident("withevents") && matches!(self.peek_at(1), Tok::Ident(_));
+            if with_events {
+                self.advance();
+            }
             let Tok::Ident(name) = self.peek().clone() else {
                 self.skip_to_eol();
                 return Ok(());
@@ -238,6 +248,9 @@ impl Parser {
             while !matches!(self.peek(), Tok::Comma | Tok::Newline | Tok::Eof) {
                 if self.is_ident("as") {
                     self.advance();
+                    if with_events && self.is_ident("new") {
+                        return Err("WithEvents can't be declared As New".to_string());
+                    }
                     if matches!(self.peek(), Tok::Ident(_)) {
                         type_name = Some(self.consume_qualified_type_name()?);
                     }
@@ -245,7 +258,11 @@ impl Parser {
                     self.advance();
                 }
             }
+            if with_events && (is_array || type_name.is_none()) {
+                return Err("WithEvents needs a single variable with an object type".to_string());
+            }
             fields.push(ClassFieldDef {
+                with_events,
                 name,
                 type_name,
                 access,
@@ -258,6 +275,26 @@ impl Parser {
             }
             self.advance();
         }
+    }
+
+    pub(super) fn parse_event(&mut self, access: AccessModifier) -> Result<EventDef, String> {
+        self.expect_ident("event")?;
+        let name = self.consume_ident()?;
+        let (mut params, mut param_types, mut param_modes) = Default::default();
+        if *self.peek() == Tok::LParen {
+            self.advance();
+            (params, param_types, param_modes) = self.parse_params()?;
+            self.expect_tok(Tok::RParen)?;
+        }
+        self.eat_stmt_end()?;
+        self.skip_nl();
+        Ok(EventDef {
+            name,
+            params,
+            param_types,
+            param_modes,
+            access,
+        })
     }
 
     /// Parse a `Type Name ... End Type` block.

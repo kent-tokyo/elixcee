@@ -175,7 +175,7 @@ jobs:
         run: cargo test --features decrypt --test decrypt
 
       - name: cargo test host (public host API)
-        run: cargo test --features host --test host_api
+        run: cargo test --features host --test host_api --test visio_host
 
       - name: cargo build --release --workspace
         run: cargo build --release --workspace

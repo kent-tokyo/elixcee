@@ -211,6 +211,7 @@ impl<X: Backend> Engine<X> {
                     | "dictionary"
                     | "scripting.dictionary"
             ) || self.vba.class_defs.contains_key(name)
+                || self.is_host_type(name)
         })
     }
 
@@ -254,6 +255,7 @@ impl<X: Backend> Engine<X> {
             (expected, reference @ ObjectRef::Class(_))
                 if let Some(id) = host_object::host_id(reference) =>
             {
+                let expected = expected.rsplit('.').next().unwrap_or(expected);
                 self.host_type_name(id).eq_ignore_ascii_case(expected)
             }
             (expected, ObjectRef::Class(id)) => {
@@ -887,6 +889,22 @@ impl<X: Backend> Engine<X> {
                 };
                 return Ok(Some(name.to_string()));
             }
+            // `TypeName(holder.App)`, an object-valued class property
+            Expr::RecordGet { var, field }
+                if let Some(ObjectRef::Class(id)) = self.object_variable_ref(var)
+                    && host_object::host_id(&ObjectRef::Class(id)).is_none()
+                    && self
+                        .class_property_for(id, field, PropertyKind::Get, None)
+                        .is_ok_and(|(property, _)| {
+                            self.is_object_type_name(property.return_type.as_deref())
+                        }) =>
+            {
+                self.call_property_get_object(id, field, &[], None)?
+            }
+            _ if self.is_host_expr(arg) => match self.host_eval(arg)? {
+                CollectionValue::Object(reference) => reference,
+                CollectionValue::Scalar(_) => return Ok(None),
+            },
             _ => return Ok(None),
         };
         Ok(Some(match reference {

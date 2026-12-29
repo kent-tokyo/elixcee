@@ -827,6 +827,7 @@ fn exported_class_module_captures_fields_and_methods() {
             access: AccessModifier::Private,
             array_dims: vec![],
             is_array: false,
+            with_events: false,
         }]
     );
     assert_eq!(program.subs[0].name, "add");

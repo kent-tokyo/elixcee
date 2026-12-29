@@ -15,6 +15,60 @@ impl<X: Backend> Engine<X> {
         if !interface_dispatch && !matches!(method, "class_initialize" | "class_terminate") {
             self.enforce_access(id, method, sub.access)?;
         }
+        self.run_class_sub_expr(id, sub, args)
+    }
+
+    /// `RaiseEvent`: calls `variable_event` in every object whose
+    /// `WithEvents` variable holds this instance, oldest object first.
+    #[doc(hidden)]
+    pub fn raise_event(&mut self, name: &str, args: &[Expr]) -> Result<(), String> {
+        let source = self
+            .current_class_instance_id()
+            .ok_or_else(|| "RaiseEvent is only valid in a class module".to_string())?;
+        let class_name = &self
+            .vba
+            .class_instances
+            .get(&source)
+            .ok_or_else(|| OBJECT_NOT_SET.to_string())?
+            .class_name;
+        let declared = self
+            .vba
+            .class_defs
+            .get(class_name)
+            .and_then(|definition| definition.events.get(name))
+            .ok_or_else(|| format!("Event '{name}' is not declared in '{class_name}'"))?;
+        if declared.params.len() != args.len() {
+            return Err(format!(
+                "Event '{name}' expects {} argument(s), got {}",
+                declared.params.len(),
+                args.len()
+            ));
+        }
+        let mut handlers: Vec<(u64, SubDef)> = Vec::new();
+        for (&sink, instance) in &self.vba.class_instances {
+            let Some(definition) = self.vba.class_defs.get(&instance.class_name) else {
+                continue;
+            };
+            for (field, value) in &instance.object_fields {
+                if *value == ObjectRef::Class(source)
+                    && definition.fields.get(field).is_some_and(|f| f.with_events)
+                    && let Some(sub) = definition.methods.get(&format!("{field}_{name}"))
+                {
+                    handlers.push((sink, sub.clone()));
+                }
+            }
+        }
+        handlers.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
+        for (sink, sub) in handlers {
+            self.check_call_depth()?;
+            self.run_class_sub_expr(sink, sub, args)?;
+        }
+        Ok(())
+    }
+
+    fn run_class_sub_expr(&mut self, id: u64, sub: SubDef, args: &[Expr]) -> Result<(), String> {
+        let method = sub.name.clone();
+        let method = method.as_str();
         // Optional, ParamArray and named arguments go through the module
         // binder, which knows those rules, with this instance as Me.
         let flexible = sub.param_modes.iter().any(|mode| {

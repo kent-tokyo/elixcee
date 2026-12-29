@@ -160,11 +160,17 @@ impl<X: Backend> Engine<X> {
                         .map(|property| ((property.name.clone(), property.kind), property.clone()))
                         .collect(),
                     implements: program.implements.clone(),
+                    events: program
+                        .events
+                        .iter()
+                        .map(|event| (event.name.clone(), event.clone()))
+                        .collect(),
                 },
             );
             self.vba.user_funcs.clear();
             self.vba.user_subs.clear();
         } else {
+            reject_events_outside_class(program)?;
             self.vba.user_funcs = program
                 .funcs
                 .iter()
@@ -389,9 +395,15 @@ impl<X: Backend> Engine<X> {
                             })
                             .collect(),
                         implements: program.implements.clone(),
+                        events: program
+                            .events
+                            .iter()
+                            .map(|event| (event.name.clone(), event.clone()))
+                            .collect(),
                     },
                 );
             } else {
+                reject_events_outside_class(program)?;
                 for f in &program.funcs {
                     self.vba
                         .user_funcs
@@ -495,4 +507,11 @@ impl<X: Backend> Engine<X> {
             self.vba.last_error_evidence = Some(evidence);
         }
     }
+}
+
+fn reject_events_outside_class(program: &Program) -> Result<(), String> {
+    if !program.events.is_empty() || program.module_variables.iter().any(|v| v.with_events) {
+        return Err("Event and WithEvents are only valid in a class module".to_string());
+    }
+    Ok(())
 }

@@ -512,6 +512,18 @@ pub struct ArrayDim {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Stmt {
+    /// `RaiseEvent Name(args)` inside a class module.
+    RaiseEvent {
+        name: String,
+        args: Vec<Expr>,
+    },
+    /// `chain.member(args) = value` on a host application's object.
+    HostPropertySet {
+        object: ObjectExpr,
+        property: String,
+        args: Vec<Expr>,
+        value: Expr,
+    },
     /// `Debug.Print` output, captured by the VM's diagnostic sink.
     DebugPrint {
         values: Vec<Expr>,
@@ -982,6 +994,19 @@ pub struct ClassFieldDef {
     /// True when the declaration used parentheses, including an unsized
     /// dynamic array (`name()`), whose dimensions vector is empty.
     pub is_array: bool,
+    /// Declared `WithEvents`: its events call `name_Event` handlers.
+    pub with_events: bool,
+}
+
+/// An `Event` declaration of a class module.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct EventDef {
+    pub name: String,
+    pub params: Vec<String>,
+    pub param_types: Vec<Option<String>>,
+    pub param_modes: Vec<ParamMode>,
+    pub access: AccessModifier,
 }
 
 /// A module-level constant declaration. The expression is evaluated when the
@@ -1078,6 +1103,8 @@ pub struct Program {
     pub subs: Vec<SubDef>,
     pub funcs: Vec<FuncDef>,
     pub properties: Vec<PropertyDef>,
+    /// `Event` declarations (class modules only).
+    pub events: Vec<EventDef>,
     pub type_defs: Vec<TypeDef>,
     /// True for an exported `.cls` source (`VERSION 1.0 CLASS`) or when the
     /// file loader marks a `.cls` path. Class procedures are registered as

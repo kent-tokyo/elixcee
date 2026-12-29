@@ -205,6 +205,9 @@ Other `CreateObject` ProgIDs, COM, filesystem, and network access remain blocked
 | `Property Get` / `Property Let` / `Property Set` | **Active** — scalar/object and indexed properties; object assignment and retrieval require `Set` |
 | Object-valued parameters | **Active** — typed class/object parameters preserve reference identity in class Subs and Functions |
 | `Class_Terminate` | **Active** — runs once when an unreachable instance is reclaimed; termination failures propagate |
+| `Event` / `RaiseEvent` / `WithEvents` | **Active** — `RaiseEvent` calls `variable_Event` in every object whose `WithEvents` variable holds the source, oldest object first; `ByRef` arguments carry back to the source. Class modules only |
+| `CallByName(obj, name, VbGet/VbLet/VbMethod[, args])` | **Active** — class instances and host-application objects |
+| `TypeOf x Is T` | **Active** |
 | `Implements InterfaceName` | **Active** — validates Sub/Function/Property signatures; an interface-typed variable dispatches only its contract to VBA-style `Interface_Member` implementations, while a concrete-typed variable uses direct members |
 | `Public` / `Private` / `Friend` | **Active** — private class members are class-only; Friend remains project-visible |
 | `Dim objects(...) As ClassName` | **Active** — fixed/dynamic, multidimensional object arrays with `Set`, `ReDim [Preserve]`, and `Erase` |

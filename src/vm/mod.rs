@@ -395,6 +395,10 @@ pub use state::ExcelState;
 /// throwaway `Vm` + zero-arg probe call is cheap and has no second source
 /// of truth to go stale.
 pub fn is_known_builtin_function(name: &str) -> bool {
+    // Evaluated by the runtime itself, not by the function table.
+    if matches!(name, "__typeof" | "callbyname") {
+        return true;
+    }
     let mut vm = Vm::new();
     match vm.eval_vba_func(name, &[]) {
         Ok(_) => true,

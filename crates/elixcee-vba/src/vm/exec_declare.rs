@@ -225,17 +225,7 @@ impl<X: Backend> Engine<X> {
                     if self.vba.currency_locals.insert(var.clone()) {
                         self.variables.insert(var.clone(), Variant::Currency(0));
                     }
-                } else if matches!(
-                    type_name.as_str(),
-                    "object"
-                        | "range"
-                        | "worksheet"
-                        | "workbook"
-                        | "collection"
-                        | "dictionary"
-                        | "scripting.dictionary"
-                ) || self.vba.class_defs.contains_key(type_name)
-                {
+                } else if self.is_object_type_name(Some(type_name)) {
                     self.vba
                         .object_variable_types
                         .insert(var.clone(), type_name.clone());

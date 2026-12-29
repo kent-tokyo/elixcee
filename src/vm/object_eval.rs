@@ -639,6 +639,27 @@ impl Vm {
             }
             ObjectExpr::Nav { base, member, args } => {
                 let base = self.eval_object_expr(base)?;
+                // `holder.App.ActivePage`: a step through a class instance.
+                if let ObjectRef::Class(id) = base
+                    && host_id(&base).is_none()
+                {
+                    return if self.class_func_for(id, member, None).is_ok() {
+                        self.call_class_object_func_expr(id, member, args, None)
+                    } else if self
+                        .class_property_for(id, member, PropertyKind::Get, None)
+                        .is_ok()
+                    {
+                        self.call_property_get_object(id, member, args, None)
+                    } else {
+                        let field = self
+                            .class_field_def(id, member)
+                            .map(|field| field.access)
+                            .ok_or_else(|| format!("Class member '{member}' not found"))?;
+                        self.enforce_access(id, member, field)?;
+                        self.class_object_field(id, member)
+                            .ok_or_else(|| format!("Class member '{member}' is not object-valued"))
+                    };
+                }
                 self.object_nav(base, member, args)
             }
             ObjectExpr::Intersect(parts) => self.intersect_objects(parts),
@@ -666,6 +687,14 @@ impl Vm {
                     && let Some(id) = self.current_class_instance_id()
                 {
                     return Ok(ObjectRef::Class(id));
+                }
+                // `Set p = Pg` / `Pg.Shapes`, where `Pg` is a Function
+                // without arguments that returns an object.
+                if self.object_variable_ref(name).is_none()
+                    && let Some(function) = self.0.vba.user_funcs.get(name).cloned()
+                    && self.is_object_type_name(function.return_type.as_deref())
+                {
+                    return self.call_func_object_expr(&function, &[]);
                 }
                 self.resolve_object_name(name)
             }

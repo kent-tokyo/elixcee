@@ -18,6 +18,17 @@ impl Parser {
     pub(super) fn parse_with(&mut self) -> Result<Stmt, String> {
         self.expect_ident("with")?;
 
+        // `With .CellsU("Width")`, `With pg.Shapes(1)` in a host application.
+        if self
+            .host_chain_members()
+            .is_some_and(|(members, application)| {
+                members >= 2 || (members == 1 && (application || *self.peek() == Tok::Dot))
+            })
+        {
+            let object = self.parse_host_object()?;
+            return self.finish_with(WithTarget::Object(object));
+        }
+
         // ── <range>.Font / <range>.Interior ───────────────────────────────────
         if let Some(stmt) = self.try_parse_with_format()? {
             return Ok(stmt);
