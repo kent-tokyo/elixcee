@@ -304,6 +304,7 @@ impl Parser {
             return Ok(match object {
                 ObjectExpr::Nav { .. }
                 | ObjectExpr::Intersect(_)
+                | ObjectExpr::Union(_)
                 | ObjectExpr::MethodCall { .. } => Some(Expr::ObjectRead {
                     object: Box::new(object),
                     member: String::new(),

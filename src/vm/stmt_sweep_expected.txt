@@ -168,7 +168,7 @@
 167: ERR Unable to get the vlookup property of the WorksheetFunction class (#N/A) []
 168: OK 3333 | 10485761638422
 169: OK w
-170: ERR ListObject property 'showtotals' can't be set []
+170: ERR expected a scalar value, got 1 []
 171: ERR ListObject property 'showautofilter' can't be set []
 172: ERR Range.End requires a direction [$A$2$B$1$A$2$A$2$A$2:$B$2$A$1:$A$2]
 173: OK 4

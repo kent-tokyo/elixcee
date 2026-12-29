@@ -325,6 +325,23 @@ impl Vm {
             -4161 => (false, true),
             other => return Err(format!("Range.End: unknown direction {}", other)),
         };
+        // End steps over hidden and filtered-out rows.
+        let hidden = if vertical {
+            self.hidden_rows_on_sheet(sheet)
+        } else {
+            Vec::new()
+        };
+        let to_visible = |r: u32| r - hidden.partition_point(|h| *h < r) as u32;
+        let from_visible = |v: u32| {
+            let mut r = v;
+            for h in &hidden {
+                if *h > r {
+                    break;
+                }
+                r += 1;
+            }
+            r
+        };
         let filled: BTreeSet<u32> = self
             .0
             .xl
@@ -341,11 +358,17 @@ impl Vm {
                         false if *r == row => Some(*c),
                         _ => None,
                     })
+                    .filter(|i| hidden.binary_search(i).is_err())
+                    .map(to_visible)
                     .collect()
             })
             .unwrap_or_default();
-        let start = if vertical { row } else { col };
-        let limit = if vertical { MAX_ROW } else { MAX_COL };
+        let start = if vertical { to_visible(row) } else { col };
+        let limit = if vertical {
+            MAX_ROW - hidden.len() as u32
+        } else {
+            MAX_COL
+        };
         let stop = if forward {
             if start >= limit {
                 limit
@@ -369,7 +392,11 @@ impl Vm {
         } else {
             filled.range(..start).next_back().copied().unwrap_or(1)
         };
-        Ok(if vertical { (stop, col) } else { (row, stop) })
+        Ok(if vertical {
+            (from_visible(stop), col)
+        } else {
+            (row, stop)
+        })
     }
 
     /// `Range.CurrentRegion`: grows `start` while any cell touching its

@@ -166,6 +166,20 @@ impl Vm {
         if let Some(ObjectRef::Rule(rule)) = self.object_variable_ref(var) {
             return Some(self.rule_property_set(rule, &fields.join("."), v));
         }
+        // `row.Range.Value = x`, `table.DataBodyRange.Value = x`: the value
+        // of a Range reached from a table object.
+        if let Some(reference @ ObjectRef::Table(_)) = self.object_variable_ref(var)
+            && let [member, property] = fields
+            && matches!(property.as_str(), "value" | "value2" | "formula")
+        {
+            return Some(match self.object_nav(reference, member, &[]) {
+                Ok(ObjectRef::Range(range)) => {
+                    self.write_range_ref_value(&range, property == "formula", v)
+                }
+                Ok(_) => Err(OBJECT_NOT_SET.to_string()),
+                Err(error) => Err(error),
+            });
+        }
         // `ws.PageSetup.Zoom = 80`, `r.Borders.LineStyle = 1`: a
         // navigation member on a Range/Worksheet/Table variable.
         if let Some(
