@@ -1155,6 +1155,14 @@ impl Vm {
     /// Maps table structured references (`Sales[Amount]`) to stand-in defined
     /// names the formula parser accepts. Each stand-in is letters only and
     /// unique per table, column and specifier (see `structured_token_part`).
+    /// Whether `formula`, at `row` of `sheet`, reads once the workbook's
+    /// table references have been replaced.
+    pub(crate) fn parses_with_tables(&self, sheet: &str, row: u32, formula: &str) -> bool {
+        let (ranges, _) = self.structured_formula_ranges();
+        let normalized = formula::normalize_structured_refs(formula, &ranges, sheet, row);
+        formula::parse(&normalized).is_ok()
+    }
+
     pub(super) fn structured_formula_ranges(
         &self,
     ) -> (HashMap<String, String>, HashMap<String, String>) {

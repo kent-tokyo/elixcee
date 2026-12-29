@@ -1,7 +1,9 @@
 //! `elixcee report` over a small workbook with a hand-built VBA project.
 
 use elixcee::reader::{VbaModuleKind, read_vba_modules};
-use elixcee::report::migration_report;
+use elixcee::report::{
+    VerifyOptions, assess, assess_directory, directory_json, migration_report, to_html,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -199,4 +201,117 @@ fn macros_are_read_and_their_obstacles_reported() {
     assert_eq!(json["verdict"], "blocked");
     assert_eq!(json["procedures"], 2);
     let _ = std::fs::remove_file(path);
+}
+
+/// Copy `path` with `from` replaced by `to` in the first worksheet.
+fn edit_sheet(path: &Path, from: &str, to: &str) {
+    use std::io::Read;
+    let copy = path.with_extension("tmp");
+    let mut source = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&copy).unwrap());
+    for i in 0..source.len() {
+        let mut part = source.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(data).unwrap();
+            assert!(text.contains(from), "{text}");
+            data = text.replace(from, to).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap();
+    std::fs::rename(copy, path).unwrap();
+}
+
+#[test]
+fn verify_compares_with_the_saved_values() {
+    let path = workbook("verified", "=SUM(1,2)", None);
+    let file = path.to_str().unwrap();
+    let options = VerifyOptions::default();
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "verified", "{}", checked.to_plain_text());
+    assert_eq!(assess(file, None).unwrap().verdict(), "ready");
+
+    edit_sheet(&path, "<v>3</v>", "<v>4</v>");
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "needs_changes");
+    let v = checked.verification.as_ref().unwrap();
+    assert_eq!((v.compared, v.mismatched), (1, 1));
+    assert_eq!(
+        (
+            v.mismatches[0].saved.as_str(),
+            v.mismatches[0].calculated.as_str()
+        ),
+        ("4", "3")
+    );
+    let json: serde_json::Value = serde_json::from_str(&checked.to_json()).unwrap();
+    assert_eq!(json["verification"]["mismatched"], 1);
+    assert_eq!(json["verdict"], "needs_changes");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn verify_runs_the_named_macros() {
+    let main = "Attribute VB_Name = \"Module1\"\r\nSub Good()\r\n  Cells(2, 1).Value = 1\r\nEnd Sub\r\nSub Bad()\r\n  Err.Raise 5\r\nEnd Sub\r\n";
+    let vba = vba_project(&[("Module1", "Module", main)]);
+    let path = workbook("macro-run", "=SUM(1,2)", Some(&vba));
+    let file = path.to_str().unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    // Macros that were not run leave the workbook unverified.
+    let checked = assess(file, Some(&VerifyOptions::default())).unwrap();
+    assert_eq!(checked.verdict(), "ready");
+
+    let mut options = VerifyOptions {
+        macros: vec!["Good".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(assess(file, Some(&options)).unwrap().verdict(), "verified");
+
+    options.macros.push("Bad".to_string());
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(
+        checked.verdict(),
+        "needs_changes",
+        "{}",
+        checked.to_plain_text()
+    );
+    assert_eq!(checked.report.items[0].code, "macro_failed");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn comments_strings_and_events_are_told_apart() {
+    let main = "Attribute VB_Name = \"ThisWorkbook\"\r\nPrivate Sub Workbook_SheetActivate(ByVal Sh As Object)\r\n  s = \"CreateObject(\"\"x\"\") SendKeys\"  ' Declare SendKeys\r\nEnd Sub\r\n";
+    let vba = vba_project(&[("ThisWorkbook", "Document", main)]);
+    let path = workbook("events", "=SUM(1,2)", Some(&vba));
+    let report = migration_report(path.to_str().unwrap()).unwrap();
+    let codes: Vec<&str> = report.items.iter().map(|item| item.code).collect();
+    assert_eq!(codes, ["event_handler"], "{}", report.to_plain_text());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_folder_is_reported_past_unreadable_files() {
+    let dir = std::env::temp_dir().join(format!("elixcee-report-dir-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let good = workbook("in-dir", "=SUM(1,2)", None);
+    std::fs::rename(good, dir.join("sub/good.xlsm")).unwrap();
+    std::fs::write(dir.join("bad<name>.xlsx"), b"PK\x03\x04 not a workbook").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"ignored").unwrap();
+
+    let entries = assess_directory(dir.to_str().unwrap(), None).unwrap();
+    let verdicts: Vec<&str> = entries.iter().map(|e| e.verdict()).collect();
+    assert_eq!(verdicts, ["unreadable", "ready"]);
+    let json: serde_json::Value = serde_json::from_str(&directory_json(&entries)).unwrap();
+    assert_eq!(json["summary"]["ready"], 1);
+    let html = to_html(&entries);
+    assert!(html.contains("bad&lt;name&gt;.xlsx"), "{html}");
+    assert!(!html.contains("<name>"));
+    let _ = std::fs::remove_dir_all(dir);
 }

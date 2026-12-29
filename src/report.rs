@@ -2,10 +2,65 @@
 //! not. A static reading of the file; no macro is run, so a `ready` verdict
 //! means nothing was found, not that the results are proven to match.
 
+mod assess;
+pub use assess::{
+    Assessment, Entry, MacroRun, Mismatch, Verification, VerifyOptions, assess, assess_directory,
+    directory_json, directory_text, to_html,
+};
+
 use crate::diagnostics::json_string;
 use crate::formula::{self, FormulaExpr};
 use crate::{check, parser, reader, vm::Vm};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// What to do about a finding, by its `code`.
+pub fn fix_hint(code: &str) -> &'static str {
+    match code {
+        "vba_unreadable" => "Open the workbook in Excel, save the VBA project again and retry.",
+        "vba_parse_error" => {
+            "Rewrite the reported line, or report the syntax to the elixcee project."
+        }
+        "userform" => {
+            "Replace the form with inputs from the host (cells, --input, or your own UI)."
+        }
+        "native_api" => "Replace the Declare call with VBA code or a function of the host.",
+        "external_object" => {
+            "Move the work on the other application into the host program; only Scripting.Dictionary is built in."
+        }
+        "send_keys" => "Replace the keystrokes with direct object model calls.",
+        "activex" => "Replace the control with a macro the host calls directly.",
+        "excel4_macros" => "Rewrite the macro sheet as VBA procedures.",
+        "formula_not_parsed" => "Rewrite the formula, or keep relying on the value Excel saved.",
+        "external_reference" => "Copy the linked values into this workbook.",
+        "unsupported_function" => "Compute the value with supported functions or in the host.",
+        "external_service_function" => "Fetch the data in the host and write it into cells.",
+        "vba_function_in_formula" => {
+            "Call the function from a macro and write its result into the cell."
+        }
+        "text_not_decoded" => {
+            "Use a build with the legacy-formats feature, or keep non-ASCII text in cells."
+        }
+        "interactive_call" => "Pass the answers with --input or InputBox responses from the host.",
+        "unknown_call" => "Define the procedure in the project or replace the call.",
+        "scheduled_call" => "Schedule the macro from the host.",
+        "file_access" => "Check the paths; the host must allow them.",
+        "vba_error" => "Fix the problem that `elixcee check` reports.",
+        "event_handler" => "Call the event from the host where the workbook relies on it.",
+        "form_controls" => "Run the control's macro from the host.",
+        "pivot_tables" => "Refresh the pivot table in Excel, or compute the summary in a macro.",
+        "external_links" => "Copy the linked values into this workbook.",
+        "data_connections" => "Load the data in the host and write it into cells.",
+        "data_model" => "Move the measures into worksheet formulas or the host.",
+        "custom_ribbon" => "Call the ribbon's macros from the host.",
+        "result_mismatch" => {
+            "Compare the cells with Excel and report the difference if Excel is right."
+        }
+        "recalc_failed" => "Fix the formula named in the error.",
+        "macro_failed" => "Fix the reported error before moving this macro.",
+        "macro_skipped" => "Check that the skipped statements do not change results.",
+        _ => "",
+    }
+}
 
 /// How much work a finding means, worst last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,10 +121,11 @@ impl Report {
             .map(|item| {
                 let at: Vec<String> = item.at.iter().map(|a| json_string(a)).collect();
                 format!(
-                    "{{\"level\":\"{}\",\"code\":\"{}\",\"message\":{},\"at\":[{}]}}",
+                    "{{\"level\":\"{}\",\"code\":\"{}\",\"message\":{},\"fix\":{},\"at\":[{}]}}",
                     item.level.as_str(),
                     item.code,
                     json_string(&item.message),
+                    json_string(fix_hint(item.code)),
                     at.join(",")
                 )
             })
@@ -104,6 +160,10 @@ impl Report {
                 item.code,
                 item.message
             ));
+            let fix = fix_hint(item.code);
+            if !fix.is_empty() {
+                out.push_str(&format!("  fix: {fix}\n"));
+            }
             let shown = item.at.len().min(10);
             if shown > 0 {
                 out.push_str(&format!("  {}", item.at[..shown].join(", ")));
@@ -177,12 +237,31 @@ pub fn migration_report(path: &str) -> Result<Report, String> {
     let udfs = check_modules(&modules, &mut report, &mut items);
 
     let mut functions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Loaded only if a formula needs the workbook's tables to be read.
+    let mut tables: Option<Option<Vm>> = None;
     for sheet in &sheets {
         report.formulas += sheet.formulas.len();
         for (&(row, col), text) in &sheet.formulas {
             let Ok(expr) = formula::parse(text) else {
+                if refers_to_another_workbook(text) {
+                    items.add(
+                        Level::Review,
+                        "external_reference",
+                        "formulas that read other workbooks keep their saved values",
+                        cell_name(&sheet.name, row, col),
+                    );
+                    continue;
+                }
                 // Table references are rewritten before evaluation.
-                if !text.contains('[') {
+                let vm = tables.get_or_insert_with(|| {
+                    let mut vm = Vm::new();
+                    vm.load_workbook_file(path).ok().map(|_| vm)
+                });
+                let resolved = text.contains('[')
+                    && vm
+                        .as_ref()
+                        .is_some_and(|vm| vm.parses_with_tables(&sheet.name, row, text));
+                if !resolved {
                     items.add(
                         Level::Change,
                         "formula_not_parsed",
@@ -204,10 +283,19 @@ pub fn migration_report(path: &str) -> Result<Report, String> {
     }
     let mut probe = Vm::new();
     for (name, cells) in functions {
+        let at = format!("{name} ({})", cells.first().map_or("", String::as_str));
+        if EXTERNAL_SERVICE_FUNCTIONS.contains(&name.as_str()) {
+            items.add(
+                Level::Change,
+                "external_service_function",
+                "worksheet functions that need an outside service are not calculated",
+                at,
+            );
+            continue;
+        }
         if is_known_function(&mut probe, &name) {
             continue;
         }
-        let at = format!("{name} ({})", cells.first().map_or("", String::as_str));
         if udfs.contains(&name.to_ascii_lowercase()) {
             items.add(
                 Level::Change,
@@ -228,6 +316,54 @@ pub fn migration_report(path: &str) -> Result<Report, String> {
     check_parts(path, &mut items)?;
     report.items = items.finish();
     Ok(report)
+}
+
+/// Dispatched by the evaluator, but only to say that it cannot answer.
+const EXTERNAL_SERVICE_FUNCTIONS: [&str; 13] = [
+    "CALL",
+    "CUBEKPIMEMBER",
+    "CUBEMEMBER",
+    "CUBEMEMBERPROPERTY",
+    "CUBERANKEDMEMBER",
+    "CUBESET",
+    "CUBESETCOUNT",
+    "CUBEVALUE",
+    "IMAGE",
+    "REGISTER.ID",
+    "RTD",
+    "STOCKHISTORY",
+    "WEBSERVICE",
+];
+
+/// `[1]Sheet1!A1` or `'C:\[Book.xlsx]Sheet1'!A1`: a bracket that names a
+/// file, as opposed to a table column.
+fn refers_to_another_workbook(formula: &str) -> bool {
+    let mut in_string = false;
+    let chars: Vec<char> = formula.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '"' {
+            in_string = !in_string;
+        }
+        if in_string || c != '[' {
+            continue;
+        }
+        let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') else {
+            continue;
+        };
+        let inside: String = chars[i + 1..i + 1 + end].iter().collect();
+        let numbered = !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit());
+        let file = inside.to_ascii_lowercase().contains(".xls");
+        // A table column is followed by `]`, `,` or an operator, not by a
+        // sheet name and `!`.
+        let then_sheet = chars[i + end + 2..]
+            .iter()
+            .find(|c| !(c.is_alphanumeric() || **c == '_' || **c == ' ' || **c == '\''))
+            == Some(&'!');
+        if file || (numbered && then_sheet) {
+            return true;
+        }
+    }
+    false
 }
 
 fn cell_name(sheet: &str, row: u32, col: u32) -> String {
@@ -326,6 +462,16 @@ fn check_modules(
                     program.class_fields.append(&mut program.module_variables);
                 }
                 report.procedures += program.subs.len() + program.funcs.len();
+                for sub in &program.subs {
+                    if is_event(module.kind, &sub.name) {
+                        items.add(
+                            Level::Review,
+                            "event_handler",
+                            "event handlers run only when the host calls them",
+                            format!("{}.{}", module.name, sub.name.to_ascii_lowercase()),
+                        );
+                    }
+                }
                 udfs.extend(program.funcs.iter().map(|f| f.name.to_ascii_lowercase()));
                 parsed.push((module, program));
             }
@@ -384,23 +530,59 @@ fn check_modules(
     udfs
 }
 
+/// Procedures Excel calls by itself. In the code behind a workbook or sheet
+/// that is every `Object_Event` name; `Auto_Open` and the like also count in
+/// a standard module.
+fn is_event(kind: reader::VbaModuleKind, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "auto_open" | "auto_close" | "auto_activate" | "auto_deactivate"
+    ) {
+        return true;
+    }
+    match kind {
+        reader::VbaModuleKind::Document => name.split_once('_').is_some(),
+        reader::VbaModuleKind::Standard => {
+            name.starts_with("workbook_") || name.starts_with("worksheet_")
+        }
+        _ => false,
+    }
+}
+
+/// `line` with string contents and any comment replaced by spaces, so that
+/// words in them are not taken for code. Byte offsets are kept.
+fn code_only(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_string = false;
+    let mut comment = false;
+    for c in line.chars() {
+        if !in_string && c == '\'' {
+            comment = true;
+        }
+        if c == '"' && !comment {
+            in_string = !in_string;
+            out.push(c);
+        } else if comment || in_string {
+            (0..c.len_utf8()).for_each(|_| out.push(' '));
+        } else {
+            out.push(c);
+        }
+    }
+    let rem = out.trim_start();
+    if rem == "rem" || rem.starts_with("rem ") {
+        return String::new();
+    }
+    out
+}
+
 /// Constructs that are easier to see in the text than in the syntax tree.
 fn scan_source(module: &reader::VbaModule, items: &mut Items) {
-    const EVENTS: [&str; 6] = [
-        "workbook_open",
-        "workbook_beforeclose",
-        "workbook_beforesave",
-        "worksheet_change",
-        "worksheet_selectionchange",
-        "auto_open",
-    ];
     for (index, line) in module.source.lines().enumerate() {
         let lower = line.trim().to_ascii_lowercase();
-        if lower.starts_with('\'') {
-            continue;
-        }
+        let code = code_only(&lower);
         let at = || format!("{}:{}", module.name, index + 1);
-        let words: Vec<&str> = lower
+        let words: Vec<&str> = code
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .filter(|w| !w.is_empty())
             .collect();
@@ -412,20 +594,8 @@ fn scan_source(module: &reader::VbaModule, items: &mut Items) {
                 at(),
             );
         }
-        if words.first().is_some_and(|w| *w != "end")
-            && let Some(i) = words.iter().position(|w| *w == "sub")
-            && let Some(name) = words.get(i + 1)
-            && EVENTS.contains(name)
-        {
-            items.add(
-                Level::Review,
-                "event_handler",
-                "event handlers run only when the host calls them",
-                format!("{}.{name}", module.name),
-            );
-        }
         for call in ["createobject(", "getobject("] {
-            for (at_byte, _) in lower.match_indices(call) {
+            for (at_byte, _) in code.match_indices(call) {
                 let argument = lower[at_byte + call.len()..]
                     .split(')')
                     .next()
@@ -439,6 +609,21 @@ fn scan_source(module: &reader::VbaModule, items: &mut Items) {
                         format!("{} {argument}", at()),
                     );
                 }
+            }
+        }
+        for pair in words.windows(2) {
+            if pair[0] == "new"
+                && matches!(
+                    pair[1],
+                    "outlook" | "word" | "powerpoint" | "access" | "adodb" | "msxml2" | "wscript"
+                )
+            {
+                items.add(
+                    Level::Blocker,
+                    "external_object",
+                    "objects from other applications are not available",
+                    format!("{} {}", at(), pair[1]),
+                );
             }
         }
         if words.contains(&"sendkeys") {
