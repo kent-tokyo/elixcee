@@ -686,7 +686,7 @@ pub(crate) type StyleCopyMap = HashMap<String, HashMap<(u32, u32), (u32, u32)>>;
 /// only ever replaces a fill it was actually asked to touch). `color_argb` is already
 /// normalized 8-hex-digit ARGB, same convention as `reader::FontEdit::color_argb` --
 /// normalization from a caller-supplied 6-digit RGB happens at the Python-API boundary.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FillEdit {
     pub color_argb: String,
 }
@@ -696,7 +696,7 @@ pub struct FillEdit {
 /// separate `set_style` calls before one save, all preserved. See
 /// `Vm::pending_style_attrs`'s own doc comment for the merge-not-overwrite contract
 /// `set_style_on_sheet` maintains when a cell already has a pending edit.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StyleAttrEdit {
     pub font: Option<reader::FontEdit>,
     pub fill: Option<FillEdit>,

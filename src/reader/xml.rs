@@ -69,31 +69,35 @@ impl<'a> XmlIter<'a> {
                 return Some(Ev::Close(name));
             }
 
-            // Comment
-            if self.s.starts_with("!--") {
-                let Some(end) = self.s.find("-->").map(|p| p + 3) else {
-                    self.malformed = true;
-                    self.s = "";
-                    return None;
-                };
-                self.s = &self.s[end..];
-                continue;
-            }
-
-            // CDATA
-            if self.s.starts_with("![CDATA[") {
-                self.s = &self.s[8..];
-                let Some(end) = self.s.find("]]>") else {
-                    self.malformed = true;
-                    self.s = "";
-                    return None;
-                };
-                let text = xml_line_endings(&self.s[..end]);
-                self.s = &self.s[end + 3..];
-                if !text.is_empty() {
-                    return Some(Ev::Text(text));
+            // Comments and CDATA sections both start with `!`; only then are the
+            // longer prefixes compared.
+            if self.s.as_bytes().first() == Some(&b'!') {
+                // Comment
+                if self.s.starts_with("!--") {
+                    let Some(end) = self.s.find("-->").map(|p| p + 3) else {
+                        self.malformed = true;
+                        self.s = "";
+                        return None;
+                    };
+                    self.s = &self.s[end..];
+                    continue;
                 }
-                continue;
+
+                // CDATA
+                if self.s.starts_with("![CDATA[") {
+                    self.s = &self.s[8..];
+                    let Some(end) = self.s.find("]]>") else {
+                        self.malformed = true;
+                        self.s = "";
+                        return None;
+                    };
+                    let text = xml_line_endings(&self.s[..end]);
+                    self.s = &self.s[end + 3..];
+                    if !text.is_empty() {
+                        return Some(Ev::Text(text));
+                    }
+                    continue;
+                }
             }
 
             // Processing instructions must use XML's `?>` terminator. Any other
@@ -260,10 +264,17 @@ pub(super) fn parse_attrs_strict<'a>(
     }
 }
 
+/// Whether `qualified` is `prefix:name` for the given `name`.
+fn has_local_name(qualified: &str, name: &str) -> bool {
+    qualified
+        .strip_suffix(name)
+        .is_some_and(|prefix| prefix.ends_with(':'))
+}
+
 pub(super) fn attr_get<'a>(attrs: &'a [Attr<'_>], name: &str) -> Option<&'a str> {
     attrs
         .iter()
-        .find(|a| a.name == name || a.name.split(':').next_back() == Some(name))
+        .find(|a| a.name == name || has_local_name(a.name, name))
         .map(|a| a.value.as_ref())
 }
 

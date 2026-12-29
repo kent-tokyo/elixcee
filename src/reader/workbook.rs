@@ -782,6 +782,9 @@ pub fn lacks_cached_values(path: &str) -> bool {
 /// parser to the VM. ODS and missing workbook parts use the 1900 default.
 #[allow(dead_code)]
 pub(crate) fn xlsx_date1904_for_path(path: &str) -> Result<bool, String> {
+    if super::has_table_extension(path) {
+        return Ok(false);
+    }
     if lacks_ooxml_parts(path) {
         return match foreign::detect(path)? {
             foreign::SourceFormat::Xlsb => xlsb::date1904_for_path(path),
@@ -938,6 +941,9 @@ pub struct XlsxDefinedName {
 /// Defined names of an `.xls` workbook (with formula text); empty for `.xlsb`
 /// and other sources with no names this reader decodes.
 pub(crate) fn binary_defined_names(path: &str) -> Result<Vec<XlsxDefinedName>, String> {
+    if super::has_table_extension(path) {
+        return Ok(Vec::new());
+    }
     match foreign::detect(path)? {
         foreign::SourceFormat::Xls => xls::defined_names_for_path(path),
         _ => Ok(Vec::new()),

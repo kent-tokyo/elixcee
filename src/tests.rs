@@ -3760,7 +3760,7 @@ fn delimited_export_and_repair_replace_an_existing_output() {
     let source = path("in.xlsx");
     let mut vm = Vm::new();
     vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
-    save_xlsx_impl(&vm, &source, true, true).unwrap();
+    save_xlsx_impl(&vm, &source, true, true, false).unwrap();
 
     let check = |output: &str, write: &dyn Fn()| {
         let kept = format!("{output}.old");
