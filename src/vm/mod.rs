@@ -136,7 +136,7 @@ mod history;
 /// Experimental: drive a host application's objects from VBA.
 #[cfg(feature = "host")]
 pub mod host {
-    pub use elixcee_vba::vm::{HostError, HostValue, VbaHost};
+    pub use elixcee_vba::vm::{HostError, HostEvent, HostEventOutcome, HostValue, VbaHost};
 }
 
 mod model;

@@ -1,7 +1,7 @@
 //! A Visio-like mock application shared by the host tests.
 
 use elixcee::types::Variant;
-use elixcee::vm::host::{HostError, HostValue, VbaHost};
+use elixcee::vm::host::{HostError, HostEvent, HostValue, VbaHost};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +23,9 @@ pub struct Shape {
 pub struct Drawing {
     pub shapes: BTreeMap<u64, Shape>,
     pub next: u64,
+    /// Events of shapes added since the last call, when `emit` is set.
+    pub emit: bool,
+    pub queue: Vec<HostEvent>,
 }
 
 pub struct Mock(pub Arc<Mutex<Drawing>>);
@@ -80,6 +83,11 @@ impl VbaHost for Mock {
                     drawing.next += 1;
                     let n = drawing.next;
                     drawing.shapes.insert(n, Shape::default());
+                    if drawing.emit {
+                        let shape = HostValue::Object(SHAPE + n);
+                        let event = HostEvent::new(PAGE, "ShapeAdded", vec![shape]);
+                        drawing.queue.push(event);
+                    }
                     Ok(HostValue::Object(SHAPE + n))
                 }
                 _ => missing(),
@@ -167,6 +175,10 @@ impl VbaHost for Mock {
             .keys()
             .map(|n| HostValue::Object(SHAPE + n))
             .collect())
+    }
+
+    fn take_events(&mut self) -> Vec<HostEvent> {
+        std::mem::take(&mut self.0.lock().unwrap().queue)
     }
 
     fn parameter_names(&mut self, object: u64, member: &str) -> Option<Vec<String>> {

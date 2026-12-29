@@ -56,6 +56,38 @@ impl From<&str> for HostError {
     }
 }
 
+/// An event of a host object, delivered to the macro's `WithEvents` variables.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HostEvent {
+    /// The id of the object raising the event.
+    pub source: u64,
+    /// The event's name, such as `ShapeAdded`.
+    pub name: String,
+    pub args: Vec<HostValue>,
+}
+
+impl HostEvent {
+    pub fn new(source: u64, name: impl Into<String>, args: Vec<HostValue>) -> Self {
+        Self {
+            source,
+            name: name.into(),
+            args,
+        }
+    }
+}
+
+/// What the handlers of a [`HostEvent`] did.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct HostEventOutcome {
+    /// How many handlers ran.
+    pub handlers: usize,
+    /// The result of the last handler that is a `Function`, for events that
+    /// ask a question such as Visio's `QueryCancel…`.
+    pub value: Option<Variant>,
+}
+
 /// What a host application implements.
 ///
 /// Object ids are chosen by the host and must be below `1 << 63`. Names
@@ -112,6 +144,13 @@ pub trait VbaHost: Send {
         true
     }
 
+    /// Events that happened in the host during the last `get` or `set`, such
+    /// as a shape the macro just added. They are delivered before the macro
+    /// goes on.
+    fn take_events(&mut self) -> Vec<HostEvent> {
+        Vec::new()
+    }
+
     /// What `TypeName` returns, also matched against declared types.
     fn type_name(&mut self, object: u64) -> String {
         let _ = object;
@@ -127,6 +166,17 @@ fn host_object(id: u64) -> Result<ObjectRef, String> {
         return Err("Host object ids must be below 1 << 63".to_string());
     }
     Ok(ObjectRef::Class(id | HOST_BIT))
+}
+
+fn runtime_args(args: &[HostValue]) -> Result<Vec<RuntimeArg>, String> {
+    args.iter()
+        .map(|arg| {
+            Ok(match arg {
+                HostValue::Value(value) => RuntimeArg::Scalar(value.clone()),
+                HostValue::Object(id) => RuntimeArg::Object(host_object(*id)?),
+            })
+        })
+        .collect()
 }
 
 /// The host id behind `reference`, if it is a host object.
@@ -160,16 +210,115 @@ impl<X: Backend> Engine<X> {
         if !self.enable_events || !program.subs.iter().any(|sub| sub.name == lower) {
             return Ok(false);
         }
-        let args = args
-            .iter()
-            .map(|arg| {
-                Ok(match arg {
-                    HostValue::Value(value) => RuntimeArg::Scalar(value.clone()),
-                    HostValue::Object(id) => RuntimeArg::Object(host_object(*id)?),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let args = runtime_args(args)?;
         self.run_entry(program, name, args).map(|()| true)
+    }
+
+    /// [`run_host_sub`](Self::run_host_sub) for a project of several
+    /// modules, such as `ThisDocument`, standard modules and classes. `name`
+    /// may be qualified (`ThisDocument.Document_ShapeAdded`). Module
+    /// variables and the objects they hold stay for later calls.
+    #[cfg(feature = "host")]
+    pub fn run_host_sub_multi(
+        &mut self,
+        modules: &[(String, Program)],
+        name: &str,
+        args: &[HostValue],
+    ) -> Result<bool, String> {
+        if !self.enable_events {
+            return Ok(false);
+        }
+        let values = runtime_args(args)?;
+        let mut found = false;
+        self.run_modules(modules, false, |vm, modules| {
+            let parser::EntrypointResolution::Found(sub) =
+                parser::resolve_entrypoint(modules, name)
+            else {
+                return Ok(());
+            };
+            found = true;
+            let sub = sub.clone();
+            vm.call_sub_with_values(&sub, values)
+        })?;
+        Ok(found)
+    }
+
+    /// Delivers an event of a host object to every `WithEvents` variable that
+    /// holds it, oldest object first. Run a macro that connects the variables
+    /// before raising events.
+    #[cfg(feature = "host")]
+    pub fn raise_host_event(
+        &mut self,
+        modules: &[(String, Program)],
+        event: &HostEvent,
+    ) -> Result<HostEventOutcome, String> {
+        let mut outcome = HostEventOutcome::default();
+        self.run_modules(modules, false, |vm, _| {
+            outcome = vm.dispatch_host_event(event)?;
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+
+    fn dispatch_host_event(&mut self, event: &HostEvent) -> Result<HostEventOutcome, String> {
+        let mut outcome = HostEventOutcome::default();
+        if !self.enable_events {
+            return Ok(outcome);
+        }
+        let source = host_object(event.source)?;
+        let name = event.name.to_lowercase();
+        let mut handlers: Vec<(u64, String)> = Vec::new();
+        for (&sink, instance) in &self.vba.class_instances {
+            let Some(definition) = self.vba.class_defs.get(&instance.class_name) else {
+                continue;
+            };
+            for (field, value) in &instance.object_fields {
+                let handler = format!("{field}_{name}");
+                if *value == source
+                    && definition.fields.get(field).is_some_and(|f| f.with_events)
+                    && (definition.methods.contains_key(&handler)
+                        || definition.functions.contains_key(&handler))
+                {
+                    handlers.push((sink, handler));
+                }
+            }
+        }
+        handlers.sort();
+        for (sink, handler) in handlers {
+            // An earlier handler may have released this object.
+            let Some(definition) = self
+                .vba
+                .class_instances
+                .get(&sink)
+                .and_then(|instance| self.vba.class_defs.get(&instance.class_name))
+            else {
+                continue;
+            };
+            let sub = definition.methods.get(&handler).cloned();
+            let func = definition.functions.get(&handler).cloned();
+            let args = runtime_args(&event.args)?;
+            self.check_call_depth()?;
+            self.vba.current_class_instances.push(sink);
+            let result = match (sub, func) {
+                (Some(sub), _) => self.call_sub_with_values(&sub, args),
+                (None, Some(func)) => self
+                    .call_func_with_values(&func, args)
+                    .map(|value| outcome.value = Some(value)),
+                (None, None) => Ok(()),
+            };
+            self.vba.current_class_instances.pop();
+            result?;
+            outcome.handlers += 1;
+        }
+        Ok(outcome)
+    }
+
+    /// Delivers the events the host queued during a call.
+    fn deliver_events(&mut self, events: Vec<HostEvent>) -> Result<(), String> {
+        for event in events {
+            self.dispatch_host_event(&event)?;
+        }
+        Ok(())
     }
 
     fn with_host<T>(&self, f: impl FnOnce(&mut dyn VbaHost) -> T) -> Result<T, String> {
@@ -234,8 +383,23 @@ impl<X: Backend> Engine<X> {
             args
         };
         let args = self.host_args(args)?;
-        self.with_host(|host| host.get(id, member, &args))?
-            .map_err(|error| self.host_error(error))
+        let (result, events) =
+            self.with_host(|host| (host.get(id, member, &args), host.take_events()))?;
+        self.deliver_events(events)?;
+        result.map_err(|error| self.host_error(error))
+    }
+
+    fn host_write(
+        &mut self,
+        id: u64,
+        member: &str,
+        args: &[HostValue],
+        value: HostValue,
+    ) -> Result<(), String> {
+        let (result, events) =
+            self.with_host(|host| (host.set(id, member, args, value), host.take_events()))?;
+        self.deliver_events(events)?;
+        result.map_err(|error| self.host_error(error))
     }
 
     /// Reorders `name:=value` arguments by the host's parameter names.
@@ -428,8 +592,7 @@ impl<X: Backend> Engine<X> {
         value: HostValue,
     ) -> Result<(), String> {
         let (id, member) = self.host_walk(id, path)?;
-        self.with_host(|host| host.set(id, member, &[], value))?
-            .map_err(|error| self.host_error(error))
+        self.host_write(id, member, &[], value)
     }
 
     #[doc(hidden)]
@@ -441,8 +604,7 @@ impl<X: Backend> Engine<X> {
         value: HostValue,
     ) -> Result<(), String> {
         let args = self.host_args(args)?;
-        self.with_host(|host| host.set(id, member, &args, value))?
-            .map_err(|error| self.host_error(error))
+        self.host_write(id, member, &args, value)
     }
 
     #[doc(hidden)]

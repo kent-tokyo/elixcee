@@ -3,13 +3,15 @@
 #![cfg(feature = "host")]
 
 use elixcee::parser::{Program, parse_for_host};
+use elixcee::types::Variant;
 use elixcee::vm::Vm;
+use elixcee::vm::host::{HostEvent, HostValue};
 use std::sync::{Arc, Mutex};
 
 #[allow(dead_code)]
 #[path = "support/visio_mock.rs"]
 mod visio_mock;
-use visio_mock::{Drawing, Mock};
+use visio_mock::{Drawing, Mock, PAGE, SHAPE};
 
 /// Runs `Main` of a project; modules whose source starts with `VERSION` are
 /// class modules. Returns the `MsgBox` texts.
@@ -199,4 +201,67 @@ fn what_is_not_supported_says_so() {
     let code = "Type T\n    p As Visio.Page\nEnd Type\nSub Main()\n    Dim t As T\n    Set t.p = ActivePage\nEnd Sub\n";
     let error = run(&[("m", code)]).expect_err("should fail");
     assert!(error.contains("user-defined type"), "{error}");
+}
+
+/// A sink class connected to the page from a module variable, as a Visio
+/// project does in `Document_DocumentOpened`.
+fn sink_project() -> Vec<(String, Program)> {
+    let sink = class(
+        "Private WithEvents pg As Visio.Page\nPublic Seen As String\n\
+         Public Sub Watch()\n    Set pg = ActivePage\nEnd Sub\n\
+         Private Sub pg_ShapeAdded(ByVal shape As Visio.Shape)\n    Seen = Seen & shape.ID & \";\"\n    shape.Text = \"seen\"\nEnd Sub\n\
+         Private Function pg_QueryCancelPageDelete(ByVal p As Visio.Page) As Boolean\n    pg_QueryCancelPageDelete = (Seen <> \"\")\nEnd Function\n",
+    );
+    let main = "Public sink As CSink\n\
+                Sub Main()\n    Set sink = New CSink\n    sink.Watch\nEnd Sub\n\
+                Sub Draw()\n    ActivePage.DrawRectangle 0, 0, 1, 1\n    MsgBox sink.Seen & ActivePage.Shapes(1).Text\nEnd Sub\n\
+                Sub Report()\n    MsgBox sink.Seen\nEnd Sub\n";
+    [("CSink", sink.as_str()), ("m", main)]
+        .iter()
+        .map(|(name, code)| (name.to_string(), parse_for_host(code).expect("parse")))
+        .collect()
+}
+
+fn vm_with(drawing: &Arc<Mutex<Drawing>>) -> Vm {
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    vm.set_host(Box::new(Mock(drawing.clone())));
+    vm
+}
+
+#[test]
+fn host_events_reach_with_events_variables() {
+    let project = sink_project();
+    let drawing = Arc::new(Mutex::new(Drawing::default()));
+    drawing.lock().unwrap().emit = true;
+    let mut vm = vm_with(&drawing);
+    let page = HostValue::Object(PAGE);
+    let ask = HostEvent::new(PAGE, "QueryCancelPageDelete", vec![page]);
+
+    // Nothing is connected yet.
+    assert_eq!(vm.raise_host_event(&project, &ask).unwrap().handlers, 0);
+    vm.run_sub_multi(&project, "Main").expect("connect");
+    let answer = vm.raise_host_event(&project, &ask).expect("ask");
+    assert_eq!(answer.handlers, 1);
+    assert_eq!(answer.value, Some(Variant::Boolean(false)));
+
+    // Raised while the macro runs: handled before its next statement.
+    assert_eq!(vm.run_host_sub_multi(&project, "Draw", &[]), Ok(true));
+    assert_eq!(vm.take_messages(), ["1;seen"]);
+    assert_eq!(
+        vm.raise_host_event(&project, &ask).unwrap().value,
+        Some(Variant::Boolean(true))
+    );
+
+    // Raised by the user's own action in the application.
+    drawing.lock().unwrap().shapes.insert(7, Default::default());
+    let added = HostEvent::new(PAGE, "ShapeAdded", vec![HostValue::Object(SHAPE + 7)]);
+    assert_eq!(vm.raise_host_event(&project, &added).unwrap().handlers, 1);
+    assert_eq!(vm.run_host_sub_multi(&project, "Report", &[]), Ok(true));
+    assert_eq!(vm.take_messages(), ["1;7;"]);
+    assert_eq!(drawing.lock().unwrap().shapes[&7].text, "seen");
+
+    assert_eq!(vm.run_host_sub_multi(&project, "Missing", &[]), Ok(false));
+    vm.enable_events = false;
+    assert_eq!(vm.raise_host_event(&project, &added).unwrap().handlers, 0);
 }

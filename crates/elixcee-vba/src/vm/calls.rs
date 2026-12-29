@@ -680,6 +680,37 @@ impl<X: Backend> Engine<X> {
         .0
     }
 
+    /// Calls a Function with values the host holds; returns its result.
+    #[doc(hidden)]
+    pub fn call_func_with_values(
+        &mut self,
+        func: &FuncDef,
+        values: Vec<RuntimeArg>,
+    ) -> Result<Variant, String> {
+        if values.len() != func.params.len() {
+            return Err(format!(
+                "'{}' takes {} argument(s), got {}",
+                func.name,
+                func.params.len(),
+                values.len()
+            ));
+        }
+        let bound = BoundArgs {
+            scalar_targets: vec![None; values.len()],
+            object_targets: vec![None; values.len()],
+            missing: HashSet::new(),
+            values,
+        };
+        let (result, value, _) = self.run_object_bound(
+            func.into(),
+            &func.module_name,
+            &func.body,
+            bound,
+            ProcedureKind::Function(func.return_type.as_deref()),
+        )?;
+        result.map(|()| value.unwrap_or(Variant::Empty))
+    }
+
     #[doc(hidden)]
     pub fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
         self.call_sub_def_with_bindings(
