@@ -4,7 +4,7 @@
 //! SpreadsheetML holds every sheet. Cells keep their cached values; formulas
 //! are not written.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use super::*;
 use crate::reader::SheetCell;
@@ -53,8 +53,13 @@ pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<
     let text = match format {
         TextFormat::Delimited(delimiter) => {
             let sheet = Sheet::collect(vm, &vm.active_sheet)?;
-            let cells: HashMap<_, _> = sheet.cells.into_iter().collect();
-            crate::delimited::render_sheet(&cells, &sheet.formats, delimiter, '.')
+            crate::delimited::render_sheet(
+                sheet.extent(),
+                |position| sheet.cells.get(&position),
+                &sheet.formats,
+                delimiter,
+                '.',
+            )
         }
         TextFormat::Html => html(vm, &Sheet::collect(vm, &vm.active_sheet)?),
         TextFormat::SpreadsheetMl => spreadsheetml(vm)?,
@@ -71,19 +76,42 @@ pub(super) fn save_text_impl(vm: &Vm, path: &str, format: TextFormat) -> Result<
     replace_output(path, text.as_bytes())
 }
 
+/// A sheet's cells in row then column order, the order they are collected in.
+#[derive(Default)]
+struct Cells(Vec<((u32, u32), SheetCell)>);
+
+impl Cells {
+    fn get(&self, position: &(u32, u32)) -> Option<&SheetCell> {
+        let index = self.0.binary_search_by_key(position, |&(p, _)| p).ok()?;
+        Some(&self.0[index].1)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &(u32, u32)> {
+        self.0.iter().map(|(position, _)| position)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&(u32, u32), &SheetCell)> {
+        self.0.iter().map(|(position, cell)| (position, cell))
+    }
+}
+
 struct Sheet {
-    cells: BTreeMap<(u32, u32), SheetCell>,
+    cells: Cells,
     formats: HashMap<(u32, u32), String>,
 }
 
 impl Sheet {
     fn collect(vm: &Vm, key: &str) -> Result<Self, String> {
         let date1904 = vm.workbook_date1904();
-        let mut cells = BTreeMap::new();
+        let source = vm.get_sheet_cells(key);
+        let number_formats = vm.xl.cell_number_formats.get(key);
+        let mut cells = Vec::with_capacity(source.map_or(0, |c| c.len()));
         let mut formats = HashMap::new();
         let (mut rows, mut cols) = (0u32, 0u32);
-        for (&(row, col), content) in vm.get_sheet_cells(key).into_iter().flat_map(|c| c.iter()) {
-            let mut code = vm.sheet_cell_number_format(key, row, col);
+        for (&(row, col), content) in source.into_iter().flat_map(|c| c.iter()) {
+            let mut code = number_formats
+                .and_then(|formats| formats.get(&(row, col)))
+                .map(String::as_str);
             let cell = match &content.value {
                 Variant::Integer(n) => SheetCell::Integer(*n),
                 Variant::Float(f) => SheetCell::Float(*f),
@@ -113,7 +141,7 @@ impl Sheet {
             if let Some(code) = code {
                 formats.insert((row, col), code.to_string());
             }
-            cells.insert((row, col), cell);
+            cells.push(((row, col), cell));
             rows = rows.max(row);
             cols = cols.max(col);
         }
@@ -122,7 +150,10 @@ impl Sheet {
                 "sheet is too large to write as text ({rows} rows by {cols} columns)"
             ));
         }
-        Ok(Self { cells, formats })
+        Ok(Self {
+            cells: Cells(cells),
+            formats,
+        })
     }
 
     fn date(&self, position: (u32, u32)) -> Option<String> {

@@ -441,28 +441,32 @@ pub fn workbook_to_delimited(
         }
     };
     let ws = sheets.swap_remove(index);
+    let extent = ws
+        .cells
+        .keys()
+        .fold((0, 0), |(rows, cols), &(r, c)| (rows.max(r), cols.max(c)));
     Ok(render_sheet(
-        &ws.cells,
+        extent,
+        |position| ws.cells.get(&position),
         &ws.cell_number_formats,
         options.delimiter,
         options.decimal,
     ))
 }
 
-pub(crate) fn render_sheet(
-    cells: &HashMap<(u32, u32), SheetCell>,
+pub(crate) fn render_sheet<'a>(
+    (rows, cols): (u32, u32),
+    cell: impl Fn((u32, u32)) -> Option<&'a SheetCell>,
     formats: &HashMap<(u32, u32), String>,
     delimiter: char,
     decimal: char,
 ) -> String {
-    let rows = cells.keys().map(|k| k.0).max().unwrap_or(0);
-    let cols = cells.keys().map(|k| k.1).max().unwrap_or(0);
     let mut out = String::new();
     let mut fields: Vec<String> = Vec::with_capacity(cols as usize);
     for r in 1..=rows {
         fields.clear();
         for c in 1..=cols {
-            fields.push(match cells.get(&(r, c)) {
+            fields.push(match cell((r, c)) {
                 None => String::new(),
                 Some(cell) => format_cell(cell, formats.get(&(r, c)).map(String::as_str), decimal),
             });
@@ -923,7 +927,7 @@ mod tests {
         let mut cells = HashMap::new();
         cells.insert((2, 1), SheetCell::Str("x".into()));
         assert_eq!(
-            render_sheet(&cells, &HashMap::new(), ',', '.'),
+            render_sheet((2, 1), |p| cells.get(&p), &HashMap::new(), ',', '.'),
             "\"\"\r\nx\r\n"
         );
     }

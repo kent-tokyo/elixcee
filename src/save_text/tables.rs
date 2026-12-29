@@ -36,7 +36,7 @@ pub(super) fn slk(sheet: &Sheet) -> String {
         rows.max(1) - 1,
         cols.max(1) - 1
     ));
-    for (&(row, col), cell) in &sheet.cells {
+    for (&(row, col), cell) in sheet.cells.iter() {
         if let Some(code) = sheet.formats.get(&(row, col))
             && let Ok(index) = pictures.binary_search(&code.as_str())
         {
