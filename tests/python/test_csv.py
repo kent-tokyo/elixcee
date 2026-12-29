@@ -122,3 +122,14 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def test_table_formats_load_after_saving():
+    # A `.dbf` is binary, so it must be recognised by its name.
+    with tempfile.TemporaryDirectory() as tmp:
+        for extension in ("dbf", "json", "slk", "dif", "md"):
+            path = os.path.join(tmp, f"t.{extension}")
+            vm = elixcee.Vm()
+            vm.set_range("A1:B2", [["name", "qty"], ["pear", 3]])
+            vm.save_workbook(path)
+            elixcee.load_workbook(path)
