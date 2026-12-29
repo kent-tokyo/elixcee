@@ -4,6 +4,34 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-29
+
+### Added
+- VBA `Event`, `RaiseEvent` and `WithEvents` in class modules, `CallByName`, and `TypeOf ... Is`.
+- Host applications (`host` feature): host-typed variables, longer member chains, named arguments, host events (`VbaHost::take_events`, `Vm::raise_host_event`) and projects of several modules (`Vm::run_host_sub_multi`). The new `VbaHost` methods have defaults.
+- Opt-in Excel compat mode: `Vm::set_excel_compat`, Python `set_excel_compat`, CLI `--excel-compat`. Cells read assigned text as typed input, comparison is Binary, `TypeName(1)` is `Integer`, and writing to a missing sheet is error 9. It is planned to be the default in 2.0.
+- Table totals rows (`ShowTotals`), `ListRow.Range.Value =`, and `Union(...)` as a bare argument.
+- `elixcee report --verify` recalculates every formula and compares it with the value saved in the file; `--macro <name>` also runs that macro in memory, without file access. New verdict `verified`: nothing found, every formula matched and, if there are macros, the named ones ran. It does not prove that a macro's results match Excel's.
+- `elixcee report --directory <folder>` reports on every workbook under a folder, and `--html <file>` writes a page for non-developers. Each finding now has a `fix` hint. Rust: `report::assess`, `assess_directory`, `to_html`, `fix_hint`.
+- `docs/rust-api.md` states the Rust API compatibility policy, and CI checks each pull request with `cargo semver-checks`.
+
+### Changed
+- **Behavior:** declared scalar types are enforced on every assignment: values are converted, or raise Overflow, Type mismatch or Invalid use of Null. Unassigned typed variables start at `0`, `""` or `False`.
+- **Behavior:** `Format` uses the number-format engine for numeric patterns (`Format(7,"00000")` is now `00007`), and VBA's calendar before 1900-03-01.
+- **Behavior:** `Range.End` skips hidden rows.
+- `Range.Find` with `LookAt:=xlWhole` over a range searched repeatedly uses an index.
+- `SUMPRODUCT` keeps the numbers of ranges that several formulas read.
+- `elixcee-vba` is 0.2.0.
+
+### Fixed
+- `On Error GoTo` with `Resume` or `Resume Next` inside a loop or block no longer abandons the loop.
+- Currency rounding of exact halves matches Excel.
+- `ListRow.Range.Value =` through a table variable silently wrote nothing.
+- A date typed without its year (`"1/2"+0`, `VALUE("Mar 5")`, `DATEVALUE`) is read as a date in the current year.
+- `FORECAST.ETS.SEASONALITY` returns 0 when no season is found.
+- `report` no longer skips every formula containing `[`, lists worksheet functions that need an outside service, finds event handlers by procedure kind, and no longer reads words inside strings and comments as `CreateObject`, `Declare` or `SendKeys`.
+- Saving keeps the worksheet extension list (x14 data bars, data validations, sparklines) and form controls when the sheet XML uses a namespace prefix, and the drawing of a sheet whose part is named `Sheet1.xml`.
+
 ## [1.8.0] - 2026-12-29
 
 ### Breaking
