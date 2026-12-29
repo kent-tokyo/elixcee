@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-29
+
+### Breaking
+- Rust API: the VBA engine now lives in the new `elixcee-vba` crate, and
+  `elixcee::vm::Vm` is a wrapper around it with `Deref`. Public types keep their
+  old paths, but mutably borrowing two public fields of a `Vm` at once, or
+  destructuring it with `let Vm { .. }`, no longer compiles.
+- Rust API: `Vm::variables` is a `VariableMap`, hashed with foldhash. Code that
+  names the old `HashMap` type, or assigns a plain `HashMap` to the field, needs
+  updating. Python and the CLI are unaffected.
+
+### Added
+- New crate `elixcee-vba` 0.1.0: the VBA lexer, parser, syntax tree and runtime.
+  `elixcee` remains the crate to depend on.
+- `elixcee report <workbook> [--json]` says whether a workbook can run without
+  Excel and lists what stands in the way. In the library:
+  `reader::read_vba_modules` and `report::migration_report`.
+
+### Changed
+- Faster VBA variable access; loops run about 22% fewer instructions.
+- Faster formula lookups, range reads and NETWORKDAYS; faster `validate`,
+  `repair`, range styling and saving to text formats, `.ods`, `.xlsb` and styled
+  `.xlsx`.
+- Large parts of saved `.xlsb` files are compressed at a faster level.
+- `elixcee-wasm` 0.1.20 and `elixcee-mcp` 0.1.10 track `elixcee` 1.8.0;
+  `elixcee-types` stays at 0.7.0.
+
+### Fixed
+- `load_workbook` in Python failed with "unrecognised file content" on a `.dbf`
+  file, including one saved by elixcee.
+
 ## [1.7.0] - 2026-12-28
 
 ### Added
