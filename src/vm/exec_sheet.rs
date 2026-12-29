@@ -25,7 +25,7 @@ impl Vm {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 let v = self.eval_expr(value)?;
-                if !self.strict_resolution {
+                if !self.0.strict_resolution {
                     self.ensure_sheet(&key);
                 }
                 self.set_cell_value_on_sheet(&key, r, c, v)?;
@@ -49,7 +49,7 @@ impl Vm {
                 let ((r1, c1), (r2, c2)) = parse_range_addr(addr)
                     .ok_or_else(|| format!("SheetRangeWrite: invalid address '{}'", addr))?;
                 let v = self.eval_expr(value)?;
-                if !self.strict_resolution {
+                if !self.0.strict_resolution {
                     self.ensure_sheet(&key);
                 }
                 if *is_formula {
@@ -60,9 +60,9 @@ impl Vm {
                         end_row: r2,
                         end_col: c2,
                     })?;
-                    let prev = self.active_sheet.clone();
-                    self.active_sheet = key.clone();
-                    self.xl.auto_event_suppression_depth += 1;
+                    let prev = self.0.active_sheet.clone();
+                    self.0.active_sheet = key.clone();
+                    self.0.xl.auto_event_suppression_depth += 1;
                     let result = self.fill_formula(
                         Rect {
                             start_row: r1,
@@ -72,7 +72,7 @@ impl Vm {
                         },
                         &s,
                     );
-                    self.xl.auto_event_suppression_depth -= 1;
+                    self.0.xl.auto_event_suppression_depth -= 1;
                     let notify = result.and_then(|()| {
                         self.dispatch_worksheet_change_after_range_write(
                             &key,
@@ -84,7 +84,7 @@ impl Vm {
                             },
                         )
                     });
-                    self.active_sheet = prev;
+                    self.0.active_sheet = prev;
                     notify?;
                 } else if matches!(v, Variant::Array(_) | Variant::VbaArray(_)) {
                     // `ws.Range("A1:C1").Value = Array(...)` spreads the
@@ -136,12 +136,12 @@ impl Vm {
                     sheet_name
                 };
                 self.check_strict_sheet_exists(sheet_name, &sheet_name.to_lowercase())?;
-                let prev = self.active_sheet.clone();
-                if !self.strict_resolution {
+                let prev = self.0.active_sheet.clone();
+                if !self.0.strict_resolution {
                     self.ensure_sheet(sheet_name);
                 }
                 let key = sheet_name.to_lowercase();
-                self.active_sheet = key.clone();
+                self.0.active_sheet = key.clone();
                 // Pushes onto the runtime With stack *as well as* swapping
                 // the active sheet: the swap is what makes an ordinary
                 // `Range(...)`/`Cells(...)` statement in the body land on
@@ -150,11 +150,11 @@ impl Vm {
                 // rewritten at parse time, so without this push it would
                 // find an empty stack).
                 let result = self.run_with_body(WithValue::Sheet(key), body);
-                self.active_sheet = prev;
+                self.0.active_sheet = prev;
                 result?;
             }
             Stmt::SheetsAdd => {
-                let active = self.active_sheet.clone();
+                let active = self.0.active_sheet.clone();
                 self.reject_host_structure_edit(&active, "adding a sheet")?;
                 // `self.sheets.len() + 1` alone collides whenever the sheet
                 // set has a gap (e.g. Sheet2 was deleted, leaving Sheet1/
@@ -163,9 +163,9 @@ impl Vm {
                 // unguarded collision silently drops the Add entirely.
                 // Probe upward from the same starting point until a free
                 // name is found.
-                let mut n = self.xl.sheets.len() + 1;
+                let mut n = self.0.xl.sheets.len() + 1;
                 let mut new_name = format!("sheet{n}");
-                while self.xl.sheets.contains_key(&new_name) {
+                while self.0.xl.sheets.contains_key(&new_name) {
                     n += 1;
                     new_name = format!("sheet{n}");
                 }
@@ -192,10 +192,10 @@ impl Vm {
                         None => false,
                     };
                     if !ui_only {
-                        self.xl.protected_sheets.insert(key);
+                        self.0.xl.protected_sheets.insert(key);
                     }
                 } else {
-                    self.xl.protected_sheets.remove(&key);
+                    self.0.xl.protected_sheets.remove(&key);
                 }
             }
             _ => unreachable!("not a sheet statement"),

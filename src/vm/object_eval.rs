@@ -90,7 +90,7 @@ impl Vm {
                 self.require_sheet_exists(&sheet, &key)?;
                 (key, &text[index + 1..])
             }
-            None => (self.active_sheet.clone(), text),
+            None => (self.0.active_sheet.clone(), text),
         };
         let addr = addr.replace('$', "");
         let areas = parse_multi_area_addr(&addr)
@@ -104,13 +104,14 @@ impl Vm {
     /// `Selection` / `ActiveCell` on the active sheet.
     pub(super) fn selection_object(&self, name: &str) -> Option<ObjectRef> {
         let selection = || {
-            self.xl
+            self.0
+                .xl
                 .selections
-                .get(&self.active_sheet)
+                .get(&self.0.active_sheet)
                 .cloned()
                 .unwrap_or_else(|| {
                     RangeRef::single(
-                        self.active_sheet.clone(),
+                        self.0.active_sheet.clone(),
                         Rect {
                             start_row: 1,
                             start_col: 1,
@@ -144,7 +145,7 @@ impl Vm {
         self.exec_stmt_inner(&Stmt::SheetActivate {
             sheet: Vm::sheet_key_expr(&range.sheet),
         })?;
-        self.xl.selections.insert(range.sheet.clone(), range);
+        self.0.xl.selections.insert(range.sheet.clone(), range);
         Ok(())
     }
 
@@ -180,7 +181,7 @@ impl Vm {
             | WithValue::Class(_, _)
             | WithValue::Record(_)
             | WithValue::Object(_)
-            | WithValue::Unmodeled => self.active_sheet.clone(),
+            | WithValue::Unmodeled => self.0.active_sheet.clone(),
         };
         Ok(match member {
             WithMember::Cells { row, col, .. } => {
@@ -249,101 +250,107 @@ impl Vm {
     /// Does NOT change `active_sheet`.
     pub fn copy_sheet(&mut self, source_name: &str, new_name: &str) -> Result<(), String> {
         let source_key = source_name.to_lowercase();
-        if !self.xl.sheets.contains_key(&source_key) {
+        if !self.0.xl.sheets.contains_key(&source_key) {
             return Err(format!("Sheet '{}' not found", source_name));
         }
         if new_name.trim().is_empty() {
             return Err("Sheet name must not be empty".to_string());
         }
         let new_key = new_name.to_lowercase();
-        if self.xl.sheets.contains_key(&new_key) {
+        if self.0.xl.sheets.contains_key(&new_key) {
             return Err(format!("Sheet '{}' already exists", new_name));
         }
 
-        let cells = self.xl.sheets.get(&source_key).cloned().unwrap_or_default();
-        self.xl.sheets.insert(new_key.clone(), cells);
-        if let Some(&row) = self.xl.next_append_rows.get(&source_key) {
-            self.xl.next_append_rows.insert(new_key.clone(), row);
+        let cells = self
+            .0
+            .xl
+            .sheets
+            .get(&source_key)
+            .cloned()
+            .unwrap_or_default();
+        self.0.xl.sheets.insert(new_key.clone(), cells);
+        if let Some(&row) = self.0.xl.next_append_rows.get(&source_key) {
+            self.0.xl.next_append_rows.insert(new_key.clone(), row);
         }
-        if let Some(cache) = self.xl.formula_ast_cache.get(&source_key).cloned() {
-            self.xl.formula_ast_cache.insert(new_key.clone(), cache);
+        if let Some(cache) = self.0.xl.formula_ast_cache.get(&source_key).cloned() {
+            self.0.xl.formula_ast_cache.insert(new_key.clone(), cache);
         }
-        self.xl.sheet_order.push(new_key.clone());
-        self.xl.workbook_formula_structure_dirty = true;
+        self.0.xl.sheet_order.push(new_key.clone());
+        self.0.xl.workbook_formula_structure_dirty = true;
 
-        if let Some(v) = self.xl.merged_ranges.get(&source_key).cloned() {
-            self.xl.merged_ranges.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.merged_ranges.get(&source_key).cloned() {
+            self.0.xl.merged_ranges.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.sheet_visibility.get(&source_key).cloned() {
-            self.xl.sheet_visibility.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_visibility.get(&source_key).cloned() {
+            self.0.xl.sheet_visibility.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.cell_style_indices.get(&source_key).cloned() {
-            self.xl.cell_style_indices.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.cell_style_indices.get(&source_key).cloned() {
+            self.0.xl.cell_style_indices.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.cell_number_formats.get(&source_key).cloned() {
-            self.xl.cell_number_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.cell_number_formats.get(&source_key).cloned() {
+            self.0.xl.cell_number_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_number_formats.get(&source_key).cloned() {
-            self.xl.pending_number_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_number_formats.get(&source_key).cloned() {
+            self.0.xl.pending_number_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_style_attrs.get(&source_key).cloned() {
-            self.xl.pending_style_attrs.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_style_attrs.get(&source_key).cloned() {
+            self.0.xl.pending_style_attrs.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_style_copies.get(&source_key).cloned() {
-            self.xl.pending_style_copies.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_style_copies.get(&source_key).cloned() {
+            self.0.xl.pending_style_copies.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_row_styles.get(&source_key).cloned() {
-            self.xl.pending_row_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_row_styles.get(&source_key).cloned() {
+            self.0.xl.pending_row_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_column_styles.get(&source_key).cloned() {
-            self.xl.pending_column_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_column_styles.get(&source_key).cloned() {
+            self.0.xl.pending_column_styles.insert(new_key.clone(), v);
         }
-        if let Some(&v) = self.xl.sheet_states.get(&source_key) {
-            self.xl.sheet_states.insert(new_key.clone(), v);
+        if let Some(&v) = self.0.xl.sheet_states.get(&source_key) {
+            self.0.xl.sheet_states.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.row_heights.get(&source_key).cloned() {
-            self.xl.row_heights.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.row_heights.get(&source_key).cloned() {
+            self.0.xl.row_heights.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.sheet_view_edits.get(&source_key).cloned() {
-            self.xl.sheet_view_edits.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_view_edits.get(&source_key).cloned() {
+            self.0.xl.sheet_view_edits.insert(new_key.clone(), v);
         }
         if let Ok(breaks) = self.page_breaks_on_sheet(&source_key) {
-            self.xl.page_breaks.insert(new_key.clone(), breaks);
+            self.0.xl.page_breaks.insert(new_key.clone(), breaks);
         }
         // The copy has no source XML of its own, so its outline is copied now.
         if self.ensure_outline_loaded(&source_key).is_ok()
-            && let Some(v) = self.xl.outlines.get(&source_key).cloned()
+            && let Some(v) = self.0.xl.outlines.get(&source_key).cloned()
         {
-            self.xl.outlines.insert(new_key.clone(), v);
+            self.0.xl.outlines.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.column_widths.get(&source_key).cloned() {
-            self.xl.column_widths.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.column_widths.get(&source_key).cloned() {
+            self.0.xl.column_widths.insert(new_key.clone(), v);
         }
-        if let Some(&v) = self.xl.freeze_panes.get(&source_key) {
-            self.xl.freeze_panes.insert(new_key.clone(), v);
+        if let Some(&v) = self.0.xl.freeze_panes.get(&source_key) {
+            self.0.xl.freeze_panes.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.hyperlink_edits.get(&source_key).cloned() {
-            self.xl.hyperlink_edits.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.hyperlink_edits.get(&source_key).cloned() {
+            self.0.xl.hyperlink_edits.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.rich_text_cells.get(&source_key).cloned() {
-            self.xl.rich_text_cells.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.rich_text_cells.get(&source_key).cloned() {
+            self.0.xl.rich_text_cells.insert(new_key.clone(), v);
         }
         // Only rules created through the API travel with a copy; the source
         // sheet's own `<conditionalFormatting>` XML does not (unchanged).
-        if let Some(v) = self.xl.new_conditional_formats.get(&source_key).cloned() {
-            self.xl.new_conditional_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_conditional_formats.get(&source_key).cloned() {
+            self.0.xl.new_conditional_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.new_images.get(&source_key).cloned() {
-            self.xl.new_images.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_images.get(&source_key).cloned() {
+            self.0.xl.new_images.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.new_charts.get(&source_key).cloned() {
-            self.xl.new_charts.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_charts.get(&source_key).cloned() {
+            self.0.xl.new_charts.insert(new_key.clone(), v);
         }
         // The copy has no comments part of its own, so every visible note of
         // the source sheet becomes a pending creation on the copy.
         let copied_notes = self.comments_on_sheet(&source_key);
         if !copied_notes.is_empty() {
-            self.xl.comment_edits.insert(
+            self.0.xl.comment_edits.insert(
                 new_key.clone(),
                 copied_notes
                     .into_iter()
@@ -351,36 +358,45 @@ impl Vm {
                     .collect(),
             );
         }
-        if let Some(v) = self.xl.row_styles.get(&source_key).cloned() {
-            self.xl.row_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.row_styles.get(&source_key).cloned() {
+            self.0.xl.row_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.column_styles.get(&source_key).cloned() {
-            self.xl.column_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.column_styles.get(&source_key).cloned() {
+            self.0.xl.column_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.tables.get(&source_key).cloned() {
-            self.xl.tables.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.tables.get(&source_key).cloned() {
+            self.0.xl.tables.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.data_validations.get(&source_key).cloned() {
+        if let Some(v) = self.0.xl.data_validations.get(&source_key).cloned() {
             // The copy is a brand-new sheet with no original worksheet XML of its own to
             // fall back to -- mark it touched unconditionally so `build_xlsx_sheet`
             // regenerates `<dataValidations>` from this copied `Vm` state rather than
             // looking for a (nonexistent) source fragment, which would silently drop it.
-            self.xl.data_validations.insert(new_key.clone(), v);
-            self.xl.data_validations_touched.insert(new_key.clone());
+            self.0.xl.data_validations.insert(new_key.clone(), v);
+            self.0.xl.data_validations_touched.insert(new_key.clone());
         }
-        if let Some(v) = self.xl.conditional_format_ranges.get(&source_key).cloned() {
-            self.xl.conditional_format_ranges.insert(new_key.clone(), v);
+        if let Some(v) = self
+            .0
+            .xl
+            .conditional_format_ranges
+            .get(&source_key)
+            .cloned()
+        {
+            self.0
+                .xl
+                .conditional_format_ranges
+                .insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.comment_cells.get(&source_key).cloned() {
-            self.xl.comment_cells.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.comment_cells.get(&source_key).cloned() {
+            self.0.xl.comment_cells.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.autofilters.get(&source_key).cloned() {
+        if let Some(v) = self.0.xl.autofilters.get(&source_key).cloned() {
             // Same reasoning as data_validations just above: the copy has no original
             // worksheet XML of its own, so it must be marked touched unconditionally.
-            self.xl.autofilters.insert(new_key.clone(), v);
-            self.xl.autofilters_touched.insert(new_key.clone());
+            self.0.xl.autofilters.insert(new_key.clone(), v);
+            self.0.xl.autofilters_touched.insert(new_key.clone());
         }
-        self.xl.worksheet_origins.insert(
+        self.0.xl.worksheet_origins.insert(
             new_key,
             WorksheetOrigin {
                 original_display_name: Some(new_name.to_string()),
@@ -411,16 +427,16 @@ impl Vm {
     /// recomputes it from each sheet's new position.
     pub fn move_sheet(&mut self, name: &str, new_index: usize) -> Result<(), String> {
         let key = name.to_lowercase();
-        if !self.xl.sheets.contains_key(&key) {
+        if !self.0.xl.sheets.contains_key(&key) {
             return Err(format!("Sheet '{}' not found", name));
         }
-        self.xl.ooxml_structural_edit_dirty = true;
-        self.xl.sheet_rename_only = false;
-        self.xl.sheet_order.retain(|k| k != &key);
-        let idx = new_index.min(self.xl.sheet_order.len());
-        self.xl.sheet_order.insert(idx, key);
+        self.0.xl.ooxml_structural_edit_dirty = true;
+        self.0.xl.sheet_rename_only = false;
+        self.0.xl.sheet_order.retain(|k| k != &key);
+        let idx = new_index.min(self.0.xl.sheet_order.len());
+        self.0.xl.sheet_order.insert(idx, key);
         // Tab order decides which sheets a 3D span (`SUM(Jan:Mar!A1)`) covers.
-        self.xl.workbook_formula_structure_dirty = true;
+        self.0.xl.workbook_formula_structure_dirty = true;
         Ok(())
     }
 
@@ -440,10 +456,16 @@ impl Vm {
     /// for why (no real fixture evidence for the writer shape).
     pub fn sheet_state(&self, name: &str) -> Result<SheetState, String> {
         let key = name.to_lowercase();
-        if !self.xl.sheets.contains_key(&key) {
+        if !self.0.xl.sheets.contains_key(&key) {
             return Err(format!("Sheet '{}' not found", name));
         }
-        Ok(self.xl.sheet_states.get(&key).copied().unwrap_or_default())
+        Ok(self
+            .0
+            .xl
+            .sheet_states
+            .get(&key)
+            .copied()
+            .unwrap_or_default())
     }
 
     /// Return the source XLSX `sheetId` for `name`, if this sheet came from an
@@ -451,10 +473,11 @@ impl Vm {
     /// lookup key and from tab position; new and ODS sheets return `None`.
     pub fn sheet_id(&self, name: &str) -> Result<Option<String>, String> {
         let key = name.to_lowercase();
-        if !self.xl.sheets.contains_key(&key) {
+        if !self.0.xl.sheets.contains_key(&key) {
             return Err(format!("Sheet '{name}' not found"));
         }
         Ok(self
+            .0
             .xl
             .worksheet_origins
             .get(&key)
@@ -469,11 +492,12 @@ impl Vm {
             return Err("sheetId must not be empty".to_string());
         }
         let mut matches = self
+            .0
             .xl
             .worksheet_origins
             .iter()
             .filter(|(key, origin)| {
-                self.xl.sheets.contains_key(*key)
+                self.0.xl.sheets.contains_key(*key)
                     && origin.original_sheet_id.as_deref() == Some(sheet_id)
             })
             .map(|(key, _)| key.clone());
@@ -488,45 +512,49 @@ impl Vm {
 
     /// Evaluates an `ObjectExpr` to the `ObjectRef` it names (Milestone
     /// B7c) — the object-typed sibling of `eval_expr`. `Range("...")`
-    /// resolves against `self.active_sheet` *now* (fixed into the returned
+    /// resolves against `self.0.active_sheet` *now* (fixed into the returned
     /// `RangeRef` from this point on — real VBA captures a Range object's
     /// parent worksheet at creation, not at each later `.Value` access).
     pub(super) fn eval_object_expr(&mut self, expr: &ObjectExpr) -> Result<ObjectRef, String> {
         match expr {
             ObjectExpr::NewCollection => {
-                let id = self.vba.next_collection_id;
-                self.vba.next_collection_id = self
+                let id = self.0.vba.next_collection_id;
+                self.0.vba.next_collection_id = self
+                    .0
                     .vba
                     .next_collection_id
                     .checked_add(1)
                     .ok_or_else(|| "Collection identity space exhausted".to_string())?;
-                self.vba.collections.insert(id, VbaCollection::default());
+                self.0.vba.collections.insert(id, VbaCollection::default());
                 Ok(ObjectRef::Collection(id))
             }
             ObjectExpr::NewDictionary => {
-                let id = self.vba.next_dictionary_id;
-                self.vba.next_dictionary_id = self
+                let id = self.0.vba.next_dictionary_id;
+                self.0.vba.next_dictionary_id = self
+                    .0
                     .vba
                     .next_dictionary_id
                     .checked_add(1)
                     .ok_or_else(|| "Dictionary identity space exhausted".to_string())?;
-                self.vba.dictionaries.insert(id, VbaDictionary::default());
+                self.0.vba.dictionaries.insert(id, VbaDictionary::default());
                 Ok(ObjectRef::Dictionary(id))
             }
             ObjectExpr::NewClass(class_name) => {
                 let definition = self
+                    .0
                     .vba
                     .class_defs
                     .get(class_name)
                     .cloned()
                     .ok_or_else(|| format!("Class '{}' is not registered", class_name))?;
-                let id = self.vba.next_class_instance_id;
-                self.vba.next_class_instance_id = self
+                let id = self.0.vba.next_class_instance_id;
+                self.0.vba.next_class_instance_id = self
+                    .0
                     .vba
                     .next_class_instance_id
                     .checked_add(1)
                     .ok_or_else(|| "Class instance identity space exhausted".to_string())?;
-                self.vba.class_instances.insert(
+                self.0.vba.class_instances.insert(
                     id,
                     ClassInstance {
                         class_name: class_name.clone(),
@@ -551,19 +579,19 @@ impl Vm {
                 if definition.methods.contains_key("class_initialize")
                     && let Err(error) = self.call_class_sub(id, "class_initialize", &[])
                 {
-                    self.vba.class_instances.remove(&id);
+                    self.0.vba.class_instances.remove(&id);
                     return Err(error);
                 }
                 Ok(ObjectRef::Class(id))
             }
             ObjectExpr::CollectionItem { target, index } => {
                 if let CollectionTarget::Variable(name) = target
-                    && self.vba.object_arrays.contains_key(name)
+                    && self.0.vba.object_arrays.contains_key(name)
                 {
                     return self.object_array_item(name, std::slice::from_ref(index));
                 }
                 if let CollectionTarget::Variable(name) = target
-                    && let Some(function) = self.vba.user_funcs.get(name).cloned()
+                    && let Some(function) = self.0.vba.user_funcs.get(name).cloned()
                     && self.object_variable_ref(name).is_none()
                     && self.is_object_type_name(function.return_type.as_deref())
                 {
@@ -601,9 +629,9 @@ impl Vm {
                         .range_default_item(&range, indices)
                         .map(ObjectRef::Range);
                 }
-                if !self.vba.object_arrays.contains_key(name)
+                if !self.0.vba.object_arrays.contains_key(name)
                     && self.object_variable_ref(name).is_none()
-                    && let Some(function) = self.vba.user_funcs.get(name).cloned()
+                    && let Some(function) = self.0.vba.user_funcs.get(name).cloned()
                     && self.is_object_type_name(function.return_type.as_deref())
                 {
                     return self.call_func_object_expr(&function, indices);
@@ -627,7 +655,7 @@ impl Vm {
                     .or_else(|| whole_line_areas(addr))
                     .ok_or_else(|| format!("Range: invalid address '{}'", addr))?;
                 Ok(ObjectRef::Range(RangeRef {
-                    sheet: self.active_sheet.clone(),
+                    sheet: self.0.active_sheet.clone(),
                     areas,
                 }))
             }
@@ -666,12 +694,13 @@ impl Vm {
                 }
                 if reference == ObjectRef::Workbook && member == "activesheet" {
                     let key = match self.active_scope() {
-                        WorkbookScope::This => self.active_sheet.clone(),
+                        WorkbookScope::This => self.0.active_sheet.clone(),
                         WorkbookScope::Host(_) => self
+                            .0
                             .xl
                             .this_active_sheet
                             .clone()
-                            .unwrap_or_else(|| self.active_sheet.clone()),
+                            .unwrap_or_else(|| self.0.active_sheet.clone()),
                     };
                     return Ok(ObjectRef::Worksheet(key));
                 }
@@ -682,7 +711,7 @@ impl Vm {
                     && member == "activesheet"
                 {
                     return Ok(ObjectRef::Worksheet(
-                        self.xl.host_workbooks[index].active_sheet.clone(),
+                        self.0.xl.host_workbooks[index].active_sheet.clone(),
                     ));
                 }
                 if matches!(
@@ -819,7 +848,7 @@ impl Vm {
                     areas.extend(r.areas);
                 }
                 Ok(ObjectRef::Range(RangeRef {
-                    sheet: sheet.unwrap_or_else(|| self.active_sheet.clone()),
+                    sheet: sheet.unwrap_or_else(|| self.0.active_sheet.clone()),
                     areas,
                 }))
             }
@@ -872,7 +901,7 @@ impl Vm {
                 let previous = as_int(direction)? == Some(2);
                 let after = self.find_after_cell(after.as_deref())?;
                 let found = self.find_in_range(&range, &settings, after, previous);
-                self.xl.last_find = Some(settings);
+                self.0.xl.last_find = Some(settings);
                 Ok(found)
             }
             ObjectExpr::FindNext {
@@ -882,6 +911,7 @@ impl Vm {
             } => {
                 let range = expect_range_ref(self.eval_object_expr(base)?, "FindNext")?;
                 let settings = self
+                    .0
                     .xl
                     .last_find
                     .clone()
@@ -940,7 +970,7 @@ impl Vm {
         after: Option<(u32, u32)>,
         previous: bool,
     ) -> ObjectRef {
-        let Some(cells) = self.xl.sheets.get(&range.sheet) else {
+        let Some(cells) = self.0.xl.sheets.get(&range.sheet) else {
             return ObjectRef::Nothing;
         };
         let order_key = |(row, col): (u32, u32)| {
@@ -1096,7 +1126,7 @@ impl Vm {
                 .checked_add(count)
                 .ok_or_else(|| "BUDGET: SpecialCells range size overflowed".to_string())?;
         }
-        if let Some(limit) = self.max_cells
+        if let Some(limit) = self.0.max_cells
             && scan_count > limit as u64
         {
             return Err(format!(
@@ -1105,10 +1135,10 @@ impl Vm {
             ));
         }
 
-        let cells = self.xl.sheets.get(&range.sheet);
-        let validations = self.xl.data_validations.get(&range.sheet);
-        let format_groups = self.xl.conditional_format_ranges.get(&range.sheet);
-        let comments = self.xl.comment_cells.get(&range.sheet);
+        let cells = self.0.xl.sheets.get(&range.sheet);
+        let validations = self.0.xl.data_validations.get(&range.sheet);
+        let format_groups = self.0.xl.conditional_format_ranges.get(&range.sheet);
+        let comments = self.0.xl.comment_cells.get(&range.sheet);
         let anchor = range.areas.first().map(|a| (a.start_row, a.start_col));
         let anchor_validation = anchor.and_then(|(row, col)| {
             validations.and_then(|rules| {
@@ -1203,7 +1233,7 @@ impl Vm {
     /// unmodeled, since it doesn't change which cells are visible.
     pub(super) fn visible_areas(&self, sheet: &str, areas: &[Rect]) -> Vec<Rect> {
         let empty = SheetVisibility::default();
-        let vis = self.xl.sheet_visibility.get(sheet).unwrap_or(&empty);
+        let vis = self.0.xl.sheet_visibility.get(sheet).unwrap_or(&empty);
         let mut out = Vec::new();
         for r in areas {
             let row_runs = visible_runs(r.start_row, r.end_row, &vis.hidden_rows);
@@ -1225,7 +1255,7 @@ impl Vm {
     /// Reads `.Value` through an object variable's `RangeRef` (Milestone
     /// B7c) — mirrors `Expr::RangeRead`'s single-cell/array split, but
     /// resolves against the range's own captured `sheet` (fixed at `Set`
-    /// time — see `eval_object_expr`) rather than `self.active_sheet`,
+    /// time — see `eval_object_expr`) rather than `self.0.active_sheet`,
     /// which may have changed since. A multi-area range has no single
     /// `.Value` in real VBA either (`Areas(n)` first).
     pub(super) fn read_range_ref_value(&mut self, r: &RangeRef) -> Result<Variant, String> {
@@ -1240,7 +1270,7 @@ impl Vm {
     /// The values of `area` on `sheet` as `.Value` returns them: the value
     /// itself for one cell, otherwise a two-dimensional array.
     pub(super) fn area_value(&self, sheet: &str, area: Rect) -> Variant {
-        let sheet_cells = self.xl.sheets.get(sheet);
+        let sheet_cells = self.0.xl.sheets.get(sheet);
         if area.start_row == area.end_row && area.start_col == area.end_col {
             sheet_cells
                 .and_then(|s| s.get(&(area.start_row, area.start_col)))
@@ -1293,14 +1323,14 @@ impl Vm {
         if is_formula {
             let s = vba_to_str(v);
             self.check_area_cells(area)?;
-            let prev = self.active_sheet.clone();
-            self.active_sheet = r.sheet.clone();
-            self.xl.auto_event_suppression_depth += 1;
+            let prev = self.0.active_sheet.clone();
+            self.0.active_sheet = r.sheet.clone();
+            self.0.xl.auto_event_suppression_depth += 1;
             let result = self.fill_formula(area, &s);
-            self.xl.auto_event_suppression_depth -= 1;
+            self.0.xl.auto_event_suppression_depth -= 1;
             let notify = result
                 .and_then(|()| self.dispatch_worksheet_change_after_range_write(&r.sheet, area));
-            self.active_sheet = prev;
+            self.0.active_sheet = prev;
             notify
         } else {
             self.set_scalar_range_on_sheet(&r.sheet, area, v)?;
@@ -1311,7 +1341,7 @@ impl Vm {
     /// Populates the clipboard from `areas` on `sheet` (Milestone B7c
     /// refactor of what was `Stmt::RangeCopy`'s inline body) — shared by
     /// the literal-address `Stmt::RangeCopy` (`sheet` is always
-    /// `self.active_sheet`) and the new object-variable
+    /// `self.0.active_sheet`) and the new object-variable
     /// `Stmt::RangeObjectCopy` (`sheet` is the variable's own captured
     /// sheet, which may differ from the currently active one — see
     /// `read_range_ref_value`'s doc for why that's correct VBA behavior).
@@ -1346,7 +1376,7 @@ impl Vm {
             areas
         };
         let empty = CellMap::new();
-        let sheet_cells = self.xl.sheets.get(&sheet).unwrap_or(&empty);
+        let sheet_cells = self.0.xl.sheets.get(&sheet).unwrap_or(&empty);
         let get = |row: u32, col: u32| -> Variant {
             sheet_cells
                 .get(&(row, col))
@@ -1384,13 +1414,14 @@ impl Vm {
         let column_widths = (first.start_col..=first.end_col)
             .map(|col| self.column_width_on_sheet(&sheet, col))
             .collect();
-        self.xl.clipboard = Some(ClipboardState {
+        self.0.xl.clipboard = Some(ClipboardState {
             source_addr,
             src_sheet: sheet,
             rows: first.rows(),
             cols: first.cols(),
             cells,
             span: self
+                .0
                 .vba
                 .current_span
                 .unwrap_or(SourceSpan { start: 0, end: 0 }),
@@ -1410,7 +1441,7 @@ impl Vm {
         source_addr: String,
     ) {
         let empty = CellMap::new();
-        let sheet_cells = self.xl.sheets.get(&sheet).unwrap_or(&empty);
+        let sheet_cells = self.0.xl.sheets.get(&sheet).unwrap_or(&empty);
         let first = bands[0];
         let cells: Vec<Vec<Variant>> = bands
             .iter()
@@ -1446,13 +1477,14 @@ impl Vm {
         let column_widths = (first.start_col..=first.end_col)
             .map(|col| self.column_width_on_sheet(&sheet, col))
             .collect();
-        self.xl.clipboard = Some(ClipboardState {
+        self.0.xl.clipboard = Some(ClipboardState {
             source_addr,
             src_sheet: sheet,
             rows,
             cols: first.cols(),
             cells: cells.clone(),
             span: self
+                .0
                 .vba
                 .current_span
                 .unwrap_or(SourceSpan { start: 0, end: 0 }),
@@ -1468,8 +1500,8 @@ impl Vm {
         let local = |(row, col)| {
             rect_has_cell(area, row, col).then(|| (row - area.start_row, col - area.start_col))
         };
-        if let Some(cells) = self.xl.sheets.get(sheet)
-            && (self.xl.formula_cells_present || !cells.opaque_errors.is_empty())
+        if let Some(cells) = self.0.xl.sheets.get(sheet)
+            && (self.0.xl.formula_cells_present || !cells.opaque_errors.is_empty())
         {
             for (&(row, col), cell) in cells.iter_in(
                 (area.start_row, area.start_col),
@@ -1489,21 +1521,21 @@ impl Vm {
                 }
             }
         }
-        if let Some(styles) = self.xl.cell_style_indices.get(sheet) {
+        if let Some(styles) = self.0.xl.cell_style_indices.get(sheet) {
             for (&position, &style) in styles {
                 if let Some(offset) = local(position) {
                     metadata.entry(offset).or_default().style_index = Some(style);
                 }
             }
         }
-        if let Some(formats) = self.xl.cell_number_formats.get(sheet) {
+        if let Some(formats) = self.0.xl.cell_number_formats.get(sheet) {
             for (&position, format) in formats {
                 if let Some(offset) = local(position) {
                     metadata.entry(offset).or_default().number_format = Some(format.clone());
                 }
             }
         }
-        if let Some(formats) = self.xl.pending_number_formats.get(sheet) {
+        if let Some(formats) = self.0.xl.pending_number_formats.get(sheet) {
             for (&position, format) in formats {
                 if let Some(offset) = local(position) {
                     metadata.entry(offset).or_default().pending_number_format =
@@ -1511,14 +1543,14 @@ impl Vm {
                 }
             }
         }
-        if let Some(styles) = self.xl.pending_style_attrs.get(sheet) {
+        if let Some(styles) = self.0.xl.pending_style_attrs.get(sheet) {
             for (&position, style) in styles {
                 if let Some(offset) = local(position) {
                     metadata.entry(offset).or_default().style_attributes = Some(style.clone());
                 }
             }
         }
-        if let Some(rich) = self.xl.rich_text_cells.get(sheet) {
+        if let Some(rich) = self.0.xl.rich_text_cells.get(sheet) {
             for (&position, text) in rich {
                 if let Some(offset) = local(position) {
                     metadata.entry(offset).or_default().rich = Some(text.clone());
@@ -1590,6 +1622,7 @@ impl Vm {
             (anchor_row + fill_rows - 1, anchor_col + fill_cols - 1),
         );
         let dest_merges: Vec<MergeRect> = self
+            .0
             .xl
             .merged_ranges
             .get(dest_sheet)
@@ -1601,7 +1634,7 @@ impl Vm {
         let anchor_point = ((anchor_row, anchor_col), (anchor_row, anchor_col));
         for &m in &dest_merges {
             if rect_contains(m, anchor_point) && m.0 != (anchor_row, anchor_col) {
-                self.vba.last_resolution_failure =
+                self.0.vba.last_resolution_failure =
                     Some(ResolutionFailureKind::PasteIntoNonAnchorMergedCell {
                         dest_addr: dest_addr.to_string(),
                         dest_sheet: dest_sheet.to_string(),
@@ -1626,7 +1659,7 @@ impl Vm {
                 .filter(|&m| rects_overlap(dest_rect, m) && !rect_contains(dest_rect, m))
                 .collect();
             if !conflicts.is_empty() {
-                self.vba.last_resolution_failure =
+                self.0.vba.last_resolution_failure =
                     Some(ResolutionFailureKind::PastePartialMergedRange {
                         dest_addr: dest_addr.to_string(),
                         dest_sheet: dest_sheet.to_string(),
@@ -1646,6 +1679,7 @@ impl Vm {
             && let Some(src_rect @ ((sr1, sc1), _)) = self.resolve_range_addr(&clip.source_addr)
         {
             let src_merges: Vec<MergeRect> = self
+                .0
                 .xl
                 .merged_ranges
                 .get(&clip.src_sheet)
@@ -1680,7 +1714,7 @@ impl Vm {
                     .copied()
                     .filter(|&m| rect_contains(dest_rect, m))
                     .collect();
-                self.vba.last_resolution_failure =
+                self.0.vba.last_resolution_failure =
                     Some(ResolutionFailureKind::PasteMergeLayoutMismatch {
                         source_addr: clip.source_addr.clone(),
                         source_sheet: clip.src_sheet.clone(),
@@ -1720,14 +1754,15 @@ impl Vm {
         options: PasteOptions,
     ) -> Result<(), String> {
         let transpose = options.transpose;
-        let active = self.active_sheet.clone();
+        let active = self.0.active_sheet.clone();
         self.check_sheet_not_protected(&active, &active)?;
-        let mut clip = match &self.xl.clipboard {
+        let mut clip = match &self.0.xl.clipboard {
             Some(c) => c.clone(),
             None => {
-                self.vba.last_resolution_failure = Some(ResolutionFailureKind::PasteWithoutCopy {
-                    dest_addr: dest_addr.to_string(),
-                });
+                self.0.vba.last_resolution_failure =
+                    Some(ResolutionFailureKind::PasteWithoutCopy {
+                        dest_addr: dest_addr.to_string(),
+                    });
                 return Err("Paste error: Clipboard is empty".to_string());
             }
         };
@@ -1815,7 +1850,7 @@ impl Vm {
             let dest_rows = r2 - r1 + 1;
             let dest_cols = c2 - c1 + 1;
             if !single_cell_source && (dest_rows != expected_rows || dest_cols != expected_cols) {
-                self.vba.last_resolution_failure =
+                self.0.vba.last_resolution_failure =
                     Some(ResolutionFailureKind::PasteShapeMismatch {
                         source_addr: clip.source_addr.clone(),
                         source_rows: clip.rows,
@@ -1892,7 +1927,7 @@ impl Vm {
             return Ok(());
         }
         self.refresh_formulas_for_read()?;
-        let Some(cells) = self.xl.sheets.get(&clip.src_sheet) else {
+        let Some(cells) = self.0.xl.sheets.get(&clip.src_sheet) else {
             return Ok(());
         };
         for (values, metadata) in clip.area_cells.iter_mut().zip(&clip.metadata) {
@@ -1914,7 +1949,7 @@ impl Vm {
     }
 
     fn paste_block(&mut self, block: PasteBlock<'_>, options: PasteOptions) {
-        let sheet = self.active_sheet.clone();
+        let sheet = self.0.active_sheet.clone();
         let dest = block.dest;
         let (height, width) = (dest.rows(), dest.cols());
         let empty = Variant::Empty;
@@ -1996,22 +2031,27 @@ impl Vm {
         use PasteContent::*;
         let (row, col) = at;
         if matches!(options.content, All | Formats) {
-            replace_pasted_style(&mut self.xl.cell_style_indices, sheet, at, meta.style_index);
             replace_pasted_style(
-                &mut self.xl.pending_style_attrs,
+                &mut self.0.xl.cell_style_indices,
+                sheet,
+                at,
+                meta.style_index,
+            );
+            replace_pasted_style(
+                &mut self.0.xl.pending_style_attrs,
                 sheet,
                 at,
                 meta.style_attributes.clone(),
             );
-            replace_pasted_style(&mut self.xl.pending_style_copies, sheet, at, None);
+            replace_pasted_style(&mut self.0.xl.pending_style_copies, sheet, at, None);
             replace_pasted_style(
-                &mut self.xl.cell_number_formats,
+                &mut self.0.xl.cell_number_formats,
                 sheet,
                 at,
                 meta.number_format.clone(),
             );
             replace_pasted_style(
-                &mut self.xl.pending_number_formats,
+                &mut self.0.xl.pending_number_formats,
                 sheet,
                 at,
                 meta.pending_number_format.clone(),
@@ -2057,7 +2097,7 @@ impl Vm {
             };
             (value.clone(), formula)
         };
-        self.xl.formula_cells_present |= formula.is_some();
+        self.0.xl.formula_cells_present |= formula.is_some();
         let array_formula = formula.is_some() && meta.array_formula;
         let cells = self.cells_mut();
         cells.insert(at, CellContent { formula, value });
@@ -2074,8 +2114,8 @@ impl Vm {
         } else {
             None
         };
-        replace_pasted_style(&mut self.xl.rich_text_cells, sheet, at, rich);
-        if let Some(cache) = self.xl.formula_ast_cache.get_mut(sheet) {
+        replace_pasted_style(&mut self.0.xl.rich_text_cells, sheet, at, rich);
+        if let Some(cache) = self.0.xl.formula_ast_cache.get_mut(sheet) {
             cache.remove(&at);
         }
     }
@@ -2107,7 +2147,7 @@ impl Vm {
 
         if source_areas.len() > 1 && dest_areas.len() == 1 {
             let count = source_areas.len();
-            self.vba.last_resolution_failure =
+            self.0.vba.last_resolution_failure =
                 Some(ResolutionFailureKind::MultiAreaToSingleAreaPaste {
                     source_areas,
                     destination_areas: dest_areas,
@@ -2121,7 +2161,7 @@ impl Vm {
         if source_areas.len() > 1 && dest_areas.len() > 1 {
             if source_areas.len() != dest_areas.len() {
                 let (src_count, dst_count) = (source_areas.len(), dest_areas.len());
-                self.vba.last_resolution_failure =
+                self.0.vba.last_resolution_failure =
                     Some(ResolutionFailureKind::MultiAreaCountMismatch {
                         source_areas,
                         destination_areas: dest_areas,
@@ -2135,7 +2175,7 @@ impl Vm {
                 if s.rows() != d.rows() || s.cols() != d.cols() {
                     let (area_index, source_area, destination_area) = (i + 1, *s, *d);
                     let (sr, sc, dr, dc) = (s.rows(), s.cols(), d.rows(), d.cols());
-                    self.vba.last_resolution_failure =
+                    self.0.vba.last_resolution_failure =
                         Some(ResolutionFailureKind::MultiAreaShapeMismatch {
                             area_index,
                             source_area,
@@ -2153,10 +2193,11 @@ impl Vm {
         // executes directly (a single-area source into a multi-area
         // destination, or the reverse) — see `MultiAreaPasteUnsupported`'s
         // doc comment.
-        self.vba.last_resolution_failure = Some(ResolutionFailureKind::MultiAreaPasteUnsupported {
-            source_areas,
-            destination_areas: dest_areas,
-        });
+        self.0.vba.last_resolution_failure =
+            Some(ResolutionFailureKind::MultiAreaPasteUnsupported {
+                source_areas,
+                destination_areas: dest_areas,
+            });
         "Paste error: multi-area paste is not yet supported by elixcee (diagnosed, not executed)"
             .to_string()
     }

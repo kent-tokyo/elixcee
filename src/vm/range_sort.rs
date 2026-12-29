@@ -370,11 +370,11 @@ impl SortPermutation {
 
 impl Vm {
     pub(super) fn permute_sort_styles(&mut self, sheet: &str, order: &SortPermutation) {
-        order.move_keys(self.xl.cell_style_indices.get_mut(sheet));
-        order.move_keys(self.xl.cell_number_formats.get_mut(sheet));
-        order.move_keys(self.xl.pending_number_formats.get_mut(sheet));
-        order.move_keys(self.xl.pending_style_attrs.get_mut(sheet));
-        if let Some(copies) = self.xl.pending_style_copies.get_mut(sheet) {
+        order.move_keys(self.0.xl.cell_style_indices.get_mut(sheet));
+        order.move_keys(self.0.xl.cell_number_formats.get_mut(sheet));
+        order.move_keys(self.0.xl.pending_number_formats.get_mut(sheet));
+        order.move_keys(self.0.xl.pending_style_attrs.get_mut(sheet));
+        if let Some(copies) = self.0.xl.pending_style_copies.get_mut(sheet) {
             *copies = std::mem::take(copies)
                 .into_iter()
                 .map(|(dest, source)| (order.position(dest), order.position(source)))
@@ -410,7 +410,7 @@ impl Vm {
         // Straight from the cells: one pass over the rows, with no tile cache.
         let width = (c2 - c1 + 1) as usize;
         let mut grid = vec![vec![Variant::Empty; width]; (r2 - r1 + 1) as usize];
-        if let Some(cells) = self.xl.sheets.get(&sheet) {
+        if let Some(cells) = self.0.xl.sheets.get(&sheet) {
             for (&(row, col), cell) in cells.iter_in((r1, c1), (r2, c2)) {
                 grid[(row - r1) as usize][(col - c1) as usize] = cell.value.clone();
             }
@@ -440,6 +440,7 @@ impl Vm {
             destination,
         };
         let errors: Vec<_> = self
+            .0
             .xl
             .sheets
             .get(&sheet)
@@ -455,6 +456,7 @@ impl Vm {
             .collect();
         // Each cell's formula, by its position inside the block.
         let formulas: Vec<((u32, u32), String)> = self
+            .0
             .xl
             .sheets
             .get(&sheet)
@@ -469,7 +471,7 @@ impl Vm {
             .iter()
             .map(|&i| std::mem::take(&mut lines[i]))
             .collect();
-        let rich_text = self.xl.rich_text_cells.get(&sheet).map(|map| {
+        let rich_text = self.0.xl.rich_text_cells.get(&sheet).map(|map| {
             map.iter()
                 .filter(|&(&(row, col), _)| rect_has_cell(rect, row, col))
                 .map(|(&pos, text)| (permutation.position(pos), text.clone()))
@@ -482,27 +484,28 @@ impl Vm {
             self.write_rect(&sheet, (start, c1), &data);
         }
         // The write registered its undo entry before replacing the cells.
-        if self.xl.edit_transaction.is_none()
-            && let Some(EditHistoryEntry::Cells(delta)) = self.xl.edit_undo.last_mut()
+        if self.0.xl.edit_transaction.is_none()
+            && let Some(EditHistoryEntry::Cells(delta)) = self.0.xl.edit_undo.last_mut()
         {
             delta.sort_permutation = Some(permutation.inverse());
         }
         if let Some(rich_text) = rich_text {
-            self.xl
+            self.0
+                .xl
                 .rich_text_cells
                 .entry(sheet.clone())
                 .or_default()
                 .extend(rich_text);
         }
         self.permute_sort_styles(&sheet, &permutation);
-        let Some(cells) = self.xl.sheets.get_mut(&sheet) else {
+        let Some(cells) = self.0.xl.sheets.get_mut(&sheet) else {
             return;
         };
         if formulas.is_empty() {
             cells.opaque_errors.extend(errors);
             return;
         }
-        let cache = self.xl.formula_ast_cache.get_mut(&sheet);
+        let cache = self.0.xl.formula_ast_cache.get_mut(&sheet);
         let mut moved = Vec::with_capacity(formulas.len());
         for ((row, col), formula) in formulas {
             let target = permutation.position((row, col));
@@ -533,9 +536,9 @@ impl Vm {
             });
         }
         cells.opaque_errors.extend(errors);
-        self.xl.formula_plan.remove(&sheet);
-        self.xl.formula_dirty_cells.remove(&sheet);
-        self.xl.workbook_formula_structure_dirty = true;
+        self.0.xl.formula_plan.remove(&sheet);
+        self.0.xl.formula_dirty_cells.remove(&sheet);
+        self.0.xl.workbook_formula_structure_dirty = true;
     }
 
     /// A sort key argument: a Range (`Range("B1")`, `r.Columns(2)`,
@@ -659,7 +662,7 @@ impl Vm {
             block.end_row = block.end_row.min(used_end.max(block.start_row));
         }
         let cells = u64::from(block.rows()) * u64::from(block.cols());
-        if let Some(limit) = self.max_array_elements
+        if let Some(limit) = self.0.max_array_elements
             && cells > limit as u64
         {
             return Err(format!(
@@ -684,7 +687,8 @@ impl Vm {
     }
 
     fn sort_state(&self, sort: &SortRef) -> SortState {
-        self.xl
+        self.0
+            .xl
             .sort_states
             .get(&Vm::sort_state_key(sort))
             .cloned()
@@ -692,7 +696,8 @@ impl Vm {
     }
 
     fn sort_state_mut(&mut self, sort: &SortRef) -> &mut SortState {
-        self.xl
+        self.0
+            .xl
             .sort_states
             .entry(Vm::sort_state_key(sort))
             .or_default()

@@ -171,7 +171,7 @@ impl Vm {
             };
             match workbook {
                 Some(ObjectRef::Workbook) => {
-                    return Some(Ok(Variant::Integer(self.xl.sheet_order.len() as i64)));
+                    return Some(Ok(Variant::Integer(self.0.xl.sheet_order.len() as i64)));
                 }
                 Some(ObjectRef::HostWorkbook(index)) => {
                     return Some(Ok(Variant::Integer(self.host_workbook_sheet_count(index))));

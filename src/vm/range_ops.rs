@@ -22,7 +22,8 @@ impl Vm {
     }
 
     fn cell_content(&self, sheet: &str, row: u32, col: u32) -> Option<CellContent> {
-        self.xl
+        self.0
+            .xl
             .sheets
             .get(sheet)
             .and_then(|cells| cells.get(&(row, col)))
@@ -50,6 +51,7 @@ impl Vm {
                 let mut widest = 0usize;
                 for row in used.start_row..=used.end_row {
                     let Some(value) = self
+                        .0
                         .xl
                         .sheets
                         .get(&range.sheet)

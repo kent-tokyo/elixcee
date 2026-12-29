@@ -379,7 +379,44 @@ fn parse_whole_line_spec(addr: &str) -> Option<(Axis, u32, u32)> {
 pub type VariableMap = HashMap<String, Variant, foldhash::fast::RandomState>;
 
 /// A workbook and the VBA runtime that works on it.
-pub type Vm = Engine<ExcelState>;
+/// Its fields and the runtime's methods are reached through `Deref`.
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct Vm(Engine<ExcelState>);
+
+impl std::ops::Deref for Vm {
+    type Target = Engine<ExcelState>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Vm {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Vm {
+    /// The `Vm` around an engine, for the calls the runtime makes back into it.
+    fn wrap(engine: &mut Engine<ExcelState>) -> &mut Vm {
+        // SAFETY: `Vm` is `repr(transparent)` over `Engine<ExcelState>`, and
+        // the result borrows `engine` for the same lifetime.
+        #[allow(unsafe_code)]
+        unsafe {
+            &mut *(engine as *mut Engine<ExcelState> as *mut Vm)
+        }
+    }
+
+    fn wrap_ref(engine: &Engine<ExcelState>) -> &Vm {
+        // SAFETY: as in `wrap`.
+        #[allow(unsafe_code)]
+        unsafe {
+            &*(engine as *const Engine<ExcelState> as *const Vm)
+        }
+    }
+}
 
 #[doc(hidden)]
 pub use state::ExcelState;
@@ -490,7 +527,7 @@ pub fn builtin_call_error(name: &str) -> Option<String> {
 
 impl Vm {
     pub fn new() -> Self {
-        Vm {
+        Vm(Engine {
             active_sheet: "sheet1".into(),
             variables: HashMap::default(),
             calc_mode: CalculationMode::Automatic,
@@ -514,7 +551,17 @@ impl Vm {
             strict_resolution: false,
             vba: VbaState::new(),
             xl: ExcelState::new(),
-        }
+        })
+    }
+
+    /// Return an independent copy of this VM for isolated batch execution.
+    ///
+    /// The copy includes workbook data and VBA runtime state, but subsequent
+    /// mutations of either VM do not affect the other. External execution
+    /// deadlines are copied as-is so callers should set a fresh deadline when
+    /// scheduling the fork for later execution.
+    pub fn fork(&self) -> Self {
+        self.clone()
     }
 }
 
@@ -535,19 +582,6 @@ impl<X: Backend> Engine<X> {
             return Some(fields.clone());
         }
         self.vba.type_defs.get(type_name).cloned()
-    }
-
-    /// Return an independent copy of this VM for isolated batch execution.
-    ///
-    /// The copy includes workbook data and VBA runtime state, but subsequent
-    /// mutations of either VM do not affect the other. External execution
-    /// deadlines are copied as-is so callers should set a fresh deadline when
-    /// scheduling the fork for later execution.
-    pub fn fork(&self) -> Self
-    where
-        X: Clone,
-    {
-        self.clone()
     }
 
     /// Records a caught runtime error into every `Err` property — called at

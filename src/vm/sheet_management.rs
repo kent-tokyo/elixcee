@@ -25,11 +25,11 @@ impl Vm {
         sheet_expr: &Expr,
     ) -> Result<(String, String), String> {
         // `ActiveSheet` (Milestone B7c item 6) resolves directly to
-        // `self.active_sheet` — it's already exactly the key/display pair
+        // `self.0.active_sheet` — it's already exactly the key/display pair
         // every other branch below is working to produce, and (unlike a
         // name/index lookup) it can't fail to resolve.
         if let Expr::ActiveSheetRef = sheet_expr {
-            let key = self.active_sheet.clone();
+            let key = self.0.active_sheet.clone();
             return Ok((key.clone(), key));
         }
         // `<var>.Range(...)`/`.Cells(...)` where `var` was `Set`-assigned a
@@ -105,7 +105,7 @@ impl Vm {
                     let wb_val = self.eval_expr(workbook)?;
                     if self.workbook_matches(&wb_val) {
                         Some(WorkbookScope::This)
-                    } else if self.xl.host_workbooks.is_empty() {
+                    } else if self.0.xl.host_workbooks.is_empty() {
                         None
                     } else {
                         match self.workbook_by_item(&wb_val)? {
@@ -125,7 +125,7 @@ impl Vm {
                 let wb_val = self.eval_expr(workbook)?;
                 if !self.workbook_matches(&wb_val) {
                     let requested = vba_to_str(&wb_val);
-                    let available = match &self.xl.loaded_workbook_name {
+                    let available = match &self.0.xl.loaded_workbook_name {
                         Some(n) => vec![n.clone()],
                         None => vec![],
                     };
@@ -135,7 +135,7 @@ impl Vm {
                         suggested: closest_match(&requested, &available),
                         available,
                     };
-                    self.vba.last_resolution_failure =
+                    self.0.vba.last_resolution_failure =
                         Some(ResolutionFailureKind::WorkbookNotFound(evidence));
                     return Err(format!("Workbook '{}' not found", requested));
                 }
@@ -163,7 +163,7 @@ impl Vm {
         match val {
             Variant::Integer(n) => {
                 // Excel's tab order, not alphabetical order.
-                let names = self.xl.sheet_order.clone();
+                let names = self.0.xl.sheet_order.clone();
                 let idx = n - 1;
                 if idx >= 0 && (idx as usize) < names.len() {
                     let key = names[idx as usize].clone();
@@ -175,7 +175,7 @@ impl Vm {
                         available: names,
                         suggested: None,
                     };
-                    self.vba.last_resolution_failure =
+                    self.0.vba.last_resolution_failure =
                         Some(ResolutionFailureKind::WorksheetNotFound(evidence));
                     Err(format!("Sheet index {} not found", n))
                 }
@@ -189,7 +189,8 @@ impl Vm {
     }
 
     pub(crate) fn sheet_display_name(&self, key: &str) -> String {
-        self.xl
+        self.0
+            .xl
             .worksheet_origins
             .get(key)
             .and_then(|origin| origin.original_display_name.clone())
@@ -206,14 +207,21 @@ impl Vm {
         match property {
             "name" => Ok(Variant::Str(self.sheet_display_name(&key).into())),
             "index" => match self.host_of_key(&key) {
-                Some(index) => self.xl.host_workbooks[index].sheet_keys.iter(),
-                None => self.xl.sheet_order.iter(),
+                Some(index) => self.0.xl.host_workbooks[index].sheet_keys.iter(),
+                None => self.0.xl.sheet_order.iter(),
             }
             .position(|candidate| candidate == &key)
             .map(|index| Variant::Integer(index as i64 + 1))
             .ok_or_else(|| format!("Sheet '{}' is missing from workbook order", display)),
             "visible" => Ok(Variant::Integer(
-                match self.xl.sheet_states.get(&key).copied().unwrap_or_default() {
+                match self
+                    .0
+                    .xl
+                    .sheet_states
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_default()
+                {
                     SheetState::Visible => -1,
                     SheetState::Hidden => 0,
                     SheetState::VeryHidden => 2,
@@ -221,7 +229,7 @@ impl Vm {
             )),
             "codename" => Ok(Variant::Str(self.sheet_code_name(&key).into())),
             "listobjects_count" => Ok(Variant::Integer(
-                self.xl.tables.get(&key).map_or(0, Vec::len) as i64,
+                self.0.xl.tables.get(&key).map_or(0, Vec::len) as i64,
             )),
             _ => Err(format!(
                 "Worksheet property '{}' is not implemented",
@@ -260,14 +268,22 @@ impl Vm {
                     }
                 };
                 if state != SheetState::Visible
-                    && self.xl.sheet_states.get(&key).copied().unwrap_or_default()
+                    && self
+                        .0
+                        .xl
+                        .sheet_states
+                        .get(&key)
+                        .copied()
+                        .unwrap_or_default()
                         == SheetState::Visible
                     && self
+                        .0
                         .xl
                         .sheets
                         .keys()
                         .filter(|candidate| {
-                            self.xl
+                            self.0
+                                .xl
                                 .sheet_states
                                 .get(*candidate)
                                 .copied()
@@ -279,13 +295,13 @@ impl Vm {
                 {
                     return Err("Workbook must contain at least one visible worksheet".to_string());
                 }
-                if state != SheetState::Visible && self.active_sheet == key {
+                if state != SheetState::Visible && self.0.active_sheet == key {
                     return Err("Cannot hide the active worksheet".to_string());
                 }
                 if state == SheetState::Visible {
-                    self.xl.sheet_states.remove(&key);
+                    self.0.xl.sheet_states.remove(&key);
                 } else {
-                    self.xl.sheet_states.insert(key, state);
+                    self.0.xl.sheet_states.insert(key, state);
                 }
                 Ok(())
             }
@@ -300,7 +316,15 @@ impl Vm {
     pub(super) fn activate_worksheet(&mut self, sheet: &Expr) -> Result<(), String> {
         let (key, display) = self.resolve_sheet_expr(sheet)?;
         self.require_sheet_exists(&display, &key)?;
-        if self.xl.sheet_states.get(&key).copied().unwrap_or_default() != SheetState::Visible {
+        if self
+            .0
+            .xl
+            .sheet_states
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+            != SheetState::Visible
+        {
             return Err(format!("Cannot activate hidden worksheet '{}'", display));
         }
         self.set_active_sheet(&key)
@@ -317,7 +341,7 @@ impl Vm {
         requested: &str,
         key: &str,
     ) -> Result<(), String> {
-        if self.strict_resolution && !self.xl.sheets.contains_key(key) {
+        if self.0.strict_resolution && !self.0.xl.sheets.contains_key(key) {
             let available = self.sheet_names();
             let evidence = ResolutionEvidence {
                 expression: format!("Worksheets(\"{}\")", requested),
@@ -325,7 +349,7 @@ impl Vm {
                 suggested: closest_match(requested, &available),
                 available,
             };
-            self.vba.last_resolution_failure =
+            self.0.vba.last_resolution_failure =
                 Some(ResolutionFailureKind::WorksheetNotFound(evidence));
             return Err(format!("Sheet '{}' not found", requested));
         }
@@ -342,7 +366,7 @@ impl Vm {
         requested: &str,
         key: &str,
     ) -> Result<(), String> {
-        if !self.xl.sheets.contains_key(key) {
+        if !self.0.xl.sheets.contains_key(key) {
             let available = self.sheet_names();
             let evidence = ResolutionEvidence {
                 expression: format!("Worksheets(\"{}\")", requested),
@@ -350,7 +374,7 @@ impl Vm {
                 suggested: closest_match(requested, &available),
                 available,
             };
-            self.vba.last_resolution_failure =
+            self.0.vba.last_resolution_failure =
                 Some(ResolutionFailureKind::WorksheetNotFound(evidence));
             return Err(format!("Sheet '{}' not found", requested));
         }
@@ -368,8 +392,8 @@ impl Vm {
         key: &str,
         display: &str,
     ) -> Result<(), String> {
-        if self.xl.protected_sheets.contains(key) {
-            self.vba.last_resolution_failure = Some(ResolutionFailureKind::SheetProtected {
+        if self.0.xl.protected_sheets.contains(key) {
+            self.0.vba.last_resolution_failure = Some(ResolutionFailureKind::SheetProtected {
                 sheet: display.to_string(),
             });
             return Err(format!("Cannot edit: sheet '{}' is protected", display));
@@ -381,7 +405,7 @@ impl Vm {
     /// `key`/`display` by `resolve_sheet_expr`) and `delete_sheet` below (GitHub #3) --
     /// one removal path so 0.10.0-D4's save-time reachability pruning, which keys off
     /// `self.sheets`/`self.sheet_order`, behaves identically regardless of which
-    /// caller removed the sheet. Silently no-ops on `key == self.active_sheet` -- a
+    /// caller removed the sheet. Silently no-ops on `key == self.0.active_sheet` -- a
     /// pre-existing, deliberate limitation of the VBA path (real Excel allows deleting
     /// the active sheet and re-activates another one; this VM doesn't attempt that),
     /// preserved as-is rather than fixed as a side effect of this refactor.
@@ -402,85 +426,89 @@ impl Vm {
     pub(super) fn remove_sheet(&mut self, key: &str, display: &str) -> Result<(), String> {
         self.reject_host_structure_edit(key, "deleting a sheet")?;
         self.check_sheet_not_protected(key, display)?;
-        if key == self.active_sheet && self.xl.sheets.contains_key(key) {
+        if key == self.0.active_sheet && self.0.xl.sheets.contains_key(key) {
             // Excel deletes the active sheet too and activates its right
             // neighbour (the left one for the last tab); a workbook must
             // keep at least one sheet.
-            let position = self.xl.sheet_order.iter().position(|name| name == key);
+            let position = self.0.xl.sheet_order.iter().position(|name| name == key);
             let neighbour = position.and_then(|index| {
-                self.xl
+                self.0
+                    .xl
                     .sheet_order
                     .get(index + 1)
                     .or_else(|| {
                         index
                             .checked_sub(1)
-                            .and_then(|left| self.xl.sheet_order.get(left))
+                            .and_then(|left| self.0.xl.sheet_order.get(left))
                     })
                     .cloned()
             });
             let Some(neighbour) = neighbour else {
                 return Err("Method 'Delete' of object '_Worksheet' failed: a workbook must contain at least one sheet".to_string());
             };
-            self.active_sheet = neighbour;
+            self.0.active_sheet = neighbour;
         }
-        if key != self.active_sheet {
-            self.xl.ooxml_structural_edit_dirty = true;
-            self.xl.sheet_rename_only = false;
-            self.xl
+        if key != self.0.active_sheet {
+            self.0.xl.ooxml_structural_edit_dirty = true;
+            self.0.xl.sheet_rename_only = false;
+            self.0
+                .xl
                 .cell_tile_cache
                 .lock()
                 .expect("cell tile cache mutex poisoned")
                 .remove(key);
-            self.xl.sheets.remove(key);
-            self.xl.next_append_rows.remove(key);
-            self.xl.formula_ast_cache.remove(key);
-            self.xl.sheet_order.retain(|n| n != key);
+            self.0.xl.sheets.remove(key);
+            self.0.xl.next_append_rows.remove(key);
+            self.0.xl.formula_ast_cache.remove(key);
+            self.0.xl.sheet_order.retain(|n| n != key);
             // A deleted sheet inside a 3D span drops out of it.
-            self.xl.workbook_formula_structure_dirty = true;
-            self.xl.merged_ranges.remove(key);
-            self.xl.sheet_visibility.remove(key);
-            self.xl.cell_style_indices.remove(key);
-            self.xl.cell_number_formats.remove(key);
-            self.xl.pending_number_formats.remove(key);
-            self.xl.pending_style_attrs.remove(key);
-            self.xl.pending_style_copies.remove(key);
-            self.xl.pending_row_styles.remove(key);
-            self.xl.pending_column_styles.remove(key);
-            self.xl.sheet_states.remove(key);
-            self.xl.row_heights.remove(key);
-            self.xl.column_widths.remove(key);
-            self.xl.freeze_panes.remove(key);
-            self.xl.hyperlink_edits.remove(key);
-            self.xl.page_setups.remove(key);
-            self.xl.tab_colors.remove(key);
-            self.xl.sheet_protections.remove(key);
-            self.xl.outlines.remove(key);
-            self.xl.sheet_view_edits.remove(key);
-            self.xl.page_breaks.remove(key);
-            self.xl.rich_text_cells.remove(key);
-            self.xl
+            self.0.xl.workbook_formula_structure_dirty = true;
+            self.0.xl.merged_ranges.remove(key);
+            self.0.xl.sheet_visibility.remove(key);
+            self.0.xl.cell_style_indices.remove(key);
+            self.0.xl.cell_number_formats.remove(key);
+            self.0.xl.pending_number_formats.remove(key);
+            self.0.xl.pending_style_attrs.remove(key);
+            self.0.xl.pending_style_copies.remove(key);
+            self.0.xl.pending_row_styles.remove(key);
+            self.0.xl.pending_column_styles.remove(key);
+            self.0.xl.sheet_states.remove(key);
+            self.0.xl.row_heights.remove(key);
+            self.0.xl.column_widths.remove(key);
+            self.0.xl.freeze_panes.remove(key);
+            self.0.xl.hyperlink_edits.remove(key);
+            self.0.xl.page_setups.remove(key);
+            self.0.xl.tab_colors.remove(key);
+            self.0.xl.sheet_protections.remove(key);
+            self.0.xl.outlines.remove(key);
+            self.0.xl.sheet_view_edits.remove(key);
+            self.0.xl.page_breaks.remove(key);
+            self.0.xl.rich_text_cells.remove(key);
+            self.0
+                .xl
                 .added_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
-            self.xl
+            self.0
+                .xl
                 .removed_names
                 .retain(|name| name.local_sheet.as_deref() != Some(key));
-            self.xl.source_comments.remove(key);
-            self.xl.comment_edits.remove(key);
-            self.xl.new_conditional_formats.remove(key);
-            self.xl.conditional_formats_cleared.remove(key);
-            self.xl.new_images.remove(key);
-            self.xl.new_charts.remove(key);
-            self.xl.row_styles.remove(key);
-            self.xl.column_styles.remove(key);
-            self.xl.tables.remove(key);
-            self.xl.sheet_code_names.remove(key);
-            self.xl.selections.remove(key);
-            self.xl.data_validations.remove(key);
-            self.xl.conditional_format_ranges.remove(key);
-            self.xl.comment_cells.remove(key);
-            self.xl.data_validations_touched.remove(key);
-            self.xl.autofilters.remove(key);
-            self.xl.autofilters_touched.remove(key);
+            self.0.xl.source_comments.remove(key);
+            self.0.xl.comment_edits.remove(key);
+            self.0.xl.new_conditional_formats.remove(key);
+            self.0.xl.conditional_formats_cleared.remove(key);
+            self.0.xl.new_images.remove(key);
+            self.0.xl.new_charts.remove(key);
+            self.0.xl.row_styles.remove(key);
+            self.0.xl.column_styles.remove(key);
+            self.0.xl.tables.remove(key);
+            self.0.xl.sheet_code_names.remove(key);
+            self.0.xl.selections.remove(key);
+            self.0.xl.data_validations.remove(key);
+            self.0.xl.conditional_format_ranges.remove(key);
+            self.0.xl.comment_cells.remove(key);
+            self.0.xl.data_validations_touched.remove(key);
+            self.0.xl.autofilters.remove(key);
+            self.0.xl.autofilters_touched.remove(key);
         }
         Ok(())
     }
@@ -561,23 +589,24 @@ impl Vm {
     /// `<definedNames>` down with it).
     pub fn rename_sheet(&mut self, old_name: &str, new_name: &str) -> Result<(), String> {
         let old_key = old_name.to_lowercase();
-        if !self.xl.sheets.contains_key(&old_key) {
+        if !self.0.xl.sheets.contains_key(&old_key) {
             return Err(format!("Sheet '{}' not found", old_name));
         }
         if new_name.trim().is_empty() {
             return Err("Sheet name must not be empty".to_string());
         }
-        if self.xl.protected_sheets.contains(&old_key) {
+        if self.0.xl.protected_sheets.contains(&old_key) {
             return Err(format!("Cannot rename: sheet '{}' is protected", old_name));
         }
         let new_key = new_name.to_lowercase();
-        if new_key != old_key && self.xl.sheets.contains_key(&new_key) {
+        if new_key != old_key && self.0.xl.sheets.contains_key(&new_key) {
             return Err(format!("Sheet '{}' already exists", new_name));
         }
-        self.xl.ooxml_structural_edit_dirty = true;
-        self.xl.sheet_rename_only = true;
+        self.0.xl.ooxml_structural_edit_dirty = true;
+        self.0.xl.sheet_rename_only = true;
 
         let mut tile_cache = self
+            .0
             .xl
             .cell_tile_cache
             .lock()
@@ -591,55 +620,58 @@ impl Vm {
         self.rewrite_loaded_named_ranges_for_rename(&old_key, new_name);
 
         // 1. `sheets` -- the cell map itself.
-        if let Some(cells) = self.xl.sheets.remove(&old_key) {
-            self.xl.sheets.insert(new_key.clone(), cells);
+        if let Some(cells) = self.0.xl.sheets.remove(&old_key) {
+            self.0.xl.sheets.insert(new_key.clone(), cells);
         }
-        if let Some(row) = self.xl.next_append_rows.remove(&old_key) {
-            self.xl.next_append_rows.insert(new_key.clone(), row);
+        if let Some(row) = self.0.xl.next_append_rows.remove(&old_key) {
+            self.0.xl.next_append_rows.insert(new_key.clone(), row);
         }
-        if let Some(cache) = self.xl.formula_ast_cache.remove(&old_key) {
-            self.xl.formula_ast_cache.insert(new_key.clone(), cache);
+        if let Some(cache) = self.0.xl.formula_ast_cache.remove(&old_key) {
+            self.0.xl.formula_ast_cache.insert(new_key.clone(), cache);
         }
         // 2. `sheet_order` -- IN-PLACE value swap, not remove+push, so tab position
         //    is preserved.
-        if let Some(slot) = self.xl.sheet_order.iter_mut().find(|k| **k == old_key) {
+        if let Some(slot) = self.0.xl.sheet_order.iter_mut().find(|k| **k == old_key) {
             *slot = new_key.clone();
         }
         // 3. `active_sheet`.
-        if self.active_sheet == old_key {
-            self.active_sheet = new_key.clone();
+        if self.0.active_sheet == old_key {
+            self.0.active_sheet = new_key.clone();
         }
-        if let Some(code_name) = self.xl.sheet_code_names.remove(&old_key) {
-            self.xl.sheet_code_names.insert(new_key.clone(), code_name);
+        if let Some(code_name) = self.0.xl.sheet_code_names.remove(&old_key) {
+            self.0
+                .xl
+                .sheet_code_names
+                .insert(new_key.clone(), code_name);
         }
-        if let Some(mut selection) = self.xl.selections.remove(&old_key) {
+        if let Some(mut selection) = self.0.xl.selections.remove(&old_key) {
             selection.sheet = new_key.clone();
-            self.xl.selections.insert(new_key.clone(), selection);
+            self.0.xl.selections.insert(new_key.clone(), selection);
         }
         // Worksheet and Range objects retain worksheet identity across a tab
         // rename. Their compact representation uses the normalized sheet key,
         // so re-key every live object root alongside the workbook maps.
-        for object in self.vba.object_variables.values_mut() {
+        for object in self.0.vba.object_variables.values_mut() {
             retarget_sheet_in_object_ref(object, &old_key, &new_key);
         }
-        for array in self.vba.object_arrays.values_mut() {
+        for array in self.0.vba.object_arrays.values_mut() {
             for object in &mut array.elements {
                 retarget_sheet_in_object_ref(object, &old_key, &new_key);
             }
         }
-        for collection in self.vba.collections.values_mut() {
+        for collection in self.0.vba.collections.values_mut() {
             for entry in &mut collection.items {
                 if let CollectionValue::Object(object) = &mut entry.value {
                     retarget_sheet_in_object_ref(object, &old_key, &new_key);
                 }
             }
         }
-        for instance in self.vba.class_instances.values_mut() {
+        for instance in self.0.vba.class_instances.values_mut() {
             for object in instance.object_fields.values_mut() {
                 retarget_sheet_in_object_ref(object, &old_key, &new_key);
             }
         }
-        for with_value in &mut self.vba.with_stack {
+        for with_value in &mut self.0.vba.with_stack {
             match with_value {
                 WithValue::Range(range) | WithValue::Format(range, _) if range.sheet == old_key => {
                     range.sheet = new_key.clone();
@@ -651,141 +683,149 @@ impl Vm {
             }
         }
         // 4-7: merged_ranges / sheet_visibility / cell_style_indices / cell_number_formats.
-        if let Some(v) = self.xl.merged_ranges.remove(&old_key) {
-            self.xl.merged_ranges.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.merged_ranges.remove(&old_key) {
+            self.0.xl.merged_ranges.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.sheet_visibility.remove(&old_key) {
-            self.xl.sheet_visibility.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_visibility.remove(&old_key) {
+            self.0.xl.sheet_visibility.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.cell_style_indices.remove(&old_key) {
-            self.xl.cell_style_indices.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.cell_style_indices.remove(&old_key) {
+            self.0.xl.cell_style_indices.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.cell_number_formats.remove(&old_key) {
-            self.xl.cell_number_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.cell_number_formats.remove(&old_key) {
+            self.0.xl.cell_number_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_number_formats.remove(&old_key) {
-            self.xl.pending_number_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_number_formats.remove(&old_key) {
+            self.0.xl.pending_number_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_style_attrs.remove(&old_key) {
-            self.xl.pending_style_attrs.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_style_attrs.remove(&old_key) {
+            self.0.xl.pending_style_attrs.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_style_copies.remove(&old_key) {
-            self.xl.pending_style_copies.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_style_copies.remove(&old_key) {
+            self.0.xl.pending_style_copies.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_row_styles.remove(&old_key) {
-            self.xl.pending_row_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_row_styles.remove(&old_key) {
+            self.0.xl.pending_row_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.pending_column_styles.remove(&old_key) {
-            self.xl.pending_column_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.pending_column_styles.remove(&old_key) {
+            self.0.xl.pending_column_styles.insert(new_key.clone(), v);
         }
         // 8. `sheet_states`.
-        if let Some(v) = self.xl.sheet_states.remove(&old_key) {
-            self.xl.sheet_states.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_states.remove(&old_key) {
+            self.0.xl.sheet_states.insert(new_key.clone(), v);
         }
         // 9-10: row_heights / column_widths.
-        if let Some(v) = self.xl.row_heights.remove(&old_key) {
-            self.xl.row_heights.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.row_heights.remove(&old_key) {
+            self.0.xl.row_heights.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.column_widths.remove(&old_key) {
-            self.xl.column_widths.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.column_widths.remove(&old_key) {
+            self.0.xl.column_widths.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.freeze_panes.remove(&old_key) {
-            self.xl.freeze_panes.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.freeze_panes.remove(&old_key) {
+            self.0.xl.freeze_panes.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.hyperlink_edits.remove(&old_key) {
-            self.xl.hyperlink_edits.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.hyperlink_edits.remove(&old_key) {
+            self.0.xl.hyperlink_edits.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.page_setups.remove(&old_key) {
-            self.xl.page_setups.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.page_setups.remove(&old_key) {
+            self.0.xl.page_setups.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.tab_colors.remove(&old_key) {
-            self.xl.tab_colors.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.tab_colors.remove(&old_key) {
+            self.0.xl.tab_colors.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.sheet_protections.remove(&old_key) {
-            self.xl.sheet_protections.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_protections.remove(&old_key) {
+            self.0.xl.sheet_protections.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.outlines.remove(&old_key) {
-            self.xl.outlines.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.outlines.remove(&old_key) {
+            self.0.xl.outlines.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.sheet_view_edits.remove(&old_key) {
-            self.xl.sheet_view_edits.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.sheet_view_edits.remove(&old_key) {
+            self.0.xl.sheet_view_edits.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.rich_text_cells.remove(&old_key) {
-            self.xl.rich_text_cells.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.rich_text_cells.remove(&old_key) {
+            self.0.xl.rich_text_cells.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.page_breaks.remove(&old_key) {
-            self.xl.page_breaks.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.page_breaks.remove(&old_key) {
+            self.0.xl.page_breaks.insert(new_key.clone(), v);
         }
         for name in self
+            .0
             .xl
             .added_names
             .iter_mut()
-            .chain(self.xl.removed_names.iter_mut())
+            .chain(self.0.xl.removed_names.iter_mut())
         {
             if name.local_sheet.as_deref() == Some(old_key.as_str()) {
                 name.local_sheet = Some(new_key.clone());
             }
         }
-        if let Some(v) = self.xl.source_comments.remove(&old_key) {
-            self.xl.source_comments.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.source_comments.remove(&old_key) {
+            self.0.xl.source_comments.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.comment_edits.remove(&old_key) {
-            self.xl.comment_edits.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.comment_edits.remove(&old_key) {
+            self.0.xl.comment_edits.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.new_conditional_formats.remove(&old_key) {
-            self.xl.new_conditional_formats.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_conditional_formats.remove(&old_key) {
+            self.0.xl.new_conditional_formats.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.new_images.remove(&old_key) {
-            self.xl.new_images.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_images.remove(&old_key) {
+            self.0.xl.new_images.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.new_charts.remove(&old_key) {
-            self.xl.new_charts.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.new_charts.remove(&old_key) {
+            self.0.xl.new_charts.insert(new_key.clone(), v);
         }
-        if self.xl.conditional_formats_cleared.remove(&old_key) {
-            self.xl.conditional_formats_cleared.insert(new_key.clone());
+        if self.0.xl.conditional_formats_cleared.remove(&old_key) {
+            self.0
+                .xl
+                .conditional_formats_cleared
+                .insert(new_key.clone());
         }
-        if let Some(v) = self.xl.row_styles.remove(&old_key) {
-            self.xl.row_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.row_styles.remove(&old_key) {
+            self.0.xl.row_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.column_styles.remove(&old_key) {
-            self.xl.column_styles.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.column_styles.remove(&old_key) {
+            self.0.xl.column_styles.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.tables.remove(&old_key) {
-            self.xl.tables.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.tables.remove(&old_key) {
+            self.0.xl.tables.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.data_validations.remove(&old_key) {
-            self.xl.data_validations.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.data_validations.remove(&old_key) {
+            self.0.xl.data_validations.insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.conditional_format_ranges.remove(&old_key) {
-            self.xl.conditional_format_ranges.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.conditional_format_ranges.remove(&old_key) {
+            self.0
+                .xl
+                .conditional_format_ranges
+                .insert(new_key.clone(), v);
         }
-        if let Some(v) = self.xl.comment_cells.remove(&old_key) {
-            self.xl.comment_cells.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.comment_cells.remove(&old_key) {
+            self.0.xl.comment_cells.insert(new_key.clone(), v);
         }
-        if self.xl.data_validations_touched.remove(&old_key) {
-            self.xl.data_validations_touched.insert(new_key.clone());
+        if self.0.xl.data_validations_touched.remove(&old_key) {
+            self.0.xl.data_validations_touched.insert(new_key.clone());
         }
-        if let Some(v) = self.xl.autofilters.remove(&old_key) {
-            self.xl.autofilters.insert(new_key.clone(), v);
+        if let Some(v) = self.0.xl.autofilters.remove(&old_key) {
+            self.0.xl.autofilters.insert(new_key.clone(), v);
         }
-        if self.xl.autofilters_touched.remove(&old_key) {
-            self.xl.autofilters_touched.insert(new_key.clone());
+        if self.0.xl.autofilters_touched.remove(&old_key) {
+            self.0.xl.autofilters_touched.insert(new_key.clone());
         }
         // 11. `worksheet_origins` -- re-key AND update `original_display_name` to the
         //    NEW name; `save_xlsx_impl` reads this field (not the lowercased key) to
         //    write `<sheet name="...">` on save.
-        for (key, _, _) in &mut self.xl.defined_name_structural_edits {
+        for (key, _, _) in &mut self.0.xl.defined_name_structural_edits {
             if *key == old_key {
                 *key = new_key.clone();
             }
         }
         let mut origin = self
+            .0
             .xl
             .worksheet_origins
             .remove(&old_key)
             .unwrap_or_default();
         origin.original_display_name = Some(new_name.to_string());
-        self.xl.worksheet_origins.insert(new_key, origin);
+        self.0.xl.worksheet_origins.insert(new_key, origin);
         // `protected_sheets` needs no re-key: the protection check above already
         // rejected this call if `old_key` were a member, so it's guaranteed absent
         // here -- a re-key step would be unreachable dead code, not a defensive one.
@@ -798,6 +838,7 @@ impl Vm {
         // a second hop -- otherwise the first entry's value would point at a name
         // that no longer exists, and nothing would point at the final one.
         match self
+            .0
             .xl
             .sheet_renames_since_load
             .values_mut()
@@ -805,7 +846,8 @@ impl Vm {
         {
             Some(current) => *current = new_name.to_string(),
             None => {
-                self.xl
+                self.0
+                    .xl
                     .sheet_renames_since_load
                     .insert(old_key, new_name.to_string());
             }

@@ -50,7 +50,7 @@ impl Vm {
         let mut sheets = parts.iter().filter_map(|part| part.as_ref().ok());
         let sheet = sheets
             .next()
-            .map_or_else(|| self.active_sheet.clone(), |range| range.sheet.clone());
+            .map_or_else(|| self.0.active_sheet.clone(), |range| range.sheet.clone());
         // Ranges on several sheets are copied side by side into a scratch
         // sheet, so the engine still sees them as ranges.
         let mut scratch = sheets.any(|range| range.sheet != sheet).then(CellMap::new);
@@ -67,7 +67,7 @@ impl Vm {
             let mut areas = Vec::with_capacity(range.areas.len());
             for mut area in range.areas.iter().copied() {
                 if let Some(scratch) = scratch.as_mut() {
-                    let source = self.xl.sheets.get(&range.sheet);
+                    let source = self.0.xl.sheets.get(&range.sheet);
                     if area.start_col == 1 && area.end_col == MAX_WORKSHEET_COLUMN {
                         let used = source.and_then(CellMap::used_ends).map_or(1, |e| e.1);
                         area.end_col = used.max(1);
@@ -104,7 +104,7 @@ impl Vm {
         }
         let text = format!("={}({})", func.to_uppercase(), rendered.join(","));
         let result = match scratch {
-            Some(cells) => formula::with_locale(self.vba.formula_locale, || {
+            Some(cells) => formula::with_locale(self.0.vba.formula_locale, || {
                 formula::evaluate_formula(&formula::parse(&text)?, &cells)
             })?,
             None => self.eval_formula_text_on(&sheet, &text)?,
@@ -132,23 +132,24 @@ impl Vm {
         } else {
             format!("={text}")
         };
-        let sheet = self.active_sheet.clone();
+        let sheet = self.0.active_sheet.clone();
         self.eval_formula_text_on(&sheet, &text)
     }
 
     fn eval_formula_text_on(&mut self, sheet: &str, text: &str) -> Result<Variant, String> {
         let expr = formula::parse(text)?;
         let sheet_number = self
+            .0
             .xl
             .sheet_order
             .iter()
             .position(|name| name == sheet)
             .map_or(1, |index| index + 1);
         let empty = CellMap::new();
-        let cells = self.xl.sheets.get(sheet).unwrap_or(&empty);
+        let cells = self.0.xl.sheets.get(sheet).unwrap_or(&empty);
         let _hidden = self.hidden_rows_guard(sheet);
-        formula::with_locale(self.vba.formula_locale, || {
-            formula::with_sheet_context(sheet_number, self.xl.sheet_order.len(), || {
+        formula::with_locale(self.0.vba.formula_locale, || {
+            formula::with_sheet_context(sheet_number, self.0.xl.sheet_order.len(), || {
                 formula::evaluate_formula(&expr, cells)
             })
         })

@@ -66,7 +66,7 @@ impl Vm {
         col: u32,
         runs: Vec<TextRun>,
     ) -> Result<(), String> {
-        if !self.xl.sheets.contains_key(key) {
+        if !self.0.xl.sheets.contains_key(key) {
             return Err(format!("no sheet named '{key}'"));
         }
         let runs: Vec<TextRun> = runs.into_iter().filter(|r| !r.text.is_empty()).collect();
@@ -77,7 +77,12 @@ impl Vm {
         }
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         self.set_cell_value_on_sheet(key, row, col, Variant::Str(text.clone().into()))?;
-        let cells = self.xl.rich_text_cells.entry(key.to_string()).or_default();
+        let cells = self
+            .0
+            .xl
+            .rich_text_cells
+            .entry(key.to_string())
+            .or_default();
         if runs.is_empty() {
             cells.remove(&(row, col));
             return Ok(());
@@ -103,6 +108,7 @@ impl Vm {
         include_loaded: bool,
     ) -> Result<Option<Vec<TextRun>>, String> {
         let cell = self
+            .0
             .xl
             .sheets
             .get(key)
@@ -130,7 +136,8 @@ impl Vm {
         col: u32,
         text: &str,
     ) -> Option<&RichTextCell> {
-        self.xl
+        self.0
+            .xl
             .rich_text_cells
             .get(key)?
             .get(&(row, col))
@@ -142,10 +149,10 @@ impl Vm {
         &mut self,
         sheets: Vec<(String, crate::reader::CellRichStrings)>,
     ) {
-        self.xl.rich_text_cells.clear();
+        self.0.xl.rich_text_cells.clear();
         for (name, entries) in sheets {
             let key = name.to_lowercase();
-            let Some(cells) = self.xl.sheets.get(&key) else {
+            let Some(cells) = self.0.xl.sheets.get(&key) else {
                 continue;
             };
             let rich = entries
@@ -164,7 +171,7 @@ impl Vm {
                     ))
                 })
                 .collect();
-            self.xl.rich_text_cells.insert(key, rich);
+            self.0.xl.rich_text_cells.insert(key, rich);
         }
     }
 
@@ -176,7 +183,7 @@ impl Vm {
         top_left: (u32, u32),
         bottom_right: (u32, u32),
     ) {
-        if let Some(cells) = self.xl.rich_text_cells.get_mut(key) {
+        if let Some(cells) = self.0.xl.rich_text_cells.get_mut(key) {
             cells.retain(|&(r, c), _| {
                 !(top_left.0 <= r && r <= bottom_right.0 && top_left.1 <= c && c <= bottom_right.1)
             });
@@ -189,9 +196,9 @@ impl Vm {
         axis: formula::RefAxis,
         edit: formula::StructuralEdit,
     ) {
-        if let Some(cells) = self.xl.rich_text_cells.get(key) {
+        if let Some(cells) = self.0.xl.rich_text_cells.get(key) {
             let shifted = shift_keyed_cell_map(cells, axis, edit);
-            self.xl.rich_text_cells.insert(key.to_string(), shifted);
+            self.0.xl.rich_text_cells.insert(key.to_string(), shifted);
         }
     }
 }
