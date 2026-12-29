@@ -6,6 +6,7 @@
 //! references) is left out and its cached value kept.
 
 use super::*;
+use std::fmt::Write as _;
 
 mod formats;
 mod formula;
@@ -124,44 +125,59 @@ fn build_ods_body(vm: &Vm) -> (String, String) {
         let escaped = attribute_escape(&vm.sheet_display_name(sheet_name));
         out.push_str(&format!("<table:table table:name=\"{escaped}\">\n"));
 
-        let mut slots: std::collections::BTreeMap<(u32, u32), Slot<'_>> = Default::default();
-        if let Some(cells) = vm.get_sheet_cells(sheet_name) {
-            for (position, content) in cells.iter() {
-                if !matches!(content.value, Variant::Empty) || content.formula.is_some() {
-                    slots.insert(*position, Slot::Cell(Some(content), None));
-                }
-            }
-        }
-        if let Some(merges) = vm.xl.merged_ranges.get(sheet_name) {
-            for &((top, left), (bottom, right)) in merges {
-                let area = u64::from(bottom.saturating_sub(top) + 1)
-                    * u64::from(right.saturating_sub(left) + 1);
-                if area > MAX_MERGE_CELLS {
-                    continue;
-                }
-                for row in top..=bottom {
-                    for col in left..=right {
-                        let content = match slots.get(&(row, col)) {
-                            Some(Slot::Cell(content, _)) | Some(Slot::Covered(content)) => *content,
-                            None => None,
-                        };
-                        let slot = if (row, col) == (top, left) {
-                            Slot::Cell(content, Some((bottom - top + 1, right - left + 1)))
-                        } else {
-                            Slot::Covered(content)
-                        };
-                        slots.insert((row, col), slot);
+        // The cells are already in row then column order; only merged ranges
+        // need a map to fill in their covered positions.
+        let filled = vm
+            .get_sheet_cells(sheet_name)
+            .into_iter()
+            .flat_map(|cells| cells.iter())
+            .filter(|(_, content)| {
+                !matches!(content.value, Variant::Empty) || content.formula.is_some()
+            })
+            .map(|(position, content)| (*position, Slot::Cell(Some(content), None)));
+        let merges = vm
+            .xl
+            .merged_ranges
+            .get(sheet_name)
+            .filter(|merges| !merges.is_empty());
+        let slots: Vec<((u32, u32), Slot<'_>)> = match merges {
+            None => filled.collect(),
+            Some(merges) => {
+                let mut slots: std::collections::BTreeMap<_, _> = filled.collect();
+                for &((top, left), (bottom, right)) in merges {
+                    let area = u64::from(bottom.saturating_sub(top) + 1)
+                        * u64::from(right.saturating_sub(left) + 1);
+                    if area > MAX_MERGE_CELLS {
+                        continue;
+                    }
+                    for row in top..=bottom {
+                        for col in left..=right {
+                            let content = match slots.get(&(row, col)) {
+                                Some(Slot::Cell(content, _)) | Some(Slot::Covered(content)) => {
+                                    *content
+                                }
+                                None => None,
+                            };
+                            let slot = if (row, col) == (top, left) {
+                                Slot::Cell(content, Some((bottom - top + 1, right - left + 1)))
+                            } else {
+                                Slot::Covered(content)
+                            };
+                            slots.insert((row, col), slot);
+                        }
                     }
                 }
+                slots.into_iter().collect()
             }
-        }
+        };
+        let number_formats = vm.xl.cell_number_formats.get(sheet_name);
 
-        let columns = slots.keys().map(|(_, c)| *c).max().unwrap_or(1);
+        let columns = slots.iter().map(|((_, c), _)| *c).max().unwrap_or(1);
         out.push_str(&format!(
             "<table:table-column table:number-columns-repeated=\"{columns}\"/>\n"
         ));
         let (mut row, mut col) = (0u32, 0u32);
-        for (&(r, c), slot) in &slots {
+        for &((r, c), ref slot) in &slots {
             if r != row {
                 if row != 0 {
                     out.push_str("</table:table-row>\n");
@@ -178,12 +194,15 @@ fn build_ods_body(vm: &Vm) -> (String, String) {
             }
             let skipped = c - col - 1;
             if skipped > 0 {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "<table:table-cell table:number-columns-repeated=\"{skipped}\"/>"
-                ));
+                );
             }
             col = c;
-            let code = vm.sheet_cell_number_format(sheet_name, r, c);
+            let code = number_formats
+                .and_then(|formats| formats.get(&(r, c)))
+                .map(String::as_str);
             match slot {
                 Slot::Cell(content, span) => write_cell(
                     &mut out,
@@ -229,9 +248,10 @@ fn write_cell(
     out.push('<');
     out.push_str(element);
     if let Some((rows, cols)) = span {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             " table:number-rows-spanned=\"{rows}\" table:number-columns-spanned=\"{cols}\""
-        ));
+        );
     }
     let Some(content) = content else {
         out.push_str("/>");
@@ -297,17 +317,20 @@ fn write_cell(
                     } else {
                         "float"
                     };
-                    out.push_str(&format!(
-                        " office:value-type=\"{value_type}\" office:value=\"{value}\""
-                    ));
-                    Some(value.to_string())
+                    let number = value.to_string();
+                    let _ = write!(
+                        out,
+                        " office:value-type=\"{value_type}\" office:value=\"{number}\""
+                    );
+                    Some(number)
                 }
             }
         }
         (Variant::Boolean(b), _) => {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 " office:value-type=\"boolean\" office:boolean-value=\"{b}\""
-            ));
+            );
             Some(if *b { "TRUE" } else { "FALSE" }.to_string())
         }
         (Variant::Str(s), _) => {
