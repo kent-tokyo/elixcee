@@ -308,7 +308,7 @@ impl VbaState {
 /// State of the spreadsheet model: cells, formats, formulas, and the edits
 /// the workbook writer applies on save.
 #[derive(Clone)]
-pub(crate) struct ExcelState {
+pub struct ExcelState {
     /// Per-sheet cell storage. Key is sheet name (lowercase for lookup).
     pub(super) sheets: HashMap<String, CellMap>,
     /// Lowercased sheet names in the order they entered this `Vm` — source

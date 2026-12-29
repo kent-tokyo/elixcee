@@ -30,7 +30,7 @@ impl ProcedureKind<'_> {
     }
 }
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Evaluates positional/named arguments against `names` (the member's
     /// parameter names in order). `None` marks an omitted argument.
     pub(super) fn chain_args(

@@ -2,39 +2,6 @@
 
 use super::*;
 
-/// `true` iff `name` is a recognized built-in VBA function or
-/// `WorksheetFunction.*` method (via the `wsf_` prefix). Used by the
-/// `check` subcommand to consult the *real* dispatch table instead of a
-/// hand-maintained mirror that would drift as functions are added — a
-/// throwaway `Vm` + zero-arg probe call is cheap and has no second source
-/// of truth to go stale.
-pub fn is_known_builtin_function(name: &str) -> bool {
-    let mut vm = Vm::new();
-    match vm.eval_vba_func(name, &[]) {
-        Ok(_) => true,
-        Err(msg) => {
-            !msg.starts_with("Unknown VBA function: '") && !msg.ends_with("is not implemented")
-        }
-    }
-}
-
-/// The exact error `eval_vba_func` produces for a zero-arg call to `name`,
-/// or `None` if it's actually a known, working builtin. Same zero-arg-probe
-/// technique as `is_known_builtin_function` (safe here for the same reason:
-/// every "not known" arm — the generic fallback and `eval_wsf`'s own
-/// catch-all — matches purely on `name`, never on the argument list, so the
-/// probed message is identical to what a real call with any other argument
-/// count would produce).
-///
-/// Used by `check::compile_check_errors` so its pre-flight rejection of an
-/// unresolvable `Expr::FuncCall` reports the same wording running it would
-/// have produced, instead of inventing separate text that could drift from
-/// a dispatch arm's own message.
-pub fn builtin_call_error(name: &str) -> Option<String> {
-    let mut vm = Vm::new();
-    vm.eval_vba_func(name, &[]).err()
-}
-
 /// VBA's `n`/`nn` (minutes) as Excel's `m`/`mm`, outside quoted text.
 pub(super) fn vba_minutes_as_excel(fmt: &str) -> String {
     let mut out = String::with_capacity(fmt.len());

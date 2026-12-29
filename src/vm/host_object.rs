@@ -121,7 +121,7 @@ pub(super) fn host_id(reference: &ObjectRef) -> Option<u64> {
     }
 }
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     /// Makes `host`'s objects visible to macros. Clones of this `Vm` share
     /// the host. Parse the macro with `parser::parse_for_host`.
     #[cfg(feature = "host")]
@@ -384,7 +384,7 @@ impl Vm {
                 member,
                 args,
             } => {
-                let object = self.eval_object_expr(object)?;
+                let object = X::eval_object_expr(self, object)?;
                 let id = host_id(&object).ok_or(OBJECT_NOT_SET)?;
                 self.host_invoke(id, member, args)?
             }

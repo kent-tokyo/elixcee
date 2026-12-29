@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn exec_declare_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::Dim => {}
@@ -164,7 +164,7 @@ impl Vm {
                 self.check_variant_budget(&v)?;
                 if let Some(ObjectRef::Range(base)) = self.object_variable_ref(name) {
                     let target = self.range_default_item(&base, indices)?;
-                    self.write_range_ref_value(&target, false, &v)?;
+                    X::write_range_ref_value(self, &target, false, &v)?;
                     return Ok(());
                 }
                 if let Some(ObjectRef::Dictionary(id)) = self.object_variable_ref(name) {
@@ -262,7 +262,7 @@ impl Vm {
                 self.vba
                     .object_variable_types
                     .insert(var.clone(), type_name.clone());
-                let value = self.eval_object_expr(value)?;
+                let value = X::eval_object_expr(self, value)?;
                 self.assign_object_variable(var.clone(), value)?;
             }
             Stmt::DimArrayRecord {
@@ -308,7 +308,7 @@ impl Vm {
                 if let Some(id) = self.host_variable(var) {
                     return self.host_path_set(id, fields, host_object::HostValue::Value(v));
                 }
-                if let Some(done) = self.excel_variable_write_nested(var, fields, &v) {
+                if let Some(done) = X::excel_variable_write_nested(self, var, fields, &v) {
                     return done;
                 }
                 if let Some(key) = self.module_variable_key(var)
@@ -444,7 +444,7 @@ impl Vm {
                 if let Some(object) = &object
                     && object.takes_excel_properties()
                 {
-                    return self.excel_variable_write(object.clone(), field, value);
+                    return X::excel_variable_write(self, object.clone(), field, value);
                 }
                 if let Some(ObjectRef::Dictionary(id)) = object.clone() {
                     if field != "comparemode" {

@@ -15,6 +15,8 @@ use crate::parser::ast::{
 use crate::parser::{self, EntrypointResolution};
 
 mod arrays;
+mod backend;
+use backend::Backend;
 mod binding;
 mod borders;
 pub mod doc_props;
@@ -33,7 +35,7 @@ mod sheet_ops;
 mod sheet_settings;
 pub mod sheet_view;
 pub(crate) use formatting::FORMAT_PROPERTIES;
-use state::{ExcelState, VbaState};
+use state::VbaState;
 #[cfg(test)]
 mod area_sweep_tests;
 #[cfg(test)]
@@ -126,7 +128,7 @@ use spill::*;
 use arrays::*;
 use binding::*;
 use excel_eval::*;
-pub use vba_values::*;
+use vba_values::*;
 use worksheet_function::*;
 
 /// Default deterministic budget for one VBA entrypoint run. Rust callers can
@@ -376,8 +378,16 @@ fn parse_whole_line_spec(addr: &str) -> Option<(Axis, u32, u32)> {
 /// cheaper than the standard one, as every variable access hashes its name.
 pub type VariableMap = HashMap<String, Variant, foldhash::fast::RandomState>;
 
+/// A workbook and the VBA runtime that works on it.
+pub type Vm = Engine<ExcelState>;
+
+#[doc(hidden)]
+pub use state::ExcelState;
+
+/// The VBA runtime and its public settings. `X` is the workbook behind it;
+/// use it through [`Vm`].
 #[derive(Clone)]
-pub struct Vm {
+pub struct Engine<X> {
     /// Currently active sheet name (lowercase).
     pub active_sheet: String,
     pub variables: VariableMap,
@@ -442,28 +452,43 @@ pub struct Vm {
     /// State of the VBA language runtime (see `state.rs`).
     vba: VbaState,
     /// State of the spreadsheet model (see `state.rs`).
-    pub(crate) xl: ExcelState,
+    pub(crate) xl: X,
+}
+
+/// `true` iff `name` is a recognized built-in VBA function or
+/// `WorksheetFunction.*` method (via the `wsf_` prefix). Used by the
+/// `check` subcommand to consult the *real* dispatch table instead of a
+/// hand-maintained mirror that would drift as functions are added — a
+/// throwaway `Vm` + zero-arg probe call is cheap and has no second source
+/// of truth to go stale.
+pub fn is_known_builtin_function(name: &str) -> bool {
+    let mut vm = Vm::new();
+    match vm.eval_vba_func(name, &[]) {
+        Ok(_) => true,
+        Err(msg) => {
+            !msg.starts_with("Unknown VBA function: '") && !msg.ends_with("is not implemented")
+        }
+    }
+}
+
+/// The exact error `eval_vba_func` produces for a zero-arg call to `name`,
+/// or `None` if it's actually a known, working builtin. Same zero-arg-probe
+/// technique as `is_known_builtin_function` (safe here for the same reason:
+/// every "not known" arm — the generic fallback and `eval_wsf`'s own
+/// catch-all — matches purely on `name`, never on the argument list, so the
+/// probed message is identical to what a real call with any other argument
+/// count would produce).
+///
+/// Used by `check::compile_check_errors` so its pre-flight rejection of an
+/// unresolvable `Expr::FuncCall` reports the same wording running it would
+/// have produced, instead of inventing separate text that could drift from
+/// a dispatch arm's own message.
+pub fn builtin_call_error(name: &str) -> Option<String> {
+    let mut vm = Vm::new();
+    vm.eval_vba_func(name, &[]).err()
 }
 
 impl Vm {
-    /// Resolve a UDT using the active procedure's module scope first. A
-    /// qualified name is already unambiguous; a bare name falls back to the
-    /// legacy flat namespace for hand-built/single-module programs.
-    fn resolve_type_fields(&self, type_name: &str) -> Option<Vec<(String, String)>> {
-        if type_name.contains('.') {
-            return self.vba.type_defs.get(type_name).cloned();
-        }
-        if let Some(module) = self.vba.current_module_scope.as_deref()
-            && let Some(fields) =
-                self.vba
-                    .type_defs
-                    .get(&format!("{}.{}", module.to_lowercase(), type_name))
-        {
-            return Some(fields.clone());
-        }
-        self.vba.type_defs.get(type_name).cloned()
-    }
-
     pub fn new() -> Self {
         Vm {
             active_sheet: "sheet1".into(),
@@ -491,6 +516,26 @@ impl Vm {
             xl: ExcelState::new(),
         }
     }
+}
+
+impl<X: Backend> Engine<X> {
+    /// Resolve a UDT using the active procedure's module scope first. A
+    /// qualified name is already unambiguous; a bare name falls back to the
+    /// legacy flat namespace for hand-built/single-module programs.
+    fn resolve_type_fields(&self, type_name: &str) -> Option<Vec<(String, String)>> {
+        if type_name.contains('.') {
+            return self.vba.type_defs.get(type_name).cloned();
+        }
+        if let Some(module) = self.vba.current_module_scope.as_deref()
+            && let Some(fields) =
+                self.vba
+                    .type_defs
+                    .get(&format!("{}.{}", module.to_lowercase(), type_name))
+        {
+            return Some(fields.clone());
+        }
+        self.vba.type_defs.get(type_name).cloned()
+    }
 
     /// Return an independent copy of this VM for isolated batch execution.
     ///
@@ -498,7 +543,10 @@ impl Vm {
     /// mutations of either VM do not affect the other. External execution
     /// deadlines are copied as-is so callers should set a fresh deadline when
     /// scheduling the fork for later execution.
-    pub fn fork(&self) -> Self {
+    pub fn fork(&self) -> Self
+    where
+        X: Clone,
+    {
         self.clone()
     }
 

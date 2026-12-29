@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn exec_object_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::ObjectMethodCall {
@@ -17,7 +17,7 @@ impl Vm {
                 if let Some(object) = &reference
                     && object.is_excel()
                 {
-                    return self.excel_method(object.clone(), target, method, args);
+                    return X::excel_method(self, object.clone(), target, method, args);
                 }
                 if let Some(ObjectRef::Dictionary(id)) = reference {
                     if method == "removeall" && args.is_empty() {
@@ -217,7 +217,7 @@ impl Vm {
                         .class_field_def(id, var)
                         .is_some_and(|field| self.is_object_type_name(field.type_name.as_deref()))
                 {
-                    let obj = self.eval_object_expr(value)?;
+                    let obj = X::eval_object_expr(self, value)?;
                     self.set_class_object_field(id, var, obj)?;
                     self.reclaim_unreachable_collections();
                     return Ok(());
@@ -235,7 +235,7 @@ impl Vm {
                     // `Set ws = ActiveSheet` silently did nothing.
                     match name.as_str() {
                         "activesheet" => {
-                            self.assign_object_variable(var.clone(), self.active_sheet_ref())?;
+                            self.assign_object_variable(var.clone(), X::active_sheet_ref(self))?;
                             return Ok(());
                         }
                         "thisworkbook" => {
@@ -243,7 +243,7 @@ impl Vm {
                             return Ok(());
                         }
                         "activeworkbook" => {
-                            let workbook = self.active_workbook_ref();
+                            let workbook = X::active_workbook_ref(self);
                             self.assign_object_variable(var.clone(), workbook)?;
                             return Ok(());
                         }
@@ -286,7 +286,7 @@ impl Vm {
                     // propagate below.
                     return Ok(());
                 }
-                let obj = self.eval_object_expr(value)?;
+                let obj = X::eval_object_expr(self, value)?;
                 self.assign_object_variable(var.clone(), obj)?;
             }
             Stmt::SetObjectMember {
@@ -297,7 +297,7 @@ impl Vm {
             } => {
                 let reference = self.object_target_ref(target)?;
                 if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
-                    let object = self.eval_object_expr(value)?;
+                    let object = X::eval_object_expr(self, value)?;
                     let object = host_object::host_id(&object)
                         .ok_or_else(|| format!("'{member}' requires a host object"))?;
                     let value = host_object::HostValue::Object(object);
@@ -319,7 +319,7 @@ impl Vm {
                     if !args.is_empty() {
                         return Err(format!("Property Set '{}' not found", member));
                     }
-                    let value = self.eval_object_expr(value)?;
+                    let value = X::eval_object_expr(self, value)?;
                     self.set_class_object_field(id, member, value)?;
                 }
                 self.reclaim_unreachable_collections();
@@ -353,7 +353,7 @@ impl Vm {
                 indices,
                 value,
             } => {
-                let value = self.eval_object_expr(value)?;
+                let value = X::eval_object_expr(self, value)?;
                 let indices = self.eval_array_indices(indices)?;
                 let (bounds, expected_type) = self
                     .vba

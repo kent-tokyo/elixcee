@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Vm {
+impl<X: Backend> Engine<X> {
     pub(super) fn call_class_sub_expr(
         &mut self,
         id: u64,
@@ -595,7 +595,7 @@ impl Vm {
             }
             _ => None,
         };
-        let value = self.eval_object_expr(value_expr)?;
+        let value = X::eval_object_expr(self, value_expr)?;
         self.call_property_set(id, name, args, value, value_target, static_type)
     }
 
