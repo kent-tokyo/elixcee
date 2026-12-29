@@ -1,5 +1,4 @@
 //! Address, shifting and formula-dependency helpers.
-
 use super::*;
 
 /// Extract one XML attribute from a bounded element fragment. This is used for
@@ -177,18 +176,6 @@ pub(super) fn shift_table_rect(
         formula::RefAxis::Row => ((new_low, c1), (new_high, c2)),
         formula::RefAxis::Col => ((r1, new_low), (r2, new_high)),
     })
-}
-
-/// Evaluates one filter column's criteria against a real cell value (0.16.0-B).
-/// `Top10` is handled by the caller (`reapply_autofilter_hide_state`), which needs the
-/// FULL column's values to compute a threshold before any single row can be judged --
-/// unreachable here, every other variant is evaluable from one cell alone.
-/// The text of `value`, borrowed when it already is text.
-pub(super) fn value_text(value: &Variant) -> std::borrow::Cow<'_, str> {
-    match value {
-        Variant::Str(s) => std::borrow::Cow::Borrowed(s),
-        other => vba_to_str(other).into(),
-    }
 }
 
 /// `text.to_lowercase()`, without a copy when it is already lower case.
@@ -589,106 +576,7 @@ pub(super) fn closest_match(requested: &str, candidates: &[String]) -> Option<St
         .map(|(c, _)| c.clone())
 }
 
-// ── UDT helpers ──────────────────────────────────────────────────────────────
-
-/// The reason text for a method call on something that is not a modeled
-/// object, matching the `Unsupported` text the parser used to produce for it.
-pub(crate) fn object_method_noop_reason(target: &ObjectTarget, method: &str) -> String {
-    let name = match target {
-        ObjectTarget::Variable(name) => name.as_str(),
-        ObjectTarget::CurrentWith => "",
-    };
-    format!("'{name}.{method}' read without assignment has no effect")
-}
-
-/// Elements of a Variant array in the order `For Each` visits them. VBA
-/// stores arrays column-major, so a multi-dimensional array is walked with
-/// its first subscript varying fastest; `None` when `value` is not an array.
-pub(super) fn for_each_array_values(value: &Variant) -> Option<Vec<Variant>> {
-    match value {
-        Variant::Array(items) => Some(items.to_vec()),
-        Variant::VbaArray(array) if array.bounds.len() <= 1 => Some(array.elements.clone()),
-        Variant::VbaArray(array) => {
-            let lens: Vec<usize> = array.bounds.iter().map(|b| b.len() as usize).collect();
-            let mut values = Vec::with_capacity(array.elements.len());
-            let mut counter = vec![0usize; lens.len()];
-            for _ in 0..array.elements.len() {
-                let flat = counter
-                    .iter()
-                    .zip(&lens)
-                    .fold(0, |acc, (i, len)| acc * len + i);
-                values.push(array.elements[flat].clone());
-                for (digit, len) in counter.iter_mut().zip(&lens) {
-                    *digit += 1;
-                    if *digit < *len {
-                        break;
-                    }
-                    *digit = 0;
-                }
-            }
-            Some(values)
-        }
-        _ => None,
-    }
-}
-
-/// Build a `Variant::Record` with type-appropriate defaults, supporting nested UDTs.
-pub(super) fn make_record_default(
-    fields: &[(String, String)],
-    type_defs: &HashMap<String, Vec<(String, String)>>,
-    module_scope: Option<&str>,
-) -> Variant {
-    let map: HashMap<String, Variant> = fields
-        .iter()
-        .map(|(name, vba_type)| {
-            let default = match vba_type.as_str() {
-                "integer" | "long" | "longlong" | "byte" => Variant::Integer(0),
-                "currency" => Variant::Currency(0),
-                "single" | "double" | "decimal" => Variant::Float(0.0),
-                "boolean" => Variant::Boolean(false),
-                "string" => Variant::Str(String::new().into()),
-                other => {
-                    let nested = module_scope
-                        .and_then(|module| type_defs.get(&format!("{module}.{other}")))
-                        .or_else(|| type_defs.get(other));
-                    if let Some(nested) = nested {
-                        make_record_default(nested, type_defs, module_scope)
-                    } else {
-                        Variant::Empty
-                    }
-                }
-            };
-            (name.clone(), default)
-        })
-        .collect();
-    Variant::Record(Box::new(map))
-}
-
-/// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
-pub(super) fn nested_set(target: &mut Variant, fields: &[String], value: Variant) {
-    if fields.is_empty() {
-        *target = value;
-        return;
-    }
-    let field = &fields[0];
-    let rest = &fields[1..];
-    match target {
-        Variant::Record(m) => {
-            let inner = m.entry(field.clone()).or_insert(Variant::Empty);
-            nested_set(inner, rest, value);
-        }
-        _ => {
-            let mut inner = Variant::Empty;
-            nested_set(&mut inner, rest, value);
-            let mut m = HashMap::new();
-            m.insert(field.clone(), inner);
-            *target = Variant::Record(Box::new(m));
-        }
-    }
-}
-
 // ── Formula dependency ordering ───────────────────────────────────────────────
-
 pub(super) fn collect_direct_formula_inputs(
     expr: &formula::FormulaExpr,
     refs: &mut Vec<(u32, u32)>,

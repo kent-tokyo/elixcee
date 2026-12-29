@@ -12,13 +12,8 @@ impl<X: Backend> Engine<X> {
     /// — 0 for the UDT-array call sites, which don't track an explicit
     /// bound), so `lower`/`upper` here are elixcee's true bounds, not a
     /// fabricated always-0-based guess.
-    pub(super) fn array_oob_error(
-        &mut self,
-        name: &str,
-        vba_idx: i64,
-        lower: i64,
-        len: usize,
-    ) -> String {
+    #[doc(hidden)]
+    pub fn array_oob_error(&mut self, name: &str, vba_idx: i64, lower: i64, len: usize) -> String {
         self.vba.last_resolution_failure = Some(ResolutionFailureKind::ArrayIndexOutOfBounds {
             name: name.to_string(),
             index: vba_idx,
@@ -46,7 +41,8 @@ impl<X: Backend> Engine<X> {
     /// failure mode — so evidence is explicitly cleared for that case
     /// rather than left at whatever an earlier, unrelated operation set;
     /// the returned message is still correct, just without extra evidence.
-    pub(super) fn vba_array_oob_error_for(
+    #[doc(hidden)]
+    pub fn vba_array_oob_error_for(
         &mut self,
         name: &str,
         indices: &[i64],
@@ -69,10 +65,8 @@ impl<X: Backend> Engine<X> {
     /// to `Option Base`'s value, independently per dimension (real VBA:
     /// `Option Base 1` followed by `Dim arr(3, 2)` means both dimensions
     /// start at 1, not just the first).
-    pub(super) fn eval_array_bounds(
-        &mut self,
-        dims: &[ArrayDim],
-    ) -> Result<Vec<ArrayBound>, String> {
+    #[doc(hidden)]
+    pub fn eval_array_bounds(&mut self, dims: &[ArrayDim]) -> Result<Vec<ArrayBound>, String> {
         dims.iter()
             .map(|dim| {
                 let lower = match &dim.lower {
@@ -87,7 +81,8 @@ impl<X: Backend> Engine<X> {
 
     /// Evaluates `arr(i, j, ...)`-style subscript `Expr`s into the `i64`
     /// indices `VbaArray::get`/`set`/`linear_index` take.
-    pub(super) fn eval_array_indices(&mut self, indices: &[Expr]) -> Result<Vec<i64>, String> {
+    #[doc(hidden)]
+    pub fn eval_array_indices(&mut self, indices: &[Expr]) -> Result<Vec<i64>, String> {
         indices
             .iter()
             .map(|e| Ok(to_f64(&self.eval_expr(e)?)? as i64))
@@ -100,7 +95,8 @@ impl<X: Backend> Engine<X> {
     /// reject `dimension == 0` with the same "Subscript out of range" a
     /// too-large dimension gets, so there's no second error shape to keep
     /// consistent with.
-    pub(super) fn array_func_dimension(&mut self, expr: Option<&Expr>) -> Result<usize, String> {
+    #[doc(hidden)]
+    pub fn array_func_dimension(&mut self, expr: Option<&Expr>) -> Result<usize, String> {
         let n = match expr {
             Some(e) => to_f64(&self.eval_expr(e)?)? as i64,
             None => 1,
@@ -111,7 +107,8 @@ impl<X: Backend> Engine<X> {
 
 /// `redim_preserve` for one dimension, resizing the array where it is so a
 /// `ReDim Preserve` in a loop does not copy every element each time.
-pub(super) fn redim_preserve_in_place(
+#[doc(hidden)]
+pub fn redim_preserve_in_place(
     array: &mut VbaArray,
     new_bound: ArrayBound,
     max_elements: Option<usize>,
@@ -145,10 +142,8 @@ pub(super) fn redim_preserve_in_place(
 /// reports (not independently confirmed against a live Excel, but
 /// internally consistent with this codebase's own established convention
 /// for array-shape errors).
-pub(super) fn redim_preserve(
-    old: &VbaArray,
-    new_bounds: &[ArrayBound],
-) -> Result<VbaArray, String> {
+#[doc(hidden)]
+pub fn redim_preserve(old: &VbaArray, new_bounds: &[ArrayBound]) -> Result<VbaArray, String> {
     if new_bounds.is_empty() {
         // No real dimension to preserve into — surfaces the same
         // "at least one dimension" error `new_zeroed` itself would.

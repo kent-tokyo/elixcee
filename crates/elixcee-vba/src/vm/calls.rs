@@ -33,7 +33,8 @@ impl ProcedureKind<'_> {
 impl<X: Backend> Engine<X> {
     /// Evaluates positional/named arguments against `names` (the member's
     /// parameter names in order). `None` marks an omitted argument.
-    pub(super) fn chain_args(
+    #[doc(hidden)]
+    pub fn chain_args(
         &mut self,
         args: &[Expr],
         names: &[&str],
@@ -65,7 +66,8 @@ impl<X: Backend> Engine<X> {
 
     /// `Application.Run "Macro", args...`: calls a Sub or Function by name.
     /// A `Module1.` or `'Book.xlsm'!` prefix on the name is ignored.
-    pub(super) fn application_run(&mut self, args: &[Expr]) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn application_run(&mut self, args: &[Expr]) -> Result<Variant, String> {
         let (target, rest) = args
             .split_first()
             .ok_or_else(|| "Application.Run requires a macro name".to_string())?;
@@ -95,7 +97,8 @@ impl<X: Backend> Engine<X> {
         Ok(Variant::Empty)
     }
 
-    pub(super) fn argument_failure(
+    #[doc(hidden)]
+    pub fn argument_failure(
         &mut self,
         procedure: &str,
         position: usize,
@@ -111,7 +114,8 @@ impl<X: Backend> Engine<X> {
         message
     }
 
-    pub(super) fn coerce_call_argument(
+    #[doc(hidden)]
+    pub fn coerce_call_argument(
         &mut self,
         procedure: &str,
         position: usize,
@@ -129,7 +133,8 @@ impl<X: Backend> Engine<X> {
         })
     }
 
-    pub(super) fn is_array_variable(&self, name: &str) -> bool {
+    #[doc(hidden)]
+    pub fn is_array_variable(&self, name: &str) -> bool {
         matches!(
             self.variables.get(name),
             Some(Variant::Array(_) | Variant::VbaArray(_))
@@ -139,7 +144,8 @@ impl<X: Backend> Engine<X> {
             .is_some_and(|value| matches!(value, Variant::Array(_) | Variant::VbaArray(_)))
     }
 
-    pub(super) fn property_byref_target(
+    #[doc(hidden)]
+    pub fn property_byref_target(
         &mut self,
         mode: &ParamMode,
         expr: &Expr,
@@ -175,7 +181,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn scalar_byref_target(
+    #[doc(hidden)]
+    pub fn scalar_byref_target(
         &mut self,
         mode: &ParamMode,
         expr: &Expr,
@@ -214,11 +221,8 @@ impl<X: Backend> Engine<X> {
     /// Encodes an array-element lvalue for the existing statement-boundary
     /// alias layer.  Indices are evaluated once at the call site; the encoded
     /// target is never exposed as a user variable.
-    pub(super) fn array_byref_target(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-    ) -> Result<String, String> {
+    #[doc(hidden)]
+    pub fn array_byref_target(&mut self, name: &str, args: &[Expr]) -> Result<String, String> {
         let indices = self.eval_array_indices(args)?;
         let owner = if self
             .variables
@@ -241,7 +245,8 @@ impl<X: Backend> Engine<X> {
         ))
     }
 
-    pub(super) fn record_byref_target(&mut self, expr: &Expr) -> Result<Option<String>, String> {
+    #[doc(hidden)]
+    pub fn record_byref_target(&mut self, expr: &Expr) -> Result<Option<String>, String> {
         match expr {
             Expr::RecordGet { var, field } => {
                 if let Some(ObjectRef::Class(id)) = self.object_variable_ref(var)
@@ -338,7 +343,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn record_byref_value(&self, target: &str) -> Option<Variant> {
+    #[doc(hidden)]
+    pub fn record_byref_value(&self, target: &str) -> Option<Variant> {
         let payload = target.strip_prefix(BYREF_RECORD_PREFIX)?;
         let (owner, path) = payload.split_once('|')?;
         let mut value = if let Some(name) = owner.strip_prefix("l:") {
@@ -360,7 +366,8 @@ impl<X: Backend> Engine<X> {
         Some(value.clone())
     }
 
-    pub(super) fn record_array_byref_value(&self, target: &str) -> Option<Variant> {
+    #[doc(hidden)]
+    pub fn record_array_byref_value(&self, target: &str) -> Option<Variant> {
         let payload = target.strip_prefix(BYREF_RECORD_ARRAY_PREFIX)?;
         let (owner_and_indices, field) = payload.rsplit_once('|')?;
         let (owner, indices) = owner_and_indices.split_once('|')?;
@@ -395,9 +402,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn parse_array_byref_target(
-        target: &str,
-    ) -> Option<(ByRefArrayOwner<'_>, Vec<i64>)> {
+    #[doc(hidden)]
+    pub fn parse_array_byref_target(target: &str) -> Option<(ByRefArrayOwner<'_>, Vec<i64>)> {
         let payload = target.strip_prefix(BYREF_ARRAY_PREFIX)?;
         let (owner, indices) = payload.rsplit_once('|')?;
         let indices = indices
@@ -415,7 +421,8 @@ impl<X: Backend> Engine<X> {
         Some((owner, indices))
     }
 
-    pub(super) fn byref_target_value(&mut self, target: &str) -> Option<Variant> {
+    #[doc(hidden)]
+    pub fn byref_target_value(&mut self, target: &str) -> Option<Variant> {
         if let Some(payload) = target.strip_prefix(BYREF_PROPERTY_PREFIX) {
             let (id, property) = payload.split_once('|')?;
             let id = id.parse::<u64>().ok()?;
@@ -449,11 +456,8 @@ impl<X: Backend> Engine<X> {
         None
     }
 
-    pub(super) fn assign_byref_target(
-        &mut self,
-        target: &str,
-        value: Variant,
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn assign_byref_target(&mut self, target: &str, value: Variant) -> Result<(), String> {
         if let Some(payload) = target.strip_prefix(BYREF_PROPERTY_PREFIX) {
             let (id, property) = payload
                 .split_once('|')
@@ -610,7 +614,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn assign_declared_byref_target(
+    #[doc(hidden)]
+    pub fn assign_declared_byref_target(
         &mut self,
         target: &str,
         value: Variant,
@@ -625,7 +630,8 @@ impl<X: Backend> Engine<X> {
     /// element, or one passed twice. Every statement copies those both
     /// ways. A local of the caller passed once is out of the callee's reach,
     /// so it is only written back on return.
-    pub(super) fn shared_byref_targets(
+    #[doc(hidden)]
+    pub fn shared_byref_targets(
         &self,
         params: &[String],
         targets: &[Option<String>],
@@ -644,7 +650,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// Calls a Sub with values that have no caller variables to write back.
-    pub(super) fn call_sub_with_values(
+    #[doc(hidden)]
+    pub fn call_sub_with_values(
         &mut self,
         sub: &SubDef,
         values: Vec<RuntimeArg>,
@@ -673,7 +680,8 @@ impl<X: Backend> Engine<X> {
         .0
     }
 
-    pub(super) fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn call_sub_def(&mut self, sub: &SubDef, args: &[Variant]) -> Result<(), String> {
         self.call_sub_def_with_bindings(
             sub,
             args.to_vec(),
@@ -950,7 +958,8 @@ impl<X: Backend> Engine<X> {
     /// separate from the legacy value-only entry used by events and hand-built
     /// VM calls until functions, properties, arrays, and object references all
     /// share the same binder.
-    pub(super) fn call_sub_def_exprs(&mut self, sub: &SubDef, args: &[Expr]) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn call_sub_def_exprs(&mut self, sub: &SubDef, args: &[Expr]) -> Result<(), String> {
         if sub
             .param_types
             .iter()
@@ -970,7 +979,8 @@ impl<X: Backend> Engine<X> {
     /// binding: object ByRef arguments alias the caller's object slot and a
     /// replacement such as `Set value = New Child` is written back by
     /// identity after the callee returns.
-    pub(super) fn call_sub_def_exprs_with_objects(
+    #[doc(hidden)]
+    pub fn call_sub_def_exprs_with_objects(
         &mut self,
         sub: &SubDef,
         args: &[Expr],
@@ -987,7 +997,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn call_sub_def_with_bindings(
+    #[doc(hidden)]
+    pub fn call_sub_def_with_bindings(
         &mut self,
         sub: &SubDef,
         args: Vec<Variant>,
@@ -1006,7 +1017,8 @@ impl<X: Backend> Engine<X> {
         .map(drop)
     }
 
-    pub(super) fn call_func_object_expr(
+    #[doc(hidden)]
+    pub fn call_func_object_expr(
         &mut self,
         func: &FuncDef,
         args: &[Expr],
@@ -1029,7 +1041,8 @@ impl<X: Backend> Engine<X> {
         result.map(|()| object.unwrap_or(ObjectRef::Nothing))
     }
 
-    pub(super) fn call_func_def_exprs(
+    #[doc(hidden)]
+    pub fn call_func_def_exprs(
         &mut self,
         func: &FuncDef,
         args: &[Expr],
@@ -1053,7 +1066,8 @@ impl<X: Backend> Engine<X> {
     /// standard-module Function fail before its body can inspect or mutate an
     /// object. The return slot remains scalar here. Object-returning Functions
     /// are intentionally handled by the separate `Set`/`ObjectExpr` path.
-    pub(super) fn call_func_def_exprs_with_objects(
+    #[doc(hidden)]
+    pub fn call_func_def_exprs_with_objects(
         &mut self,
         func: &FuncDef,
         args: &[Expr],
@@ -1070,7 +1084,8 @@ impl<X: Backend> Engine<X> {
         result.map(|()| value.unwrap_or(Variant::Empty))
     }
 
-    pub(super) fn call_func_def_with_bindings(
+    #[doc(hidden)]
+    pub fn call_func_def_with_bindings(
         &mut self,
         func: &FuncDef,
         args: Vec<Variant>,
@@ -1091,7 +1106,8 @@ impl<X: Backend> Engine<X> {
 
     /// Execute a body slice with label-jump support (for GoTo and On Error GoTo).
     /// The existing per-statement `exec_stmt` error catch (resume_next) is preserved.
-    pub(super) fn exec_body<F>(&mut self, stmts: &[SpannedStmt], is_exit: F) -> Result<(), String>
+    #[doc(hidden)]
+    pub fn exec_body<F>(&mut self, stmts: &[SpannedStmt], is_exit: F) -> Result<(), String>
     where
         F: Fn(&ExitKind) -> bool,
     {
@@ -1184,17 +1200,20 @@ impl<X: Backend> Engine<X> {
     /// caller's. `None` only if called with an empty `call_stack`, which
     /// shouldn't happen while any statement is executing (`call_sub_def`/
     /// `call_func_def` always push a frame first).
-    pub(super) fn current_error_mode(&self) -> Option<ErrorMode> {
+    #[doc(hidden)]
+    pub fn current_error_mode(&self) -> Option<ErrorMode> {
         self.vba.call_stack.last().map(|f| f.error_mode.clone())
     }
 
-    pub(super) fn set_current_error_mode(&mut self, mode: ErrorMode) {
+    #[doc(hidden)]
+    pub fn set_current_error_mode(&mut self, mode: ErrorMode) {
         if let Some(frame) = self.vba.call_stack.last_mut() {
             frame.error_mode = mode;
         }
     }
 
-    pub(super) fn sync_object_byref_aliases_from_targets(&mut self) {
+    #[doc(hidden)]
+    pub fn sync_object_byref_aliases_from_targets(&mut self) {
         if self
             .vba
             .object_byref_aliases
@@ -1230,7 +1249,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn reconcile_object_byref_aliases(
+    #[doc(hidden)]
+    pub fn reconcile_object_byref_aliases(
         &mut self,
         before: &HashMap<String, ObjectRef>,
     ) -> Result<(), String> {
@@ -1264,7 +1284,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn sync_byref_aliases_from_targets(&mut self) {
+    #[doc(hidden)]
+    pub fn sync_byref_aliases_from_targets(&mut self) {
         if self.vba.byref_aliases.last().is_none_or(HashMap::is_empty) {
             return;
         }
@@ -1295,7 +1316,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn reconcile_byref_aliases(
+    #[doc(hidden)]
+    pub fn reconcile_byref_aliases(
         &mut self,
         before: &HashMap<String, Variant>,
     ) -> Result<(), String> {
@@ -1329,7 +1351,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn static_decl_names(declaration: &Stmt) -> Vec<String> {
+    #[doc(hidden)]
+    pub fn static_decl_names(declaration: &Stmt) -> Vec<String> {
         match declaration {
             Stmt::DimBare { var }
             | Stmt::DimArray { name: var, .. }
@@ -1344,7 +1367,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn register_static_declaration(&mut self, declaration: &Stmt) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn register_static_declaration(&mut self, declaration: &Stmt) -> Result<(), String> {
         let names = Self::static_decl_names(declaration);
         let procedure = self
             .vba

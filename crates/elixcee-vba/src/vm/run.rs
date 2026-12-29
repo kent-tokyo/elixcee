@@ -63,7 +63,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `run_sub`, with arguments the host already holds.
-    pub(super) fn run_entry(
+    #[doc(hidden)]
+    pub fn run_entry(
         &mut self,
         program: &Program,
         sub_name: &str,
@@ -202,11 +203,8 @@ impl<X: Backend> Engine<X> {
         // makes these errors uncatchable by `On Error` for free: no `On
         // Error` statement has had a chance to take effect yet, matching
         // real VBA (these are compile errors, not runtime ones).
-        let compile_error = if self.strict_resolution && program.option_explicit {
-            check::compile_check_errors_strict(program, &HashSet::new())
-        } else {
-            check::compile_check_errors(program, &HashSet::new())
-        };
+        let strict = self.strict_resolution && program.option_explicit;
+        let compile_error = X::compile_check(program, &HashSet::new(), strict);
         if let Some((msg, span)) = compile_error {
             self.vba.current_span = Some(span);
             return Err(msg);
@@ -247,7 +245,8 @@ impl<X: Backend> Engine<X> {
         self.run_sub_multi_impl(modules, entrypoint, false)
     }
 
-    pub(super) fn run_sub_multi_impl(
+    #[doc(hidden)]
+    pub fn run_sub_multi_impl(
         &mut self,
         modules: &[(String, Program)],
         entrypoint: &str,
@@ -440,11 +439,8 @@ impl<X: Backend> Engine<X> {
                     other_module_names.extend(other_program.funcs.iter().map(|f| f.name.clone()));
                 }
             }
-            let compile_error = if self.strict_resolution && program.option_explicit {
-                check::compile_check_errors_strict(program, &other_module_names)
-            } else {
-                check::compile_check_errors(program, &other_module_names)
-            };
+            let strict = self.strict_resolution && program.option_explicit;
+            let compile_error = X::compile_check(program, &other_module_names, strict);
             if let Some((msg, span)) = compile_error {
                 self.vba.current_span = Some(span);
                 return Err(msg);
@@ -466,7 +462,8 @@ impl<X: Backend> Engine<X> {
         result
     }
 
-    pub(super) fn capture_runtime_failure(&mut self, result: &Result<(), String>) {
+    #[doc(hidden)]
+    pub fn capture_runtime_failure(&mut self, result: &Result<(), String>) {
         if let Err(message) = result {
             if self.vba.last_runtime_failure.is_none() {
                 self.vba.last_runtime_failure = Some(RuntimeFailureKind::from_message(message));

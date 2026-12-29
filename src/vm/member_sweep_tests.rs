@@ -67,7 +67,7 @@ fn member_names() -> Vec<String> {
     let sources = [
         include_str!("object_chain.rs"),
         include_str!("object_eval.rs"),
-        include_str!("exec_object.rs"),
+        include_str!("../../crates/elixcee-vba/src/vm/exec_object.rs"),
         include_str!("exec_range.rs"),
         include_str!("exec_sheet.rs"),
         include_str!("formatting.rs"),
@@ -80,11 +80,11 @@ fn member_names() -> Vec<String> {
         include_str!("sheet_api.rs"),
         include_str!("sheet_ops.rs"),
         include_str!("sheet_management.rs"),
-        include_str!("vba_collections.rs"),
+        include_str!("../../crates/elixcee-vba/src/vm/vba_collections.rs"),
         include_str!("workbooks.rs"),
-        include_str!("with_blocks.rs"),
+        include_str!("../../crates/elixcee-vba/src/vm/with_blocks.rs"),
         include_str!("borders.rs"),
-        include_str!("eval_expr.rs"),
+        include_str!("../../crates/elixcee-vba/src/vm/eval_expr.rs"),
         include_str!("excel_eval.rs"),
     ];
     let mut names = std::collections::BTreeSet::new();

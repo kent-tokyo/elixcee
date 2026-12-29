@@ -678,7 +678,7 @@ fn worksheet_scalar(value: Variant) -> Variant {
 }
 
 /// Marks text that `Range.FormulaR1C1` wrote, for [`Vm::fill_formula`].
-pub(super) const R1C1_MARK: char = '\u{1}';
+pub(super) use elixcee_vba::vm::R1C1_MARK;
 
 /// `=RC[-1]*1.1` written for the cell at (`row`, `col`) in A1 style.
 /// Text in quotes and names that only look like references stay.

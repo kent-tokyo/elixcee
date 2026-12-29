@@ -26,7 +26,7 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<ObjectRef, String> {
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_nav(id, member, args);
         }
         match object {
@@ -586,7 +586,7 @@ impl Vm {
         member: &str,
         args: &[Expr],
     ) -> Result<Variant, String> {
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_value(id, member, args);
         }
         match object {
@@ -613,10 +613,7 @@ impl Vm {
                     return self.object_member_value(next, "", &[]);
                 }
                 if member.is_empty() {
-                    return Err(format!(
-                        "{} has no default value",
-                        range_rules::rule_type_name(&rule)
-                    ));
+                    return Err(format!("{} has no default value", rule_type_name(&rule)));
                 }
                 self.rule_member_value(rule, member)
             }
@@ -629,7 +626,7 @@ impl Vm {
                     // A table object's default value: its range's.
                     return Err(format!(
                         "{} has no default value; read .Range.Value",
-                        tables::table_type_name(&table)
+                        table_type_name(&table)
                     ));
                 }
                 self.table_member_value(table, member)
@@ -640,10 +637,7 @@ impl Vm {
                     return self.object_member_value(next, "", &[]);
                 }
                 if member.is_empty() {
-                    return Err(format!(
-                        "{} has no default value",
-                        range_sort::sort_type_name(&sort)
-                    ));
+                    return Err(format!("{} has no default value", sort_type_name(&sort)));
                 }
                 self.sort_member_value(sort, member)
             }
@@ -830,8 +824,8 @@ impl Vm {
         value: &Expr,
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
-        if let Some(id) = host_object::host_id(&object) {
-            let value = host_object::HostValue::Value(self.eval_expr(value)?);
+        if let Some(id) = host_id(&object) {
+            let value = elixcee_vba::vm::HostValue::Value(self.eval_expr(value)?);
             return self.host_set(id, property, &[], value);
         }
         match object {
@@ -911,7 +905,7 @@ impl Vm {
         args: &[Expr],
     ) -> Result<(), String> {
         let object = self.eval_object_expr(object)?;
-        if let Some(id) = host_object::host_id(&object) {
+        if let Some(id) = host_id(&object) {
             return self.host_call(id, method, args);
         }
         let range = match object {

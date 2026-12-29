@@ -4,32 +4,6 @@
 
 use super::*;
 
-impl ObjectRef {
-    /// Whether the spreadsheet model, not the language runtime, owns the
-    /// members of this object.
-    pub(super) fn is_excel(&self) -> bool {
-        !matches!(
-            self,
-            ObjectRef::Nothing
-                | ObjectRef::Collection(_)
-                | ObjectRef::Dictionary(_)
-                | ObjectRef::Class(_)
-        )
-    }
-
-    /// Whether `<var>.<field> = value` goes to the spreadsheet model.
-    pub(super) fn takes_excel_properties(&self) -> bool {
-        matches!(
-            self,
-            ObjectRef::Worksheet(_)
-                | ObjectRef::Table(_)
-                | ObjectRef::Rule(_)
-                | ObjectRef::Sort(_)
-                | ObjectRef::Range(_)
-        )
-    }
-}
-
 impl Vm {
     /// `<var>.<field>`; `None` when `var` holds no spreadsheet object.
     pub(super) fn excel_variable_read(

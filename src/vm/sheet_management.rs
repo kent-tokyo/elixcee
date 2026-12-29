@@ -50,12 +50,12 @@ impl Vm {
                 Some(ObjectRef::Table(table)) => Err(format!(
                     "'{}' is a {} object, not a Worksheet",
                     name,
-                    tables::table_type_name(&table)
+                    table_type_name(&table)
                 )),
                 Some(ObjectRef::Rule(rule)) => Err(format!(
                     "'{}' is a {} object, not a Worksheet",
                     name,
-                    range_rules::rule_type_name(&rule)
+                    rule_type_name(&rule)
                 )),
                 Some(ObjectRef::AutoFilter(_)) => Err(format!(
                     "'{}' is an AutoFilter object, not a Worksheet",
@@ -64,7 +64,7 @@ impl Vm {
                 Some(ObjectRef::Sort(sort)) => Err(format!(
                     "'{}' is a {} object, not a Worksheet",
                     name,
-                    range_sort::sort_type_name(&sort)
+                    sort_type_name(&sort)
                 )),
                 Some(ObjectRef::Collection(_)) => Err(format!(
                     "'{}' is a Collection object, not a Worksheet",

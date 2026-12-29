@@ -6,45 +6,9 @@
 //! from; a `FormatCondition` names a rule this run added, by its position
 //! in the sheet's list of added rules. Rules that came with a loaded file
 //! can be counted and cleared but not edited one by one.
-
 use super::*;
+
 use crate::reader::{ConditionalFormatStyle, DataValidationSpec};
-
-/// A rule object reached from a Range.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RuleRef {
-    /// `r.Validation`
-    Validation(RangeRef),
-    /// `r.FormatConditions`
-    FormatConditions(RangeRef),
-    /// `r.FormatConditions.Add(...)` / `r.FormatConditions(i)`: index into
-    /// `Vm::new_conditional_formats[sheet]`.
-    FormatCondition { sheet: String, index: usize },
-    /// `r.Borders` (`index` None) or `r.Borders(xlEdgeBottom)`.
-    Borders { range: RangeRef, index: Option<i64> },
-    /// `ws.PageSetup` (sheet key).
-    PageSetup(String),
-    /// `ws.Tab` (sheet key).
-    Tab(String),
-    /// `ws.Hyperlinks` (sheet key).
-    Hyperlinks(String),
-    /// `ThisWorkbook.Names` (`None`) or `ws.Names` (sheet key).
-    Names(Option<String>),
-}
-
-pub(super) fn rule_type_name(rule: &RuleRef) -> &'static str {
-    match rule {
-        RuleRef::Validation(_) => "Validation",
-        RuleRef::FormatConditions(_) => "FormatConditions",
-        RuleRef::FormatCondition { .. } => "FormatCondition",
-        RuleRef::Borders { index: None, .. } => "Borders",
-        RuleRef::Borders { .. } => "Border",
-        RuleRef::PageSetup(_) => "PageSetup",
-        RuleRef::Names(_) => "Names",
-        RuleRef::Tab(_) => "Tab",
-        RuleRef::Hyperlinks(_) => "Hyperlinks",
-    }
-}
 
 fn merge_rects(range: &RangeRef) -> Vec<MergeRect> {
     range

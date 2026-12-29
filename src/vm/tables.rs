@@ -7,34 +7,9 @@
 //! in the workbook, and is looked up again on each use. So a reference stays
 //! valid while rows are added or deleted and after `lo.Name = ...`, the way
 //! Excel's objects do. The user-visible name is `display_name`.
-
 use super::object_chain::MAX_ROW;
-use super::*;
 
-/// A table object reached from a worksheet.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TableRef {
-    /// `ws.ListObjects`
-    ListObjects(String),
-    /// `ws.ListObjects("Sales")` / `ws.ListObjects(1)`
-    ListObject { sheet: String, name: String },
-    /// `lo.ListRows`
-    ListRows { sheet: String, name: String },
-    /// `lo.ListColumns`
-    ListColumns { sheet: String, name: String },
-    /// `lo.ListRows(i)`: 1-based data row.
-    ListRow {
-        sheet: String,
-        name: String,
-        index: u32,
-    },
-    /// `lo.ListColumns(i)` / `lo.ListColumns("Amount")`: 1-based column.
-    ListColumn {
-        sheet: String,
-        name: String,
-        index: u32,
-    },
-}
+use super::*;
 
 /// Rows of a table, 1-based and inclusive.
 struct TableLayout {
@@ -941,17 +916,6 @@ fn rename_table_refs(formula: &str, old: &str, new: &str) -> Option<String> {
         i += 1;
     }
     changed.then_some(out)
-}
-
-pub(super) fn table_type_name(table: &TableRef) -> &'static str {
-    match table {
-        TableRef::ListObjects(_) => "ListObjects",
-        TableRef::ListObject { .. } => "ListObject",
-        TableRef::ListRows { .. } => "ListRows",
-        TableRef::ListColumns { .. } => "ListColumns",
-        TableRef::ListRow { .. } => "ListRow",
-        TableRef::ListColumn { .. } => "ListColumn",
-    }
 }
 
 #[cfg(test)]

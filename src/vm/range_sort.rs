@@ -19,34 +19,7 @@
 //! equal keys keep their original order. Formulas move with their rows,
 //! their relative references adjusted as Excel does. Direct cell formatting
 //! moves with its cell.
-
 use super::*;
-
-/// `Worksheet.Sort`, `ListObject.Sort`, their `SortFields`, or one field.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SortRef {
-    /// Lowercase sheet key.
-    pub sheet: String,
-    /// The table's internal name for `ListObject.Sort`.
-    pub table: Option<String>,
-    pub kind: SortKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SortKind {
-    Sort,
-    SortFields,
-    /// The 0-based position of a field in `SortFields`.
-    SortField(usize),
-}
-
-pub(super) fn sort_type_name(sort: &SortRef) -> &'static str {
-    match sort.kind {
-        SortKind::Sort => "Sort",
-        SortKind::SortFields => "SortFields",
-        SortKind::SortField(_) => "SortField",
-    }
-}
 
 /// The settings a `Sort` object keeps between statements.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,11 +70,17 @@ pub struct SortKey {
 }
 
 const XL_YES: i64 = 1;
+
 const XL_NO: i64 = 2;
+
 const XL_GUESS: i64 = 0;
+
 const XL_TOP_TO_BOTTOM: i64 = 1;
+
 const XL_LEFT_TO_RIGHT: i64 = 2;
+
 const XL_DESCENDING: i64 = 2;
+
 const XL_SORT_TEXT_AS_NUMBERS: i64 = 1;
 
 /// `Range.Sort`'s parameters, in order.

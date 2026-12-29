@@ -141,10 +141,6 @@ jobs:
       - name: validate measurement package boundary
         run: bash scripts/check-measurement-boundary.sh
 
-      # src/vm: the VBA language runtime may not reach into spreadsheet state.
-      - name: VBA language / spreadsheet boundary
-        run: python3 -B scripts/check-vba-boundary.py
-
   test:
     runs-on: ubuntu-latest
     steps:

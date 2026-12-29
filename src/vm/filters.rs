@@ -5,31 +5,34 @@
 //!
 //! Criteria are stored in the same `FilterCriteria` model the Python filter
 //! API uses, so a filter set from VBA is saved as a real `<autoFilter>`.
-
 use super::merge::to_merge_rect;
-use super::*;
-use crate::CellMap;
 
-/// The `AutoFilter` object of a worksheet (`table: None`) or of a table.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AutoFilterRef {
-    pub sheet: String,
-    pub table: Option<String>,
-}
+use super::*;
+
+use crate::CellMap;
 
 // XlAutoFilterOperator
 const XL_AND: i64 = 1;
+
 const XL_OR: i64 = 2;
+
 const XL_TOP10_ITEMS: i64 = 3;
+
 const XL_BOTTOM10_ITEMS: i64 = 4;
+
 const XL_TOP10_PERCENT: i64 = 5;
+
 const XL_BOTTOM10_PERCENT: i64 = 6;
+
 const XL_FILTER_VALUES: i64 = 7;
+
 // XlFilterAction
 const XL_FILTER_IN_PLACE: i64 = 1;
+
 const XL_FILTER_COPY: i64 = 2;
 
 const AUTOFILTER_FAILED: &str = "AutoFilter method of Range class failed (Error 1004)";
+
 const ADVANCED_FILTER_FAILED: &str = "AdvancedFilter method of Range class failed (Error 1004)";
 
 /// What one `Range.AutoFilter Field:=n, ...` call does to column `n`.

@@ -13,14 +13,16 @@ impl<X: Backend> Engine<X> {
     /// one of those must keep its pre-existing behavior (auto-create the
     /// record), not start erroring. That is the whole difference between
     /// "declared object variable, unset" and "not an object variable".
-    pub(super) fn require_live_object(&self, var: &str) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn require_live_object(&self, var: &str) -> Result<(), String> {
         if matches!(self.object_variable_ref(var), Some(ObjectRef::Nothing)) {
             return Err(OBJECT_NOT_SET.to_string());
         }
         Ok(())
     }
 
-    pub(super) fn collection_id(&self, var: &str) -> Result<u64, String> {
+    #[doc(hidden)]
+    pub fn collection_id(&self, var: &str) -> Result<u64, String> {
         self.require_live_object(var)?;
         match self.object_variable_ref(var).as_ref() {
             Some(ObjectRef::Collection(id)) => Ok(*id),
@@ -29,10 +31,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn object_target_ref(
-        &self,
-        target: &ObjectTarget,
-    ) -> Result<Option<ObjectRef>, String> {
+    #[doc(hidden)]
+    pub fn object_target_ref(&self, target: &ObjectTarget) -> Result<Option<ObjectRef>, String> {
         match target {
             ObjectTarget::Variable(var) => {
                 if var == "activesheet" {
@@ -62,7 +62,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn collection_target_range_ref(
+    #[doc(hidden)]
+    pub fn collection_target_range_ref(
         &self,
         target: &CollectionTarget,
     ) -> Result<Option<RangeRef>, String> {
@@ -78,7 +79,8 @@ impl<X: Backend> Engine<X> {
         })
     }
 
-    pub(super) fn relative_cell_ref(
+    #[doc(hidden)]
+    pub fn relative_cell_ref(
         &mut self,
         base: &RangeRef,
         row: &Expr,
@@ -109,11 +111,8 @@ impl<X: Backend> Engine<X> {
         ))
     }
 
-    pub(super) fn relative_address_ref(
-        &self,
-        base: &RangeRef,
-        addr: &str,
-    ) -> Result<RangeRef, String> {
+    #[doc(hidden)]
+    pub fn relative_address_ref(&self, base: &RangeRef, addr: &str) -> Result<RangeRef, String> {
         let ((start_row, start_col), (end_row, end_col)) = parse_range_addr(addr)
             .ok_or_else(|| format!("Range.Range: invalid relative address '{}'", addr))?;
         let anchor = base
@@ -136,7 +135,8 @@ impl<X: Backend> Engine<X> {
         ))
     }
 
-    pub(super) fn range_default_item(
+    #[doc(hidden)]
+    pub fn range_default_item(
         &mut self,
         base: &RangeRef,
         args: &[Expr],
@@ -166,11 +166,13 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn current_class_instance_id(&self) -> Option<u64> {
+    #[doc(hidden)]
+    pub fn current_class_instance_id(&self) -> Option<u64> {
         self.vba.current_class_instances.last().copied()
     }
 
-    pub(super) fn class_field(&self, id: u64, name: &str) -> Option<Variant> {
+    #[doc(hidden)]
+    pub fn class_field(&self, id: u64, name: &str) -> Option<Variant> {
         self.vba
             .class_instances
             .get(&id)
@@ -178,7 +180,8 @@ impl<X: Backend> Engine<X> {
             .cloned()
     }
 
-    pub(super) fn class_declares_field(&self, id: u64, name: &str) -> bool {
+    #[doc(hidden)]
+    pub fn class_declares_field(&self, id: u64, name: &str) -> bool {
         self.vba
             .class_instances
             .get(&id)
@@ -186,7 +189,8 @@ impl<X: Backend> Engine<X> {
             .is_some_and(|definition| definition.fields.contains_key(name))
     }
 
-    pub(super) fn class_field_def(&self, id: u64, name: &str) -> Option<&ClassFieldDef> {
+    #[doc(hidden)]
+    pub fn class_field_def(&self, id: u64, name: &str) -> Option<&ClassFieldDef> {
         self.vba
             .class_instances
             .get(&id)
@@ -194,7 +198,8 @@ impl<X: Backend> Engine<X> {
             .and_then(|definition| definition.fields.get(name))
     }
 
-    pub(super) fn is_object_type_name(&self, type_name: Option<&str>) -> bool {
+    #[doc(hidden)]
+    pub fn is_object_type_name(&self, type_name: Option<&str>) -> bool {
         type_name.is_some_and(|name| {
             matches!(
                 name,
@@ -209,7 +214,8 @@ impl<X: Backend> Engine<X> {
         })
     }
 
-    pub(super) fn object_ref_matches_type(&self, value: &ObjectRef, type_name: &str) -> bool {
+    #[doc(hidden)]
+    pub fn object_ref_matches_type(&self, value: &ObjectRef, type_name: &str) -> bool {
         match (type_name, value) {
             (_, ObjectRef::Nothing) | ("object", _) => true,
             ("range", ObjectRef::Range(_))
@@ -266,7 +272,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn private_access_allowed(&self, id: u64) -> bool {
+    #[doc(hidden)]
+    pub fn private_access_allowed(&self, id: u64) -> bool {
         let Some(caller) = self.current_class_instance_id() else {
             return false;
         };
@@ -275,7 +282,8 @@ impl<X: Backend> Engine<X> {
         caller_name.is_some() && caller_name == target_name
     }
 
-    pub(super) fn enforce_access(
+    #[doc(hidden)]
+    pub fn enforce_access(
         &self,
         id: u64,
         member: &str,
@@ -287,12 +295,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn set_class_field(
-        &mut self,
-        id: u64,
-        name: &str,
-        value: Variant,
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn set_class_field(&mut self, id: u64, name: &str, value: Variant) -> Result<(), String> {
         self.check_variant_budget(&value)?;
         let field = self
             .class_field_def(id, name)
@@ -314,7 +318,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn class_object_field(&self, id: u64, name: &str) -> Option<ObjectRef> {
+    #[doc(hidden)]
+    pub fn class_object_field(&self, id: u64, name: &str) -> Option<ObjectRef> {
         self.vba
             .class_instances
             .get(&id)
@@ -322,7 +327,8 @@ impl<X: Backend> Engine<X> {
             .cloned()
     }
 
-    pub(super) fn set_class_object_field(
+    #[doc(hidden)]
+    pub fn set_class_object_field(
         &mut self,
         id: u64,
         name: &str,
@@ -356,7 +362,8 @@ impl<X: Backend> Engine<X> {
     /// `t = t & a & b` on a local or module-level text `t`: appends to the text it already
     /// holds, so a string built in a loop is not copied on every pass.
     /// Returns `false`, having evaluated nothing, for any other statement.
-    pub(super) fn append_to_variable(&mut self, var: &str, value: &Expr) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub fn append_to_variable(&mut self, var: &str, value: &Expr) -> Result<bool, String> {
         let mut first = value;
         let mut parts = 0;
         while let Expr::BinOp {
@@ -441,11 +448,8 @@ impl<X: Backend> Engine<X> {
         self.check_string_len(tail.len())
     }
 
-    pub(super) fn assign_scalar_variable(
-        &mut self,
-        name: &str,
-        value: Variant,
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn assign_scalar_variable(&mut self, name: &str, value: Variant) -> Result<(), String> {
         self.check_variant_budget(&value)?;
         if self.is_module_constant(name) {
             return Err(format!(
@@ -477,7 +481,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn is_module_constant(&self, name: &str) -> bool {
+    #[doc(hidden)]
+    pub fn is_module_constant(&self, name: &str) -> bool {
         if self.vba.module_constants.is_empty() {
             return false;
         }
@@ -488,7 +493,8 @@ impl<X: Backend> Engine<X> {
         })
     }
 
-    pub(super) fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
+    #[doc(hidden)]
+    pub fn module_variable_key(&self, name: &str) -> Option<(Option<String>, String)> {
         if self.vba.module_variables.is_empty() {
             return None;
         }
@@ -517,7 +523,8 @@ impl<X: Backend> Engine<X> {
             .then_some(public)
     }
 
-    pub(super) fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
+    #[doc(hidden)]
+    pub fn module_object_key(&self, name: &str) -> Option<(Option<String>, String)> {
         if self.vba.module_object_variables.is_empty() {
             return None;
         }
@@ -546,7 +553,8 @@ impl<X: Backend> Engine<X> {
             .then_some(public)
     }
 
-    pub(super) fn default_module_variable(type_name: Option<&str>) -> Variant {
+    #[doc(hidden)]
+    pub fn default_module_variable(type_name: Option<&str>) -> Variant {
         match type_name.unwrap_or("variant").to_lowercase().as_str() {
             "byte" | "integer" | "long" | "longlong" => Variant::Integer(0),
             "currency" => Variant::Currency(0),
@@ -558,7 +566,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn load_module_variables(&mut self, program: &Program) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn load_module_variables(&mut self, program: &Program) -> Result<(), String> {
         // Module-level variables are loaded before the normal procedure cache
         // is built. Register this module's UDTs first so a `Public p As
         // Point` variable is initialized as a record rather than Empty.
@@ -640,7 +649,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn load_module_constants(&mut self, program: &Program) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn load_module_constants(&mut self, program: &Program) -> Result<(), String> {
         let scope = program.module_name.as_ref().map(|name| name.to_lowercase());
         for constant in &program.module_constants {
             let value = self.eval_expr(&constant.value)?;
@@ -657,7 +667,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn call_class_sub(
+    #[doc(hidden)]
+    pub fn call_class_sub(
         &mut self,
         id: u64,
         method: &str,
@@ -698,7 +709,8 @@ impl<X: Backend> Engine<X> {
     /// The value bound to an omitted `Optional` parameter: its declared
     /// default when it has one, otherwise the declared type's zero value
     /// (`Nothing` for an object type, Empty for Variant) as in real VBA.
-    pub(super) fn omitted_optional_arg(
+    #[doc(hidden)]
+    pub fn omitted_optional_arg(
         &mut self,
         default: Option<&Expr>,
         type_name: Option<&str>,
@@ -712,7 +724,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn eval_runtime_arg(
+    #[doc(hidden)]
+    pub fn eval_runtime_arg(
         &mut self,
         expr: &Expr,
         type_name: Option<&str>,
@@ -766,7 +779,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn bind_runtime_args(
+    #[doc(hidden)]
+    pub fn bind_runtime_args(
         &mut self,
         names: &[String],
         types: &[Option<String>],
@@ -789,7 +803,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn resolve_object_name(&self, name: &str) -> Result<ObjectRef, String> {
+    #[doc(hidden)]
+    pub fn resolve_object_name(&self, name: &str) -> Result<ObjectRef, String> {
         if name == "me"
             && let Some(id) = self.current_class_instance_id()
         {
@@ -829,7 +844,8 @@ impl<X: Backend> Engine<X> {
     /// `TypeName` of an object-valued argument (`TypeName(ws)` is
     /// "Worksheet", not the type of its default value), or `None` for a
     /// scalar expression.
-    pub(super) fn object_type_name(&mut self, arg: &Expr) -> Result<Option<String>, String> {
+    #[doc(hidden)]
+    pub fn object_type_name(&mut self, arg: &Expr) -> Result<Option<String>, String> {
         let reference = match arg {
             Expr::Var(name) => match self.object_variable_ref(name) {
                 Some(reference) => reference,
@@ -877,9 +893,9 @@ impl<X: Backend> Engine<X> {
             ObjectRef::Range(_) => "Range".to_string(),
             ObjectRef::Worksheet(_) => "Worksheet".to_string(),
             ObjectRef::Workbook | ObjectRef::HostWorkbook(_) => "Workbook".to_string(),
-            ObjectRef::Table(table) => tables::table_type_name(&table).to_string(),
-            ObjectRef::Rule(rule) => range_rules::rule_type_name(&rule).to_string(),
-            ObjectRef::Sort(sort) => range_sort::sort_type_name(&sort).to_string(),
+            ObjectRef::Table(table) => table_type_name(&table).to_string(),
+            ObjectRef::Rule(rule) => rule_type_name(&rule).to_string(),
+            ObjectRef::Sort(sort) => sort_type_name(&sort).to_string(),
             ObjectRef::Collection(_) => "Collection".to_string(),
             ObjectRef::Dictionary(_) => "Dictionary".to_string(),
             ObjectRef::Nothing => "Nothing".to_string(),
@@ -903,7 +919,8 @@ impl<X: Backend> Engine<X> {
         }))
     }
 
-    pub(super) fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
+    #[doc(hidden)]
+    pub fn object_variable_ref(&self, name: &str) -> Option<ObjectRef> {
         self.vba
             .object_variables
             .get(name)
@@ -923,7 +940,8 @@ impl<X: Backend> Engine<X> {
             })
     }
 
-    pub(super) fn object_target_static_type(&self, target: &ObjectTarget) -> Option<String> {
+    #[doc(hidden)]
+    pub fn object_target_static_type(&self, target: &ObjectTarget) -> Option<String> {
         match target {
             ObjectTarget::Variable(name) => self
                 .vba
@@ -946,7 +964,8 @@ impl<X: Backend> Engine<X> {
         }
     }
 
-    pub(super) fn interface_view(&self, id: u64, static_type: Option<&str>) -> Option<String> {
+    #[doc(hidden)]
+    pub fn interface_view(&self, id: u64, static_type: Option<&str>) -> Option<String> {
         let static_type = static_type?;
         if static_type == "object" {
             return None;
@@ -964,7 +983,8 @@ impl<X: Backend> Engine<X> {
             .cloned()
     }
 
-    pub(super) fn class_sub_for(
+    #[doc(hidden)]
+    pub fn class_sub_for(
         &self,
         id: u64,
         name: &str,
@@ -1009,7 +1029,8 @@ impl<X: Backend> Engine<X> {
             .ok_or_else(|| format!("Class method '{}' not found", name))
     }
 
-    pub(super) fn class_func_for(
+    #[doc(hidden)]
+    pub fn class_func_for(
         &self,
         id: u64,
         name: &str,
@@ -1054,7 +1075,8 @@ impl<X: Backend> Engine<X> {
             .ok_or_else(|| format!("Class function '{}' not found", name))
     }
 
-    pub(super) fn class_property_for(
+    #[doc(hidden)]
+    pub fn class_property_for(
         &self,
         id: u64,
         name: &str,

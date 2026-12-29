@@ -1,6 +1,5 @@
 //! Object expression evaluation, Find, SpecialCells, copy and paste.
 
-use super::host_io::InputBoxAnswer;
 use super::*;
 
 struct PasteBlock<'a> {
@@ -674,7 +673,7 @@ impl Vm {
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object member '{}' requires an object", member))?;
-                if let Some(id) = host_object::host_id(&reference) {
+                if let Some(id) = host_id(&reference) {
                     return self.host_nav(id, member, &[]);
                 }
                 if let ObjectRef::Worksheet(key) = &reference
@@ -766,7 +765,7 @@ impl Vm {
                 let reference = self
                     .object_target_ref(target)?
                     .ok_or_else(|| format!("Object method '{}' requires an object", method))?;
-                if let Some(id) = host_object::host_id(&reference) {
+                if let Some(id) = host_id(&reference) {
                     return self.host_nav(id, method, args);
                 }
                 if let ObjectRef::Worksheet(key) = &reference {
