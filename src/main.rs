@@ -120,7 +120,8 @@ fn usage() -> ! {
            --version, -V    Print the version number and exit\n\
          \n\
          Subcommands:\n\
-           elixcee report <workbook> [--json]\n\
+           elixcee report <workbook> [--verify] [--macro <name>]... [--html <file>] [--json]\n\
+           elixcee report --directory <folder> [--verify] [--html <file>] [--json]\n\
          \x20   Whether the workbook can run without Excel, and why not.\n\
            elixcee check <vba_file>... [--entry <MacroName>] [--json]\n\
          \x20   Static analysis — parse + optional entrypoint check + interactive-call\n\
@@ -665,31 +666,66 @@ fn run_convert_command(args: &[String]) -> ! {
     }
 }
 
-/// `elixcee report <workbook> [--json]`: what running the workbook without
-/// Excel would take. Exit status 0 when `ready` or `review`, 1 otherwise, 2
-/// when the file cannot be read.
+/// `elixcee report`: what running a workbook, or every workbook in a folder,
+/// without Excel would take. Exit status 0 when nothing has to change, 1
+/// otherwise, 2 when a file cannot be read.
 fn run_report_command(args: &[String]) -> ! {
+    use elixcee::report::{self, VerifyOptions};
     let mut json = false;
+    let mut verify = false;
+    let mut directory = false;
+    let mut html: Option<String> = None;
+    let mut options = VerifyOptions::default();
     let mut path: Option<String> = None;
-    for arg in args {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .cloned()
+                .unwrap_or_else(|| die(&format!("{arg} requires a value")))
+        };
         match arg.as_str() {
             "--json" => json = true,
+            "--verify" => verify = true,
+            "--macro" => {
+                options.macros.push(value());
+                verify = true;
+            }
+            "--directory" => directory = true,
+            "--html" => html = Some(value()),
+            "--formula-locale" => {
+                options.formula_locale = value()
+                    .parse()
+                    .unwrap_or_else(|_| die("--formula-locale takes en-US or ja-JP"));
+            }
+            "--timeout-seconds" => {
+                let seconds = value()
+                    .parse()
+                    .unwrap_or_else(|_| die("--timeout-seconds takes a whole number"));
+                options.timeout = std::time::Duration::from_secs(seconds);
+            }
             a if a.starts_with('-') => die(&format!("unknown option: {}", a)),
             _ if path.is_none() => path = Some(arg.clone()),
-            _ => die("report takes exactly one file"),
+            _ => die("report takes exactly one file or folder"),
         }
     }
     let path = path.unwrap_or_else(|| die("report requires a file"));
-    match elixcee::report::migration_report(&path) {
-        Ok(report) => {
-            if json {
-                println!("{}", report.to_json());
-            } else {
-                print!("{}", report.to_plain_text());
-            }
-            let ok = matches!(report.verdict(), "ready" | "review");
-            process::exit(if ok { 0 } else { 1 });
-        }
+    if directory && !options.macros.is_empty() {
+        die("--macro cannot be used with --directory");
+    }
+    let verify = verify.then_some(&options);
+    let entries = if directory {
+        report::assess_directory(&path, verify)
+    } else {
+        report::assess(&path, verify).map(|assessment| {
+            vec![report::Entry {
+                path: path.clone(),
+                outcome: Ok(assessment),
+            }]
+        })
+    };
+    let entries = match entries {
+        Ok(entries) => entries,
         Err(message) => {
             if json {
                 println!(
@@ -701,7 +737,42 @@ fn run_report_command(args: &[String]) -> ! {
             }
             process::exit(2);
         }
+    };
+    if let Some(file) = html {
+        // The workbooks themselves are never written.
+        let lower = file.to_ascii_lowercase();
+        if !(lower.ends_with(".html") || lower.ends_with(".htm")) {
+            die("--html takes a file ending in .html");
+        }
+        if let Err(e) = std::fs::write(&file, report::to_html(&entries)) {
+            die(&format!("cannot write '{file}': {e}"));
+        }
     }
+    match entries.as_slice() {
+        [
+            report::Entry {
+                outcome: Ok(one), ..
+            },
+        ] if !directory => {
+            if json {
+                println!("{}", one.to_json());
+            } else {
+                print!("{}", one.to_plain_text());
+            }
+        }
+        _ if json => println!("{}", report::directory_json(&entries)),
+        _ => print!("{}", report::directory_text(&entries)),
+    }
+    let code = entries
+        .iter()
+        .map(|entry| match entry.verdict() {
+            "ready" | "review" | "verified" => 0,
+            "unreadable" => 2,
+            _ => 1,
+        })
+        .max()
+        .unwrap_or(0);
+    process::exit(code);
 }
 
 /// `elixcee validate <file> [--json]`: structural checks for Excel repair

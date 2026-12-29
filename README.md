@@ -106,7 +106,8 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
-elixcee report <workbook.xlsm> [--json]
+elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--html out.html] [--json]
+elixcee report --directory <folder> [--verify] [--html out.html] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
@@ -114,7 +115,15 @@ elixcee test-workbook fixture.toml [--json]
 `report` says whether a workbook can run without Excel and lists what stands
 in the way: macros it cannot parse or call, dialogs, UserForms, other
 applications' objects, unknown worksheet functions, and parts only Excel acts
-on. It reads the file only; no macro is run.
+on. By default it only reads the file.
+
+`--verify` also recalculates every formula and compares it with the value Excel
+saved in the file, and `--macro Name` runs that macro in memory, with no file
+access. Nothing is written back. The verdict is `verified` only when nothing was
+found, every formula matched and, if there are macros, the named ones ran;
+it does not show that a macro's results match Excel's. A file saved by another
+library may hold placeholder values, which then show as differences. `--directory` reports on
+a whole folder, and `--html` writes a page for people who do not use a terminal.
 
 `validate` finds the structural problems that make Excel offer to repair a
 file, whichever library wrote it ([docs](docs/validate.md)). `repair` fixes
