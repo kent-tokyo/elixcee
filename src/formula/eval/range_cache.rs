@@ -14,6 +14,7 @@ use super::*;
 
 /// Entries kept at once. A write checks each of them, so this stays small.
 const MAX_ENTRIES: usize = 64;
+const MAX_FINDS: usize = 8;
 /// Ranges smaller than this are cheap enough to scan each time.
 const MIN_CELLS: u64 = 64;
 const MAX_CELLS: u64 = 1_000_000;
@@ -25,6 +26,8 @@ pub(super) type Area = (u32, u32, u32, u32);
 enum Kind {
     Index,
     Sorted,
+    /// The values as numbers, in row-major order.
+    Numbers,
     Result(String),
 }
 
@@ -118,7 +121,20 @@ struct Kept {
     ends: Option<(u32, u32)>,
     /// The bounds of the cells that hold a value (`CellMap::value_bounds`).
     bounds: Option<Option<Bounds>>,
+    /// `Range.Find`'s indexes. `None` marks a range searched once.
+    finds: HashMap<FindKey, Option<Arc<FindIndex>>>,
 }
+
+/// What a [`FindIndex`] was built for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FindKey {
+    pub(crate) area: Area,
+    pub(crate) formulas: bool,
+    pub(crate) match_case: bool,
+}
+
+/// The cells of a range by the text `Find` compares, each list in row order.
+pub(crate) type FindIndex = HashMap<String, Vec<(u32, u32)>>;
 
 pub(crate) type Bounds = ((u32, u32), (u32, u32));
 
@@ -142,6 +158,12 @@ impl MapCache {
     pub(crate) fn touch(&mut self, row: u32, col: u32) {
         let kept = self.kept();
         kept.bounds = None;
+        // Dropped with the mark, so a macro that writes into the range between
+        // searches goes on scanning and never rebuilds.
+        if !kept.finds.is_empty() {
+            kept.finds
+                .retain(|key, _| !covers(&[key.area], row, col));
+        }
         let entries = &mut kept.entries;
         if !entries.is_empty() {
             entries.retain(|(_, areas), _| !covers(areas, row, col));
@@ -164,8 +186,34 @@ impl MapCache {
     pub(crate) fn clear(&mut self) {
         let kept = self.kept();
         kept.entries.clear();
+        kept.finds.clear();
         kept.ends = None;
         kept.bounds = None;
+    }
+
+    /// The index for `key`, built on the second request.
+    pub(crate) fn find_index(
+        &self,
+        key: FindKey,
+        build: impl FnOnce() -> FindIndex,
+    ) -> Option<Arc<FindIndex>> {
+        {
+            let mut kept = self.lock();
+            match kept.finds.get(&key) {
+                Some(Some(index)) => return Some(Arc::clone(index)),
+                Some(None) => {}
+                None => {
+                    if kept.finds.len() >= MAX_FINDS {
+                        kept.finds.clear();
+                    }
+                    kept.finds.insert(key, None);
+                    return None;
+                }
+            }
+        }
+        let built = Arc::new(build());
+        self.lock().finds.insert(key, Some(Arc::clone(&built)));
+        Some(built)
     }
 
     pub(crate) fn bounds(&self, compute: impl FnOnce() -> Option<Bounds>) -> Option<Bounds> {
@@ -368,6 +416,29 @@ pub(super) fn sorted_numbers(cells: &CellMap, expr: &FormulaExpr) -> Option<Arc<
     }
 }
 
+/// The values of a range as SUMPRODUCT reads them: row-major, with anything
+/// but a number as 0. `None` on a first request, or if the range holds an
+/// error value.
+pub(super) fn numbers(cells: &CellMap, expr: &FormulaExpr) -> Option<Arc<Vec<f64>>> {
+    let area = area_of(expr)?;
+    if size(area) < MIN_CELLS {
+        return None;
+    }
+    let entry = entry(cells, (Kind::Numbers, vec![area]), || {
+        let mut numbers = Vec::with_capacity(size(area) as usize);
+        let mut failed = false;
+        for_each_in_rows(cells, (area.0, area.1), (area.2, area.3), |value| {
+            failed |= matches!(value, Variant::Error(_));
+            numbers.push(sumproduct_number(value));
+        });
+        (!failed).then(|| Entry::Sorted(Arc::new(numbers)))
+    })?;
+    match entry {
+        Entry::Sorted(numbers) => Some(numbers),
+        _ => None,
+    }
+}
+
 /// Runs an aggregate whose arguments are all plain ranges, reusing its result
 /// for the next formula that asks the same.
 pub(super) fn shared_result(
@@ -394,6 +465,7 @@ pub(super) fn shared_result(
             | "VAR.S"
             | "VARP"
             | "VAR.P"
+            | "SUMPRODUCT"
     );
     let areas = if shared {
         args.iter().map(area_of).collect::<Option<Vec<_>>>()

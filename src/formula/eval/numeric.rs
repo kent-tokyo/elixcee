@@ -813,51 +813,71 @@ pub(super) fn func_randbetween(args: &[FormulaExpr], cells: &CellMap) -> Result<
     Ok(Variant::Integer(lo + (pseudo_rand() * range) as i64))
 }
 
+/// Text, logical values and blanks count as 0, even text that reads as a
+/// number.
+pub(super) fn sumproduct_number(value: &Variant) -> f64 {
+    match value {
+        Variant::Float(f) => *f,
+        Variant::Integer(n) => *n as f64,
+        Variant::Date(d) => *d as f64,
+        value => as_f64(value).unwrap_or(0.0),
+    }
+}
+
 pub(super) fn func_sumproduct(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.is_empty() {
         return Err("SUMPRODUCT requires at least 1 argument".into());
     }
     // Text, logical values and blanks count as 0, even text that reads as a
     // number; an error value is the result.
-    let mut arrays: Vec<Vec<f64>> = Vec::with_capacity(args.len());
-    let number = |value: &Variant| match value {
-        Variant::Date(d) => *d as f64,
-        value => as_f64(value).unwrap_or(0.0),
-    };
-    for arg in args {
-        // A plain range is read in place, without copying its values first.
-        if let Some(((r1, c1), (r2, c2))) = plain_range(arg) {
-            let mut numbers = Vec::with_capacity((r2 - r1 + 1) as usize * (c2 - c1 + 1) as usize);
-            let mut error = None;
-            for_each_in_rows(cells, (r1, c1), (r2, c2), |value| match value {
-                Variant::Error(e) if error.is_none() => error = Some(e.clone()),
-                value => numbers.push(number(value)),
-            });
-            if let Some(error) = error {
-                return Ok(Variant::Error(error));
+    // The products so far, one per position of the first argument. Each
+    // further argument is multiplied into them as it is read.
+    let mut products: Vec<f64> = Vec::new();
+    for (position, arg) in args.iter().enumerate() {
+        // Ranges that several formulas read are kept as numbers.
+        if let Some(values) = range_cache::numbers(cells, arg) {
+            if position == 0 {
+                products.extend_from_slice(&values);
+            } else {
+                for (product, value) in products.iter_mut().zip(values.iter()) {
+                    *product *= value;
+                }
+                for product in products.iter_mut().skip(values.len()) {
+                    *product *= 0.0;
+                }
             }
-            arrays.push(numbers);
             continue;
         }
-        let values = flatten_values(collect_values(arg, cells)?);
-        let mut numbers = Vec::with_capacity(values.len());
-        for value in &values {
-            numbers.push(match value {
-                Variant::Error(error) => return Ok(Variant::Error(error.clone())),
-                value => number(value),
-            });
-        }
-        arrays.push(numbers);
-    }
-    let len = arrays[0].len();
-    let sum: f64 = (0..len)
-        .map(|i| {
-            arrays
+        let mut at = 0;
+        let mut error = None;
+        let mut take = |value: &Variant| {
+            if let Variant::Error(e) = value {
+                error.get_or_insert_with(|| e.clone());
+            }
+            if position == 0 {
+                products.push(sumproduct_number(value));
+            } else if let Some(product) = products.get_mut(at) {
+                *product *= sumproduct_number(value);
+            }
+            at += 1;
+        };
+        // A plain range is read in place, without copying its values first.
+        if let Some(((r1, c1), (r2, c2))) = plain_range(arg) {
+            for_each_in_rows(cells, (r1, c1), (r2, c2), &mut take);
+        } else {
+            flatten_values(collect_values(arg, cells)?)
                 .iter()
-                .map(|arr| arr.get(i).copied().unwrap_or(0.0))
-                .product::<f64>()
-        })
-        .sum();
+                .for_each(&mut take);
+        }
+        if let Some(error) = error {
+            return Ok(Variant::Error(error));
+        }
+        // A shorter array counts as zeros past its end.
+        for product in products.iter_mut().skip(at) {
+            *product *= 0.0;
+        }
+    }
+    let sum: f64 = products.iter().sum();
     Ok(as_integer_if_whole(sum))
 }
 
