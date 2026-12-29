@@ -876,7 +876,7 @@ fn indexed_exact_match_agrees_with_a_scan() {
         2 => Variant::Integer(i64::from(row % 30)),
         3 => Variant::Float(f64::from(row % 30)),
         4 => Variant::Date(i64::from(row % 30)),
-        5 => Variant::Boolean(row % 2 == 0),
+        5 => Variant::Boolean(row.is_multiple_of(2)),
         _ => Variant::Empty,
     };
     for row in 1..=200u32 {

@@ -21,6 +21,7 @@ pub fn save_workbook_fast(vm: &Vm, path: &str) -> Result<(), String> {
 }
 
 /// Write `vm` as an uncompressed `.xlsx` that is only read back and deleted.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn save_scratch_xlsx(vm: &Vm, path: &str) -> Result<(), String> {
     save_xlsx_impl(vm, path, false, false, true)
 }
