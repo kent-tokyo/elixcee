@@ -70,7 +70,13 @@ fn embedded_vba(path: &Path) -> Vec<String> {
 fn check_analyses_every_vba_program_from_the_vm_tests() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut programs = Vec::new();
-    for dir in ["src", "src/vm", "crates/elixcee-vba/src/parser", "tests"] {
+    for dir in [
+        "src",
+        "src/vm",
+        "crates/elixcee-vba/src/vm",
+        "crates/elixcee-vba/src/parser",
+        "tests",
+    ] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {
@@ -128,7 +134,13 @@ fn every_embedded_vba_program_runs_without_panicking_under_limits() {
 fn run_every_embedded_program() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut programs = Vec::new();
-    for dir in ["src", "src/vm", "crates/elixcee-vba/src/parser", "tests"] {
+    for dir in [
+        "src",
+        "src/vm",
+        "crates/elixcee-vba/src/vm",
+        "crates/elixcee-vba/src/parser",
+        "tests",
+    ] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {
@@ -167,7 +179,11 @@ fn run_every_embedded_program() {
 fn the_parser_survives_damaged_programs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut programs = Vec::new();
-    for dir in ["src/vm", "crates/elixcee-vba/src/parser"] {
+    for dir in [
+        "src/vm",
+        "crates/elixcee-vba/src/vm",
+        "crates/elixcee-vba/src/parser",
+    ] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

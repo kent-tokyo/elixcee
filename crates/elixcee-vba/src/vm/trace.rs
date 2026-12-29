@@ -25,7 +25,8 @@ impl<X: Backend> Engine<X> {
     /// Handle a statement the runtime does not model: refuse it when it is a
     /// blocked external effect, fail when `fail_on_unsupported` is set, and
     /// otherwise record it as skipped.
-    pub(super) fn skip_unsupported(&mut self, reason: &str) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn skip_unsupported(&mut self, reason: &str) -> Result<(), String> {
         if self.reject_blocked_external_effects && is_blocked_external_effect(reason) {
             self.vba.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
             return Err(format!("SECURITY: blocked external VBA effect: {}", reason));
@@ -125,11 +126,13 @@ impl<X: Backend> Engine<X> {
 
     /// Whether [`Self::record_trace`] keeps anything, so that hot paths can
     /// skip building its text.
-    pub(super) fn tracing(&self) -> bool {
+    #[doc(hidden)]
+    pub fn tracing(&self) -> bool {
         self.vba.trace_execution_id.is_some() && !self.vba.trace_truncated
     }
 
-    pub(super) fn record_trace(&mut self, kind: &str, span: Option<SourceSpan>, detail: String) {
+    #[doc(hidden)]
+    pub fn record_trace(&mut self, kind: &str, span: Option<SourceSpan>, detail: String) {
         let (Some(execution_id), Some(source_hash)) = (
             self.vba.trace_execution_id.clone(),
             self.vba.trace_source_hash.clone(),
@@ -183,7 +186,8 @@ impl<X: Backend> Engine<X> {
         self.vba.trace_events.push(event);
     }
 
-    pub(super) fn trace_event_size(event: &TraceEvent) -> usize {
+    #[doc(hidden)]
+    pub fn trace_event_size(event: &TraceEvent) -> usize {
         event.execution_id.len()
             + event.source_hash.len()
             + event.kind.len()
@@ -192,7 +196,8 @@ impl<X: Backend> Engine<X> {
             + std::mem::size_of::<TraceEvent>()
     }
 
-    pub(super) fn record_debug_output(&mut self, record: String) {
+    #[doc(hidden)]
+    pub fn record_debug_output(&mut self, record: String) {
         if self.vba.debug_output_truncated {
             return;
         }

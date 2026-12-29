@@ -3,7 +3,7 @@
 /// Month and day names, and the AM/PM marker, for the European locales
 /// Excel knows, as Excel for Mac 16.108 shows them for `[$-40E]`-style tags
 /// (docs/measurements/excel-mac-locale-names-2026-12-16.json).
-pub(crate) struct EuNames {
+pub struct EuNames {
     pub lcid: u32,
     pub tag: &'static str,
     pub months: [&'static str; 12],
@@ -13,7 +13,7 @@ pub(crate) struct EuNames {
     pub am_pm: Option<(&'static str, &'static str)>,
 }
 
-pub(crate) const EU_LOCALES: [EuNames; 23] = [
+pub const EU_LOCALES: [EuNames; 23] = [
     // Hungarian
     EuNames {
         lcid: 0x040E,

@@ -5,31 +5,34 @@
 //!
 //! Criteria are stored in the same `FilterCriteria` model the Python filter
 //! API uses, so a filter set from VBA is saved as a real `<autoFilter>`.
-
 use super::merge::to_merge_rect;
-use super::*;
-use crate::CellMap;
 
-/// The `AutoFilter` object of a worksheet (`table: None`) or of a table.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AutoFilterRef {
-    pub sheet: String,
-    pub table: Option<String>,
-}
+use super::*;
+
+use crate::CellMap;
 
 // XlAutoFilterOperator
 const XL_AND: i64 = 1;
+
 const XL_OR: i64 = 2;
+
 const XL_TOP10_ITEMS: i64 = 3;
+
 const XL_BOTTOM10_ITEMS: i64 = 4;
+
 const XL_TOP10_PERCENT: i64 = 5;
+
 const XL_BOTTOM10_PERCENT: i64 = 6;
+
 const XL_FILTER_VALUES: i64 = 7;
+
 // XlFilterAction
 const XL_FILTER_IN_PLACE: i64 = 1;
+
 const XL_FILTER_COPY: i64 = 2;
 
 const AUTOFILTER_FAILED: &str = "AutoFilter method of Range class failed (Error 1004)";
+
 const ADVANCED_FILTER_FAILED: &str = "AdvancedFilter method of Range class failed (Error 1004)";
 
 /// What one `Range.AutoFilter Field:=n, ...` call does to column `n`.
@@ -275,7 +278,7 @@ impl Vm {
             return self.table_autofilter(&sheet, &table, field, filter);
         }
 
-        let existing = self.xl.autofilters.get(&sheet).map(|af| af.ref_range);
+        let existing = self.0.xl.autofilters.get(&sheet).map(|af| af.ref_range);
         let Some(field) = field else {
             // A bare `.AutoFilter` turns the sheet's filter off when there
             // is one, and on otherwise.
@@ -330,7 +333,7 @@ impl Vm {
 
     /// The table whose range holds `area`, by internal name.
     fn table_containing(&self, sheet: &str, area: Rect) -> Option<String> {
-        self.xl.tables.get(sheet)?.iter().find_map(|table| {
+        self.0.xl.tables.get(sheet)?.iter().find_map(|table| {
             let ((r1, c1), (r2, c2)) = table.ref_range;
             (r1 <= area.start_row
                 && area.end_row <= r2
@@ -348,6 +351,7 @@ impl Vm {
         filter: Option<ColumnFilter>,
     ) -> Result<(), String> {
         let def = self
+            .0
             .xl
             .tables
             .get(sheet)
@@ -380,6 +384,7 @@ impl Vm {
 
     fn clear_table_filters(&mut self, sheet: &str, table: &str) -> Result<(), String> {
         let offsets: Vec<u32> = self
+            .0
             .xl
             .tables
             .get(sheet)
@@ -399,7 +404,7 @@ impl Vm {
                 sheet: sheet.to_string(),
                 table: Some(table),
             }),
-            None if self.xl.autofilters.contains_key(sheet) => {
+            None if self.0.xl.autofilters.contains_key(sheet) => {
                 ObjectRef::AutoFilter(AutoFilterRef {
                     sheet: sheet.to_string(),
                     table: None,
@@ -413,6 +418,7 @@ impl Vm {
     fn autofilter_range(&self, filter: &AutoFilterRef) -> Result<MergeRect, String> {
         match &filter.table {
             Some(table) => self
+                .0
                 .xl
                 .tables
                 .get(&filter.sheet)
@@ -420,6 +426,7 @@ impl Vm {
                 .and_then(|t| t.auto_filter_ref)
                 .ok_or_else(|| "AutoFilter no longer exists".to_string()),
             None => self
+                .0
                 .xl
                 .autofilters
                 .get(&filter.sheet)
@@ -478,12 +485,14 @@ impl Vm {
     fn autofilter_has_criteria(&self, filter: &AutoFilterRef) -> bool {
         match &filter.table {
             Some(table) => self
+                .0
                 .xl
                 .tables
                 .get(&filter.sheet)
                 .and_then(|tables| tables.iter().find(|t| &t.name == table))
                 .is_some_and(|t| !t.autofilter_columns.is_empty()),
             None => self
+                .0
                 .xl
                 .autofilters
                 .get(&filter.sheet)
@@ -506,6 +515,7 @@ impl Vm {
             ("showalldata", None) => self.show_all_autofilter_data(&filter.sheet),
             ("applyfilter", Some(table)) => {
                 let index = self
+                    .0
                     .xl
                     .tables
                     .get(&filter.sheet)
@@ -525,6 +535,7 @@ impl Vm {
     /// Clears every criteria of the sheet's AutoFilter, keeping its arrows.
     fn show_all_autofilter_data(&mut self, sheet: &str) -> Result<(), String> {
         let offsets: Vec<u32> = self
+            .0
             .xl
             .autofilters
             .get(sheet)
@@ -539,8 +550,9 @@ impl Vm {
     /// `Worksheet.FilterMode`: rows are filtered by the sheet's AutoFilter
     /// or by an in-place advanced filter.
     pub(super) fn worksheet_filter_mode(&self, sheet: &str) -> bool {
-        self.xl.advanced_filters.contains_key(sheet)
+        self.0.xl.advanced_filters.contains_key(sheet)
             || self
+                .0
                 .xl
                 .autofilters
                 .get(sheet)
@@ -552,7 +564,7 @@ impl Vm {
         if !self.worksheet_filter_mode(sheet) {
             return Err("ShowAllData method of Worksheet class failed (Error 1004)".to_string());
         }
-        if let Some(((r1, _), (r2, _))) = self.xl.advanced_filters.remove(sheet) {
+        if let Some(((r1, _), (r2, _))) = self.0.xl.advanced_filters.remove(sheet) {
             let shown: Vec<_> = ((r1 + 1)..=r2).map(|row| (row, false)).collect();
             self.set_rows_hidden_on_sheet(sheet, &shown);
         }
@@ -655,7 +667,10 @@ impl Vm {
                     .map(|row| (row, !kept.contains(&row)))
                     .collect();
                 self.set_rows_hidden_on_sheet(&sheet, &changes);
-                self.xl.advanced_filters.insert(sheet, to_merge_rect(list));
+                self.0
+                    .xl
+                    .advanced_filters
+                    .insert(sheet, to_merge_rect(list));
                 Ok(())
             }
             XL_FILTER_COPY => {
@@ -685,8 +700,8 @@ impl Vm {
             .single_rect()
             .ok_or_else(|| ADVANCED_FILTER_FAILED.to_string())?;
         let empty = CellMap::new();
-        let list_cells = self.xl.sheets.get(sheet).unwrap_or(&empty);
-        let crit_cells = self.xl.sheets.get(&criteria.sheet).unwrap_or(&empty);
+        let list_cells = self.0.xl.sheets.get(sheet).unwrap_or(&empty);
+        let crit_cells = self.0.xl.sheets.get(&criteria.sheet).unwrap_or(&empty);
         let value_at = |cells: &CellMap, row: u32, col: u32| {
             cells
                 .get(&(row, col))
@@ -753,7 +768,7 @@ impl Vm {
     /// (compared as text, ignoring case, as Excel does).
     fn unique_rows(&self, sheet: &str, _list: Rect, rows: &[u32], columns: &[u32]) -> Vec<u32> {
         let empty = CellMap::new();
-        let cells = self.xl.sheets.get(sheet).unwrap_or(&empty);
+        let cells = self.0.xl.sheets.get(sheet).unwrap_or(&empty);
         let mut seen = HashSet::new();
         rows.iter()
             .copied()
@@ -791,7 +806,7 @@ impl Vm {
         let dest_sheet = target.sheet.clone();
         self.check_sheet_not_protected(&dest_sheet, &dest_sheet)?;
         let read = |vm: &Vm, sheet: &str, row: u32, col: u32| {
-            vm.xl
+            vm.0.xl
                 .sheets
                 .get(sheet)
                 .and_then(|cells| cells.get(&(row, col)))

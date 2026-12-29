@@ -167,7 +167,7 @@ impl<X: Backend> Engine<X> {
                     "date" | "now" | "time" | "timer" | "dir" | "rnd" | "freefile" => {
                         return self.eval_vba_func(name, &[]);
                     }
-                    _ => match excel_constant(name) {
+                    _ => match X::excel_constant(name) {
                         Some(value) => value,
                         None => return Err(format!("Undefined variable: '{}'", name)),
                     },

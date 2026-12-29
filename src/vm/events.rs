@@ -14,7 +14,7 @@ impl Vm {
         program: &Program,
         target_address: &str,
     ) -> Result<bool, String> {
-        if !self.enable_events || self.vba.event_dispatch_depth != 0 {
+        if !self.0.enable_events || self.0.vba.event_dispatch_depth != 0 {
             return Ok(false);
         }
         let matching: Vec<_> = program
@@ -46,10 +46,10 @@ impl Vm {
             })
             .ok_or_else(|| format!("Worksheet_Change: invalid target range '{target_address}'"))?;
         let target_name = sub.params[0].clone();
-        let old_target = self.vba.object_variables.insert(
+        let old_target = self.0.vba.object_variables.insert(
             target_name.clone(),
             ObjectRef::Range(RangeRef::single(
-                self.active_sheet.clone(),
+                self.0.active_sheet.clone(),
                 Rect {
                     start_row,
                     start_col,
@@ -59,42 +59,46 @@ impl Vm {
             )),
         );
         let old_type = self
+            .0
             .vba
             .object_variable_types
             .insert(target_name.clone(), "range".to_string());
-        self.vba.event_dispatch_depth = 1;
+        self.0.vba.event_dispatch_depth = 1;
         let result = self.run_sub(program, "Worksheet_Change");
-        self.vba.event_dispatch_depth = 0;
+        self.0.vba.event_dispatch_depth = 0;
         match old_target {
             Some(value) => {
-                self.vba.object_variables.insert(target_name.clone(), value);
+                self.0
+                    .vba
+                    .object_variables
+                    .insert(target_name.clone(), value);
             }
             None => {
-                self.vba.object_variables.remove(&target_name);
+                self.0.vba.object_variables.remove(&target_name);
             }
         }
         match old_type {
             Some(value) => {
-                self.vba.object_variable_types.insert(target_name, value);
+                self.0.vba.object_variable_types.insert(target_name, value);
             }
             None => {
-                self.vba.object_variable_types.remove(&target_name);
+                self.0.vba.object_variable_types.remove(&target_name);
             }
         }
         let mut result = result.map(|()| true);
         if result.is_err() {
-            self.xl.pending_worksheet_changes.clear();
-        } else if self.vba.event_dispatch_depth == 0 {
-            while let Some(area) = self.xl.pending_worksheet_changes.pop_front() {
-                if self.xl.automatic_event_chain_count >= MAX_AUTOMATIC_WORKSHEET_CHANGES {
+            self.0.xl.pending_worksheet_changes.clear();
+        } else if self.0.vba.event_dispatch_depth == 0 {
+            while let Some(area) = self.0.xl.pending_worksheet_changes.pop_front() {
+                if self.0.xl.automatic_event_chain_count >= MAX_AUTOMATIC_WORKSHEET_CHANGES {
                     result = Err(format!(
                         "Worksheet_Change event chain exceeded {} dispatches",
                         MAX_AUTOMATIC_WORKSHEET_CHANGES
                     ));
-                    self.xl.pending_worksheet_changes.clear();
+                    self.0.xl.pending_worksheet_changes.clear();
                     break;
                 }
-                self.xl.automatic_event_chain_count += 1;
+                self.0.xl.automatic_event_chain_count += 1;
                 let target_address = format!(
                     "{}{}:{}{}",
                     column_letters(area.start_col),
@@ -104,7 +108,7 @@ impl Vm {
                 );
                 if let Err(error) = self.run_worksheet_change(program, &target_address) {
                     result = Err(error);
-                    self.xl.pending_worksheet_changes.clear();
+                    self.0.xl.pending_worksheet_changes.clear();
                     break;
                 }
             }
@@ -117,30 +121,36 @@ impl Vm {
         sheet: &str,
         area: Rect,
     ) -> Result<(), String> {
-        let has_handler = self.xl.auto_event_program.as_ref().is_some_and(|program| {
-            program
-                .subs
-                .iter()
-                .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
-        });
-        if self.xl.auto_event_suppression_depth != 0
-            || !self.enable_events
-            || sheet != self.active_sheet
+        let has_handler = self
+            .0
+            .xl
+            .auto_event_program
+            .as_ref()
+            .is_some_and(|program| {
+                program
+                    .subs
+                    .iter()
+                    .any(|sub| sub.name.eq_ignore_ascii_case("worksheet_change"))
+            });
+        if self.0.xl.auto_event_suppression_depth != 0
+            || !self.0.enable_events
+            || sheet != self.0.active_sheet
             || !has_handler
         {
             return Ok(());
         }
-        if self.vba.event_dispatch_depth != 0 {
-            if self.xl.pending_worksheet_changes.len() >= MAX_AUTOMATIC_WORKSHEET_CHANGES {
+        if self.0.vba.event_dispatch_depth != 0 {
+            if self.0.xl.pending_worksheet_changes.len() >= MAX_AUTOMATIC_WORKSHEET_CHANGES {
                 return Err(format!(
                     "Worksheet_Change event chain exceeded {} queued changes",
                     MAX_AUTOMATIC_WORKSHEET_CHANGES
                 ));
             }
-            self.xl.pending_worksheet_changes.push_back(area);
+            self.0.xl.pending_worksheet_changes.push_back(area);
             return Ok(());
         }
         let program = self
+            .0
             .xl
             .auto_event_program
             .as_ref()
@@ -153,17 +163,17 @@ impl Vm {
             column_letters(area.end_col),
             area.end_row
         );
-        let outer_chain = !self.xl.automatic_event_chain_active;
+        let outer_chain = !self.0.xl.automatic_event_chain_active;
         if outer_chain {
-            self.xl.automatic_event_chain_active = true;
-            self.xl.automatic_event_chain_count = 1;
+            self.0.xl.automatic_event_chain_active = true;
+            self.0.xl.automatic_event_chain_count = 1;
         }
         let result = self
             .run_worksheet_change(&program, &target_address)
             .map(|_| ());
         if outer_chain {
-            self.xl.automatic_event_chain_active = false;
-            self.xl.pending_worksheet_changes.clear();
+            self.0.xl.automatic_event_chain_active = false;
+            self.0.xl.pending_worksheet_changes.clear();
         }
         result
     }
@@ -179,7 +189,7 @@ impl Vm {
         // worksheet event handler. Defer loading them until event dispatch so
         // ordinary workbook editing does not reopen every worksheet XML part.
         self.ensure_sheet_code_names_loaded()?;
-        let previous = self.xl.auto_event_program.replace(program.clone());
+        let previous = self.0.xl.auto_event_program.replace(program.clone());
         let result = (|| {
             if program
                 .subs
@@ -190,7 +200,7 @@ impl Vm {
             }
             self.run_sub(program, sub_name)
         })();
-        self.xl.auto_event_program = previous;
+        self.0.xl.auto_event_program = previous;
         result
     }
 
@@ -198,7 +208,7 @@ impl Vm {
     /// the host still controls whether the output file is published.
     pub fn run_sub_for_save(&mut self, program: &Program, sub_name: &str) -> Result<(), String> {
         self.run_sub_with_events(program, sub_name)?;
-        if !self.enable_events || self.vba.event_dispatch_depth != 0 {
+        if !self.0.enable_events || self.0.vba.event_dispatch_depth != 0 {
             return Ok(());
         }
         let mut handlers = program
@@ -229,17 +239,19 @@ impl Vm {
         // No Save As dialog is shown by the headless API. Bind Cancel to
         // a caller slot that cannot be named by VBA source.
         let cancel_slot = "\0workbook_before_save_cancel";
-        self.variables
+        self.0
+            .variables
             .insert(cancel_slot.into(), Variant::Boolean(false));
-        self.vba.event_dispatch_depth = 1;
+        self.0.vba.event_dispatch_depth = 1;
         let result = self.call_sub_def_with_bindings(
             handler,
             vec![Variant::Boolean(false), Variant::Boolean(false)],
             &[None, Some(cancel_slot.into())],
             &HashSet::new(),
         );
-        self.vba.event_dispatch_depth = 0;
+        self.0.vba.event_dispatch_depth = 0;
         let canceled = self
+            .0
             .variables
             .remove(cancel_slot)
             .is_some_and(|value| is_truthy(&value));
@@ -296,11 +308,12 @@ impl Vm {
                 let worksheet_handlers: Vec<_> = change_handlers
                     .iter()
                     .filter(|(name, _)| {
-                        name.eq_ignore_ascii_case(&self.active_sheet)
+                        name.eq_ignore_ascii_case(&self.0.active_sheet)
                             || self
+                                .0
                                 .xl
                                 .sheet_code_names
-                                .get(&self.active_sheet)
+                                .get(&self.0.active_sheet)
                                 .is_some_and(|code_name| name.eq_ignore_ascii_case(code_name))
                     })
                     .collect();
@@ -318,9 +331,9 @@ impl Vm {
                 }
             }
         };
-        let previous = self.xl.auto_event_program.take();
+        let previous = self.0.xl.auto_event_program.take();
         if let Some((_, program)) = selected_change_handler {
-            self.xl.auto_event_program = Some(program.clone());
+            self.0.xl.auto_event_program = Some(program.clone());
         }
         let result = (|| {
             if let Some((_, program)) = open_handlers.first() {
@@ -328,7 +341,7 @@ impl Vm {
             }
             self.run_sub_multi_impl(modules, entrypoint, true)
         })();
-        self.xl.auto_event_program = previous;
+        self.0.xl.auto_event_program = previous;
         result
     }
 
@@ -353,12 +366,13 @@ impl Vm {
         );
         let schedule = values[3].as_ref().is_none_or(is_truthy);
         if schedule {
-            self.xl.on_time_seq += 1;
-            self.xl
+            self.0.xl.on_time_seq += 1;
+            self.0
+                .xl
                 .on_time_queue
-                .push((time, self.xl.on_time_seq, procedure));
+                .push((time, self.0.xl.on_time_seq, procedure));
         } else {
-            self.xl.on_time_queue.retain(|(queued_time, _, name)| {
+            self.0.xl.on_time_queue.retain(|(queued_time, _, name)| {
                 !(name.eq_ignore_ascii_case(&procedure) && (*queued_time - time).abs() < 1e-9)
             });
         }
@@ -369,8 +383,9 @@ impl Vm {
     /// keeps rescheduling itself stops after `MAX_ON_TIME_RUNS` runs.
     pub(super) fn run_on_time_queue(&mut self) -> Result<(), String> {
         let mut runs = 0;
-        while !self.xl.on_time_queue.is_empty() {
+        while !self.0.xl.on_time_queue.is_empty() {
             let next = self
+                .0
                 .xl
                 .on_time_queue
                 .iter()
@@ -378,10 +393,10 @@ impl Vm {
                 .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
                 .map(|(index, _)| index)
                 .expect("queue is not empty");
-            let (_, _, procedure) = self.xl.on_time_queue.remove(next);
+            let (_, _, procedure) = self.0.xl.on_time_queue.remove(next);
             runs += 1;
             if runs > MAX_ON_TIME_RUNS {
-                self.xl.on_time_queue.clear();
+                self.0.xl.on_time_queue.clear();
                 return Err(format!(
                     "Application.OnTime: more than {MAX_ON_TIME_RUNS} scheduled runs; '{procedure}' keeps rescheduling itself"
                 ));

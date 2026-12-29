@@ -3,7 +3,8 @@
 use super::*;
 
 /// VBA's `n`/`nn` (minutes) as Excel's `m`/`mm`, outside quoted text.
-pub(super) fn vba_minutes_as_excel(fmt: &str) -> String {
+#[doc(hidden)]
+pub fn vba_minutes_as_excel(fmt: &str) -> String {
     let mut out = String::with_capacity(fmt.len());
     let mut quoted = false;
     let mut escaped = false;
@@ -30,7 +31,8 @@ pub(super) fn vba_minutes_as_excel(fmt: &str) -> String {
     out
 }
 
-pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
+#[doc(hidden)]
+pub fn format_vba(v: &Variant, fmt: &str) -> String {
     let fmt_l = fmt.to_lowercase();
     // Named numeric formats
     if fmt_l == "general number" || fmt_l == "general" || fmt.is_empty() {
@@ -141,7 +143,8 @@ pub(super) fn format_vba(v: &Variant, fmt: &str) -> String {
 }
 
 /// Numeric text accepted by VBA's conversion functions and IsNumeric.
-pub(super) fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f64> {
+#[doc(hidden)]
+pub fn parse_vba_numeric(text: &str, locale: formula::FormulaLocale) -> Option<f64> {
     let trimmed = text.trim();
     if let Ok(value) = trimmed.parse::<f64>() {
         return value.is_finite().then_some(value);
@@ -185,10 +188,8 @@ fn normalize_vba_numeric(trimmed: &str, locale: formula::FormulaLocale) -> Optio
     Some(format!("{sign}{}{suffix}", integer.replace(',', "")))
 }
 
-pub(super) fn coerce_currency(
-    value: &Variant,
-    locale: formula::FormulaLocale,
-) -> Result<Variant, String> {
+#[doc(hidden)]
+pub fn coerce_currency(value: &Variant, locale: formula::FormulaLocale) -> Result<Variant, String> {
     use elixcee_types::CURRENCY_SCALE;
     let overflow = || "Overflow".to_string();
     let scaled = match value {
@@ -257,10 +258,8 @@ fn parse_currency_decimal(number: &str) -> Result<i64, String> {
     i64::try_from(if negative { -scaled } else { scaled }).map_err(|_| overflow())
 }
 
-pub(super) fn coerce_vba_numeric(
-    value: &Variant,
-    locale: formula::FormulaLocale,
-) -> Result<f64, String> {
+#[doc(hidden)]
+pub fn coerce_vba_numeric(value: &Variant, locale: formula::FormulaLocale) -> Result<f64, String> {
     match value {
         Variant::Str(text) => {
             parse_vba_numeric(text, locale).ok_or_else(|| "Type mismatch".to_string())
@@ -269,7 +268,8 @@ pub(super) fn coerce_vba_numeric(
     }
 }
 
-pub(super) fn to_f64(v: &Variant) -> Result<f64, String> {
+#[doc(hidden)]
+pub fn to_f64(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Integer(n) => Ok(*n as f64),
         Variant::Float(f) => Ok(*f),
@@ -303,14 +303,16 @@ pub(super) fn to_f64(v: &Variant) -> Result<f64, String> {
 /// confirmed live (WorksheetFunction.Sum(True, True) is 2 in real VBA, not -2). Found when
 /// the True=-1 fix to plain to_f64 silently changed this too, since flat_nums used to share
 /// it; every other Variant kind coerces identically either way.
-pub(super) fn to_f64_excel(v: &Variant) -> Result<f64, String> {
+#[doc(hidden)]
+pub fn to_f64_excel(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
         other => to_f64(other),
     }
 }
 
-pub(super) fn is_truthy(v: &Variant) -> bool {
+#[doc(hidden)]
+pub fn is_truthy(v: &Variant) -> bool {
     match v {
         Variant::Boolean(b) => *b,
         Variant::Integer(n) => *n != 0,
@@ -330,7 +332,8 @@ pub(super) fn is_truthy(v: &Variant) -> bool {
     }
 }
 
-pub(super) fn vba_eq_with_compare(a: &Variant, b: &Variant, compare: OptionCompare) -> bool {
+#[doc(hidden)]
+pub fn vba_eq_with_compare(a: &Variant, b: &Variant, compare: OptionCompare) -> bool {
     match (a, b) {
         (Variant::Integer(x), Variant::Integer(y)) => x == y,
         (Variant::Float(x), Variant::Float(y)) => x == y,
@@ -368,11 +371,13 @@ pub(super) fn vba_eq_with_compare(a: &Variant, b: &Variant, compare: OptionCompa
     }
 }
 
-pub(super) fn vba_eq(a: &Variant, b: &Variant) -> bool {
+#[doc(hidden)]
+pub fn vba_eq(a: &Variant, b: &Variant) -> bool {
     vba_eq_with_compare(a, b, OptionCompare::Legacy)
 }
 
-pub(super) fn vba_cmp_with_compare(
+#[doc(hidden)]
+pub fn vba_cmp_with_compare(
     a: &Variant,
     b: &Variant,
     compare: OptionCompare,
@@ -415,7 +420,8 @@ pub(super) fn vba_cmp_with_compare(
 
 /// A length argument (`Left`, `Right`, `Mid`, `Space`, `String`): VBA rounds
 /// it and rejects a negative value with error 5.
-pub(super) fn vba_length_arg(v: &Variant) -> Result<usize, String> {
+#[doc(hidden)]
+pub fn vba_length_arg(v: &Variant) -> Result<usize, String> {
     let f = to_f64(v)?.round_ties_even();
     if f < 0.0 {
         return Err("Invalid procedure call or argument".into());
@@ -424,7 +430,8 @@ pub(super) fn vba_length_arg(v: &Variant) -> Result<usize, String> {
 }
 
 /// The count for `Space`/`String`: a Long, and small enough to allocate.
-pub(super) fn vba_repeat_count(v: &Variant) -> Result<usize, String> {
+#[doc(hidden)]
+pub fn vba_repeat_count(v: &Variant) -> Result<usize, String> {
     let n = vba_length_arg(v)?;
     if n > i32::MAX as usize {
         return Err("Overflow".into());
@@ -436,7 +443,8 @@ pub(super) fn vba_repeat_count(v: &Variant) -> Result<usize, String> {
 }
 
 /// A 1-based start position (`Mid`, `InStr`, `Replace`): below 1 is error 5.
-pub(super) fn vba_start_arg(v: &Variant) -> Result<usize, String> {
+#[doc(hidden)]
+pub fn vba_start_arg(v: &Variant) -> Result<usize, String> {
     let f = to_f64(v)?.round_ties_even();
     if f < 1.0 {
         return Err("Invalid procedure call or argument".into());
@@ -444,12 +452,14 @@ pub(super) fn vba_start_arg(v: &Variant) -> Result<usize, String> {
     Ok(f as usize)
 }
 
-pub(super) fn vba_round_arg(v: &Variant) -> Result<i64, String> {
+#[doc(hidden)]
+pub fn vba_round_arg(v: &Variant) -> Result<i64, String> {
     Ok(to_f64(v)?.round_ties_even() as i64)
 }
 
 /// The `compare` argument of InStr/InStrRev/Replace/StrComp.
-pub(super) fn compare_mode_arg(v: &Variant) -> Result<OptionCompare, String> {
+#[doc(hidden)]
+pub fn compare_mode_arg(v: &Variant) -> Result<OptionCompare, String> {
     match vba_round_arg(v)? {
         0 => Ok(OptionCompare::Binary),
         1 | 2 => Ok(OptionCompare::Text),
@@ -458,7 +468,8 @@ pub(super) fn compare_mode_arg(v: &Variant) -> Result<OptionCompare, String> {
     }
 }
 
-pub(super) fn chars_equal(a: &[char], b: &[char], compare: OptionCompare) -> bool {
+#[doc(hidden)]
+pub fn chars_equal(a: &[char], b: &[char], compare: OptionCompare) -> bool {
     a.len() == b.len()
         && match compare {
             OptionCompare::Binary => a == b,
@@ -469,7 +480,8 @@ pub(super) fn chars_equal(a: &[char], b: &[char], compare: OptionCompare) -> boo
         }
 }
 
-pub(super) fn vba_replace(
+#[doc(hidden)]
+pub fn vba_replace(
     hay: &[char],
     find: &str,
     with: &str,
@@ -500,7 +512,8 @@ pub(super) fn vba_replace(
     out
 }
 
-pub(super) fn proper_case(s: &str) -> String {
+#[doc(hidden)]
+pub fn proper_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut at_word_start = true;
     for c in s.chars() {
@@ -522,7 +535,8 @@ pub(super) fn proper_case(s: &str) -> String {
 /// Days since VBA's day 0 (1899-12-30) for a proleptic Gregorian date. Month
 /// and day overflow roll over the way DateSerial does (month 13 is January of
 /// the next year, day 0 is the last day of the previous month).
-pub(super) fn vba_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
+#[doc(hidden)]
+pub fn vba_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
     let total = y * 12 + (m - 1);
     let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
     // Howard Hinnant's days_from_civil, shifted to 1899-12-30
@@ -536,7 +550,8 @@ pub(super) fn vba_days_from_ymd(y: i64, m: i64, d: i64) -> i64 {
     unix + 25569 + (d - 1)
 }
 
-pub(super) fn vba_ymd_from_days(days: i64) -> (i64, i64, i64) {
+#[doc(hidden)]
+pub fn vba_ymd_from_days(days: i64) -> (i64, i64, i64) {
     let z = days - 25569 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -549,12 +564,14 @@ pub(super) fn vba_ymd_from_days(days: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-pub(super) fn days_in_vba_month(y: i64, m: i64) -> i64 {
+#[doc(hidden)]
+pub fn days_in_vba_month(y: i64, m: i64) -> i64 {
     vba_days_from_ymd(y, m + 1, 1) - vba_days_from_ymd(y, m, 1)
 }
 
 /// VBA's date range is 100-01-01 to 9999-12-31.
-pub(super) fn vba_date_variant(serial: f64) -> Result<Variant, String> {
+#[doc(hidden)]
+pub fn vba_date_variant(serial: f64) -> Result<Variant, String> {
     if !(-657434.0..2958466.0).contains(&serial) {
         return Err("Overflow".into());
     }
@@ -567,7 +584,8 @@ pub(super) fn vba_date_variant(serial: f64) -> Result<Variant, String> {
 
 /// The date serial a date function reads from its argument: a number is used
 /// as is, a string must parse as a date or time.
-pub(super) fn vba_date_value(v: &Variant) -> Result<f64, String> {
+#[doc(hidden)]
+pub fn vba_date_value(v: &Variant) -> Result<f64, String> {
     let serial = match v {
         Variant::Str(s) => match s.trim().parse::<f64>() {
             Ok(f) => f,
@@ -586,7 +604,8 @@ pub(super) fn vba_date_value(v: &Variant) -> Result<f64, String> {
 /// Parses the date and time strings that `CDate`/`IsDate` accept, in
 /// locale-independent forms: ISO `yyyy-mm-dd`, `yyyy/mm/dd`, US `m/d/yyyy`,
 /// each optionally followed by a time `h:mm[:ss] [AM|PM]`, or a time alone.
-pub(super) fn parse_vba_date_string(s: &str) -> Option<f64> {
+#[doc(hidden)]
+pub fn parse_vba_date_string(s: &str) -> Option<f64> {
     let s = s.trim();
     // `2026年1月1日` reads as `2026/1/1`.
     if let Some((year, rest)) = s.split_once('年')
@@ -644,7 +663,8 @@ pub(super) fn parse_vba_date_string(s: &str) -> Option<f64> {
     Some(serial)
 }
 
-pub(super) fn parse_vba_time_string(t: &str) -> Option<f64> {
+#[doc(hidden)]
+pub fn parse_vba_time_string(t: &str) -> Option<f64> {
     let upper = t.trim().to_uppercase();
     let (clock, pm) = if let Some(c) = upper.strip_suffix("PM") {
         (c.trim(), Some(true))
@@ -675,7 +695,8 @@ pub(super) fn parse_vba_time_string(t: &str) -> Option<f64> {
     Some((h * 3600 + mi * 60 + se) as f64 / 86400.0)
 }
 
-pub(super) fn as_int_if_whole(f: f64) -> Variant {
+#[doc(hidden)]
+pub fn as_int_if_whole(f: f64) -> Variant {
     if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
         Variant::Integer(f as i64)
     } else {
@@ -690,7 +711,8 @@ pub(super) fn as_int_if_whole(f: f64) -> Variant {
 /// real VBA's documented embedded-whitespace-stripping inside the numeric
 /// prefix (`Val("1 2 3")` == 123) isn't attempted — no evidence it's
 /// needed, and this project doesn't guess at rarely-exercised VBA quirks.
-pub(super) fn parse_vba_val_prefix(s: &str) -> f64 {
+#[doc(hidden)]
+pub fn parse_vba_val_prefix(s: &str) -> f64 {
     // Val ignores blanks, tabs and line feeds anywhere in the string.
     let compact: String = s
         .chars()
@@ -765,7 +787,8 @@ pub(super) fn parse_vba_val_prefix(s: &str) -> f64 {
 /// Whole days since the Unix epoch, for `Date`/`Now` — same
 /// `unix_days + 25569` (Excel serial of 1970-01-01) convention the formula
 /// engine's own `func_now` uses.
-pub(super) fn unix_epoch_days() -> u64 {
+#[doc(hidden)]
+pub fn unix_epoch_days() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -775,7 +798,8 @@ pub(super) fn unix_epoch_days() -> u64 {
 
 /// Seconds elapsed since local midnight UTC, for `Time`/`Now`'s fractional
 /// time-of-day component.
-pub(super) fn unix_seconds_of_day() -> u64 {
+#[doc(hidden)]
+pub fn unix_seconds_of_day() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -783,7 +807,8 @@ pub(super) fn unix_seconds_of_day() -> u64 {
         % 86400
 }
 
-pub(super) fn to_cell_index(v: Variant, label: &str) -> Result<u32, String> {
+#[doc(hidden)]
+pub fn to_cell_index(v: Variant, label: &str) -> Result<u32, String> {
     let f = to_f64(&v)?;
     if f < 1.0 || f.fract() != 0.0 {
         return Err(format!(
@@ -800,7 +825,8 @@ pub(super) fn to_cell_index(v: Variant, label: &str) -> Result<u32, String> {
 /// default round-half-away-from-zero `f64::round()`) before doing integer
 /// division/modulus. E.g. `5 \ 0.5`: 0.5 rounds to 0 (nearest even), giving
 /// `5 \ 0` — a division-by-zero error, not `5 \ 1`.
-pub(super) fn to_i64_rounded(v: &Variant) -> Result<i64, String> {
+#[doc(hidden)]
+pub fn to_i64_rounded(v: &Variant) -> Result<i64, String> {
     Ok(to_f64(v)?.round_ties_even() as i64)
 }
 
@@ -810,7 +836,8 @@ pub(super) fn to_i64_rounded(v: &Variant) -> Result<i64, String> {
 /// not `to_f64`'s `1.0`/`0.0` — needed so a mixed `<number> And <boolean>`
 /// bitwise-ANDs against the Boolean's real all-ones/all-zeros pattern (e.g.
 /// `5 And True` = 5, not 1).
-pub(super) fn to_i64_bitwise(v: &Variant) -> Result<i64, String> {
+#[doc(hidden)]
+pub fn to_i64_bitwise(v: &Variant) -> Result<i64, String> {
     match v {
         Variant::Boolean(b) => Ok(if *b { -1 } else { 0 }),
         other => to_i64_rounded(other),
@@ -838,7 +865,8 @@ pub(super) fn to_i64_bitwise(v: &Variant) -> Result<i64, String> {
 /// Returning `Option` rather than short-circuiting inside `eval_binop`'s own
 /// arms keeps each rule stated once, next to its citation, instead of spread
 /// across seven operator branches.
-pub(super) fn null_rule(op: &VbaBinOp, l: &Variant, r: &Variant) -> Option<Variant> {
+#[doc(hidden)]
+pub fn null_rule(op: &VbaBinOp, l: &Variant, r: &Variant) -> Option<Variant> {
     let l_null = matches!(l, Variant::Null);
     let r_null = matches!(r, Variant::Null);
     if !l_null && !r_null {
@@ -901,7 +929,8 @@ pub(super) fn null_rule(op: &VbaBinOp, l: &Variant, r: &Variant) -> Option<Varia
 /// function arguments, …), each with its own correct real-VBA wording for
 /// its own failure, and only the arithmetic operators are documented to say
 /// "Type mismatch" here. Every other `to_f64` message is untouched.
-pub(super) fn arith_to_f64(v: &Variant) -> Result<f64, String> {
+#[doc(hidden)]
+pub fn arith_to_f64(v: &Variant) -> Result<f64, String> {
     match v {
         Variant::Str(s) if s.parse::<f64>().is_err() => Err("Type mismatch".into()),
         other => to_f64(other),
@@ -957,7 +986,8 @@ fn currency_arithmetic(
     )
 }
 
-pub(super) fn eval_binop_with_compare(
+#[doc(hidden)]
+pub fn eval_binop_with_compare(
     op: &VbaBinOp,
     l: Variant,
     r: Variant,
@@ -1092,11 +1122,8 @@ pub(super) fn eval_binop_with_compare(
 
 /// VBA's `Like`: `?` one character, `*` any run, `#` one digit, `[abc]`,
 /// `[a-z]` and `[!abc]` character lists. Text compare ignores case.
-pub(super) fn vba_like(
-    text: &[char],
-    pattern: &[char],
-    compare: OptionCompare,
-) -> Result<bool, String> {
+#[doc(hidden)]
+pub fn vba_like(text: &[char], pattern: &[char], compare: OptionCompare) -> Result<bool, String> {
     let fold = |c: char| -> char {
         match compare {
             OptionCompare::Binary => c,
@@ -1189,7 +1216,8 @@ pub(super) fn vba_like(
 /// in digits (`Table1`, `Table2`), in non-ASCII text (`売上`, `費用`) or in where
 /// the table name ends and the column name starts can't share a stand-in; the
 /// separator `qz` never occurs inside an encoded part.
-pub(super) fn structured_token_part(name: &str) -> String {
+#[doc(hidden)]
+pub fn structured_token_part(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         if ch.is_ascii_alphabetic() && !ch.eq_ignore_ascii_case(&'q') {
@@ -1205,7 +1233,8 @@ pub(super) fn structured_token_part(name: &str) -> String {
     out
 }
 
-pub(super) fn vba_to_str(v: &Variant) -> String {
+#[doc(hidden)]
+pub fn vba_to_str(v: &Variant) -> String {
     match v {
         Variant::Str(s) => s.clone().into(),
         Variant::Integer(n) => n.to_string(),
@@ -1237,7 +1266,8 @@ pub(super) fn vba_to_str(v: &Variant) -> String {
 
 /// A Double as VBA writes it: at most 15 significant digits, and an exponent
 /// (`1E+20`, `1E-05`) outside the range those digits can show.
-pub(super) fn vba_float_string(f: f64) -> String {
+#[doc(hidden)]
+pub fn vba_float_string(f: f64) -> String {
     if f == 0.0 || !f.is_finite() {
         return if f == 0.0 { "0".into() } else { f.to_string() };
     }
@@ -1260,7 +1290,8 @@ pub(super) fn vba_float_string(f: f64) -> String {
     }
 }
 
-pub(super) fn flat_nums(vals: &[Variant]) -> Vec<f64> {
+#[doc(hidden)]
+pub fn flat_nums(vals: &[Variant]) -> Vec<f64> {
     let mut out = vec![];
     for v in vals {
         match v {
@@ -1279,7 +1310,8 @@ pub(super) fn flat_nums(vals: &[Variant]) -> Vec<f64> {
 }
 
 /// [`flat_all`] without copying the values.
-pub(super) fn flat_iter(vals: &[Variant]) -> impl Iterator<Item = &Variant> {
+#[doc(hidden)]
+pub fn flat_iter(vals: &[Variant]) -> impl Iterator<Item = &Variant> {
     vals.iter().flat_map(|v| match v {
         Variant::Array(a) => a.as_slice(),
         Variant::VbaArray(a) => a.elements.as_slice(),
@@ -1287,7 +1319,8 @@ pub(super) fn flat_iter(vals: &[Variant]) -> impl Iterator<Item = &Variant> {
     })
 }
 
-pub(super) fn flat_all(vals: &[Variant]) -> Vec<Variant> {
+#[doc(hidden)]
+pub fn flat_all(vals: &[Variant]) -> Vec<Variant> {
     vals.iter()
         .flat_map(|v| match v {
             Variant::Array(a) => a.clone(),

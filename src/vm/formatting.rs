@@ -189,8 +189,9 @@ impl Vm {
     }
 
     fn effective_format(&self, sheet: &str, row: u32, col: u32) -> CellFormat {
-        let loaded = self.xl.loaded_formats.as_deref();
+        let loaded = self.0.xl.loaded_formats.as_deref();
         let mut format = self
+            .0
             .xl
             .cell_style_indices
             .get(sheet)
@@ -200,15 +201,18 @@ impl Vm {
             .cloned()
             .unwrap_or_else(builtin_default);
         let edits = [
-            self.xl
+            self.0
+                .xl
                 .pending_column_styles
                 .get(sheet)
                 .and_then(|styles| styles.get(&col)),
-            self.xl
+            self.0
+                .xl
                 .pending_row_styles
                 .get(sheet)
                 .and_then(|styles| styles.get(&row)),
-            self.xl
+            self.0
+                .xl
                 .pending_style_attrs
                 .get(sheet)
                 .and_then(|styles| styles.get(&(row, col))),
@@ -221,11 +225,12 @@ impl Vm {
 
     /// Parse the loaded workbook's styles once per loaded file.
     fn ensure_loaded_formats(&mut self) {
-        let Some(path) = self.xl.loaded_workbook_path.clone() else {
-            self.xl.loaded_formats = None;
+        let Some(path) = self.0.xl.loaded_workbook_path.clone() else {
+            self.0.xl.loaded_formats = None;
             return;
         };
         if self
+            .0
             .xl
             .loaded_formats
             .as_ref()
@@ -241,7 +246,7 @@ impl Vm {
             .map(|xml| parse_loaded_formats(&xml))
             .unwrap_or_default();
         loaded.path = path;
-        self.xl.loaded_formats = Some(Arc::new(loaded));
+        self.0.xl.loaded_formats = Some(Arc::new(loaded));
     }
 
     fn axis_read(&self, range: &RangeRef, rows: bool) -> Variant {
@@ -255,14 +260,16 @@ impl Vm {
         };
         let size = |unit: u32| {
             if rows {
-                self.xl
+                self.0
+                    .xl
                     .row_heights
                     .get(&range.sheet)
                     .and_then(|heights| heights.get(&unit))
                     .copied()
                     .unwrap_or(DEFAULT_ROW_HEIGHT)
             } else {
-                self.xl
+                self.0
+                    .xl
                     .column_widths
                     .get(&range.sheet)
                     .and_then(|widths| {
@@ -316,7 +323,7 @@ impl Vm {
             .first()
             .ok_or_else(|| "Range has no areas".to_string())?;
         let rows = whole_axis(range)?;
-        let visibility = self.xl.sheet_visibility.get(&range.sheet);
+        let visibility = self.0.xl.sheet_visibility.get(&range.sheet);
         let hidden = |unit: u32| {
             visibility.is_some_and(|vis| {
                 interval_list_contains(

@@ -3,7 +3,8 @@
 use super::*;
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn exec_stmt(&mut self, spanned: &SpannedStmt) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn exec_stmt(&mut self, spanned: &SpannedStmt) -> Result<(), String> {
         if self.exit_flag.is_some() {
             return Ok(());
         }
@@ -108,11 +109,8 @@ impl<X: Backend> Engine<X> {
     /// Runs `name args` as a statement-position call to a user procedure
     /// (a method of the current class first, then a standard-module
     /// Function or Sub). Returns `Ok(false)` when no such procedure exists.
-    pub(super) fn call_procedure_statement(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-    ) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub fn call_procedure_statement(&mut self, name: &str, args: &[Expr]) -> Result<bool, String> {
         let class_id = self.current_class_instance_id();
         let class_has_sub = class_id.is_some_and(|id| {
             self.vba
@@ -147,7 +145,8 @@ impl<X: Backend> Engine<X> {
     /// (`Range("A" & n)`, `Range(Cells(1, 1), Cells(n, 2))`) evaluated and
     /// filled in. A computed `With Worksheets(...)` key is resolved like any
     /// other sheet key, so a number there is a 1-based tab index.
-    pub(super) fn filled_range_addr_stmt(&mut self, spanned: &SpannedStmt) -> Result<Stmt, String> {
+    #[doc(hidden)]
+    pub fn filled_range_addr_stmt(&mut self, spanned: &SpannedStmt) -> Result<Stmt, String> {
         let mut stmt = spanned.stmt.clone();
         if let Stmt::WithSheet { sheet_name, .. } = &mut stmt
             && let Some(index) = sheet_name.strip_prefix(RANGE_ADDR_SLOT)
@@ -166,7 +165,8 @@ impl<X: Backend> Engine<X> {
     /// The address named by the arguments of `ws.Range(...)`: one address
     /// string, or two corners (`ws.Range("A1", "C3")`,
     /// `ws.Range(ws.Cells(1, 1), ws.Cells(n, 3))`).
-    pub(super) fn range_args_addr(&mut self, args: &[Expr], what: &str) -> Result<String, String> {
+    #[doc(hidden)]
+    pub fn range_args_addr(&mut self, args: &[Expr], what: &str) -> Result<String, String> {
         let parts: Vec<Expr> = args.iter().cloned().map(parser::range_addr_part).collect();
         let parts = self.eval_range_addrs(&parts)?;
         match parts.as_slice() {
@@ -177,7 +177,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// Evaluates computed `Range(...)` arguments to address text.
-    pub(super) fn eval_range_addrs(&mut self, addrs: &[Expr]) -> Result<Vec<String>, String> {
+    #[doc(hidden)]
+    pub fn eval_range_addrs(&mut self, addrs: &[Expr]) -> Result<Vec<String>, String> {
         addrs
             .iter()
             .map(|addr| {
@@ -206,7 +207,8 @@ impl<X: Backend> Engine<X> {
             .collect()
     }
 
-    pub(super) fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn exec_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::ObjectPropertySet {
                 object,

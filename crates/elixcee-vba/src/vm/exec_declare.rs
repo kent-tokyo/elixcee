@@ -3,7 +3,8 @@
 use super::*;
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn exec_declare_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn exec_declare_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::Dim => {}
             Stmt::StaticDecl { declaration } => {

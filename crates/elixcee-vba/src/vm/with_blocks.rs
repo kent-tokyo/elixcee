@@ -4,7 +4,8 @@ use super::*;
 
 impl<X: Backend> Engine<X> {
     /// Evaluates a `With` block's target once, on block entry.
-    pub(super) fn eval_with_target(&mut self, target: &WithTarget) -> Result<WithValue, String> {
+    #[doc(hidden)]
+    pub fn eval_with_target(&mut self, target: &WithTarget) -> Result<WithValue, String> {
         Ok(match target {
             WithTarget::Object(obj) => match X::eval_object_expr(self, obj)? {
                 reference if host_object::host_id(&reference).is_some() => {
@@ -77,11 +78,8 @@ impl<X: Backend> Engine<X> {
     /// held and returned after popping rather than propagated with `?`).
     /// Leaking an entry here would silently mis-resolve whatever `.member`
     /// ran next, which is exactly the kind of bug a stack invites.
-    pub(super) fn run_with_body(
-        &mut self,
-        value: WithValue,
-        body: &[SpannedStmt],
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn run_with_body(&mut self, value: WithValue, body: &[SpannedStmt]) -> Result<(), String> {
         self.vba.with_stack.push(value);
         let mut result = Ok(());
         for s in body {
@@ -101,7 +99,8 @@ impl<X: Backend> Engine<X> {
     /// runtime stack existed this was a *parse* error; it stays an error,
     /// just a runtime one, since a bare `.member` can now appear anywhere a
     /// statement or expression can.
-    pub(super) fn current_with(&self) -> Result<WithValue, String> {
+    #[doc(hidden)]
+    pub fn current_with(&self) -> Result<WithValue, String> {
         self.vba
             .with_stack
             .last()
@@ -110,11 +109,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `.member = value` inside a With body.
-    pub(super) fn write_with_member(
-        &mut self,
-        member: &WithMember,
-        v: Variant,
-    ) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn write_with_member(&mut self, member: &WithMember, v: Variant) -> Result<(), String> {
         self.check_variant_budget(&v)?;
         if let WithMember::Cells { fields, .. } | WithMember::Range { fields, .. } = member {
             X::excel_with_write_qualified(self, member, fields, &v)?;

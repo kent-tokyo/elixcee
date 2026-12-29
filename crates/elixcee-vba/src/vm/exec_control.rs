@@ -3,7 +3,8 @@
 use super::*;
 
 impl<X: Backend> Engine<X> {
-    pub(super) fn exec_control_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn exec_control_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::For {
                 var,
@@ -356,7 +357,8 @@ impl<X: Backend> Engine<X> {
         Ok(())
     }
 
-    pub(super) fn clear_vba_error(&mut self) {
+    #[doc(hidden)]
+    pub fn clear_vba_error(&mut self) {
         self.vba.err_number = 0;
         self.vba.err_description.clear();
         self.vba.err_source.clear();

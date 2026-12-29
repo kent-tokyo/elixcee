@@ -68,10 +68,10 @@ impl Vm {
     /// file given to `--file` / `load_workbook` (absolute), or `""` when no
     /// file was loaded, like an unsaved workbook in Excel.
     pub(crate) fn workbook_property(&self, field: &str) -> Result<Variant, String> {
-        let path = self.xl.loaded_workbook_path.as_deref().map(|path| {
+        let path = self.0.xl.loaded_workbook_path.as_deref().map(|path| {
             std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path))
         });
-        let name = self.xl.loaded_workbook_name.clone().unwrap_or_default();
+        let name = self.0.xl.loaded_workbook_name.clone().unwrap_or_default();
         match field {
             "name" => Ok(Variant::Str(name.into())),
             "path" => Ok(Variant::Str(
@@ -134,11 +134,13 @@ impl Vm {
             return Err("workbook has no sheets".to_string());
         }
         if self
+            .0
             .xl
             .loaded_workbook_name
             .as_deref()
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
             || self
+                .0
                 .xl
                 .host_workbooks
                 .iter()
@@ -153,7 +155,7 @@ impl Vm {
             if sheet_keys.contains(&key) {
                 return Err(format!("duplicate sheet '{}' in '{}'", sheet_name, name));
             }
-            self.xl.sheets.insert(
+            self.0.xl.sheets.insert(
                 key.clone(),
                 cells
                     .into_iter()
@@ -168,7 +170,7 @@ impl Vm {
                     })
                     .collect(),
             );
-            self.xl.worksheet_origins.insert(
+            self.0.xl.worksheet_origins.insert(
                 key.clone(),
                 WorksheetOrigin {
                     original_display_name: Some(sheet_name),
@@ -178,7 +180,7 @@ impl Vm {
             sheet_keys.push(key);
         }
         self.check_cell_budget()?;
-        self.xl.host_workbooks.push(HostWorkbook {
+        self.0.xl.host_workbooks.push(HostWorkbook {
             name: name.to_string(),
             active_sheet: sheet_keys[0].clone(),
             sheet_keys,
@@ -189,7 +191,8 @@ impl Vm {
 
     /// Names of the host workbooks, in the order they were added.
     pub fn host_workbook_names(&self) -> Vec<String> {
-        self.xl
+        self.0
+            .xl
             .host_workbooks
             .iter()
             .map(|wb| wb.name.clone())
@@ -200,6 +203,7 @@ impl Vm {
     /// the macro wrote there), or `None` when there is no such sheet.
     pub fn host_workbook_cells(&self, workbook: &str, sheet: &str) -> Option<&CellMap> {
         let wb = self
+            .0
             .xl
             .host_workbooks
             .iter()
@@ -208,7 +212,7 @@ impl Vm {
         if !wb.sheet_keys.contains(&key) {
             return None;
         }
-        self.xl.sheets.get(&key)
+        self.0.xl.sheets.get(&key)
     }
 
     /// The host workbook a sheet key belongs to.
@@ -216,14 +220,15 @@ impl Vm {
         if !key.starts_with(HOST_KEY_PREFIX) {
             return None;
         }
-        self.xl
+        self.0
+            .xl
             .host_workbooks
             .iter()
             .position(|wb| wb.sheet_keys.iter().any(|k| k == key))
     }
 
     pub(crate) fn active_scope(&self) -> WorkbookScope {
-        match self.host_of_key(&self.active_sheet) {
+        match self.host_of_key(&self.0.active_sheet) {
             Some(index) => WorkbookScope::Host(index),
             None => WorkbookScope::This,
         }
@@ -244,7 +249,7 @@ impl Vm {
         let WorkbookScope::Host(index) = scope else {
             return self.resolve_this_sheet_value(value);
         };
-        let wb = &self.xl.host_workbooks[index];
+        let wb = &self.0.xl.host_workbooks[index];
         let value = match value {
             Variant::Float(f) if f.fract() == 0.0 => Variant::Integer(f as i64),
             other => other,
@@ -277,7 +282,7 @@ impl Vm {
                         suggested: closest_match(&display, &available),
                         available,
                     };
-                    self.vba.last_resolution_failure =
+                    self.0.vba.last_resolution_failure =
                         Some(ResolutionFailureKind::WorksheetNotFound(evidence));
                     return Err(format!("Sheet '{}' not found in '{}'", display, wb.name));
                 }
@@ -299,8 +304,8 @@ impl Vm {
             if n == 1 {
                 return Ok(ObjectRef::Workbook);
             }
-            let open: Vec<usize> = (0..self.xl.host_workbooks.len())
-                .filter(|&i| self.xl.host_workbooks[i].open)
+            let open: Vec<usize> = (0..self.0.xl.host_workbooks.len())
+                .filter(|&i| self.0.xl.host_workbooks[i].open)
                 .collect();
             return usize::try_from(n - 2)
                 .ok()
@@ -311,6 +316,7 @@ impl Vm {
         let name = vba_to_str(&requested);
         if self.workbook_matches(&requested)
             || self
+                .0
                 .xl
                 .loaded_workbook_name
                 .as_deref()
@@ -319,6 +325,7 @@ impl Vm {
             return Ok(ObjectRef::Workbook);
         }
         if let Some(index) = self
+            .0
             .xl
             .host_workbooks
             .iter()
@@ -326,9 +333,10 @@ impl Vm {
         {
             return Ok(ObjectRef::HostWorkbook(index));
         }
-        let mut available: Vec<String> = self.xl.loaded_workbook_name.iter().cloned().collect();
+        let mut available: Vec<String> = self.0.xl.loaded_workbook_name.iter().cloned().collect();
         available.extend(
-            self.xl
+            self.0
+                .xl
                 .host_workbooks
                 .iter()
                 .filter(|wb| wb.open)
@@ -340,7 +348,8 @@ impl Vm {
             suggested: closest_match(&name, &available),
             available,
         };
-        self.vba.last_resolution_failure = Some(ResolutionFailureKind::WorkbookNotFound(evidence));
+        self.0.vba.last_resolution_failure =
+            Some(ResolutionFailureKind::WorkbookNotFound(evidence));
         Err(format!("Workbook '{}' not found", name))
     }
 
@@ -360,18 +369,20 @@ impl Vm {
         let path = vba_to_str(&self.eval_expr(filename)?);
         let name = file_name_of(&path).to_string();
         let Some(index) = self
+            .0
             .xl
             .host_workbooks
             .iter()
             .position(|wb| wb.name.eq_ignore_ascii_case(&name))
         else {
-            self.vba.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+            self.0.vba.last_runtime_failure =
+                Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
             return Err(format!(
                 "SECURITY: blocked external VBA effect: Workbooks.Open '{}' (only workbooks the host provides can be opened; pass it with --workbook or Vm.add_workbook)",
                 name
             ));
         };
-        self.xl.host_workbooks[index].open = true;
+        self.0.xl.host_workbooks[index].open = true;
         self.activate_workbook(ObjectRef::HostWorkbook(index))?;
         Ok(ObjectRef::HostWorkbook(index))
     }
@@ -379,15 +390,16 @@ impl Vm {
     /// Make a workbook the active one (its own last active sheet).
     pub(crate) fn activate_workbook(&mut self, workbook: ObjectRef) -> Result<(), String> {
         let target = match workbook {
-            ObjectRef::HostWorkbook(index) => self.xl.host_workbooks[index].active_sheet.clone(),
+            ObjectRef::HostWorkbook(index) => self.0.xl.host_workbooks[index].active_sheet.clone(),
             ObjectRef::Workbook => match self.active_scope() {
                 WorkbookScope::This => return Ok(()),
                 WorkbookScope::Host(_) => self
+                    .0
                     .xl
                     .this_active_sheet
                     .clone()
-                    .filter(|key| self.xl.sheets.contains_key(key))
-                    .or_else(|| self.xl.sheet_order.first().cloned())
+                    .filter(|key| self.0.xl.sheets.contains_key(key))
+                    .or_else(|| self.0.xl.sheet_order.first().cloned())
                     .ok_or_else(|| "ThisWorkbook has no sheets".to_string())?,
             },
             _ => return Err("Object is not a Workbook".to_string()),
@@ -399,10 +411,10 @@ impl Vm {
     /// workbook lands on the sheet it had active.
     pub(crate) fn note_active_sheet_change(&mut self, from: &str, to: &str) {
         match self.host_of_key(from) {
-            Some(index) => self.xl.host_workbooks[index].active_sheet = from.to_string(),
+            Some(index) => self.0.xl.host_workbooks[index].active_sheet = from.to_string(),
             None => {
                 if self.host_of_key(to).is_some() {
-                    self.xl.this_active_sheet = Some(from.to_string());
+                    self.0.xl.this_active_sheet = Some(from.to_string());
                 }
             }
         }
@@ -430,7 +442,8 @@ impl Vm {
             },
         };
         if save {
-            self.vba.last_runtime_failure = Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
+            self.0.vba.last_runtime_failure =
+                Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
             return Err(
                 "SECURITY: blocked external VBA effect: Close SaveChanges:=True (workbooks are never written back)"
                     .to_string(),
@@ -441,11 +454,11 @@ impl Vm {
                 if self.active_scope() == WorkbookScope::Host(index) {
                     self.activate_workbook(ObjectRef::Workbook)?;
                 }
-                self.xl.host_workbooks[index].open = false;
+                self.0.xl.host_workbooks[index].open = false;
                 Ok(())
             }
             ObjectRef::Workbook => {
-                self.vba.last_runtime_failure =
+                self.0.vba.last_runtime_failure =
                     Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
                 Err("SECURITY: blocked external VBA effect: ThisWorkbook.Close".to_string())
             }
@@ -463,7 +476,7 @@ impl Vm {
 
     /// `Workbooks.Count`: ThisWorkbook plus the open host workbooks.
     pub(crate) fn workbooks_count(&self) -> i64 {
-        1 + self.xl.host_workbooks.iter().filter(|wb| wb.open).count() as i64
+        1 + self.0.xl.host_workbooks.iter().filter(|wb| wb.open).count() as i64
     }
 
     /// `Name` / `FullName` / `Path` / `Worksheets.Count` of a host workbook.
@@ -472,7 +485,7 @@ impl Vm {
         index: usize,
         field: &str,
     ) -> Result<Variant, String> {
-        let wb = &self.xl.host_workbooks[index];
+        let wb = &self.0.xl.host_workbooks[index];
         match field {
             "name" | "fullname" => Ok(Variant::Str(wb.name.clone().into())),
             "path" => Ok(Variant::Str(String::new().into())),
@@ -482,7 +495,7 @@ impl Vm {
     }
 
     pub(crate) fn host_workbook_sheet_count(&self, index: usize) -> i64 {
-        self.xl.host_workbooks[index].sheet_keys.len() as i64
+        self.0.xl.host_workbooks[index].sheet_keys.len() as i64
     }
 
     /// A `Workbook` method used as a statement: `Close`, `Activate`, and the
@@ -497,7 +510,7 @@ impl Vm {
             "close" => self.close_workbook(workbook, args),
             "activate" => self.activate_workbook(workbook),
             "save" | "saveas" | "savecopyas" => {
-                self.vba.last_runtime_failure =
+                self.0.vba.last_runtime_failure =
                     Some(RuntimeFailureKind::SecurityBlockedExternalEffect);
                 Err(format!(
                     "SECURITY: blocked external VBA effect: Workbook.{} (workbooks are never written back)",
@@ -551,8 +564,8 @@ impl Vm {
         workbook: &ObjectRef,
     ) -> Result<Vec<CollectionValue>, String> {
         let keys = match workbook {
-            ObjectRef::Workbook => &self.xl.sheet_order,
-            ObjectRef::HostWorkbook(index) => &self.xl.host_workbooks[*index].sheet_keys,
+            ObjectRef::Workbook => &self.0.xl.sheet_order,
+            ObjectRef::HostWorkbook(index) => &self.0.xl.host_workbooks[*index].sheet_keys,
             ObjectRef::Nothing => return Err(OBJECT_NOT_SET.to_string()),
             _ => return Err("For Each over .Worksheets needs a Workbook".to_string()),
         };
@@ -570,7 +583,7 @@ impl Vm {
         match self.host_of_key(key) {
             Some(index) => Err(format!(
                 "{} in '{}' is not supported (only cell contents of other workbooks can change)",
-                what, self.xl.host_workbooks[index].name
+                what, self.0.xl.host_workbooks[index].name
             )),
             None => Ok(()),
         }

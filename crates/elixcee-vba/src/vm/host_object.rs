@@ -104,7 +104,8 @@ pub trait VbaHost: Send {
     }
 }
 
-pub(super) type SharedHost = Arc<Mutex<Box<dyn VbaHost>>>;
+#[doc(hidden)]
+pub type SharedHost = Arc<Mutex<Box<dyn VbaHost>>>;
 
 fn host_object(id: u64) -> Result<ObjectRef, String> {
     if id & HOST_BIT != 0 {
@@ -114,7 +115,8 @@ fn host_object(id: u64) -> Result<ObjectRef, String> {
 }
 
 /// The host id behind `reference`, if it is a host object.
-pub(super) fn host_id(reference: &ObjectRef) -> Option<u64> {
+#[doc(hidden)]
+pub fn host_id(reference: &ObjectRef) -> Option<u64> {
     match reference {
         ObjectRef::Class(id) if id & HOST_BIT != 0 => Some(id & !HOST_BIT),
         _ => None,
@@ -161,13 +163,15 @@ impl<X: Backend> Engine<X> {
         Ok(f(guard.as_mut()))
     }
 
-    pub(super) fn host_global(&self, name: &str) -> Option<ObjectRef> {
+    #[doc(hidden)]
+    pub fn host_global(&self, name: &str) -> Option<ObjectRef> {
         self.vba.host.as_ref()?;
         let id = self.with_host(|host| host.global(name)).ok()??;
         host_object(id).ok()
     }
 
-    pub(super) fn host_constant(&self, name: &str) -> Option<Variant> {
+    #[doc(hidden)]
+    pub fn host_constant(&self, name: &str) -> Option<Variant> {
         self.vba.host.as_ref()?;
         self.with_host(|host| host.constant(name)).ok()?
     }
@@ -187,7 +191,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// The host object held by the variable or global `name`.
-    pub(super) fn host_variable(&self, name: &str) -> Option<u64> {
+    #[doc(hidden)]
+    pub fn host_variable(&self, name: &str) -> Option<u64> {
         self.vba.host.as_ref()?;
         host_id(&self.object_variable_ref(name)?)
     }
@@ -212,12 +217,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `member` of a host object, used as a value.
-    pub(super) fn host_value(
-        &mut self,
-        id: u64,
-        member: &str,
-        args: &[Expr],
-    ) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn host_value(&mut self, id: u64, member: &str, args: &[Expr]) -> Result<Variant, String> {
         match self.host_invoke(id, member, args)? {
             HostValue::Value(value) => {
                 self.check_variant_budget(&value)?;
@@ -228,12 +229,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `member` of a host object, used as an object.
-    pub(super) fn host_nav(
-        &mut self,
-        id: u64,
-        member: &str,
-        args: &[Expr],
-    ) -> Result<ObjectRef, String> {
+    #[doc(hidden)]
+    pub fn host_nav(&mut self, id: u64, member: &str, args: &[Expr]) -> Result<ObjectRef, String> {
         match self.host_invoke(id, member, args)? {
             HostValue::Object(next) => host_object(next),
             HostValue::Value(_) => Err(format!("'{member}' is not an object")),
@@ -241,11 +238,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// The object `shapes(1)` names, for a host collection variable.
-    pub(super) fn host_element(
-        &mut self,
-        name: &str,
-        indices: &[Expr],
-    ) -> Result<Option<u64>, String> {
+    #[doc(hidden)]
+    pub fn host_element(&mut self, name: &str, indices: &[Expr]) -> Result<Option<u64>, String> {
         let Some(id) = self.host_variable(name) else {
             return Ok(None);
         };
@@ -256,7 +250,8 @@ impl<X: Backend> Engine<X> {
     }
 
     /// `member args` in statement position.
-    pub(super) fn host_call(&mut self, id: u64, member: &str, args: &[Expr]) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn host_call(&mut self, id: u64, member: &str, args: &[Expr]) -> Result<(), String> {
         self.host_invoke(id, member, args).map(drop)
     }
 
@@ -273,12 +268,14 @@ impl<X: Backend> Engine<X> {
         Ok((id, last))
     }
 
-    pub(super) fn host_path_value(&mut self, id: u64, path: &[String]) -> Result<Variant, String> {
+    #[doc(hidden)]
+    pub fn host_path_value(&mut self, id: u64, path: &[String]) -> Result<Variant, String> {
         let (id, member) = self.host_walk(id, path)?;
         self.host_value(id, member, &[])
     }
 
-    pub(super) fn host_path_set(
+    #[doc(hidden)]
+    pub fn host_path_set(
         &mut self,
         id: u64,
         path: &[String],
@@ -289,7 +286,8 @@ impl<X: Backend> Engine<X> {
             .map_err(|error| self.host_error(error))
     }
 
-    pub(super) fn host_set(
+    #[doc(hidden)]
+    pub fn host_set(
         &mut self,
         id: u64,
         member: &str,
@@ -301,7 +299,8 @@ impl<X: Backend> Engine<X> {
             .map_err(|error| self.host_error(error))
     }
 
-    pub(super) fn host_items(&mut self, id: u64) -> Result<Vec<CollectionValue>, String> {
+    #[doc(hidden)]
+    pub fn host_items(&mut self, id: u64) -> Result<Vec<CollectionValue>, String> {
         let items = self
             .with_host(|host| host.items(id))?
             .map_err(|error| self.host_error(error))?;
@@ -321,7 +320,8 @@ impl<X: Backend> Engine<X> {
 
     /// Whether evaluating `expr` asks the host: a host object variable, or a
     /// member reached from one.
-    pub(super) fn is_host_expr(&self, expr: &Expr) -> bool {
+    #[doc(hidden)]
+    pub fn is_host_expr(&self, expr: &Expr) -> bool {
         if self.vba.host.is_none() {
             return false;
         }
@@ -347,7 +347,8 @@ impl<X: Backend> Engine<X> {
 
     /// Evaluates an expression for which `is_host_expr` holds, keeping an
     /// object result as an object.
-    pub(super) fn host_eval(&mut self, expr: &Expr) -> Result<CollectionValue, String> {
+    #[doc(hidden)]
+    pub fn host_eval(&mut self, expr: &Expr) -> Result<CollectionValue, String> {
         let value = match expr {
             Expr::Var(name) => HostValue::Object(self.host_variable(name).ok_or(OBJECT_NOT_SET)?),
             Expr::RecordGet { var, field } => {
@@ -393,14 +394,16 @@ impl<X: Backend> Engine<X> {
         self.host_collection_value(value)
     }
 
-    pub(super) fn host_type_name(&self, id: u64) -> String {
+    #[doc(hidden)]
+    pub fn host_type_name(&self, id: u64) -> String {
         self.with_host(|host| host.type_name(id))
             .unwrap_or_else(|_| "Object".to_string())
     }
 
     /// `expr` as an object chain, when it reads a member of a host object
     /// (`pg.Shapes`, `app.ActivePage.Shapes`), so `For Each` can walk it.
-    pub(super) fn host_chain(&self, expr: &Expr) -> Option<ObjectExpr> {
+    #[doc(hidden)]
+    pub fn host_chain(&self, expr: &Expr) -> Option<ObjectExpr> {
         self.vba.host.as_ref()?;
         let chain = match expr {
             Expr::RecordGet { var, field } => ObjectExpr::Nav {

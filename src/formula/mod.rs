@@ -1,8 +1,5 @@
 pub mod ast;
-pub(crate) mod cjk;
 pub mod eval;
-mod numfmt;
-mod numfmt_locales;
 pub mod parser;
 pub mod rewrite;
 mod workbook;
@@ -10,35 +7,9 @@ mod xlfn;
 
 pub use ast::{FormulaExpr, SheetQualifier};
 
-/// Locale used by worksheet functions that interpret localized format codes.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum FormulaLocale {
-    #[default]
-    EnUs,
-    JaJp,
-}
-
-impl FormulaLocale {
-    /// The language tag, `en-US` or `ja-JP`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::EnUs => "en-US",
-            Self::JaJp => "ja-JP",
-        }
-    }
-}
-
-impl std::str::FromStr for FormulaLocale {
-    type Err = String;
-
-    /// Parses `en-US` or `ja-JP`, ignoring case.
-    fn from_str(tag: &str) -> Result<Self, String> {
-        [Self::EnUs, Self::JaJp]
-            .into_iter()
-            .find(|locale| tag.eq_ignore_ascii_case(locale.as_str()))
-            .ok_or_else(|| "formula locale must be en-US or ja-JP".to_string())
-    }
-}
+pub use elixcee_vba::formula::FormulaLocale;
+pub(crate) use elixcee_vba::formula::cjk;
+use elixcee_vba::formula::numfmt;
 
 thread_local! {
     static FORMULA_LOCALE: std::cell::Cell<FormulaLocale> = const {

@@ -7,7 +7,7 @@ use crate::parser;
 /// Lower-case string literals in `eval_vba_func`'s body that the VM itself
 /// reports as known built-ins (`is_known_builtin_function`).
 fn builtin_names() -> Vec<String> {
-    let source = include_str!("builtins.rs");
+    let source = include_str!("../../crates/elixcee-vba/src/vm/builtins.rs");
     let start = source
         .find("fn eval_vba_func(&mut self")
         .expect("eval_vba_func");
