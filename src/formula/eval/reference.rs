@@ -160,13 +160,10 @@ pub(super) fn func_networkdays(args: &[FormulaExpr], cells: &CellMap) -> Result<
     if hi.saturating_sub(lo) > MAX_DAY_SPAN {
         return Ok(Variant::Error(ExcelError::Num));
     }
-    let count: i64 = (lo..=hi)
-        .filter(|&d| {
-            let wd = serial_weekday(d);
-            wd != 0 && wd != 6 && !holidays.contains(&d) // 0=Sun, 6=Sat
-        })
-        .count() as i64;
-    Ok(Variant::Integer(count * sign))
+    let weekend = [false, false, false, false, false, true, true]; // Sat, Sun
+    Ok(Variant::Integer(
+        count_workdays(lo, hi, &weekend, &holidays) * sign,
+    ))
 }
 
 // ── ROW ───────────────────────────────────────────────────────────────────────
@@ -384,6 +381,38 @@ pub(super) fn approximate_lookup_index(
     best
 }
 
+/// The first position, or the last with `reverse`, whose value equals `key`
+/// in the range `expr`. Repeated lookups over one range are answered from a
+/// hash index.
+pub(super) fn first_exact(
+    expr: &FormulaExpr,
+    cells: &CellMap,
+    area: &RangeArea,
+    key: &Variant,
+    reverse: bool,
+) -> Option<usize> {
+    let hit = |&i: &usize| variant_eq(area.get(cells, i), key);
+    if matches!(
+        key,
+        Variant::Str(_) | Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)
+    ) && let Some(rect) = range_cache::area_of(expr)
+        && let Some(index) = range_cache::index(cells, rect)
+        && let Some(candidates) = index.candidates(&ParsedCriteria::Direct(key.clone()))
+    {
+        let mut offsets = candidates.iter().map(|&offset| offset as usize);
+        return if reverse {
+            offsets.rev().find(hit)
+        } else {
+            offsets.find(hit)
+        };
+    }
+    if reverse {
+        (0..area.len).rev().find(hit)
+    } else {
+        (0..area.len).find(hit)
+    }
+}
+
 pub(super) fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() < 3 || args.len() > 6 {
         return Err("XLOOKUP requires 3 to 6 arguments".into());
@@ -428,12 +457,7 @@ pub(super) fn func_xlookup(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
     if let Some((lookup_area, return_area)) = areas {
         // Exact match, first-to-last or last-to-first: stop at the first hit.
         if match_mode == 0 && matches!(search_mode, 1 | -1) {
-            let hit = |&i: &usize| variant_eq(lookup_area.get(cells, i), &key);
-            let index = if search_mode == 1 {
-                (0..lookup_area.len).find(hit)
-            } else {
-                (0..lookup_area.len).rev().find(hit)
-            };
+            let index = first_exact(&args[1], cells, &lookup_area, &key, search_mode == -1);
             return Ok(match index {
                 Some(i) => return_area.get(cells, i).clone(),
                 None => not_found.unwrap_or(Variant::Error(ExcelError::NA)),

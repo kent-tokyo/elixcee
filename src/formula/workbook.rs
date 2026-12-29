@@ -97,14 +97,7 @@ pub(crate) fn formula_io_candidates(
             })
         })
         .collect::<Vec<_>>();
-    inputs.sort_by(|left, right| {
-        (left.sheet.to_lowercase(), left.row, left.col, left.kind).cmp(&(
-            right.sheet.to_lowercase(),
-            right.row,
-            right.col,
-            right.kind,
-        ))
-    });
+    inputs.sort_by_cached_key(|c| (c.sheet.to_lowercase(), c.row, c.col, c.kind));
     inputs.dedup_by(|left, right| {
         left.sheet.eq_ignore_ascii_case(&right.sheet)
             && left.row == right.row
@@ -112,35 +105,53 @@ pub(crate) fn formula_io_candidates(
             && left.kind == right.kind
     });
 
-    let inbound = edges
-        .iter()
-        .map(|edge| {
-            (
-                edge.target_sheet.to_lowercase(),
-                edge.target_row,
-                edge.target_col,
-                edge.target_end_row,
-                edge.target_end_col,
-                edge.target_kind,
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut outputs = formula_cells
-        .iter()
-        .filter_map(|(sheet, row, col)| {
-            let referenced = inbound.iter().any(|(target_sheet, r1, c1, r2, c2, kind)| {
-                target_sheet == sheet
-                    && if *kind == "cell" {
-                        *r1 == *row && *c1 == *col
-                    } else {
-                        *r1 <= *row && *c1 <= *col && *r2 >= *row && *c2 >= *col
-                    }
-            });
-            (!referenced).then(|| FormulaIoCandidate {
-                sheet: sheet.clone(),
-                row: *row,
-                col: *col,
-                kind: "formula",
+    // A formula nothing refers to is an output. Referenced cells are removed
+    // from the set: each range takes its own cells out once, however many
+    // formulas read it.
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut left: HashMap<String, BTreeMap<u32, BTreeSet<u32>>> = HashMap::new();
+    for (sheet, row, col) in &formula_cells {
+        left.entry(sheet.clone())
+            .or_default()
+            .entry(*col)
+            .or_default()
+            .insert(*row);
+    }
+    let mut seen = HashSet::new();
+    for edge in &edges {
+        let sheet = edge.target_sheet.to_lowercase();
+        let (r1, c1) = (edge.target_row, edge.target_col);
+        let (r2, c2) = if edge.target_kind == "cell" {
+            (r1, c1)
+        } else {
+            (edge.target_end_row, edge.target_end_col)
+        };
+        if r2 < r1 || c2 < c1 || !seen.insert((sheet.clone(), r1, c1, r2, c2)) {
+            continue;
+        }
+        let Some(columns) = left.get_mut(&sheet) else {
+            continue;
+        };
+        for (_, rows) in columns.range_mut(c1..=c2) {
+            if rows.range(r1..=r2).next().is_some() {
+                let inside: Vec<u32> = rows.range(r1..=r2).copied().collect();
+                for row in inside {
+                    rows.remove(&row);
+                }
+            }
+        }
+    }
+    let mut outputs = left
+        .into_iter()
+        .flat_map(|(sheet, columns)| {
+            columns.into_iter().flat_map(move |(col, rows)| {
+                let sheet = sheet.clone();
+                rows.into_iter().map(move |row| FormulaIoCandidate {
+                    sheet: sheet.clone(),
+                    row,
+                    col,
+                    kind: "formula",
+                })
             })
         })
         .collect::<Vec<_>>();

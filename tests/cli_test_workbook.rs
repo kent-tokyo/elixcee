@@ -159,7 +159,9 @@ rule = "no_excel_errors"
 fn timeout_fires_close_to_the_configured_deadline_not_never() {
     let dir = build_fixture_dir(
         "timeout",
-        "Sub Main()\n    Do While True\n        x = 1\n    Loop\nEnd Sub\n",
+        // Each pass does real work, so the 1s deadline is reached long before
+        // the default instruction budget, even in an optimized build.
+        "Sub Main()\n    Do While True\n        x = Len(Replace(String(1000, \"a\"), \"a\", \"bb\"))\n    Loop\nEnd Sub\n",
         r#"
 name = "timeout test"
 workbook = "orders.xlsx"

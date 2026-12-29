@@ -278,7 +278,6 @@ pub(super) fn func_xmatch(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     if lookup_shape.0 != 1 && lookup_shape.1 != 1 {
         return Ok(Variant::Error(ExcelError::Value));
     }
-    let lookup = collect_values(&args[1], cells)?;
     let match_mode = if args.len() >= 3 {
         match lookup_mode(&evaluate(&args[2], cells)?) {
             Ok(mode) => mode,
@@ -295,6 +294,17 @@ pub(super) fn func_xmatch(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
     } else {
         1
     };
+
+    if match_mode == 0
+        && matches!(search_mode, 1 | -1)
+        && let Some(area) = RangeArea::of(&args[1])
+    {
+        let found = first_exact(&args[1], cells, &area, &key, search_mode == -1);
+        return Ok(found.map_or(Variant::Error(ExcelError::NA), |i| {
+            Variant::Integer((i + 1) as i64)
+        }));
+    }
+    let lookup = collect_values(&args[1], cells)?;
 
     if matches!(search_mode, 2 | -2) {
         if match_mode == 2 {

@@ -147,6 +147,9 @@ impl Vm {
             .pending_number_formats
             .entry(key.to_string())
             .or_default();
+        let room = rect_room(r1, c1, r2, c2);
+        formats.reserve(room.saturating_sub(formats.len()));
+        pending.reserve(room.saturating_sub(pending.len()));
         for row in r1..=r2 {
             for col in c1..=c2 {
                 formats.insert((row, col), format_code.to_string());
@@ -198,6 +201,7 @@ impl Vm {
             .pending_style_attrs
             .entry(key.to_string())
             .or_default();
+        pending.reserve(rect_room(r1, c1, r2, c2).saturating_sub(pending.len()));
         for row in r1..=r2 {
             for col in c1..=c2 {
                 let existing = pending.entry((row, col)).or_default();
@@ -1114,4 +1118,12 @@ impl Vm {
     }
 
     // ── Runtime With stack (see `WithValue`) ────────────────────────────────
+}
+
+/// The cells of a rectangle, for reserving map room up front instead of
+/// growing it several times. Bounded so a huge address cannot reserve memory
+/// the loop may never fill.
+fn rect_room(r1: u32, c1: u32, r2: u32, c2: u32) -> usize {
+    let side = |a: u32, b: u32| u64::from(b.saturating_sub(a)) + 1;
+    (side(r1, r2) * side(c1, c2)).min(2_000_000) as usize
 }

@@ -170,7 +170,22 @@ pub(crate) const OOXML_EXTENSIONS: [&str; 5] = ["xlsx", "xlsm", "xltx", "xltm", 
 const ODS_EXTENSIONS: [&str; 2] = ["ods", "ots"];
 const BINARY_EXTENSIONS: [&str; 6] = ["xls", "xlsb", "xlt", "xla", "et", "ett"];
 const DELIMITED_EXTENSIONS: [&str; 4] = ["csv", "tsv", "tab", "txt"];
+/// Table formats, read by their name (a `.dbf` has no text to judge).
+const TABLE_EXTENSIONS: [&str; 8] = [
+    "json", "jsonl", "ndjson", "md", "markdown", "dbf", "slk", "dif",
+];
 const SNIFFED_EXTENSIONS: [&str; 7] = ["fods", "html", "htm", "xml", "mht", "mhtml", "gnumeric"];
+
+pub(crate) fn has_table_extension(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            TABLE_EXTENSIONS
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known))
+        })
+}
 
 pub(crate) fn has_ooxml_extension(path: &str) -> bool {
     std::path::Path::new(path)

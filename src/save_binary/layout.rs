@@ -17,7 +17,7 @@ impl Layout {
     pub(super) fn of(vm: &Vm) -> Result<Self, String> {
         let file = tempfile_path();
         let path = file.to_str().ok_or("temporary path is not UTF-8")?;
-        let layout = save_workbook_fast(vm, path).and_then(|()| Self::read(path));
+        let layout = save_scratch_xlsx(vm, path).and_then(|()| Self::read(path));
         let _ = std::fs::remove_file(&file);
         layout
     }

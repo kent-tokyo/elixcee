@@ -603,7 +603,7 @@ pub(crate) const XF_CHILD_ORDER: [&str; 2] = ["alignment", "protection"];
 /// `<b/>`), and `CT_BooleanProperty`'s own `val` attribute supports both explicit forms, so
 /// this is not a deviation from real-world convention, just the simpler of two valid ones
 /// (no separate "remove to mean false" logic needed).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FontEdit {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
@@ -739,7 +739,7 @@ pub(crate) fn build_solid_fill(color_argb: &str) -> String {
 /// One `<border>` side (`<left>`/`<right>`/`<top>`/`<bottom>`/`<diagonal>`) -- `None`
 /// fields preserve the side exactly as it already was, same "only touch what was asked"
 /// contract as `FontEdit`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BorderSideEdit {
     pub style: Option<String>,
     pub color_argb: Option<String>,
@@ -747,7 +747,7 @@ pub struct BorderSideEdit {
 
 /// 0.15.0-B `border={...}` request -- each side is independently optional; a side left
 /// `None` is preserved on the cloned `<border>` record exactly as it was.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BorderEdit {
     pub left: Option<BorderSideEdit>,
     pub right: Option<BorderSideEdit>,
@@ -848,7 +848,7 @@ pub(crate) fn with_border_edit(border_span: &str, edit: &BorderEdit) -> String {
 /// `<alignment>` attributes exactly (every real fixture in this project already carries
 /// `vertical="center"` on every `<xf>`; replacing wholesale instead of merging would
 /// silently drop it, a real "preserve unknown attributes" violation).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AlignmentEdit {
     pub horizontal: Option<String>,
     pub vertical: Option<String>,
@@ -876,7 +876,7 @@ impl AlignmentEdit {
 
 /// 0.15.0-B `protection={...}` request -- same merge-not-replace contract as
 /// `AlignmentEdit`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProtectionEdit {
     pub locked: Option<bool>,
     pub hidden: Option<bool>,
