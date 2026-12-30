@@ -16672,9 +16672,9 @@ fn clearing_a_large_range_recalculates_the_formulas_that_read_it() {
 Sub mysub()
     Range("A1:J500").Value = 1
     Range("L1").Formula = "=SUM(A1:J500)"
-    Calculate
+    Application.Calculate
     Range("A1:J499").ClearContents
-    Calculate
+    Application.Calculate
 End Sub
 "#);
     assert_eq!(vm.get_cell(1, 12), Variant::Integer(10));
