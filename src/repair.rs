@@ -135,7 +135,24 @@ pub fn default_output_path(input: &str) -> String {
 
 /// Repairs a package held in memory.
 pub fn repair_bytes(input: &[u8]) -> Result<RepairOutcome, String> {
-    let before = validate::validate_bytes(input).ok();
+    // The findings on the input are only reported, so they can be worked out
+    // while the repair runs. WebAssembly and one-core machines do it first.
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) == 1 {
+        let before = validate::validate_bytes(input).ok();
+        return repair_package(input).map(|outcome| RepairOutcome { before, ..outcome });
+    }
+    std::thread::scope(|scope| {
+        let before = scope.spawn(|| validate::validate_bytes(input).ok());
+        let outcome = repair_package(input);
+        let before = before
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        outcome.map(|outcome| RepairOutcome { before, ..outcome })
+    })
+}
+
+/// The repair itself; `before` is left empty.
+fn repair_package(input: &[u8]) -> Result<RepairOutcome, String> {
     let mut log = Log::default();
     let mut pkg = read_package(input, &mut log)?;
     let mut round = 0;
@@ -148,7 +165,7 @@ pub fn repair_bytes(input: &[u8]) -> Result<RepairOutcome, String> {
             return Ok(RepairOutcome {
                 bytes,
                 actions: log.finish(),
-                before,
+                before: None,
                 remaining,
             });
         }
