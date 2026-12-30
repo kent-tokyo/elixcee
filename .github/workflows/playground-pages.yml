@@ -1,4 +1,4 @@
-name: Playground Pages
+name: Pages (docs site and playground)
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
     paths:
       - 'playground/**'
       - 'packages/xlsx/**'
+      - 'docs/**'
+      - 'FUNCTIONS.md'
+      - 'scripts/build-site.py'
       - '.github/workflows/playground-pages.yml'
   workflow_dispatch:
 
@@ -33,8 +36,9 @@ jobs:
       - run: node playground/build.mjs
       - name: Arrange site paths
         run: |
+          python3 -m pip install markdown==3.10
+          python3 scripts/build-site.py site
           mkdir -p site/playground
-          cp -R playground/dist/. site/
           cp -R playground/dist/. site/playground/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

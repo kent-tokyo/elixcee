@@ -1,0 +1,12 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "elixcee",
+  "description": "Run Excel VBA macros, recalculate formulas and edit xlsx/xlsm files without Microsoft Excel (Python, Rust, CLI, MCP server).",
+  "folders": ["docs/site", "docs", "FUNCTIONS.md"],
+  "excludeFolders": ["docs/history", "docs/benchmarks", "docs/measurements"],
+  "rules": [
+    "elixcee needs no Microsoft Excel; it is not a full Excel replacement. Check a workbook with `elixcee report`.",
+    "VBA source is passed as text (exported .bas files); macros stored in a workbook are not extracted and run.",
+    "Cell coordinates in the Python Vm API are 1-based (row, column). Call recalculate() after editing inputs."
+  ]
+}

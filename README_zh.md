@@ -16,6 +16,8 @@ elixcee 是使用 Rust/Python 编写的无头 Excel 运行时。无需安装 Mic
 
 [English](README.md) | [日本語](README_ja.md) | **中文**
 
+文档网站：<https://kent-tokyo.github.io/elixcee/>。[如何在没有 Excel 的环境中运行 VBA](docs/site/guides/run-vba-without-excel-zh.md)
+
 
 Python 支持在 XLSX 与 Parquet、JSON Lines 之间转换表格。支持的类型和公式处理方式见[转换指南](docs/tabular-interchange.md)。Parquet 需要安装 `pip install "elixcee[parquet]"`。
 

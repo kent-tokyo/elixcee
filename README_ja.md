@@ -18,6 +18,8 @@ CLIと実験的なJavaScript/WASMパッケージも提供します。
 
 [English](README.md) | **日本語** | [中文](README_zh.md)
 
+ドキュメントサイト: <https://kent-tokyo.github.io/elixcee/>。[ExcelなしでVBAを実行する方法](docs/site/guides/run-vba-without-excel-ja.md)
+
 
 PythonからParquetとJSON LinesをXLSXと相互変換できます。対応する型や数式の扱いは[変換ガイド](docs/tabular-interchange.md)を参照してください。Parquetには `pip install "elixcee[parquet]"` が必要です。
 

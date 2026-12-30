@@ -20,6 +20,13 @@ bounded VBA execution.
 
 ## Start here
 
+Documentation site: <https://kent-tokyo.github.io/elixcee/>. Common questions:
+[run VBA without Excel](docs/site/guides/run-vba-without-excel.md),
+[recalculate formulas in Python](docs/site/guides/recalculate-excel-formulas-python.md),
+[choose a Python Excel library](docs/site/guides/python-excel-libraries.md),
+[use Excel files from AI agents](docs/site/guides/excel-mcp-server.md),
+[test VBA in CI](docs/site/guides/test-vba-in-ci.md).
+
 1. [Quick start](docs/quickstart.md) — install and run the first operation.
 2. [Beginner tutorial](docs/tutorial-beginners.md) — edit cells, calculate formulas, and run VBA.
 3. [Browser playground](https://kent-tokyo.github.io/elixcee/playground/) — try it without installing anything.
