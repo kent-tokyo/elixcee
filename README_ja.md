@@ -105,6 +105,8 @@ cargo install elixcee-mcp
 claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
+Rustがない場合は、最新の[`mcp-v…` リリース](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)にある `elixcee-mcp.mcpb` をClaude Desktopで開いてください。
+
 ツール一覧や他のクライアントの設定は[crates/elixcee-mcp](crates/elixcee-mcp/README.md)を参照してください。
 
 ## 対応範囲

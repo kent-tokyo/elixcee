@@ -144,6 +144,10 @@ cargo install elixcee-mcp
 claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
+Without Rust, open `elixcee-mcp.mcpb` from the newest
+[`mcp-v…` release](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)
+in Claude Desktop.
+
 See [crates/elixcee-mcp](crates/elixcee-mcp/README.md) for the tools and other clients.
 
 ## Supported scope
