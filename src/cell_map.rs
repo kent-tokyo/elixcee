@@ -491,12 +491,16 @@ impl CellMap {
             self.rows()
                 .all(|row| row.cells.iter().all(|cell| cell.formula.is_none()))
         });
-        (!none).then(|| self.rows()).into_iter().flatten().flat_map(|row| {
-            row.keys
-                .iter()
-                .zip(&row.cells)
-                .filter_map(|(&key, cell)| Some((key, cell.formula.as_deref()?)))
-        })
+        (!none)
+            .then(|| self.rows())
+            .into_iter()
+            .flatten()
+            .flat_map(|row| {
+                row.keys
+                    .iter()
+                    .zip(&row.cells)
+                    .filter_map(|(&key, cell)| Some((key, cell.formula.as_deref()?)))
+            })
     }
 
     fn take_row(&mut self, row: u32) -> Row {

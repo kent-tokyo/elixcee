@@ -282,7 +282,10 @@ pub(super) fn func_count(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 
 pub(super) fn func_counta(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut count = 0usize;
-    if args.iter().all(|arg| matches!(arg, FormulaExpr::Range { .. })) {
+    if args
+        .iter()
+        .all(|arg| matches!(arg, FormulaExpr::Range { .. }))
+    {
         let mut seen = 0usize;
         for arg in args {
             for_each_collected(arg, cells, |value| {

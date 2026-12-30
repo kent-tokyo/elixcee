@@ -772,7 +772,10 @@ pub(super) fn collect_numeric_values_with_errors(
     cells: &CellMap,
 ) -> Result<Vec<f64>, ExcelError> {
     let mut numbers = Vec::new();
-    if args.iter().all(|arg| matches!(arg, FormulaExpr::Range { .. })) {
+    if args
+        .iter()
+        .all(|arg| matches!(arg, FormulaExpr::Range { .. }))
+    {
         let (mut seen, mut first_error) = (0usize, None);
         for arg in args {
             for_each_collected(arg, cells, |value| {
