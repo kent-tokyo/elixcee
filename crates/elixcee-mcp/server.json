@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kent-tokyo/elixcee",
+  "title": "elixcee Excel workbook automation",
+  "description": "Inspect Excel workbooks, edit and recalculate in memory, and check or run VBA without Excel.",
+  "version": "0.1.12",
+  "repository": {
+    "url": "https://github.com/kent-tokyo/elixcee",
+    "source": "github",
+    "id": "1275702004",
+    "subfolder": "crates/elixcee-mcp"
+  },
+  "websiteUrl": "https://github.com/kent-tokyo/elixcee/tree/main/crates/elixcee-mcp",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "elixcee-mcp",
+      "version": "0.1.12",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--read-only",
+          "description": "Disable saving files; workbook edits and VBA can still change in-memory state."
+        },
+        {
+          "type": "named",
+          "name": "--root",
+          "description": "Existing folder to permit access to. Choose a dedicated workbook directory.",
+          "format": "filepath",
+          "isRequired": true
+        }
+      ]
+    }
+  ]
+}

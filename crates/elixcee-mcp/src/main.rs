@@ -15,7 +15,7 @@ by hand.
 
 Options:
   --root <dir>         Folder the server may read and write (repeatable).
-                       Defaults to the current directory.
+                       Defaults to the current directory. --root=<dir> also works.
   --read-only          Do not offer save_workbook.
   --max-cells <n>      Most cells one read_range / write_range call may
                        touch (default 10000).
@@ -63,7 +63,16 @@ fn main() {
                 print!("{USAGE}");
                 return;
             }
-            other => die(&format!("unknown option: {other} (see --help)")),
+            other => {
+                if let Some(root) = other.strip_prefix("--root=") {
+                    if root.is_empty() {
+                        die("--root needs a folder");
+                    }
+                    roots.push(PathBuf::from(root));
+                } else {
+                    die(&format!("unknown option: {other} (see --help)"));
+                }
+            }
         }
     }
     if roots.is_empty() {

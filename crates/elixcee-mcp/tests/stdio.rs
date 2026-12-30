@@ -327,6 +327,7 @@ fn command_line_options() {
     for bad in [
         &["--nope"][..],
         &["--root"],
+        &["--root="],
         &["--max-cells", "0"],
         &["--timeout-ms", "x"],
         &["--root", "/no/such/folder/here"],
@@ -335,6 +336,17 @@ fn command_line_options() {
         assert_eq!(out.status.code(), Some(2), "{bad:?}");
         assert!(String::from_utf8_lossy(&out.stderr).starts_with("elixcee-mcp: "));
     }
+    let root = temp_root("registry-root");
+    let root_flag = format!("--root={}", root.display());
+    let out = run(
+        &["--read-only", &root_flag],
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+    );
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "read_range"));
+    assert!(!tools.iter().any(|t| t["name"] == "save_workbook"));
     // Defaults to the current directory; blank lines are ignored.
     let out = run(
         &[

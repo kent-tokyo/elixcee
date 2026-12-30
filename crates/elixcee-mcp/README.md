@@ -8,6 +8,8 @@ Microsoft Excel.
 
 It speaks MCP over stdio and is a single native binary.
 
+- MCP Registry name: `mcp-name: io.github.kent-tokyo/elixcee`
+
 ## Install
 
 ```bash
@@ -40,7 +42,22 @@ claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
 }
 ```
 
-Other MCP clients use the same command and arguments.
+Other MCP clients use the same command and arguments. The MCP Registry
+manifest installs `elixcee-mcp` from crates.io and launches it with a required
+`--root` directory and `--read-only`, which disables saving but does not
+prevent in-memory workbook edits or macro execution. Choose a narrow directory
+containing only workbooks you intend to expose. To enable saving, configure
+the client manually without `--read-only`.
+
+## Maintainers: MCP Registry publication
+
+Keep `server.json` version and package version in sync with this crate's
+Cargo.toml (not the root `elixcee` crate). Publish the exact `elixcee-mcp`
+version to crates.io using the existing manual crates.io workflow first.
+Then run **Publish to MCP Registry** from `main` with `publish` enabled.
+The workflow defaults to validation only; it checks the released package's
+rendered README for the ownership marker and smoke-tests an exact-version
+Cargo installation before the separate OIDC publish job.
 
 ## Tools
 
@@ -82,7 +99,7 @@ as `#DIV/0!`; empty cells as `null`.
 ## Options
 
 ```text
---root <dir>         Folder the server may read and write (repeatable)
+--root <dir>         Folder the server may read and write (repeatable; --root=<dir> also works)
 --read-only          Do not offer save_workbook
 --max-cells <n>      Most cells one read_range / write_range call may touch (default 10000)
 --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000)

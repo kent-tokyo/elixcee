@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- `elixcee-mcp` 0.1.12: official MCP Registry publication metadata and manual, validated publication workflow; accept `--root=<dir>` in addition to `--root <dir>` for client compatibility.
+
 ## [1.9.0] - 2026-12-29
 
 ### Added
