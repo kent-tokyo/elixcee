@@ -298,42 +298,51 @@ impl Vm {
             },
         );
         let mut spill_changed = Vec::new();
-        for row in cell_rows.clone() {
-            for col in cell_cols.clone() {
-                self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+        if self
+            .0
+            .xl
+            .spill_rects
+            .get(sheet)
+            .is_some_and(|rects| !rects.is_empty())
+        {
+            for row in cell_rows.clone() {
+                for col in cell_cols.clone() {
+                    self.clear_spill_for_anchor(sheet, (row, col), &mut spill_changed);
+                }
             }
         }
         self.0.xl.formula_plan.remove(sheet);
         self.0.xl.recalc_pending.insert(sheet.to_string());
         self.0.xl.formula_dirty_cells.remove(sheet);
-        if self.sheet_cells_mut(sheet).is_none() {
+        // Each map is looked up once, not once a cell.
+        let Some(cells) = self.sheet_cells_mut(sheet) else {
             return Err(format!("sheet '{}' not found", sheet));
-        }
+        };
         for row in cell_rows.clone() {
             for col in cell_cols.clone() {
-                self.sheet_cells_mut(sheet)
-                    .expect("sheet existence checked above")
-                    .remove(&(row, col));
-                self.0
-                    .xl
-                    .formula_ast_cache
-                    .entry(sheet.to_string())
-                    .or_default()
-                    .remove(&(row, col));
-                self.0
-                    .xl
-                    .workbook_formula_dirty
-                    .entry(sheet.to_string())
-                    .or_default()
-                    .insert((row, col));
+                cells.remove(&(row, col));
             }
         }
-        self.0
+        if let Some(asts) = self.0.xl.formula_ast_cache.get_mut(sheet)
+            && !asts.is_empty()
+        {
+            asts.retain(|&(row, col), _| !rect_has_cell(area, row, col));
+        }
+        let dirty = self
+            .0
             .xl
             .workbook_formula_dirty
             .entry(sheet.to_string())
-            .or_default()
-            .extend(spill_changed);
+            .or_default();
+        // As for a range write: the structure flag set below makes the next
+        // workbook recalculation a full one, so a large area need not be
+        // remembered cell by cell.
+        if (cell_rows.clone().count() as u64) * (cell_cols.clone().count() as u64) <= 4096 {
+            for row in cell_rows {
+                dirty.extend(cell_cols.clone().map(|col| (row, col)));
+            }
+        }
+        dirty.extend(spill_changed);
         self.0
             .xl
             .cell_tile_cache
