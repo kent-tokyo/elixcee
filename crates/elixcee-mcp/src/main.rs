@@ -16,7 +16,8 @@ by hand.
 Options:
   --root <dir>         Folder the server may read and write (repeatable).
                        Defaults to the current directory. --root=<dir> also works.
-  --read-only          Do not offer save_workbook.
+  --read-only          Do not offer save_workbook. --read-only=true and
+                       --read-only=false also work.
   --max-cells <n>      Most cells one read_range / write_range call may
                        touch (default 10000).
   --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000).
@@ -49,7 +50,8 @@ fn main() {
             "--root" => roots.push(PathBuf::from(
                 args.next().unwrap_or_else(|| die("--root needs a folder")),
             )),
-            "--read-only" => read_only = true,
+            "--read-only" | "--read-only=true" => read_only = true,
+            "--read-only=false" => read_only = false,
             "--max-cells" => max_cells = Some(number(&mut args, "--max-cells") as usize),
             "--timeout-ms" => timeout_ms = Some(number(&mut args, "--timeout-ms")),
             "--max-workbooks" => {

@@ -102,6 +102,8 @@ cargo install elixcee-mcp
 claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
+没有 Rust 时，可在 Claude Desktop 中打开最新 [`mcp-v…` 版本](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)里的 `elixcee-mcp.mcpb`。
+
 工具列表及其他客户端的配置见 [crates/elixcee-mcp](crates/elixcee-mcp/README.md)。
 
 ## 支持范围

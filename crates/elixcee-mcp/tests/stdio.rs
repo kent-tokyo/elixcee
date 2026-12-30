@@ -328,6 +328,7 @@ fn command_line_options() {
         &["--nope"][..],
         &["--root"],
         &["--root="],
+        &["--read-only=yes"],
         &["--max-cells", "0"],
         &["--timeout-ms", "x"],
         &["--root", "/no/such/folder/here"],
@@ -347,6 +348,16 @@ fn command_line_options() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "read_range"));
     assert!(!tools.iter().any(|t| t["name"] == "save_workbook"));
+    // MCPB clients fill in a checkbox as "true" or "false".
+    for (flag, can_save) in [("--read-only=true", false), ("--read-only=false", true)] {
+        let out = run(
+            &[&root_flag, flag],
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+        );
+        assert!(out.status.success());
+        let listed = String::from_utf8_lossy(&out.stdout).contains("\"save_workbook\"");
+        assert_eq!(listed, can_save, "{flag}");
+    }
     // Defaults to the current directory; blank lines are ignored.
     let out = run(
         &[
