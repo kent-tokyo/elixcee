@@ -21,7 +21,9 @@ fn replace_pasted_style<T>(
             .entry(sheet.to_string())
             .or_default()
             .insert(at, value);
-    } else if let Some(styles) = styles.get_mut(sheet) {
+    } else if !styles.is_empty()
+        && let Some(styles) = styles.get_mut(sheet)
+    {
         styles.remove(&at);
     }
 }
