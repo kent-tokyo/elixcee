@@ -485,7 +485,13 @@ impl CellMap {
 
     /// Every cell that holds a formula, in row then column order.
     pub(crate) fn formulas(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
-        self.rows().flat_map(|row| {
+        // Asked once a structural edit: remembered so that a loop deleting or
+        // inserting rows on a sheet of plain values does not scan it each time.
+        let none = self.cache.no_formulas(|| {
+            self.rows()
+                .all(|row| row.cells.iter().all(|cell| cell.formula.is_none()))
+        });
+        (!none).then(|| self.rows()).into_iter().flatten().flat_map(|row| {
             row.keys
                 .iter()
                 .zip(&row.cells)
@@ -527,6 +533,7 @@ impl CellMap {
         if !self.far.is_empty() {
             return false;
         }
+        let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
         // Ascending: each target was vacated by an earlier step.
@@ -539,6 +546,7 @@ impl CellMap {
                 self.put_row(number - count, row);
             }
         }
+        self.cache.keep_no_formulas(plain);
         true
     }
 
@@ -548,6 +556,7 @@ impl CellMap {
         if !self.far.is_empty() {
             return false;
         }
+        let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
         for number in self.used_rows_from(first).into_iter().rev() {
@@ -557,6 +566,7 @@ impl CellMap {
                 _ => self.len -= row.len(),
             }
         }
+        self.cache.keep_no_formulas(plain);
         true
     }
 

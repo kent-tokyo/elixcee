@@ -39,7 +39,14 @@ pub(super) fn array_literal_shape(expr: &FormulaExpr) -> Option<(usize, usize)> 
 /// `A1:A5*2` or `SUMPRODUCT((A1:A5>2)*A1:A5)`); everything else as usual.
 pub(super) fn evaluate_operand(expr: &FormulaExpr, cells: &CellMap) -> Result<Variant, String> {
     match expr {
-        FormulaExpr::Range { .. } => Ok(Variant::Array((collect_values(expr, cells)?).into())),
+        // Built as the array it ends up in, so the values are copied once.
+        FormulaExpr::Range { c1, r1, c2, r2, .. } => {
+            let cells_wanted =
+                (u64::from(r1.abs_diff(*r2)) + 1) * (u64::from(c1.abs_diff(*c2)) + 1);
+            let mut values = ThinVec::with_capacity(cells_wanted.min(1_000_000) as usize);
+            for_each_collected(expr, cells, |value| values.push(value.clone()))?;
+            Ok(Variant::Array(values))
+        }
         _ => evaluate(expr, cells),
     }
 }
@@ -199,7 +206,7 @@ pub(super) fn broadcast_binary_with_shape(
         if array_too_large(rows, cols) {
             return Ok((Variant::Error(ExcelError::Num), (1, 1)));
         }
-        let mut result = Vec::with_capacity(rows * cols);
+        let mut result = ThinVec::with_capacity(rows * cols);
         let mut held = ArrayBytes::default();
         for row in 0..rows {
             for col in 0..cols {
@@ -212,7 +219,7 @@ pub(super) fn broadcast_binary_with_shape(
                 result.push(held.keep(f(left, right)?)?);
             }
         }
-        return Ok((Variant::Array(result.into()), (rows, cols)));
+        return Ok((Variant::Array(result), (rows, cols)));
     }
     Ok((f(&l, &r)?, (1, 1)))
 }
@@ -605,6 +612,36 @@ pub(super) fn collect_values(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<
     }
 }
 
+/// `f` over the values `collect_values` would return, reading a plain range
+/// where it lies instead of copying it.
+pub(super) fn for_each_collected(
+    expr: &FormulaExpr,
+    cells: &CellMap,
+    mut f: impl FnMut(&Variant),
+) -> Result<(), String> {
+    if let FormulaExpr::Range { c1, r1, c2, r2, .. } = expr {
+        let (rmin, rmax) = (r1.min(r2), r1.max(r2));
+        let (cmin, cmax) = (c1.min(c2), c1.max(c2));
+        let size = (rmax - rmin + 1) as u64 * (cmax - cmin + 1) as u64;
+        if size > 1_000_000 {
+            return Err(format!(
+                "Range too large ({size} cells); maximum is 1,000,000"
+            ));
+        }
+        for_each_in_rows(cells, (*rmin, *cmin), (*rmax, *cmax), f);
+        return Ok(());
+    }
+    collect_values(expr, cells)?.iter().for_each(&mut f);
+    Ok(())
+}
+
+/// The numbers of `expr`: what is not a number is left out.
+pub(super) fn collect_numbers(expr: &FormulaExpr, cells: &CellMap) -> Result<Vec<f64>, String> {
+    let mut numbers = Vec::new();
+    for_each_collected(expr, cells, |value| numbers.extend(as_f64(value)))?;
+    Ok(numbers)
+}
+
 /// Resolve an OFFSET reference to its bounded row-major cell values.
 ///
 /// OFFSET is a reference-producing function.  Keeping the reference expansion
@@ -734,8 +771,29 @@ pub(super) fn collect_numeric_values_with_errors(
     args: &[FormulaExpr],
     cells: &CellMap,
 ) -> Result<Vec<f64>, ExcelError> {
-    let values = collect_all(args, cells).map_err(|_| ExcelError::Value)?;
     let mut numbers = Vec::new();
+    if args.iter().all(|arg| matches!(arg, FormulaExpr::Range { .. })) {
+        let (mut seen, mut first_error) = (0usize, None);
+        for arg in args {
+            for_each_collected(arg, cells, |value| {
+                seen += 1;
+                if let Variant::Error(error) = value {
+                    first_error.get_or_insert_with(|| error.clone());
+                } else {
+                    numbers.extend(as_f64(value));
+                }
+            })
+            .map_err(|_| ExcelError::Value)?;
+            if array_too_large(seen, 1) {
+                return Err(ExcelError::Value);
+            }
+        }
+        return match first_error {
+            Some(error) => Err(error),
+            None => Ok(numbers),
+        };
+    }
+    let values = collect_all(args, cells).map_err(|_| ExcelError::Value)?;
     for value in values {
         match value {
             Variant::Error(error) => return Err(error),

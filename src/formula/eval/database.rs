@@ -354,6 +354,11 @@ pub(super) fn func_dvarp(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 /// like `WRAPCOLS(SEQUENCE(6), 2)` work correctly even when the first argument
 /// returns an Array variant rather than a cell range.
 pub(super) fn flatten_array_vals(vals: Vec<Variant>) -> Vec<Variant> {
+    // Without nested arrays there is nothing to flatten, and the general path
+    // below allocates a one-element vector for every value.
+    if !vals.iter().any(|v| matches!(v, Variant::Array(_))) {
+        return vals;
+    }
     vals.into_iter()
         .flat_map(|v| match v {
             Variant::Array(inner) => inner,

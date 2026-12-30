@@ -1615,8 +1615,14 @@ impl Vm {
                 column_letters(col)
             ))
         };
+        // Only the lines past the threshold can hold a pushed cell.
+        let first_pushed = at.max(threshold.saturating_add(1));
+        let (from, to) = match axis {
+            formula::RefAxis::Row => ((first_pushed, 1), (limit, MAX_WORKSHEET_COLUMN)),
+            formula::RefAxis::Col => ((1, first_pushed), (MAX_WORKSHEET_ROW, limit)),
+        };
         if let Some(cells) = self.get_sheet_cells(key)
-            && let Some((&(r, c), _)) = cells.iter().find(|(pos, cell)| {
+            && let Some((&(r, c), _)) = cells.iter_in(from, to).find(|(pos, cell)| {
                 pushed(pick(**pos))
                     && (cell.formula.is_some() || !matches!(cell.value, Variant::Empty))
             })

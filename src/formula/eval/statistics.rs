@@ -13,14 +13,17 @@ pub(super) fn collect_paired(
     if args.len() != 2 {
         return Err(format!("{fname} requires 2 arguments"));
     }
-    let a: Vec<f64> = flatten_values(collect_values(&args[0], cells)?)
-        .into_iter()
-        .filter_map(|v| as_f64(&v))
-        .collect();
-    let b: Vec<f64> = flatten_values(collect_values(&args[1], cells)?)
-        .into_iter()
-        .filter_map(|v| as_f64(&v))
-        .collect();
+    let numbers = |arg: &FormulaExpr| -> Result<Vec<f64>, String> {
+        if matches!(arg, FormulaExpr::Range { .. }) {
+            return collect_numbers(arg, cells);
+        }
+        Ok(flatten_values(collect_values(arg, cells)?)
+            .into_iter()
+            .filter_map(|v| as_f64(&v))
+            .collect())
+    };
+    let a = numbers(&args[0])?;
+    let b = numbers(&args[1])?;
     if a.len() != b.len() || a.is_empty() {
         return Err(format!("{fname}: arrays must have equal length"));
     }

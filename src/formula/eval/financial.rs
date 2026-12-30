@@ -1854,8 +1854,13 @@ pub(super) fn func_npv(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         return Err("NPV requires at least 2 arguments".into());
     }
     let rate = to_float(&evaluate(&args[0], cells)?)?;
-    let values = collect_all(&args[1..], cells)?;
-    let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
+    let mut nums = Vec::new();
+    for arg in &args[1..] {
+        for_each_collected(arg, cells, |value| nums.extend(as_f64(value)))?;
+        if array_too_large(nums.len(), 1) {
+            return Err(array_limit_error("function arguments"));
+        }
+    }
     let result = nums
         .iter()
         .enumerate()
@@ -1868,8 +1873,7 @@ pub(super) fn func_irr(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
     if args.is_empty() || args.len() > 2 {
         return Err("IRR requires 1 to 2 arguments".into());
     }
-    let values = collect_values(&args[0], cells)?;
-    let nums: Vec<f64> = values.iter().filter_map(as_f64).collect();
+    let nums = collect_numbers(&args[0], cells)?;
     if nums.is_empty() {
         return Ok(Variant::Error(ExcelError::Num));
     }
