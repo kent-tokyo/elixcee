@@ -1073,6 +1073,31 @@ mod tests {
         assert!(vm.skipped_statements().is_empty());
     }
 
+    /// `formal/lean/Rect.lean` proves that its model leaves exactly the cells
+    /// outside the hole, each once; this holds `subtract` to the model.
+    #[test]
+    fn subtract_matches_the_lean_model() {
+        let rect = |text: &str| {
+            let n: Vec<u32> = text.split(' ').map(|n| n.parse().unwrap()).collect();
+            ((n[0], n[1]), (n[2], n[3]))
+        };
+        let mut rows = 0;
+        for line in include_str!("rect_table.tsv").lines() {
+            let mut fields = line.split('\t');
+            let (a, hole) = (fields.next().unwrap(), fields.next().unwrap());
+            let parts: Vec<MergeRect> = fields
+                .next()
+                .unwrap()
+                .split(';')
+                .filter(|part| !part.is_empty())
+                .map(rect)
+                .collect();
+            assert_eq!(subtract(rect(a), rect(hole)), parts, "{a} minus {hole}");
+            rows += 1;
+        }
+        assert_eq!(rows, 10_000);
+    }
+
     #[test]
     fn subtract_splits_around_the_hole() {
         let parts = subtract(((1, 1), (5, 5)), ((2, 2), (3, 3)));

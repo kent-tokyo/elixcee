@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee-mcp` 0.1.12: official MCP Registry publication metadata and manual, validated publication workflow; accept `--root=<dir>` in addition to `--root <dir>` for client compatibility.
 - `elixcee-mcp` 0.1.13: an MCP Bundle (`elixcee-mcp.mcpb`) with prebuilt macOS (Apple silicon and Intel), Windows x64 and Linux x64 servers, so MCP clients can install it without Rust; also listed in the MCP Registry. `--read-only=true` and `--read-only=false` are accepted.
 
+### Fixed
+- Saving a text with `_x` and four hex digits directly before a control character (such as `_x0041` followed by U+0001) wrote it so that it read back as different text.
+- After a canceled or timed-out recalculation, sheets it had not finished stayed marked as up to date until the next full run.
+
 ## [1.9.0] - 2026-12-29
 
 ### Added

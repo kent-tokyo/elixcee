@@ -5,20 +5,23 @@ They are development tools only and are not part of any package.
 
 ## Lean 4 (`lean/`)
 
-`Shift.lean` models how row and column numbers move when lines are inserted
-or deleted (`src/formula/rewrite.rs`) and proves that surviving cells keep
-their order, nothing passes the end of the sheet, deleting an insert restores
-every reference, and a range covers exactly its surviving cells.
+| File | Code | Proves |
+|---|---|---|
+| `Shift.lean` | `src/formula/rewrite.rs` | Inserting and deleting lines keeps surviving cells in order, nothing passes the end of the sheet, deleting an insert restores every reference, and a range covers exactly its surviving cells. |
+| `XString.lean` | `src/xml_util.rs`, `src/reader/sheet.rs` | Any text written with `_xHHHH_` escapes reads back unchanged. |
+| `Rect.lean` | `src/vm/range_rules.rs` | Cutting rectangles out of a range leaves exactly the other cells, none twice. |
 
 ```sh
 cd formal/lean
 lean Shift.lean                                            # check the proofs
 lean --run Shift.lean > ../../src/formula/shift_table.tsv  # expected values
+lean --run XString.lean > ../../src/xstring_table.tsv
+lean --run Rect.lean > ../../src/vm/rect_table.tsv
 ```
 
-The proofs are about the model. The Rust test
-`shifting_matches_the_lean_model` compares the code with the table, so it
-needs no Lean.
+The proofs are about the models. A Rust test for each
+(`..._matches_the_lean_model`) compares the code with the table, so it needs
+no Lean. None of the files uses `sorry` or adds an axiom.
 
 ## TLA+ (`tla/`)
 
@@ -27,6 +30,8 @@ needs no Lean.
 | `EditHistory.tla` | `src/vm/history.rs` | Abort restores the workbook and both history stacks; redo reverses undo. |
 | `ParallelZip.tla` | `src/zip_out.rs` | A save reported as written has every chunk; a save never hangs, even if a compression thread panics. |
 | `SafeSave.tla` | `src/save.rs` | A failure or power loss leaves the destination as it was or complete. |
+| `RowReader.tla` | `src/reader/rows.rs` | Batches reach the caller in order with none missing, and every thread ends, also when the caller closes early. |
+| `Recalc.tla` | `src/vm/sheet_api.rs`, `src/vm/recalc.rs` | A sheet not marked for recalculation shows current results, also after a canceled recalculation. |
 | `ChangeLog.tla` | `src/cell_map.rs`, `WorkbookPlan::follow` | A change log that can be replayed names every changed cell. The Rust test `a_change_log_that_answers_has_every_changed_cell` checks the same on the real map. |
 
 Run with [TLC](https://github.com/tlaplus/tlaplus/releases) (`tla2tools.jar`):
@@ -37,10 +42,13 @@ java -cp tla2tools.jar tlc2.TLC -config EditHistory.cfg EditHistory.tla
 java -cp tla2tools.jar tlc2.TLC -config ParallelZip.cfg ParallelZip.tla
 java -cp tla2tools.jar tlc2.TLC -config SafeSave.cfg SafeSave.tla
 java -cp tla2tools.jar tlc2.TLC -config ChangeLog.cfg ChangeLog.tla
+java -cp tla2tools.jar tlc2.TLC -config RowReader.cfg RowReader.tla
+java -cp tla2tools.jar tlc2.TLC -config Recalc.cfg Recalc.tla
 ```
 
 Each spec keeps a switch for the behaviour before its fix, to show that the
 check can fail: set `UndoInTxn = TRUE` (EditHistory), or `CatchPanic`,
-`Atomic`, `SyncFirst`, `StopOnBulk` or `StopWhenFull = FALSE` in the `.cfg`.
+`Atomic`, `SyncFirst`, `StopOnBulk`, `StopWhenFull`, `UseTurn`, `TurnCloses`,
+`KeepPending` or `DropPlan = FALSE` in the `.cfg`.
 
 A model is not the code. When the modelled code changes, update the spec.

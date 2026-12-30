@@ -16590,3 +16590,31 @@ fn collection_keys_stay_correct_after_inserts_and_removes() {
     assert_eq!(vm.variables["first"], Variant::Integer(3));
     assert_eq!(vm.variables["z"], Variant::Integer(4));
 }
+
+/// Found with `formal/tla/Recalc.tla`: a canceled recalculation forgot the
+/// sheets it had not reached, so a later read saw their old results.
+#[test]
+fn a_canceled_recalculation_is_finished_by_the_next_read() {
+    let mut vm = Vm::new();
+    vm.ensure_sheet("Sheet2");
+    for sheet in ["sheet1", "sheet2"] {
+        vm.set_active_sheet(sheet).unwrap();
+        vm.set_cell_value(1, 1, Variant::Integer(1)).unwrap();
+        vm.set_cell_formula(1, 2, "=A1*2").unwrap();
+    }
+    vm.refresh_formulas_for_read().unwrap();
+    for sheet in ["sheet1", "sheet2"] {
+        vm.set_active_sheet(sheet).unwrap();
+        vm.set_cell_value(1, 1, Variant::Integer(5)).unwrap();
+    }
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    vm.set_cancellation(Some(flag.clone()));
+    let error = vm.refresh_formulas_for_read().unwrap_err();
+    assert!(error.starts_with("CANCELED"), "{error}");
+    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    vm.refresh_formulas_for_read().unwrap();
+    for sheet in ["sheet1", "sheet2"] {
+        vm.set_active_sheet(sheet).unwrap();
+        assert_eq!(vm.get_cell(1, 2).to_string(), "10", "{sheet}");
+    }
+}
