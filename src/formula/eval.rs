@@ -73,7 +73,7 @@ pub(crate) use volatile::*;
 // A stack of binding frames; each frame is pushed by LET or a lambda call.
 
 thread_local! {
-    static BINDINGS: RefCell<Vec<HashMap<String, BindingValue>>> = const { RefCell::new(vec![]) };
+    static BINDINGS: RefCell<Vec<Frame>> = const { RefCell::new(vec![]) };
     static SHEET_CONTEXT: RefCell<(usize, usize)> = const { RefCell::new((1, 1)) };
     static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The (row, col) of the cell whose formula is being evaluated, for
@@ -206,6 +206,27 @@ pub(crate) fn with_sheet_offsets<T>(
 enum BindingValue {
     Value(Variant),
     Omitted,
+}
+
+/// The names one LAMBDA call or LET binds. They are few, so a list is
+/// cheaper than a hash table built for every element MAP or REDUCE visits.
+#[derive(Clone, Default)]
+struct Frame(Vec<(String, BindingValue)>);
+
+impl Frame {
+    fn insert(&mut self, name: String, value: BindingValue) {
+        match self.0.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, slot)) => *slot = value,
+            None => self.0.push((name, value)),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&BindingValue> {
+        self.0
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value)
+    }
 }
 
 pub(crate) fn with_sheet_context<T>(
@@ -518,7 +539,7 @@ fn sheet_context() -> (usize, usize) {
     SHEET_CONTEXT.with(|context| *context.borrow())
 }
 
-fn push_bindings(frame: HashMap<String, BindingValue>) {
+fn push_bindings(frame: Frame) {
     BINDINGS.with(|b| b.borrow_mut().push(frame));
 }
 

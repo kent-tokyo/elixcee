@@ -335,14 +335,8 @@ pub(super) fn func_frequency(args: &[FormulaExpr], cells: &CellMap) -> Result<Va
     if args.len() != 2 {
         return Err("FREQUENCY requires 2 arguments".into());
     }
-    let data = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect::<Vec<_>>();
-    let bins = collect_values(&args[1], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect::<Vec<_>>();
+    let data = collect_numbers(&args[0], cells)?;
+    let bins = collect_numbers(&args[1], cells)?;
     if bins.is_empty() {
         return Ok(Variant::Array(
             vec![Variant::Integer(data.len() as i64)].into(),

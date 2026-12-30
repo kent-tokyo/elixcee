@@ -198,7 +198,7 @@ pub(super) fn func_let(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant,
         return Err("LET requires an odd number of arguments: LET(name, val, ..., result)".into());
     }
     let mut args = args.to_vec();
-    let mut frame: HashMap<String, BindingValue> = HashMap::new();
+    let mut frame = Frame::default();
     let mut i = 0;
     let mut held = ArrayBytes::default();
     while i < args.len() - 1 {
@@ -303,7 +303,7 @@ pub(super) fn substitute_name(expr: &FormulaExpr, name: &str, with: &FormulaExpr
 /// Extract `(params, body)` from a `LAMBDA(p1, p2, ..., body)` expression node.
 pub(super) fn extract_lambda(expr: &FormulaExpr) -> Result<(Vec<String>, &FormulaExpr), String> {
     match expr {
-        FormulaExpr::FuncCall { name, args } if name.to_uppercase() == "LAMBDA" => {
+        FormulaExpr::FuncCall { name, args } if name.eq_ignore_ascii_case("LAMBDA") => {
             if args.len() < 2 {
                 return Err("LAMBDA requires at least 2 arguments".into());
             }
@@ -408,19 +408,11 @@ pub(super) fn call_lambda_bindings(
             arg_bindings.len()
         ));
     }
-    let frame: HashMap<String, BindingValue> = params
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| {
-            (
-                name,
-                arg_bindings
-                    .get(index)
-                    .cloned()
-                    .unwrap_or(BindingValue::Omitted),
-            )
-        })
-        .collect();
+    let mut frame = Frame::default();
+    let mut arg_bindings = arg_bindings.into_iter();
+    for name in params {
+        frame.insert(name, arg_bindings.next().unwrap_or(BindingValue::Omitted));
+    }
     push_bindings(frame);
     let result = evaluate(body, cells);
     pop_bindings();

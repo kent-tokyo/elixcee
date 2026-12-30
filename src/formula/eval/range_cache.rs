@@ -121,6 +121,8 @@ struct Kept {
     ends: Option<(u32, u32)>,
     /// The bounds of the cells that hold a value (`CellMap::value_bounds`).
     bounds: Option<Option<Bounds>>,
+    /// Whether no cell holds a formula (`CellMap::formulas`).
+    no_formulas: Option<bool>,
     /// `Range.Find`'s indexes. `None` marks a range searched once.
     finds: HashMap<FindKey, Option<Arc<FindIndex>>>,
 }
@@ -158,6 +160,7 @@ impl MapCache {
     pub(crate) fn touch(&mut self, row: u32, col: u32) {
         let kept = self.kept();
         kept.bounds = None;
+        kept.no_formulas = None;
         // Dropped with the mark, so a macro that writes into the range between
         // searches goes on scanning and never rebuilds.
         if !kept.finds.is_empty() {
@@ -188,6 +191,23 @@ impl MapCache {
         kept.finds.clear();
         kept.ends = None;
         kept.bounds = None;
+        kept.no_formulas = None;
+    }
+
+    pub(crate) fn no_formulas(&self, compute: impl FnOnce() -> bool) -> bool {
+        *self.lock().no_formulas.get_or_insert_with(compute)
+    }
+
+    /// Restores the answer of `no_formulas` after an edit that only moves or
+    /// drops cells.
+    pub(crate) fn keep_no_formulas(&mut self, known: bool) {
+        if known {
+            self.kept().no_formulas = Some(true);
+        }
+    }
+
+    pub(crate) fn known_no_formulas(&mut self) -> bool {
+        self.kept().no_formulas == Some(true)
     }
 
     /// The index for `key`, built on the second request.

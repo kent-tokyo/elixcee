@@ -485,12 +485,22 @@ impl CellMap {
 
     /// Every cell that holds a formula, in row then column order.
     pub(crate) fn formulas(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
-        self.rows().flat_map(|row| {
-            row.keys
-                .iter()
-                .zip(&row.cells)
-                .filter_map(|(&key, cell)| Some((key, cell.formula.as_deref()?)))
-        })
+        // Asked once a structural edit: remembered so that a loop deleting or
+        // inserting rows on a sheet of plain values does not scan it each time.
+        let none = self.cache.no_formulas(|| {
+            self.rows()
+                .all(|row| row.cells.iter().all(|cell| cell.formula.is_none()))
+        });
+        (!none)
+            .then(|| self.rows())
+            .into_iter()
+            .flatten()
+            .flat_map(|row| {
+                row.keys
+                    .iter()
+                    .zip(&row.cells)
+                    .filter_map(|(&key, cell)| Some((key, cell.formula.as_deref()?)))
+            })
     }
 
     fn take_row(&mut self, row: u32) -> Row {
@@ -527,6 +537,7 @@ impl CellMap {
         if !self.far.is_empty() {
             return false;
         }
+        let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
         // Ascending: each target was vacated by an earlier step.
@@ -539,6 +550,7 @@ impl CellMap {
                 self.put_row(number - count, row);
             }
         }
+        self.cache.keep_no_formulas(plain);
         true
     }
 
@@ -548,6 +560,7 @@ impl CellMap {
         if !self.far.is_empty() {
             return false;
         }
+        let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
         for number in self.used_rows_from(first).into_iter().rev() {
@@ -557,6 +570,7 @@ impl CellMap {
                 _ => self.len -= row.len(),
             }
         }
+        self.cache.keep_no_formulas(plain);
         true
     }
 
@@ -1216,5 +1230,33 @@ mod tests {
         }
         // Both answers must have been exercised.
         assert!(followed > 1000 && restarted > 100, "{followed} {restarted}");
+    }
+
+    #[test]
+    fn a_formula_added_after_a_row_edit_is_still_shifted_by_the_next_one() {
+        let mut map = CellMap::new();
+        map.insert((1, 1), cell(1));
+        map.insert((5, 1), cell(5));
+        // The answer "no formulas" is remembered across row moves.
+        assert_eq!(map.formulas().count(), 0);
+        assert!(map.delete_row_band(2, 1));
+        assert_eq!(map.formulas().count(), 0);
+        assert!(map.insert_row_band(2, 1, 1_048_576));
+        assert_eq!(map.formulas().count(), 0);
+        // Every way of writing a formula drops it.
+        map.get_mut(&(1, 1)).unwrap().formula = Some("=A2".into());
+        assert_eq!(map.formulas().count(), 1);
+        assert!(map.delete_row_band(3, 1));
+        assert_eq!(map.formulas().count(), 1);
+        map.remove(&(1, 1));
+        assert_eq!(map.formulas().count(), 0);
+        map.insert(
+            (2, 2),
+            CellContent {
+                formula: Some("=A1".into()),
+                ..cell(0)
+            },
+        );
+        assert_eq!(map.formulas().count(), 1);
     }
 }

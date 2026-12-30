@@ -310,10 +310,7 @@ fn large_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, St
         }
         return Ok(as_integer_if_whole(sorted[sorted.len() - k]));
     }
-    let mut nums: Vec<f64> = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let mut nums: Vec<f64> = collect_numbers(&args[0], cells)?;
     let k = order_statistic_index(k);
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
@@ -337,10 +334,7 @@ fn small_of(args: &[FormulaExpr], cells: &CellMap, k: f64) -> Result<Variant, St
         }
         return Ok(as_integer_if_whole(sorted[k - 1]));
     }
-    let mut nums: Vec<f64> = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let mut nums: Vec<f64> = collect_numbers(&args[0], cells)?;
     let k = order_statistic_index(k);
     if k == 0 || k > nums.len() {
         return Ok(Variant::Error(ExcelError::Num));
@@ -475,10 +469,7 @@ pub(super) fn func_percentile(args: &[FormulaExpr], cells: &CellMap) -> Result<V
     if args.len() != 2 {
         return Err("PERCENTILE requires 2 arguments".into());
     }
-    let mut nums: Vec<f64> = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let mut nums = collect_numbers(&args[0], cells)?;
     let k = to_float(&evaluate(&args[1], cells)?)?;
     if !(0.0..=1.0).contains(&k) {
         return Ok(Variant::Error(ExcelError::Num));
@@ -502,10 +493,7 @@ pub(super) fn func_percentrank(args: &[FormulaExpr], cells: &CellMap) -> Result<
     if args.len() < 2 || args.len() > 3 {
         return Err("PERCENTRANK requires 2 or 3 arguments".into());
     }
-    let nums: Vec<f64> = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let nums: Vec<f64> = collect_numbers(&args[0], cells)?;
     let x = to_float(&evaluate(&args[1], cells)?)?;
     let sig = if args.len() == 3 {
         to_float(&evaluate(&args[2], cells)?)? as usize
@@ -578,10 +566,7 @@ pub(super) fn func_percentile_exc(
     if args.len() != 2 {
         return Err("PERCENTILE.EXC requires 2 arguments".into());
     }
-    let nums = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let nums = collect_numbers(&args[0], cells)?;
     let k = to_float(&evaluate(&args[1], cells)?)?;
     percentile_value(nums, k, true)
 }
@@ -593,10 +578,7 @@ pub(super) fn func_percentrank_exc(
     if args.len() < 2 || args.len() > 3 {
         return Err("PERCENTRANK.EXC requires 2 or 3 arguments".into());
     }
-    let mut nums: Vec<f64> = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let mut nums: Vec<f64> = collect_numbers(&args[0], cells)?;
     let x = to_float(&evaluate(&args[1], cells)?)?;
     let sig = if args.len() == 3 {
         to_float(&evaluate(&args[2], cells)?)? as i32
@@ -633,10 +615,7 @@ pub(super) fn func_quartile(
     if args.len() != 2 {
         return Err("QUARTILE requires 2 arguments".into());
     }
-    let nums = collect_values(&args[0], cells)?
-        .iter()
-        .filter_map(as_f64)
-        .collect();
+    let nums = collect_numbers(&args[0], cells)?;
     // a fractional quart is truncated, as in Excel
     let quart = to_float(&evaluate(&args[1], cells)?)?.trunc();
     if !quart.is_finite() || !(0.0..=4.0).contains(&quart) {

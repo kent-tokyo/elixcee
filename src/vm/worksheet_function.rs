@@ -178,12 +178,16 @@ impl Vm {
     pub(super) fn reads_ranges(&mut self, func: &str, args: &[Expr]) -> Result<bool, String> {
         if !matches!(
             func,
-            "sum" | "average" | "min" | "max" | "count" | "counta" | "countif"
+            "sum" | "average" | "min" | "max" | "count" | "counta" | "countif" | "sumif"
         ) {
             return Ok(false);
         }
-        // CountIf's first argument has to be a range for this.
-        let ranges = if func == "countif" { 1 } else { args.len() };
+        // CountIf's and SumIf's first argument has to be a range for this.
+        let ranges = if matches!(func, "countif" | "sumif") {
+            1
+        } else {
+            args.len()
+        };
         for arg in args.iter().take(ranges) {
             if self.arg_range(arg)?.is_some() {
                 return Ok(true);

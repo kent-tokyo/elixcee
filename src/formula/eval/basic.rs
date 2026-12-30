@@ -59,14 +59,17 @@ pub(super) fn collect_direct_numeric_args(
         let is_reference = matches!(arg, FormulaExpr::Range { .. })
             || matches!(arg, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("OFFSET"));
         if is_reference {
-            let referenced = collect_values(arg, cells).map_err(|_| ExcelError::Value)?;
-            for value in &referenced {
+            let mut first_error = None;
+            for_each_collected(arg, cells, |value| {
                 if let Variant::Error(error) = value {
-                    return Err(error.clone());
+                    first_error.get_or_insert_with(|| error.clone());
+                } else if first_error.is_none() {
+                    values.extend(as_f64(value));
                 }
-                if let Some(number) = as_f64(value) {
-                    values.push(number);
-                }
+            })
+            .map_err(|_| ExcelError::Value)?;
+            if let Some(error) = first_error {
+                return Err(error);
             }
             continue;
         }
@@ -231,6 +234,15 @@ pub(super) fn func_count(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
     for arg in args {
         let is_reference = matches!(arg, FormulaExpr::Range { .. })
             || matches!(arg, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("OFFSET"));
+        if matches!(arg, FormulaExpr::Range { .. }) {
+            for_each_collected(arg, cells, |value| {
+                count += usize::from(matches!(
+                    value,
+                    Variant::Integer(_) | Variant::Float(_) | Variant::Date(_)
+                ));
+            })?;
+            continue;
+        }
         for value in if is_reference {
             collect_values(arg, cells)?
         } else {
@@ -270,6 +282,22 @@ pub(super) fn func_count(args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
 
 pub(super) fn func_counta(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let mut count = 0usize;
+    if args
+        .iter()
+        .all(|arg| matches!(arg, FormulaExpr::Range { .. }))
+    {
+        let mut seen = 0usize;
+        for arg in args {
+            for_each_collected(arg, cells, |value| {
+                seen += 1;
+                count += usize::from(!matches!(value, Variant::Empty));
+            })?;
+            if array_too_large(seen, 1) {
+                return Err(array_limit_error("function arguments"));
+            }
+        }
+        return Ok(Variant::Integer(count as i64));
+    }
     for value in collect_all(args, cells)? {
         count += match value {
             Variant::Array(values) => values
