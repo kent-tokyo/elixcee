@@ -1016,16 +1016,27 @@ impl Vm {
         }
         let mut pending: Vec<String> = self.0.xl.recalc_pending.drain().collect();
         pending.sort();
-        for sheet in pending {
-            if !self.0.xl.sheets.contains_key(&sheet) {
+        let mut timed_out = Vec::new();
+        for (index, sheet) in pending.iter().enumerate() {
+            if !self.0.xl.sheets.contains_key(sheet) {
                 continue;
             }
-            match self.with_active_sheet(&sheet, |vm| vm.recalculate_all()) {
-                Err(error) if error.starts_with("CANCELED") => return Err(error),
+            match self.with_active_sheet(sheet, |vm| vm.recalculate_all()) {
+                Err(error) if error.starts_with("CANCELED") => {
+                    // Neither this sheet nor the rest is up to date yet.
+                    self.0.xl.recalc_pending.extend(timed_out);
+                    self.0
+                        .xl
+                        .recalc_pending
+                        .extend(pending[index..].iter().cloned());
+                    return Err(error);
+                }
+                Err(error) if error.starts_with("TIMEOUT") => timed_out.push(sheet.clone()),
                 _ => {}
             }
         }
         self.0.xl.recalc_pending.clear();
+        self.0.xl.recalc_pending.extend(timed_out);
         Ok(())
     }
 

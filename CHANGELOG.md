@@ -7,6 +7,10 @@ All notable changes to this project are documented in this file, following the [
 ### Added
 - `elixcee-mcp` 0.1.12: official MCP Registry publication metadata and manual, validated publication workflow; accept `--root=<dir>` in addition to `--root <dir>` for client compatibility.
 
+### Fixed
+- Saving a text with `_x` and four hex digits directly before a control character (such as `_x0041` followed by U+0001) wrote it so that it read back as different text.
+- After a canceled or timed-out recalculation, sheets it had not finished stayed marked as up to date until the next full run.
+
 ## [1.9.0] - 2026-12-29
 
 ### Added
