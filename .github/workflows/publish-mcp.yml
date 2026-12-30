@@ -1,6 +1,6 @@
 name: Publish to MCP Registry
 
-# Pull requests validate metadata and the stdio server only. Publishing
+# Pull requests validate metadata, the stdio server and a Linux-only bundle. Publishing
 # requires a deliberate main-branch dispatch after the exact crate release.
 on:
   pull_request:
@@ -19,6 +19,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  MCPB_CLI: "@anthropic-ai/mcpb@2.1.2"
 
 jobs:
   verify:
@@ -41,6 +44,15 @@ jobs:
         run: |
           cargo build --locked -p elixcee-mcp --bin elixcee-mcp
           python scripts/check-mcp-registry.py --binary target/debug/elixcee-mcp
+      - name: Pack a bundle and start it using its manifest
+        run: |
+          mkdir -p bundle/server
+          cp crates/elixcee-mcp/mcpb/manifest.json LICENSE LICENSE-APACHE-2.0 THIRD_PARTY_NOTICES.md bundle/
+          cp target/debug/elixcee-mcp bundle/server/elixcee-mcp-linux
+          npx --yes "$MCPB_CLI" validate bundle/manifest.json
+          npx --yes "$MCPB_CLI" pack bundle elixcee-mcp.mcpb
+          npx --yes "$MCPB_CLI" unpack elixcee-mcp.mcpb unpacked
+          python scripts/check-mcp-registry.py --bundle unpacked --server-json elixcee-mcp.mcpb server.json
 
   verify-release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'kent-tokyo/elixcee'
@@ -63,9 +75,108 @@ jobs:
           cargo install elixcee-mcp --locked --version "=$version" --root "$RUNNER_TEMP/elixcee-install"
           python scripts/check-mcp-registry.py --binary "$RUNNER_TEMP/elixcee-install/bin/elixcee-mcp"
 
+  build:
+    needs: verify-release
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            file: elixcee-mcp-windows.exe
+          - os: ubuntu-latest
+            file: elixcee-mcp-linux
+          - os: macos-latest
+            file: elixcee-mcp-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir out
+          build() { cargo build --locked --release -p elixcee-mcp --features legacy-formats "$@"; }
+          case "$RUNNER_OS" in
+            macOS)
+              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              build --target aarch64-apple-darwin
+              build --target x86_64-apple-darwin
+              lipo -create -output "out/${{ matrix.file }}" \
+                target/{aarch64,x86_64}-apple-darwin/release/elixcee-mcp
+              codesign --verify "out/${{ matrix.file }}" || codesign --force --sign - "out/${{ matrix.file }}"
+              ;;
+            Windows) build; cp target/release/elixcee-mcp.exe "out/${{ matrix.file }}" ;;
+            *) build; cp target/release/elixcee-mcp "out/${{ matrix.file }}" ;;
+          esac
+      - name: Start it
+        shell: bash
+        run: |
+          python -m pip install jsonschema==4.23.0
+          python scripts/check-mcp-registry.py --binary "out/${{ matrix.file }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-${{ matrix.file }}
+          path: out/*
+          if-no-files-found: error
+
+  # One bundle for every platform, on its own release. A rerun keeps the
+  # bundle already released: its hash may be in the registry by then.
+  release-bundle:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcp-*
+          merge-multiple: true
+          path: bundle/server
+      - name: Pack the bundle and start it using its manifest
+        run: |
+          set -euo pipefail
+          python -m pip install jsonschema==4.23.0
+          cp crates/elixcee-mcp/mcpb/manifest.json LICENSE LICENSE-APACHE-2.0 THIRD_PARTY_NOTICES.md bundle/
+          chmod +x bundle/server/*
+          test "$(ls bundle/server | wc -l)" = 3
+          npx --yes "$MCPB_CLI" validate bundle/manifest.json
+          npx --yes "$MCPB_CLI" pack bundle elixcee-mcp.mcpb
+          npx --yes "$MCPB_CLI" unpack elixcee-mcp.mcpb unpacked
+          python scripts/check-mcp-registry.py --bundle unpacked
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: elixcee-mcp.mcpb
+      - name: Create the release unless it exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version crates/elixcee-mcp/server.json)"
+          if gh release view "mcp-v$version" >/dev/null 2>&1; then
+            echo "mcp-v$version is already released, keeping it"
+            exit 0
+          fi
+          gh release create "mcp-v$version" elixcee-mcp.mcpb \
+            --target "$GITHUB_SHA" --latest=false --title "elixcee-mcp $version" \
+            --notes "MCP server for elixcee. Open \`elixcee-mcp.mcpb\` with Claude Desktop or another client that supports MCP Bundles: no Rust needed. It contains servers for macOS (Apple silicon and Intel), Windows x64 and Linux x64. See the [README](https://github.com/kent-tokyo/elixcee/tree/main/crates/elixcee-mcp)."
+
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'kent-tokyo/elixcee'
-    needs: [verify, verify-release]
+    needs: [verify, verify-release, release-bundle]
     runs-on: ubuntu-latest
     # Administrators may protect this environment with a required reviewer.
     environment: mcp-registry-publish
@@ -96,6 +207,19 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "$archive"
           tar xzf "$archive" mcp-publisher
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Add the released bundle to the server manifest
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version crates/elixcee-mcp/server.json)"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/elixcee-mcp.mcpb" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/mcp-v$version/elixcee-mcp.mcpb"
+          python -m pip install jsonschema==4.23.0
+          python scripts/check-mcp-registry.py --server-json \
+            "$RUNNER_TEMP/elixcee-mcp.mcpb" crates/elixcee-mcp/server.json
+          cat crates/elixcee-mcp/server.json
       - name: Publish server manifest
         working-directory: crates/elixcee-mcp
         run: |

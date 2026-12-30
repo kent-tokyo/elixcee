@@ -15,7 +15,7 @@ on:
     # Workflow names, as in each file's `name:`. In the release workflows the
     # steps that need every build (checksums, PyPI upload) are skipped when a
     # build is lost, and the rerun runs them.
-    workflows: [CI, Release CLI binaries, Build and Publish to PyPI]
+    workflows: [CI, Release CLI binaries, Build and Publish to PyPI, Publish to MCP Registry]
     types: [completed]
 
 permissions:

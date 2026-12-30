@@ -12,6 +12,16 @@ It speaks MCP over stdio and is a single native binary.
 
 ## Install
 
+**Without Rust:** download `elixcee-mcp.mcpb` from the newest
+[`mcp-v…` release](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)
+and open it with Claude Desktop or another client that supports
+[MCP Bundles](https://github.com/modelcontextprotocol/mcpb). It asks for the
+folder with your workbooks. Saving is off until you turn off "Read only". The
+bundle holds servers for macOS (Apple silicon and Intel), Windows x64 and
+Linux x64; they are not code-signed.
+
+**With Rust:**
+
 ```bash
 cargo install elixcee-mcp
 # with legacy .xls input as well:
@@ -51,13 +61,15 @@ the client manually without `--read-only`.
 
 ## Maintainers: MCP Registry publication
 
-Keep `server.json` version and package version in sync with this crate's
+Keep the versions in `server.json` and `mcpb/manifest.json` in sync with this crate's
 Cargo.toml (not the root `elixcee` crate). Publish the exact `elixcee-mcp`
 version to crates.io using the existing manual crates.io workflow first.
 Then run **Publish to MCP Registry** from `main` with `publish` enabled.
 The workflow defaults to validation only; it checks the released package's
 rendered README for the ownership marker and smoke-tests an exact-version
-Cargo installation before the separate OIDC publish job.
+Cargo installation. It then builds the MCP Bundle, publishes it as the GitHub
+Release `mcp-v<version>`, adds its URL and SHA-256 to the registry entry, and
+publishes that entry in the separate OIDC job.
 
 ## Tools
 
@@ -100,7 +112,7 @@ as `#DIV/0!`; empty cells as `null`.
 
 ```text
 --root <dir>         Folder the server may read and write (repeatable; --root=<dir> also works)
---read-only          Do not offer save_workbook
+--read-only          Do not offer save_workbook (--read-only=true / --read-only=false also work)
 --max-cells <n>      Most cells one read_range / write_range call may touch (default 10000)
 --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000)
 --max-workbooks <n>  Most workbooks open at once (default 16)

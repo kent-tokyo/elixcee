@@ -1,0 +1,56 @@
+{
+  "manifest_version": "0.3",
+  "name": "elixcee",
+  "display_name": "elixcee Excel workbooks",
+  "version": "0.1.13",
+  "description": "Read, edit and recalculate Excel workbooks and run VBA, without Microsoft Excel.",
+  "long_description": "Opens .xlsx, .xlsm, .xls, .xlsb, .ods, .csv and other workbooks from one folder you choose, reads and writes cells and formulas, recalculates, and checks or runs VBA in a sandbox. Everything runs on your computer. Saving is off until you turn off \"Read only\".",
+  "author": {
+    "name": "kent-tokyo",
+    "url": "https://github.com/kent-tokyo"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kent-tokyo/elixcee"
+  },
+  "homepage": "https://github.com/kent-tokyo/elixcee",
+  "documentation": "https://github.com/kent-tokyo/elixcee/tree/main/crates/elixcee-mcp",
+  "support": "https://github.com/kent-tokyo/elixcee/issues",
+  "license": "MIT",
+  "keywords": ["excel", "xlsx", "vba", "spreadsheet"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/elixcee-mcp-macos",
+    "mcp_config": {
+      "command": "${__dirname}/server/elixcee-mcp-macos",
+      "args": ["--root=${user_config.root}", "--read-only=${user_config.read_only}"],
+      "platform_overrides": {
+        "win32": {
+          "command": "${__dirname}/server/elixcee-mcp-windows.exe"
+        },
+        "linux": {
+          "command": "${__dirname}/server/elixcee-mcp-linux"
+        }
+      }
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  },
+  "tools_generated": true,
+  "user_config": {
+    "root": {
+      "type": "directory",
+      "title": "Workbook folder",
+      "description": "The only folder elixcee may read from and save to. Choose one that holds just the workbooks you want to share.",
+      "required": true
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read only",
+      "description": "When on, workbooks can be edited in memory but not saved. Turn off to allow saving; existing files are replaced only when asked.",
+      "required": false,
+      "default": true
+    }
+  }
+}
