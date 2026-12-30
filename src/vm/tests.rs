@@ -16618,3 +16618,50 @@ fn a_canceled_recalculation_is_finished_by_the_next_read() {
         assert_eq!(vm.get_cell(1, 2).to_string(), "10", "{sheet}");
     }
 }
+
+#[test]
+fn row_delete_and_insert_loops_keep_formulas_pointing_at_their_cells() {
+    let vm = run(r#"
+Sub mysub()
+    Dim i As Long
+    For i = 1 To 6
+        Cells(i, 1).Value = i
+    Next i
+    Rows(2).Delete
+    Range("B1").Formula = "=A5"
+    Rows(2).Delete
+    Rows(1).Insert
+    Calculate
+End Sub
+"#);
+    assert_eq!(
+        vm.get_cell(2, 2),
+        Variant::Integer(6),
+        "the formula moved down with its row and follows the cell holding 6"
+    );
+}
+
+#[test]
+fn worksheet_functions_read_the_range_itself() {
+    let vm = run(r#"
+Sub mysub()
+    Range("A1").Value = "a"
+    Range("A2").Value = "b"
+    Range("A3").Value = "a"
+    Range("B1").Value = 1
+    Range("B2").Value = 2
+    Range("B3").Value = 3
+    Range("D1").Value = WorksheetFunction.SumIf(Range("A1:A3"), "a", Range("B1:B3"))
+    Range("D2").Value = WorksheetFunction.SumIf(Range("A1:A3"), "a", Range("B1"))
+    Range("D3").Value = WorksheetFunction.SumIf(Range("B1:B3"), ">1")
+    Range("D4").Value = WorksheetFunction.CountA(Range("A1:B4"))
+    Range("D5").Value = WorksheetFunction.Count(Range("A1:B4"))
+End Sub
+"#);
+    let got: Vec<Variant> = (1..=5).map(|row| vm.get_cell(row, 4)).collect();
+    assert_eq!(
+        got,
+        [4, 4, 5, 6, 3].map(Variant::Integer),
+        "SumIf sizes a short sum range from its first cell, as Excel does"
+    );
+}
