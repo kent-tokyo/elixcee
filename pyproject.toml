@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "elixcee"
 version = "1.9.0"
-description = "Headless Excel workbook automation with formula calculation, editing, and VBA execution"
+description = "Run Excel VBA macros, recalculate formulas and edit xlsx/xlsm without Microsoft Excel (headless, Linux/macOS/Windows)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -18,6 +18,13 @@ keywords = [
     "spreadsheet",
     "static-analysis",
     "testing",
+    "headless",
+    "without-excel",
+    "formula",
+    "recalculation",
+    "openpyxl",
+    "xlsm",
+    "mcp",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -32,7 +39,7 @@ classifiers = [
 parquet = ["pyarrow>=14"]
 
 [project.urls]
-Homepage = "https://github.com/kent-tokyo/elixcee"
+Homepage = "https://kent-tokyo.github.io/elixcee/"
 Documentation = "https://github.com/kent-tokyo/elixcee/tree/v1.9.0/docs"
 Repository = "https://github.com/kent-tokyo/elixcee"
 Issues = "https://github.com/kent-tokyo/elixcee/issues"
