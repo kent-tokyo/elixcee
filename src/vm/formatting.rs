@@ -182,7 +182,7 @@ impl Vm {
     }
 
     /// The effective style of one cell: loaded `styles.xml` plus pending edits.
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    #[cfg(feature = "python")]
     pub(crate) fn cell_format(&mut self, sheet: &str, row: u32, col: u32) -> CellFormat {
         self.ensure_loaded_formats();
         self.effective_format(sheet, row, col)

@@ -398,7 +398,11 @@ rem SendKeys in a remark\r\n"
         assert!(codes.contains(&code), "{code}: {codes:?}");
     }
     for item in &report.items {
-        assert!(!elixcee::report::fix_hint(item.code).is_empty(), "{}", item.code);
+        assert!(
+            !elixcee::report::fix_hint(item.code).is_empty(),
+            "{}",
+            item.code
+        );
     }
     let text = report.to_plain_text();
     assert!(text.contains("fix: "), "{text}");

@@ -1,0 +1,8 @@
+0: OK $A$2 | $A$3
+1: OK shifted
+2: ERR Sheet 'nosuch' not found []
+3: ERR Sheet index 9 not found []
+4: OK True25565280-4108-4160True2
+5: OK 2 | 0
+6: OK 7
+7: OK 2.5
