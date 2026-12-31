@@ -244,6 +244,19 @@ fn decompress(data: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "legacy-formats")]
+    #[test]
+    fn module_text_is_decoded_with_the_projects_code_page() {
+        for codepage in [
+            874, 932, 936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 10000,
+        ] {
+            let (text, _) = decode(b"Sub A\xc0()", codepage);
+            assert!(text.starts_with("Sub A"), "{codepage}: {text}");
+        }
+        assert_eq!(decode("é".as_bytes(), 65001), ("é".to_string(), false));
+        assert!(decode(b"\xff", 12345).1);
+    }
+
     #[test]
     fn decompresses_the_specification_examples() {
         // [MS-OVBA] 3.2.1, no compression possible.

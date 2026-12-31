@@ -174,7 +174,7 @@ impl Vm {
         self.0.xl.workbook_date1904
     }
 
-    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    #[cfg(feature = "python")]
     pub(crate) fn set_workbook_date1904(&mut self, value: bool) {
         self.0.xl.workbook_date1904 = value;
     }
@@ -183,7 +183,7 @@ impl Vm {
     /// names that the workbook formula engine can evaluate today. Qualified,
     /// dynamic, table, and external references remain available through
     /// `defined_names()` but are not silently converted into a wrong address.
-    #[allow(dead_code)]
+    #[cfg(feature = "python")]
     pub(crate) fn load_simple_defined_names(&mut self, path: &str) -> Result<(), String> {
         self.0.xl.loaded_named_ranges.clear();
         self.0.xl.scoped_named_ranges.clear();

@@ -1,0 +1,24 @@
+0: ERR 's' expects 1 argument(s), got 2 []
+1: ERR 'f' expects 1 argument(s), got 2 []
+2: ERR 's' expects 2 argument(s), got 1 []
+3: ERR Application.Run requires a macro name []
+4: ERR Sub/Function 'nothing' not found []
+5: OK 1
+6: ERR Subscript out of range []
+7: ERR 'x' is not an array []
+8: OK 11
+9: OK 5 | after
+10: OK handled | resumed
+11: OK 1
+12: OK 9
+13: ERR GoTo: label 'nowhere' not found []
+14: ERR Resume: label 'nowhere' not found []
+15: ERR Class member 'missing' not found []
+16: ERR Object variable or With block variable not set []
+17: ERR 'bump' expects 1 argument(s), got 2 []
+18: ERR Object field 'child' requires Set []
+19: ERR Property 'Get nosuch' not found []
+20: ERR Property 'Get nosuch' not found []
+21: OK p
+22: ERR Cell row must be a positive integer, got 0 []
+23: ERR Sort has no default value []

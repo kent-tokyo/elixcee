@@ -315,3 +315,226 @@ fn a_folder_is_reported_past_unreadable_files() {
     assert!(!html.contains("<name>"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Copy `path` with extra zip parts, each holding a few bytes.
+fn add_parts(path: &Path, names: &[&str]) {
+    let copy = path.with_extension("tmp2");
+    let mut source = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&copy).unwrap());
+    for i in 0..source.len() {
+        out.raw_copy_file(source.by_index_raw(i).unwrap()).unwrap();
+    }
+    for name in names {
+        out.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(b"<x/>").unwrap();
+    }
+    out.finish().unwrap();
+    std::fs::rename(copy, path).unwrap();
+}
+
+#[test]
+fn every_kind_of_obstacle_has_a_finding_and_a_hint() {
+    let calls: String = (0..12)
+        .map(|_| "  SendKeys \"a\"\r\n".to_string())
+        .collect();
+    let main = format!(
+        "Attribute VB_Name = \"Module1\"\r\n\
+Private Declare PtrSafe Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\r\n\
+Sub Main()\r\n\
+  Dim a As New Outlook.Application\r\n\
+  Set b = New ADODB.Connection\r\n\
+  Application.OnTime Now, \"Main\"\r\n\
+  Open \"x.txt\" For Input As #1\r\n\
+  Close #1\r\n\
+  NoSuchProcedure 1\r\n\
+{calls}End Sub\r\n\
+Sub Workbook_Open()\r\nEnd Sub\r\n\
+rem SendKeys in a remark\r\n"
+    );
+    let broken = "Attribute VB_Name = \"Module2\"\r\nSub Broken()\r\n  If Then\r\nEnd Sub\r\n";
+    let class = "Attribute VB_Name = \"Class1\"\r\nPublic X As Long\r\nSub Bump()\r\n  X = X + 1\r\nEnd Sub\r\n";
+    let vba = vba_project(&[
+        ("Module1", "Module", &main),
+        ("Module2", "Module", broken),
+        ("Class1", "Class", class),
+    ]);
+    let path = workbook(
+        "all-findings",
+        "=WEBSERVICE(\"u\")+LET(x,1,x)+(-ABS(1))",
+        Some(&vba),
+    );
+    edit_sheet(&path, "</row>", "<c r=\"B1\"><f>[1]Sheet1!A1</f></c></row>");
+    add_parts(
+        &path,
+        &[
+            "xl/activeX/activeX1.xml",
+            "xl/macrosheets/sheet1.xml",
+            "xl/ctrlProps/ctrlProp1.xml",
+            "xl/pivotTables/pivotTable1.xml",
+            "xl/externalLinks/externalLink1.xml",
+            "xl/connections.xml",
+            "xl/model/item.data",
+            "customUI/customUI14.xml",
+        ],
+    );
+    let report = migration_report(path.to_str().unwrap()).unwrap();
+    let codes: Vec<&str> = report.items.iter().map(|item| item.code).collect();
+    for code in [
+        "native_api",
+        "external_object",
+        "send_keys",
+        "activex",
+        "excel4_macros",
+        "form_controls",
+        "pivot_tables",
+        "external_links",
+        "data_connections",
+        "data_model",
+        "custom_ribbon",
+        "vba_parse_error",
+        "external_reference",
+    ] {
+        assert!(codes.contains(&code), "{code}: {codes:?}");
+    }
+    for item in &report.items {
+        assert!(
+            !elixcee::report::fix_hint(item.code).is_empty(),
+            "{}",
+            item.code
+        );
+    }
+    let text = report.to_plain_text();
+    assert!(text.contains("fix: "), "{text}");
+    assert!(text.contains("(+"), "{text}");
+    let html = to_html(&[elixcee::report::Entry {
+        path: "book.xlsm".into(),
+        outcome: assess(path.to_str().unwrap(), None),
+    }]);
+    assert!(html.contains("and 2 more"), "{html}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn fix_hints_cover_the_codes_the_report_can_give() {
+    for code in [
+        "vba_unreadable",
+        "interactive_call",
+        "unknown_call",
+        "scheduled_call",
+        "file_access",
+        "vba_error",
+        "event_handler",
+        "text_not_decoded",
+        "vba_function_in_formula",
+        "unsupported_function",
+        "formula_not_parsed",
+        "result_mismatch",
+        "recalc_failed",
+        "macro_failed",
+        "macro_skipped",
+        "userform",
+    ] {
+        assert!(!elixcee::report::fix_hint(code).is_empty(), "{code}");
+    }
+    assert!(elixcee::report::fix_hint("unknown").is_empty());
+}
+
+#[test]
+fn verification_is_shown_in_text_and_html() {
+    let main = "Attribute VB_Name = \"Module1\"\r\nSub Skips()\r\n  On Error Resume Next\r\n  Application.StatusBar = \"x\"\r\nEnd Sub\r\nSub Bad()\r\n  Err.Raise 5\r\nEnd Sub\r\n";
+    let vba = vba_project(&[("Module1", "Module", main)]);
+    let path = workbook("html-verify", "=SUM(1,2)", Some(&vba));
+    edit_sheet(&path, "<v>3</v>", "<v>4</v>");
+    let options = VerifyOptions {
+        macros: vec!["Skips".to_string(), "Bad".to_string()],
+        ..Default::default()
+    };
+    let checked = assess(path.to_str().unwrap(), Some(&options)).unwrap();
+    let text = checked.to_plain_text();
+    assert!(text.contains("verification: 1 formulas compared"), "{text}");
+    assert!(text.contains("Excel 4, elixcee 3"), "{text}");
+    assert!(text.contains("macro Bad:"), "{text}");
+    assert!(text.contains("macro Skips: ran"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&checked.to_json()).unwrap();
+    assert_eq!(json["verification"]["macros"][1]["name"], "Bad");
+    let entries = [elixcee::report::Entry {
+        path: "book.xlsm".into(),
+        outcome: Ok(checked),
+    }];
+    let html = to_html(&entries);
+    assert!(html.contains("<th>Excel</th>"), "{html}");
+    assert!(html.contains("Macro Skips: ran to the end"), "{html}");
+    let folder = elixcee::report::directory_text(&entries);
+    assert!(folder.contains("1 workbooks"), "{folder}");
+    assert!(folder.contains("result_mismatch"), "{folder}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn the_cli_reports_files_and_folders() {
+    let cli = env!("CARGO_BIN_EXE_elixcee");
+    let dir = std::env::temp_dir().join(format!("elixcee-report-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = workbook("cli", "=SUM(1,2)", None);
+    std::fs::rename(good, dir.join("good.xlsm")).unwrap();
+    let good = dir.join("good.xlsm");
+    let good = good.to_str().unwrap();
+    let html = dir.join("out.html");
+    let html = html.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(cli)
+            .arg("report")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, out, _) = run(&[good]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("ready"), "{out}");
+    let (code, out, _) = run(&[
+        good,
+        "--json",
+        "--verify",
+        "--formula-locale",
+        "en-US",
+        "--timeout-seconds",
+        "30",
+        "--html",
+        html,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("\"verdict\""), "{out}");
+    assert!(std::fs::read_to_string(html).unwrap().contains("<html"));
+    let (code, out, _) = run(&[dir.to_str().unwrap(), "--directory"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("1 workbooks"), "{out}");
+    let (_, out, _) = run(&[dir.to_str().unwrap(), "--directory", "--json"]);
+    assert!(out.contains("\"summary\""), "{out}");
+    let (code, out, _) = run(&["/no/such/file.xlsx", "--json"]);
+    assert_eq!(code, Some(2));
+    assert!(out.contains("\"ok\":false"), "{out}");
+    let (code, _, err) = run(&["/no/such/file.xlsx"]);
+    assert_eq!(code, Some(2));
+    assert!(err.starts_with("error:"), "{err}");
+    for bad in [
+        &["--bogus"][..],
+        &[],
+        &[good, good],
+        &[good, "--macro", "x", "--directory"],
+        &[good, "--formula-locale"],
+        &[good, "--formula-locale", "xx"],
+        &[good, "--timeout-seconds", "abc"],
+        &[good, "--html", "out.txt"],
+        &[good, "--html", "/no/such/dir/out.html"],
+    ] {
+        let (code, _, err) = run(bad);
+        assert_ne!(code, Some(0), "{bad:?}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

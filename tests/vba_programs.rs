@@ -60,4 +60,6 @@ macro_rules! areas {
     )*};
 }
 
-areas!(calls, classes, members, objects, sheetcopy, values);
+areas!(
+    arrayargs, calls, failures, classes, members, objects, sheetcopy, values, sheets
+);
