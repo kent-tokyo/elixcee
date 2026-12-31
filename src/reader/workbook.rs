@@ -1149,3 +1149,27 @@ pub(crate) fn xlsx_non_worksheet_sheet_rels(xml: &str) -> HashSet<String> {
     }
     ids
 }
+
+#[cfg(test)]
+mod rich_string_tests {
+    use super::inline_rich_strings;
+
+    #[test]
+    fn only_rich_inline_cells_are_kept() {
+        let rich = "<is><r><rPr><b/></rPr><t>x</t></r></is>";
+        let xml = format!(
+            "<c r=\"A1\"/><c r=\"B1\" t=\"inlineStr\"><is><t>p</t></is></c>\
+             <c r=\"C1\" t=\"str\"><v>inlineStr</v></c>\
+             <c r=\"D1\" x=\"inlineStr\">{rich}</c>\
+             <c r=\"E1\" t=\"inlineStr\"><rPr/></c>\
+             <c t=\"inlineStr\">{rich}</c><c r='F2' t='inlineStr'>{rich}</c>"
+        );
+        let found = inline_rich_strings(&xml);
+        assert_eq!(found.len(), 1);
+        assert!(found[&(2, 6)].starts_with("\0<si><r>"));
+        assert!(inline_rich_strings("<c t=\"inlineStr\"></c>").is_empty());
+        for cut in ["<c <rPr inlineStr", "<c t=\"inlineStr\"><rPr"] {
+            assert!(inline_rich_strings(cut).is_empty(), "{cut}");
+        }
+    }
+}

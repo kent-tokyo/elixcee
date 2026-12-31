@@ -1401,3 +1401,25 @@ pub fn flat_all(vals: &[Variant]) -> Vec<Variant> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod cell_input_tests {
+    use super::*;
+
+    #[test]
+    fn text_typed_into_a_cell_is_converted() {
+        let locale = formula::FormulaLocale::default();
+        let today = 45000; // 2023-03-15
+        let input = |text| excel_cell_input(text, locale, today);
+        assert!(matches!(input("'12"), Variant::Str(s) if &*s == "12"));
+        assert!(matches!(input(" TRUE "), Variant::Boolean(true)));
+        assert!(matches!(input("false"), Variant::Boolean(false)));
+        assert!(matches!(input("50%"), Variant::Float(n) if n == 0.5));
+        assert!(matches!(input("12"), Variant::Float(n) if n == 12.0));
+        assert!(matches!(input("2024/1/2"), Variant::Date(45293)));
+        assert!(matches!(input("3/15"), Variant::Date(45000)));
+        assert!(matches!(input("2024-01-02 12:00"), Variant::Float(_)));
+        assert!(matches!(input("a-b"), Variant::Str(s) if &*s == "a-b"));
+        assert!(matches!(input("hello"), Variant::Str(_)));
+    }
+}
