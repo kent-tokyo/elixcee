@@ -75,6 +75,9 @@ struct Parser {
     host_mode: bool,
     /// `ElseIf` rungs open in the current ladder.
     elseifs: usize,
+    /// Inside `With WorksheetFunction`, where `.Sum(a)` calls a worksheet
+    /// function.
+    with_worksheet_function: bool,
     /// Set once a limit is hit. Every later step fails at once, so that
     /// backtracking cannot retry its way through the input again.
     too_complex: Option<String>,
@@ -98,6 +101,7 @@ impl Parser {
             operators: 0,
             steps_left,
             elseifs: 0,
+            with_worksheet_function: false,
             host_mode: false,
             too_complex: None,
         }

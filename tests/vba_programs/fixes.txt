@@ -1,0 +1,4 @@
+0: OK 7 22 -2 -0.5 3 1 | 131 3 | 3 3
+1: OK 8 3.14 | ab | 123x
+2: ERR Subscript out of range [3 9 0 2 | x|| | 6]
+3: OK z4z | w5

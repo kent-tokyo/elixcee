@@ -670,6 +670,8 @@ impl Vm {
             }
             ObjectRef::Nothing => Err(OBJECT_NOT_SET.to_string()),
             ObjectRef::Dictionary(id) => self.dictionary_property(id, member),
+            // `c.Item(1).Name`: an object held by a Collection.
+            ObjectRef::Class(id) if args.is_empty() => self.class_member_value(id, member),
             _ => Err(format!("Object property '{}' is not implemented", member)),
         }
     }

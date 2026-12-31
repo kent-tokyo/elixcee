@@ -339,6 +339,18 @@ impl<X: Backend> Engine<X> {
                 args,
                 value,
             } => {
+                // `q.inner(1) = 3`: an array field of a Type variable.
+                if let ObjectTarget::Variable(var) = target
+                    && self.record_array_field(var, member).is_some()
+                {
+                    let indices = self.eval_array_indices(args)?;
+                    let value = self.eval_expr(value)?;
+                    self.check_variant_budget(&value)?;
+                    let array = self.record_array_field(var, member).expect("checked above");
+                    let index = array.linear_index(&indices)?;
+                    array.elements[index] = value;
+                    return Ok(());
+                }
                 let reference = self.object_target_ref(target)?;
                 if let Some(ObjectRef::Dictionary(id)) = reference
                     && member == "item"
@@ -387,5 +399,22 @@ impl<X: Backend> Engine<X> {
             _ => unreachable!("not a object statement"),
         }
         Ok(())
+    }
+
+    /// The array in `field` of the Type variable `var`, if that is what
+    /// `var.field(...)` names.
+    pub(super) fn record_array_field(&mut self, var: &str, field: &str) -> Option<&mut VbaArray> {
+        let key = self.module_variable_key(var);
+        let record = match self.variables.get_mut(var) {
+            Some(value) => value,
+            None => self.vba.module_variables.get_mut(&key?)?,
+        };
+        let Variant::Record(fields) = record else {
+            return None;
+        };
+        match fields.get_mut(field) {
+            Some(Variant::VbaArray(array)) => Some(array),
+            _ => None,
+        }
     }
 }

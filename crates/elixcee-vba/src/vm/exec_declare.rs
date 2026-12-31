@@ -322,6 +322,24 @@ impl<X: Backend> Engine<X> {
                 field,
                 value,
             } => {
+                // `c(1).Name = x`: a member of an object held by a Collection.
+                if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(name)
+                    && let [index] = indices.as_slice()
+                {
+                    let index = self.eval_expr(index)?;
+                    let ObjectRef::Class(id) = self.collection_object_value(id, &index)? else {
+                        return Err(format!("Object member '{field}' requires a class instance"));
+                    };
+                    if self
+                        .class_property_for(id, field, PropertyKind::Let, None)
+                        .is_ok()
+                    {
+                        return self.call_property_let_expr(id, field, &[], value, None);
+                    }
+                    let value = self.eval_expr(value)?;
+                    self.check_variant_budget(&value)?;
+                    return self.set_class_field(id, field, value);
+                }
                 let v = self.eval_expr(value)?;
                 self.check_variant_budget(&v)?;
                 if let Some(id) = self.host_element(name, indices)? {

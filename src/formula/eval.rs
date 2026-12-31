@@ -961,7 +961,7 @@ fn eval_func(name: &str, args: &[FormulaExpr], cells: &CellMap) -> Result<Varian
         "ROUNDUP" => func_roundup(args, cells),
         "ROUNDDOWN" => func_rounddown(args, cells),
         "CONCATENATE" => func_concatenate(args, cells),
-        "CONCAT" => func_concatenate(args, cells),
+        "CONCAT" => func_concat(args, cells),
         "TEXT" => func_text(args, cells),
         "COUNTIF" => func_countif(args, cells),
         "SUMIF" => func_sumif(args, cells),

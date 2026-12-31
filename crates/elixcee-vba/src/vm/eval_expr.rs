@@ -521,6 +521,14 @@ impl<X: Backend> Engine<X> {
                 method,
                 args,
             } => {
+                // `q.inner(1)`: an array field of a Type variable.
+                if let ObjectTarget::Variable(var) = target
+                    && self.record_array_field(var, method).is_some()
+                {
+                    let indices = self.eval_array_indices(args)?;
+                    let array = self.record_array_field(var, method).expect("checked above");
+                    return array.get(&indices).cloned();
+                }
                 let reference = self.object_target_ref(target)?;
                 if let Some(id) = reference.as_ref().and_then(host_object::host_id) {
                     return self.host_value(id, method, args);
@@ -710,6 +718,16 @@ impl<X: Backend> Engine<X> {
                 if let Some(id) = self.host_element(name, indices)? {
                     return self.host_value(id, field, &[]);
                 }
+                // `c(1).Name`: a member of an object held by a Collection.
+                if let Some(ObjectRef::Collection(id)) = self.object_variable_ref(name)
+                    && let [index] = indices.as_slice()
+                {
+                    let index = self.eval_expr(index)?;
+                    return match self.collection_object_value(id, &index)? {
+                        ObjectRef::Class(id) => self.class_member_value(id, field),
+                        object => X::object_member_value(self, object, field, &[]),
+                    };
+                }
                 let first = indices.first().ok_or_else(|| {
                     format!(
                         "'{name}().{field}' is not supported: assign the result to a variable first"
@@ -735,5 +753,26 @@ impl<X: Backend> Engine<X> {
                 }
             }
         }
+    }
+
+    /// Reads a class instance's property, function or field by name.
+    #[doc(hidden)]
+    pub fn class_member_value(&mut self, id: u64, name: &str) -> Result<Variant, String> {
+        if self
+            .class_property_for(id, name, PropertyKind::Get, None)
+            .is_ok()
+        {
+            return self.call_property_get_scalar(id, name, &[], None);
+        }
+        if self.class_func_for(id, name, None).is_ok() {
+            return self.call_class_func_expr(id, name, &[], None);
+        }
+        let def = self
+            .class_field_def(id, name)
+            .cloned()
+            .ok_or_else(|| format!("Class member '{name}' not found"))?;
+        self.enforce_access(id, name, def.access)?;
+        self.class_field(id, name)
+            .ok_or_else(|| format!("Class member '{name}' not found"))
     }
 }

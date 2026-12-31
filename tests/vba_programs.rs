@@ -61,5 +61,5 @@ macro_rules! areas {
 }
 
 areas!(
-    arrayargs, calls, failures, classes, members, objects, sheetcopy, values, sheets
+    arrayargs, calls, failures, fixes, classes, members, objects, sheetcopy, values, sheets
 );

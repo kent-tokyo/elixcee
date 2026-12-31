@@ -68,7 +68,11 @@ pub fn make_record_default(
     let map: HashMap<String, Variant> = fields
         .iter()
         .map(|(name, vba_type)| {
-            let default = match vba_type.as_str() {
+            let (base, bounds) = match vba_type.split_once('[') {
+                Some((base, bounds)) => (base, Some(bounds.trim_end_matches(']'))),
+                None => (vba_type.as_str(), None),
+            };
+            let default = match base {
                 "integer" | "long" | "longlong" | "byte" => Variant::Integer(0),
                 "currency" => Variant::Currency(0),
                 "single" | "double" | "decimal" => Variant::Float(0.0),
@@ -85,10 +89,31 @@ pub fn make_record_default(
                     }
                 }
             };
+            let default = match bounds.and_then(|bounds| fixed_array(bounds, &default)) {
+                Some(array) => array,
+                None => default,
+            };
             (name.clone(), default)
         })
         .collect();
     Variant::Record(Box::new(map))
+}
+
+/// A Type's array field: `bounds` is `lower:upper` per dimension.
+fn fixed_array(bounds: &str, element: &Variant) -> Option<Variant> {
+    let bounds = bounds
+        .split(',')
+        .map(|dimension| {
+            let (lower, upper) = dimension.split_once(':')?;
+            Some(ArrayBound {
+                lower: lower.parse().ok()?,
+                upper: upper.parse().ok()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut array = VbaArray::new_zeroed(bounds).ok()?;
+    array.elements.fill(element.clone());
+    Some(Variant::VbaArray(Box::new(array)))
 }
 
 /// Recursively set a value at the path given by `fields` inside a `Variant::Record` tree.
