@@ -103,12 +103,29 @@ impl Vm {
             });
         }
         let text = format!("={}({})", func.to_uppercase(), rendered.join(","));
-        let result = match scratch {
+        let result = match &scratch {
             Some(cells) => formula::with_locale(self.0.vba.formula_locale, || {
-                formula::evaluate_formula(&formula::parse(&text)?, &cells)
+                formula::evaluate_formula(&formula::parse(&text)?, cells)
             })?,
             None => self.eval_formula_text_on(&sheet, &text)?,
         };
+        // The matrix functions give VBA a 1-based array in the shape of the
+        // result, or a 1-D one for a single row, as Excel does.
+        if matches!(func, "mmult" | "minverse" | "munit" | "transpose")
+            && let Variant::Array(values) = &result
+        {
+            let empty = CellMap::new();
+            let cells = match &scratch {
+                Some(cells) => cells,
+                None => self.0.xl.sheets.get(&sheet).unwrap_or(&empty),
+            };
+            let (rows, cols) =
+                formula::array_shape_for_expr(&formula::parse(&text)?, cells, values.len());
+            if rows.checked_mul(cols) != Some(values.len()) {
+                return Ok(result);
+            }
+            return matrix_result(values, rows as i64, cols as i64);
+        }
         match result {
             Variant::Error(error) if raise => Err(format!(
                 "Unable to get the {} property of the WorksheetFunction class ({})",
@@ -239,6 +256,24 @@ fn area_reference(area: Rect) -> String {
     } else {
         format!("{}:{}{}", start, column_letters(area.end_col), area.end_row)
     }
+}
+
+/// The row-major `values` of a matrix as a VBA array with lower bounds 1.
+fn matrix_result(values: &[Variant], rows: i64, cols: i64) -> Result<Variant, String> {
+    let bound = |upper| ArrayBound { lower: 1, upper };
+    let bounds = if rows == 1 {
+        vec![bound(cols)]
+    } else {
+        vec![bound(rows), bound(cols)]
+    };
+    let mut array = VbaArray::new_zeroed(bounds)?;
+    for (at, value) in values.iter().enumerate() {
+        let (row, col) = (at as i64 / cols + 1, at as i64 % cols + 1);
+        let index: &[i64] = if rows == 1 { &[col] } else { &[row, col] };
+        let slot = array.linear_index(index)?;
+        array.elements[slot] = value.clone();
+    }
+    Ok(Variant::VbaArray(Box::new(array)))
 }
 
 /// A VBA value written as a formula literal.

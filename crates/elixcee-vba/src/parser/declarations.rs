@@ -312,12 +312,17 @@ impl Parser {
             // Each line: FieldName As TypeName  (or blank/comment)
             if let Tok::Ident(_) = self.peek().clone() {
                 let field_name = self.consume_ident()?.to_lowercase();
-                let vba_type = if self.is_ident("as") {
+                let bounds = self.parse_type_field_bounds();
+                let mut vba_type = if self.is_ident("as") {
                     self.advance();
                     self.consume_qualified_type_name()?
                 } else {
                     "variant".into()
                 };
+                // A fixed-size array field is recorded as `long[0:2]`.
+                if let Some(bounds) = bounds {
+                    vba_type = format!("{vba_type}[{bounds}]");
+                }
                 fields.push((field_name, vba_type));
             }
             self.skip_to_eol();
@@ -330,6 +335,53 @@ impl Parser {
             fields,
             span: SourceSpan { start, end },
         })
+    }
+
+    /// The `(2)` or `(1 To 3, 0 To 1)` after a Type field's name, as
+    /// `0:2` or `1:3,0:1`. `None` (and nothing consumed) for anything but
+    /// literal bounds.
+    fn parse_type_field_bounds(&mut self) -> Option<String> {
+        if *self.peek() != Tok::LParen {
+            return None;
+        }
+        let start = self.pos;
+        self.advance();
+        let mut bounds = Vec::new();
+        loop {
+            let mut upper = self.parse_type_field_bound();
+            let mut lower = Some(0);
+            if self.is_ident("to") {
+                self.advance();
+                lower = upper;
+                upper = self.parse_type_field_bound();
+            }
+            let (Some(lower), Some(upper)) = (lower, upper) else {
+                break;
+            };
+            bounds.push(format!("{lower}:{upper}"));
+            match self.peek() {
+                Tok::Comma => self.advance(),
+                Tok::RParen => {
+                    self.advance();
+                    return Some(bounds.join(","));
+                }
+                _ => break,
+            };
+        }
+        self.pos = start;
+        None
+    }
+
+    fn parse_type_field_bound(&mut self) -> Option<i64> {
+        let negative = *self.peek() == Tok::Minus;
+        if negative {
+            self.advance();
+        }
+        let Tok::Int(n) = *self.peek() else {
+            return None;
+        };
+        self.advance();
+        Some(if negative { -n } else { n })
     }
 
     /// Consume a case-insensitive VBA type name, including a module-qualified

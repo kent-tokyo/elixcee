@@ -17,6 +17,25 @@ impl Parser {
     /// resolve against it.
     pub(super) fn parse_with(&mut self) -> Result<Stmt, String> {
         self.expect_ident("with")?;
+        // A nested `With` hides an outer `With WorksheetFunction`.
+        let outer = std::mem::take(&mut self.with_worksheet_function);
+        let stmt = self.parse_with_target();
+        self.with_worksheet_function = outer;
+        stmt
+    }
+
+    fn parse_with_target(&mut self) -> Result<Stmt, String> {
+        // `With WorksheetFunction`, `With Application.WorksheetFunction`.
+        let head = usize::from(self.is_ident("application") && *self.peek_at(1) == Tok::Dot) * 2;
+        if self.is_ident_at(head, "worksheetfunction")
+            && matches!(self.peek_at(head + 1), Tok::Newline | Tok::Colon)
+        {
+            for _ in 0..=head {
+                self.advance();
+            }
+            self.with_worksheet_function = true;
+            return self.finish_with(WithTarget::Unmodeled);
+        }
 
         // `With .CellsU("Width")`, `With pg.Shapes(1)` in a host application.
         if self

@@ -789,6 +789,21 @@ pub(super) fn func_concatenate(args: &[FormulaExpr], cells: &CellMap) -> Result<
     Ok(Variant::Str(s.into()))
 }
 
+/// CONCAT joins every item of its ranges and arrays, with nothing between.
+pub(super) fn func_concat(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
+    let mut s = String::new();
+    for value in super::operators::collect_all(args, cells)? {
+        if matches!(value, Variant::Error(_)) {
+            return Ok(value);
+        }
+        s.push_str(&to_str(&value));
+        if text_too_long(s.len()) {
+            return Ok(Variant::Error(ExcelError::Value));
+        }
+    }
+    Ok(Variant::Str(s.into()))
+}
+
 pub(super) fn func_text(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     if args.len() != 2 {
         return Err("TEXT requires 2 arguments".into());

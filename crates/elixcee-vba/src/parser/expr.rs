@@ -730,6 +730,21 @@ impl Parser {
             // needs no parser state and works at any nesting depth.
             Tok::Dot => {
                 self.advance(); // consume '.'
+                if self.with_worksheet_function {
+                    let name = self.consume_ident()?;
+                    let args = if *self.peek() == Tok::LParen {
+                        self.advance();
+                        let args = self.parse_arg_list()?;
+                        self.expect_tok(Tok::RParen)?;
+                        args
+                    } else {
+                        Vec::new()
+                    };
+                    return Ok(Expr::FuncCall {
+                        name: format!("wsf_{name}"),
+                        args,
+                    });
+                }
                 if self.is_ident("item") && *self.peek_at(1) == Tok::LParen {
                     self.advance(); // 'item'
                     self.advance(); // '('
