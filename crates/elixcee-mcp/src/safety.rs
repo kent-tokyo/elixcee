@@ -144,7 +144,10 @@ impl Server {
     }
 }
 
-fn checkpoint<'a>(checkpoints: &'a [(String, Vm)], name: &str) -> Result<&'a Vm, ToolError> {
+pub(super) fn checkpoint<'a>(
+    checkpoints: &'a [(String, Vm)],
+    name: &str,
+) -> Result<&'a Vm, ToolError> {
     checkpoints
         .iter()
         .find(|(n, _)| n == name)

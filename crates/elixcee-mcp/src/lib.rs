@@ -17,6 +17,7 @@
 //! - `save_workbook` refuses to overwrite a file unless asked, and is not
 //!   offered at all with `--read-only`.
 
+mod review;
 mod safety;
 
 use std::collections::BTreeMap;
@@ -250,6 +251,11 @@ impl Server {
             "save_workbook" if !self.config.read_only => self.save_workbook(args),
             "close_workbook" => self.close_workbook(args),
             "validate_workbook" => self.validate_workbook(args),
+            "inspect_workbook" => self.inspect_workbook(args),
+            "trace_cell" => self.trace_cell(args),
+            "audit_workbook" => self.audit_workbook(args),
+            "edit_structure" => self.edit_structure(args),
+            "verify_workbook" => self.verify_workbook(args),
             "create_checkpoint" => self.create_checkpoint(args),
             "rollback" => self.rollback(args),
             "fork_workbook" => self.fork_workbook(args),
@@ -994,6 +1000,7 @@ impl Server {
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }));
         tools.extend(safety::tool_definitions());
+        tools.extend(review::tool_definitions());
         tools
     }
 }

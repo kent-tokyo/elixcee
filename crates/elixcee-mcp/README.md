@@ -89,6 +89,11 @@ publishes that entry in the separate OIDC job.
 | `create_checkpoint` / `rollback` | Remember the workbook before editing, and return to it |
 | `fork_workbook` | Copy a workbook or checkpoint to try an alternative |
 | `diff_workbook` | What changed since a checkpoint, the file on disk or another open workbook: values, formulas, types, formats and structure, separately |
+| `inspect_workbook` | Tables, headers, totals and fill-down formulas, without reading every cell |
+| `trace_cell` | What a cell reads and what reads it |
+| `audit_workbook` | Likely formula mistakes |
+| `edit_structure` | Insert or delete rows or columns, showing the effect first and refusing risky edits unless asked |
+| `verify_workbook` | Check expected values and formulas, error values, and that nothing else changed |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such
