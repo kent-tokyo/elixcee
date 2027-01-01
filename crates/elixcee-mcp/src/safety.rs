@@ -6,6 +6,7 @@ use elixcee::reader;
 use elixcee::vm::Vm;
 use serde_json::{Map, Value, json};
 
+use super::tools::pivot::Extras;
 use super::{Server, ToolError, ToolResult, opt_str, path_string, req_str};
 
 /// Most checkpoints one workbook keeps.
@@ -42,18 +43,18 @@ impl Server {
             .workbooks
             .values()
             .flat_map(|w| &w.checkpoints)
-            .map(|(_, vm)| cell_count(vm))
+            .map(|(_, vm, _)| cell_count(vm))
             .sum();
         let name = opt_str(args, "name")?.map(str::to_string);
         let workbook = self.workbook_mut(args)?;
         let name = name.unwrap_or_else(|| {
-            let taken = |n: &String| workbook.checkpoints.iter().any(|(c, _)| c == n);
+            let taken = |n: &String| workbook.checkpoints.iter().any(|(c, ..)| c == n);
             (1..)
                 .map(|i| format!("cp{i}"))
                 .find(|n| !taken(n))
                 .unwrap_or_default()
         });
-        if workbook.checkpoints.iter().any(|(c, _)| *c == name) {
+        if workbook.checkpoints.iter().any(|(c, ..)| *c == name) {
             return Err(format!("a checkpoint named '{name}' already exists").into());
         }
         if workbook.checkpoints.len() >= MAX_CHECKPOINTS {
@@ -72,17 +73,19 @@ impl Server {
         }
         workbook
             .checkpoints
-            .push((name.clone(), workbook.vm.fork()));
-        let names: Vec<&String> = workbook.checkpoints.iter().map(|(n, _)| n).collect();
+            .push((name.clone(), workbook.vm.fork(), workbook.extras.clone()));
+        let names: Vec<&String> = workbook.checkpoints.iter().map(|(n, ..)| n).collect();
         Ok(json!({ "ok": true, "checkpoint": name, "checkpoints": names }))
     }
 
     pub(super) fn rollback(&mut self, args: &Map<String, Value>) -> ToolResult {
         let name = req_str(args, "checkpoint")?.to_string();
         let workbook = self.workbook_mut(args)?;
-        let mut restored = checkpoint(&workbook.checkpoints, &name)?.fork();
+        let (vm, extras) = checkpoint(&workbook.checkpoints, &name)?;
+        let (mut restored, extras) = (vm.fork(), extras.clone());
         let undone = diff_json(&mut restored, &mut workbook.vm, 0)?;
         workbook.vm = restored;
+        workbook.extras = extras;
         Ok(json!({ "ok": true, "checkpoint": name, "undone": undone["counts"] }))
     }
 
@@ -90,12 +93,16 @@ impl Server {
         self.ensure_capacity()?;
         let from = opt_str(args, "checkpoint")?.map(str::to_string);
         let workbook = self.workbook(args)?;
-        let vm = match &from {
-            Some(name) => checkpoint(&workbook.checkpoints, name)?.fork(),
-            None => workbook.vm.fork(),
+        let (vm, extras) = match &from {
+            Some(name) => checkpoint(&workbook.checkpoints, name)?,
+            None => (&workbook.vm, &workbook.extras),
         };
+        let (vm, extras) = (vm.fork(), extras.clone());
         let path = workbook.path.clone();
         let id = self.insert(vm, path);
+        if let Some(copy) = self.workbooks.get_mut(&id) {
+            copy.extras = extras;
+        }
         Ok(self.describe(&id))
     }
 
@@ -108,7 +115,7 @@ impl Server {
                 return Err("give checkpoint or other_workbook_id, not both".into());
             }
             (Some(name), None) => (
-                checkpoint(&workbook.checkpoints, name)?.fork(),
+                checkpoint(&workbook.checkpoints, name)?.0.fork(),
                 format!("checkpoint {name}"),
             ),
             (None, Some(id)) => (
@@ -145,15 +152,15 @@ impl Server {
 }
 
 pub(super) fn checkpoint<'a>(
-    checkpoints: &'a [(String, Vm)],
+    checkpoints: &'a [(String, Vm, Extras)],
     name: &str,
-) -> Result<&'a Vm, ToolError> {
+) -> Result<(&'a Vm, &'a Extras), ToolError> {
     checkpoints
         .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, vm)| vm)
+        .find(|(n, ..)| n == name)
+        .map(|(_, vm, extras)| (vm, extras))
         .ok_or_else(|| {
-            let names: Vec<&str> = checkpoints.iter().map(|(n, _)| n.as_str()).collect();
+            let names: Vec<&str> = checkpoints.iter().map(|(n, ..)| n.as_str()).collect();
             format!(
                 "no checkpoint '{name}' (there are: {})",
                 if names.is_empty() {

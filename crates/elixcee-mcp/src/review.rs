@@ -115,6 +115,13 @@ impl Server {
                 detail: Some(json!({ "impact": impact })),
             });
         }
+        if !workbook.extras.is_empty() {
+            return Err(
+                "save the workbook first: its new PivotTables and sparklines would not move \
+                 with this edit"
+                    .into(),
+            );
+        }
         let key = workbook.vm.resolve_sheet_key(sheet)?;
         let mut draft = workbook.vm.fork();
         change.apply(&mut draft, &key)?;
@@ -201,7 +208,7 @@ impl Server {
                     Ok((vm.resolve_sheet_key(sheet.as_deref())?, bounds))
                 })
                 .collect::<Result<Vec<_>, ToolError>>()?;
-            let mut before = safety::checkpoint(&workbook.checkpoints, name)?.fork();
+            let mut before = safety::checkpoint(&workbook.checkpoints, name)?.0.fork();
             let mut after = vm.fork();
             let report = analysis::diff(&mut before, &mut after);
             if report.total() > MAX_VERIFY_CHANGES {

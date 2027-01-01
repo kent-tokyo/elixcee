@@ -20,6 +20,14 @@ folder with your workbooks. Saving is off until you turn off "Read only". The
 bundle holds servers for macOS (Apple silicon and Intel), Windows x64 and
 Linux x64; they are not code-signed.
 
+**With uv or pip** (from the first PyPI release of `elixcee-mcp`; no Rust
+needed):
+
+```bash
+uvx elixcee-mcp --root ~/Documents/Spreadsheets
+# or: pip install elixcee-mcp
+```
+
 **With Rust:**
 
 ```bash
@@ -51,6 +59,29 @@ claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
   }
 }
 ```
+
+**Codex CLI**
+
+```bash
+codex mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+**VS Code** (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "elixcee": {
+      "type": "stdio",
+      "command": "elixcee-mcp",
+      "args": ["--root", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+**Cursor** (`~/.cursor/mcp.json`) takes the same `mcpServers` block as Claude
+Desktop.
 
 Other MCP clients use the same command and arguments. The MCP Registry
 manifest installs `elixcee-mcp` from crates.io and launches it with a required
@@ -95,6 +126,23 @@ publishes that entry in the separate OIDC job.
 | `audit_workbook` | Likely formula mistakes |
 | `edit_structure` | Insert or delete rows or columns, showing the effect first and refusing risky edits unless asked |
 | `verify_workbook` | Check expected values and formulas, error values, and that nothing else changed |
+| `manage_sheets` | Add, rename, copy, delete, move, hide or show sheets; tab colors |
+| `format_range` | Fonts, fill, borders, alignment, number formats, cell protection, merge and unmerge |
+| `set_sheet_layout` | Column widths, row heights, hidden rows and columns, frozen panes, autofilter, view, page setup, sheet protection |
+| `edit_range` | Clear, copy, move or sort a block; formula references adjust as in Excel |
+| `find_cells` | Find text in values or formulas, and replace it |
+| `add_rule` | Data validation (drop-down lists, limits) and conditional formats |
+| `set_table` | Turn a range into an Excel table |
+| `set_name` | Add or remove defined names |
+| `set_note` | Cell comments and hyperlinks (http, https, mailto or in-workbook) |
+| `add_chart` | Column, bar, line, area, pie, doughnut, scatter, radar and bubble charts |
+| `insert_image` | Put a PNG, JPEG or GIF from an allowed folder into a sheet |
+| `read_images` | Show the assistant the pictures in the workbook file, with their sheet and cell |
+| `read_vba` | Read the VBA modules stored in the file |
+| `summarize_range` | Filter, group and total a table, returning only the result |
+| `goal_seek` | Find the input that makes a formula reach a target |
+| `create_pivot_table` | PivotTable with one row field and up to 16 totals; added on save to `.xlsx`/`.xlsm`, refreshed by Excel on open |
+| `add_sparklines` | Line, column or win/loss sparklines, added on save |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such
@@ -111,6 +159,10 @@ as `#DIV/0!`; empty cells as `null`.
   root, and `Workbooks.Open` sees only the files passed in `workbooks`, which
   are never written. A run has a time limit (30 s by default) and the VM's
   instruction budget.
+- **Formulas:** writing `WEBSERVICE`, `IMAGE`, `RTD`, `CALL`, DDE links or
+  references to other workbooks is refused unless the server is started with
+  `--allow-external-formulas`, because text in a cell or web page could talk
+  an assistant into writing one.
 - **All or nothing:** a macro or a `write_range` works on a copy; the open
   workbook changes only if every step, including the recalculation, succeeds.
 - **Saving:** `save_workbook` reads the new file back before it replaces
@@ -125,10 +177,13 @@ as `#DIV/0!`; empty cells as `null`.
 --max-cells <n>      Most cells one read_range / write_range call may touch (default 10000)
 --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000)
 --max-workbooks <n>  Most workbooks open at once (default 16)
+--tools <a,b,...>    Offer only these tools
+--allow-external-formulas
+                     Allow formulas that reach outside the workbook
 ```
 
-VBA is passed to `run_vba` as text; the server does not extract the VBA
-project stored inside an `.xlsm`.
+`run_vba` takes VBA as text, or, without `code`, runs the standard and
+sheet/workbook modules stored in the open `.xlsm`, `.xlsb` or `.xls` file.
 
 ## License
 

@@ -1,0 +1,79 @@
+name: Publish elixcee-mcp to PyPI
+
+# Wheels of the elixcee-mcp binary, so `uvx elixcee-mcp` works without Rust.
+# Publishing needs a PyPI trusted publisher for the project `elixcee-mcp`:
+# owner kent-tokyo, repository elixcee, workflow publish-mcp-pypi.yml,
+# environment pypi-mcp.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the built wheels to PyPI (main only)"
+        type: boolean
+        default: false
+  # Build every wheel, without publishing, when the packaging changes.
+  pull_request:
+    paths:
+      - .github/workflows/publish-mcp-pypi.yml
+      - crates/elixcee-mcp/pyproject.toml
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            target: x86_64
+          - os: ubuntu-latest
+            name: linux-aarch64
+            target: aarch64
+          - os: windows-latest
+            name: windows-x64
+            target: x64
+          - os: macos-latest
+            name: macos-universal2
+            target: universal2-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --out dist -m crates/elixcee-mcp/Cargo.toml
+      - name: Start the installed server
+        # The cross-built aarch64 wheel cannot run here.
+        if: matrix.name != 'linux-aarch64'
+        shell: bash
+        run: |
+          python -m venv smoke
+          bin=smoke/bin
+          [ -d "$bin" ] || bin=smoke/Scripts
+          "$bin/python" -m pip install --no-index --find-links dist elixcee-mcp
+          "$bin/elixcee-mcp" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-wheels-${{ matrix.name }}
+          path: dist
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: wheels
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-mcp
+      url: https://pypi.org/p/elixcee-mcp
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcp-wheels-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,25 @@
+# Wheels of the server binary, so `uvx elixcee-mcp` installs it without Rust.
+[build-system]
+requires = ["maturin>=1.13.3,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "elixcee-mcp"
+dynamic = ["version"]
+description = "MCP server that lets AI assistants read, edit, recalculate and save Excel workbooks and run VBA, without Microsoft Excel"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+keywords = ["mcp", "excel", "xlsx", "vba", "ai", "model-context-protocol"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Topic :: Office/Business :: Financial :: Spreadsheet",
+]
+
+[project.urls]
+Homepage = "https://github.com/kent-tokyo/elixcee/tree/main/crates/elixcee-mcp"
+Repository = "https://github.com/kent-tokyo/elixcee"
+
+[tool.maturin]
+bindings = "bin"
+features = ["legacy-formats"]
