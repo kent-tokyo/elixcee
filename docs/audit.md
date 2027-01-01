@@ -1,6 +1,6 @@
 # Checking formulas and edits
 
-Both checks read the workbook and change nothing. No formula is evaluated.
+These checks change nothing and evaluate no formula.
 
 ## audit
 
@@ -40,6 +40,31 @@ report["warnings"]   # what would silently change meaning
 `vm.analyze_sort(min_row, min_col, max_row, max_col)` warns about sorted
 formulas that read another sorted row (`sort_reads_other_row`) and formulas
 elsewhere that read particular rows (`sort_outside_reference`).
+
+## diff
+
+```text
+elixcee diff <before> <after> [--json]
+```
+
+Exit status is 0 when nothing differs, 1 when something does and 2 if a file
+cannot be read. Python: `before.diff(after)`. Cells are matched by sheet name
+and address, so an inserted row shows as changes to every row below it; use
+`analyze_structural_edit` to preview such an edit instead.
+
+Each change has a `kind`: `value`, `formula`, `type`, `number_format`, `style`,
+`sheet_added`, `sheet_removed`, `sheet_renamed`, `sheet_moved`, `name`, `merge`,
+`table`, `row_hidden`, `column_hidden`, `row_height` or `column_width`.
+Conditional formats, data validation, charts and images are not compared.
+
+## Formula suggestions
+
+`vm.suggest_formula(row, col)` copies the formulas above, below and beside a
+cell, shifted as filling would, and ranks them by how many agree. No model is
+involved. `vm.formula_context(row, col, max_chars)` returns the column headers
+and nearby rows as `address:value` lines for a model that writes the formula
+itself. The split into gathering context and writing the formula follows
+fxBench (NeurIPS 2026); no data or code from it is used.
 
 The idea of checking references against structural edits comes from
 [Kale](https://arxiv.org/abs/2608.26345). elixcee implements it independently

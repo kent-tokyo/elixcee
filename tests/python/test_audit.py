@@ -22,3 +22,12 @@ def test_audit_and_edit_preview():
     assert vm.analyze_sort(2, 2, 4, 2)["safe"]
     with pytest.raises(ValueError):
         vm.analyze_structural_edit("sort", 1)
+
+
+def test_diff_lists_formula_changes():
+    vm = workbook()
+    before = vm.fork()
+    vm.set_cell_formula(10, 2, "=B2+B3+B4")
+    report = before.diff(vm)
+    assert report["counts"]["formula"] == 1
+    assert before.diff(before.fork())["total"] == 0
