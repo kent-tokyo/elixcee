@@ -9,15 +9,23 @@
 //! reports risks and never restricts what a formula may say.
 
 mod audit;
+mod diff;
 mod impact;
+mod inspect;
 mod normalize;
+mod suggest;
+mod trace;
 
 pub use audit::{AuditReport, audit};
+pub use diff::{Change, DiffReport, diff};
 pub use impact::{
     AffectedFormula, ImpactReport, RenamedReference, StructuralChange, analyze_sort,
     analyze_structural_edit,
 };
+pub use inspect::{Block, Column, SheetOutline, inspect};
 pub use normalize::relative_formula;
+pub use suggest::{Suggestion, formula_context, suggest};
+pub use trace::{Link, Trace, trace};
 
 use crate::diagnostics::json_string;
 

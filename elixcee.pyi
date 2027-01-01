@@ -396,6 +396,29 @@ class Vm:
         """
         ...
 
+    def suggest_formula(
+        self, row: int, col: int, sheet: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Formulas that would continue the pattern around a cell, best first,
+        each with ``formula``, ``confidence`` and ``from``. Nothing is written."""
+        ...
+
+    def formula_context(
+        self, row: int, col: int, max_chars: int = 2000, sheet: str | None = None
+    ) -> str:
+        """The headers and cells around a cell as ``address:value`` lines, in
+        at most ``max_chars`` characters."""
+        ...
+
+    def diff(self, other: Vm) -> dict[str, Any]:
+        """Compare this workbook (before) with *other* (after).
+
+        The result has ``total``, ``counts`` by kind and ``changes``, each
+        with ``kind``, ``sheet``, ``at``, ``before`` and ``after``. Pass a
+        different object than this one; use ``fork()`` to take a snapshot.
+        """
+        ...
+
     def analyze_structural_edit(
         self,
         operation: str,
