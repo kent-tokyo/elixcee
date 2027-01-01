@@ -203,6 +203,17 @@ impl Parser {
                     args,
                 })
             }
+            // A bare `Calculate` is `Application.Calculate`.
+            "calculate" if matches!(self.peek_at(1), Tok::Newline | Tok::Colon | Tok::Eof) => {
+                self.advance();
+                Ok(Stmt::Assignment {
+                    var: "_".into(),
+                    value: Expr::FuncCall {
+                        name: "__application_calculate".to_string(),
+                        args: Vec::new(),
+                    },
+                })
+            }
             // Access/scope modifiers before Dim/Const inside a sub
             "public" | "private" | "static" | "friend" => {
                 let is_static = first == "static";
@@ -217,7 +228,16 @@ impl Parser {
                         Ok(declaration)
                     }
                 } else if is_static {
-                    let declaration = self.parse_dim_declarator()?;
+                    let mut decls = vec![self.parse_dim_declarator()?];
+                    while *self.peek() == Tok::Comma {
+                        self.advance();
+                        decls.push(self.parse_dim_declarator()?);
+                    }
+                    let declaration = if decls.len() == 1 {
+                        decls.remove(0)
+                    } else {
+                        Stmt::DimMulti(decls)
+                    };
                     Ok(Stmt::StaticDecl {
                         declaration: Box::new(declaration),
                     })

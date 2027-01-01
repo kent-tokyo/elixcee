@@ -166,3 +166,18 @@ fn recalculation_orders_range_readers_across_sheets() {
     assert_eq!(text(&vm, 1, 1), "16");
     assert_eq!(text(&vm, 2, 1), "14");
 }
+
+#[test]
+fn static_lists_and_a_bare_calculate() {
+    let program = elixcee::parser::parse(
+        "Sub Count()\n  Static a As Long, b As Long\n  a = a + 1\n  b = b + 2\n  \
+         Cells(1, 1).Value = a\n  Cells(1, 2).Value = b\nEnd Sub\n\
+         Sub Main()\n  Count\n  Count\n  Calculate\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut vm = elixcee::vm::Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(vm.get_cell(1, 1), elixcee::types::Variant::Integer(2));
+    assert_eq!(vm.get_cell(1, 2), elixcee::types::Variant::Integer(4));
+    assert!(vm.skipped_statements().is_empty());
+}
