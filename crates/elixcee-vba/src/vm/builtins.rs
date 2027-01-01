@@ -1112,6 +1112,30 @@ impl<X: Backend> Engine<X> {
                 };
                 Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
             }
+            "filter" => {
+                if vals.len() < 2 {
+                    return Err("Filter requires at least 2 arguments".into());
+                }
+                let items: &[Variant] = match &vals[0] {
+                    Variant::Array(a) => a,
+                    Variant::VbaArray(a) => &a.elements,
+                    _ => return Err("Type mismatch: Filter needs an array".into()),
+                };
+                let include = vals.get(2).is_none_or(is_truthy);
+                // Compare:=vbTextCompare (1) ignores case.
+                let text = match vals.get(3) {
+                    Some(v) => to_f64(v)? as i64 == 1,
+                    None => false,
+                };
+                let fold = |s: String| if text { s.to_lowercase() } else { s };
+                let needle = fold(vba_to_str(&vals[1]));
+                let kept = items
+                    .iter()
+                    .filter(|v| fold(vba_to_str(v)).contains(&needle) == include)
+                    .cloned()
+                    .collect();
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(kept))))
+            }
             "join" => {
                 if vals.is_empty() {
                     return Err("Join requires at least 1 argument".into());

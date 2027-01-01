@@ -174,6 +174,8 @@ impl<X: Backend> Engine<X> {
                 Ok(Some(self.array_byref_target(name, args)?))
             }
             (ParamMode::OptionalByRef(_), _) => Ok(None),
+            // `Bump (x)`: the parentheses make it a value, even for ByRef.
+            (ParamMode::ByRef, Expr::FuncCall { name, .. }) if name == "__byval" => Ok(None),
             (ParamMode::ByRef, _) => Err(format!(
                 "ByRef argument {} of '{}' must be a scalar variable or array element",
                 position, procedure
@@ -212,6 +214,8 @@ impl<X: Backend> Engine<X> {
                 Ok(Some(self.array_byref_target(name, args)?))
             }
             (ParamMode::OptionalByRef(_), _) => Ok(None),
+            // `Bump (x)`: the parentheses make it a value, even for ByRef.
+            (ParamMode::ByRef, Expr::FuncCall { name, .. }) if name == "__byval" => Ok(None),
             (ParamMode::ByRef, _) => Err(format!(
                 "ByRef argument {} of '{}' must be a scalar variable, record field, or array element",
                 position, procedure
@@ -1267,6 +1271,33 @@ impl<X: Backend> Engine<X> {
                 ExitKind::Sub
             },
         })
+    }
+
+    /// Runs the statements of a block. A `GoTo` to one of the block's labels
+    /// continues there; any other jump or an `Exit` stops the block and is
+    /// left for the enclosing one.
+    #[doc(hidden)]
+    pub fn exec_block(&mut self, body: &[SpannedStmt]) -> Result<(), String> {
+        let mut i = 0;
+        while i < body.len() {
+            self.exec_nested(&body[i])?;
+            i += 1;
+            if self.exit_flag.is_some() {
+                break;
+            }
+            if let Some(label) = &self.vba.pending_goto {
+                let target = body
+                    .iter()
+                    .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == label));
+                let Some(target) = target else {
+                    break;
+                };
+                self.vba.pending_goto = None;
+                self.check_deadline()?;
+                i = target;
+            }
+        }
+        Ok(())
     }
 
     /// Runs one statement of a block, handling its error on the spot when the

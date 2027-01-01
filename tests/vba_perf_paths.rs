@@ -214,3 +214,47 @@ fn record_paths_reach_nested_arrays_and_write_back_byref() {
     assert_eq!(text(&vm, 1, 1), "11");
     assert_eq!(text(&vm, 1, 2), "11");
 }
+
+#[test]
+fn goto_inside_loops_and_blocks_jumps() {
+    let vm = run(
+        "Dim s, n, i\nFor i = 1 To 5\nIf i = 2 Then GoTo skip\ns = s & i\nskip:\nNext\n\
+         For i = 1 To 9\nIf i = 3 Then GoTo done\nn = n + 1\nNext\ndone:\n\
+         Cells(1, 1).Value = s\nCells(1, 2).Value = n\nCells(1, 3).Value = i",
+    )
+    .unwrap();
+    assert_eq!(text(&vm, 1, 1), "1345");
+    assert_eq!(text(&vm, 1, 2), "2");
+    assert_eq!(text(&vm, 1, 3), "3");
+}
+
+#[test]
+fn hex_and_octal_literals_long_suffix_and_filter() {
+    let vm = run(
+        "Cells(1, 1).Value = &HFF\nCells(1, 2).Value = &HFFFF\nCells(1, 3).Value = &HFFFF&\n\
+         Cells(1, 4).Value = &O17 + 200& * 200\n\
+         Cells(1, 5).Value = Join(Filter(Array(\"apple\", \"banana\", \"grape\"), \"ap\"), \",\")",
+    )
+    .unwrap();
+    for (col, want) in [
+        (1, "255"),
+        (2, "-1"),
+        (3, "65535"),
+        (4, "40015"),
+        (5, "apple,grape"),
+    ] {
+        assert_eq!(text(&vm, 1, col), want);
+    }
+}
+
+#[test]
+fn a_parenthesized_argument_is_passed_by_value() {
+    let program = elixcee::parser::parse(
+        "Sub Inc(ByRef a As Long)\na = a + 1\nEnd Sub\n\
+         Sub Main()\nn = 5\nInc n\nInc (n)\nCells(1, 1).Value = n\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut vm = elixcee::vm::Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(text(&vm, 1, 1), "6");
+}
