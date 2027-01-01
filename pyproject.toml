@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "elixcee"
-version = "1.10.0"
+version = "1.11.0"
 description = "Run Excel VBA macros, recalculate formulas and edit xlsx/xlsm without Microsoft Excel (headless, Linux/macOS/Windows)"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -40,10 +40,10 @@ parquet = ["pyarrow>=14"]
 
 [project.urls]
 Homepage = "https://kent-tokyo.github.io/elixcee/"
-Documentation = "https://github.com/kent-tokyo/elixcee/tree/v1.10.0/docs"
+Documentation = "https://github.com/kent-tokyo/elixcee/tree/v1.11.0/docs"
 Repository = "https://github.com/kent-tokyo/elixcee"
 Issues = "https://github.com/kent-tokyo/elixcee/issues"
-Changelog = "https://github.com/kent-tokyo/elixcee/blob/v1.10.0/CHANGELOG.md"
+Changelog = "https://github.com/kent-tokyo/elixcee/blob/v1.11.0/CHANGELOG.md"
 
 [tool.maturin]
 features = ["python", "legacy-formats"]

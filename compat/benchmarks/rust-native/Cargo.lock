@@ -323,11 +323,13 @@ checksum = "78e4f79b296fbaab6ce2e22d52cb4c7f010fe0ebe7a32e34fa25885fd797bd02"
 
 [[package]]
 name = "elixcee"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "crc32fast",
  "elixcee-types",
+ "elixcee-vba",
  "flate2",
+ "foldhash",
  "libc",
  "memchr",
  "regex",
@@ -352,6 +354,14 @@ version = "0.7.0"
 dependencies = [
  "ecow",
  "thin-vec",
+]
+
+[[package]]
+name = "elixcee-vba"
+version = "0.4.0"
+dependencies = [
+ "elixcee-types",
+ "foldhash",
 ]
 
 [[package]]
@@ -427,6 +437,12 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "futures-core"
