@@ -6,6 +6,7 @@
 //! password-protected (encrypted) workbook, an Excel 2.x–4.0 worksheet, or a
 //! ZIP or OLE file that holds no workbook.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -632,7 +633,9 @@ pub(super) fn parse_html_tables(
             x_num,
             text,
         } = open;
-        let text = if preformatted {
+        // Most cells hold one run of text with nothing to collapse.
+        let plain = text.bytes().all(|b| b.is_ascii_graphic());
+        let text = if preformatted || plain {
             text
         } else {
             collapse_whitespace(&text)
@@ -640,9 +643,13 @@ pub(super) fn parse_html_tables(
         let value = match x_num.and_then(|n| n.trim().parse::<f64>().ok()) {
             Some(number) => Some(num_to_cell(number)),
             None if text_format => (!text.is_empty()).then(|| SheetCell::Str(text.clone().into())),
-            None => typed_text_cell(&text.replace(',', "").replace('\u{a0}', " "))
-                .filter(|value| !matches!(value, SheetCell::Str(_)))
-                .or_else(|| (!text.trim().is_empty()).then(|| SheetCell::Str(text.clone().into()))),
+            None => typed_text_cell(&if text.contains([',', '\u{a0}']) {
+                Cow::Owned(text.replace(',', "").replace('\u{a0}', " "))
+            } else {
+                Cow::Borrowed(text.as_str())
+            })
+            .filter(|value| !matches!(value, SheetCell::Str(_)))
+            .or_else(|| (!text.trim().is_empty()).then(|| SheetCell::Str(text.clone().into()))),
         };
         if let Some(value) = value {
             cells.insert((r, c), value);
@@ -674,9 +681,14 @@ pub(super) fn parse_html_tables(
         let name_end = body
             .find(|c: char| c.is_whitespace() || c == '/')
             .unwrap_or(body.len());
-        let name = body[..name_end].to_ascii_lowercase();
+        let name = &body[..name_end];
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        };
         let attrs = &body[name_end..];
-        match (name.as_str(), closing) {
+        match (&*name, closing) {
             ("script" | "style", false) => {
                 let close = format!("</{name}");
                 let lower = rest.to_ascii_lowercase();
@@ -718,15 +730,17 @@ pub(super) fn parse_html_tables(
                     }
                 }
                 let style = html_attr(attrs, "style").unwrap_or_default();
-                let text_format = style.contains("mso-number-format:\"\\@\"")
-                    || style.contains("mso-number-format:'\\@'")
-                    || style.contains("mso-number-format:\\@");
+                let text_format = !style.is_empty()
+                    && (style.contains("mso-number-format:\"\\@\"")
+                        || style.contains("mso-number-format:'\\@'")
+                        || style.contains("mso-number-format:\\@"));
                 let x_num = html_attr(attrs, "x:num").filter(|v| !v.is_empty());
                 cell = Some(OpenCell {
                     position: (row, col),
                     span: (rows, cols),
                     text_format,
-                    preformatted: style.replace(' ', "").contains("white-space:pre"),
+                    preformatted: !style.is_empty()
+                        && style.replace(' ', "").contains("white-space:pre"),
                     x_num,
                     text: String::new(),
                 });
@@ -751,6 +765,9 @@ pub(super) fn parse_html_tables(
 
 /// An attribute of an HTML start tag (`name="v"`, `name='v'` or `name=v`).
 fn html_attr(attrs: &str, name: &str) -> Option<String> {
+    if !attrs.contains('=') {
+        return None;
+    }
     let lower = attrs.to_ascii_lowercase();
     let mut from = 0;
     while let Some(found) = lower[from..].find(name) {
