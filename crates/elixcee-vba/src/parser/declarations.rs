@@ -12,6 +12,7 @@ impl Parser {
         let mut type_defs = vec![];
         let mut module_diagnostics: Vec<(String, SourceSpan)> = vec![];
         let mut module_name: Option<String> = None;
+        self.collect_record_names();
         let mut option_base: i64 = 0;
         let mut option_explicit = false;
         let mut option_compare = OptionCompare::Legacy;
@@ -188,6 +189,54 @@ impl Parser {
             option_explicit,
             option_compare,
         })
+    }
+
+    /// Fills `record_names` before anything is parsed, so a `Type` may be
+    /// declared after the code that uses it.
+    fn collect_record_names(&mut self) {
+        let word = |tok: Option<&Tok>| match tok {
+            Some(Tok::Ident(name)) => Some(name.to_ascii_lowercase()),
+            _ => None,
+        };
+        let types: std::collections::HashSet<String> = (0..self.tokens.len())
+            .filter(|&i| word(self.tokens.get(i)).is_some_and(|w| w == "type"))
+            .filter_map(|i| word(self.tokens.get(i + 1)))
+            .collect();
+        if types.is_empty() {
+            return;
+        }
+        for i in 1..self.tokens.len() {
+            let declared = word(self.tokens.get(i)).is_some_and(|w| w == "as")
+                && word(self.tokens.get(i + 1)).is_some_and(|t| types.contains(&t));
+            if !declared {
+                continue;
+            }
+            // Step back over `name` or `name(bounds)`.
+            let mut at = i - 1;
+            if self.tokens[at] == Tok::RParen {
+                let mut depth = 0;
+                while at > 0 {
+                    match self.tokens[at] {
+                        Tok::RParen => depth += 1,
+                        Tok::LParen => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    at -= 1;
+                }
+                at = at.saturating_sub(1);
+            }
+            if let Some(name) = word(self.tokens.get(at)) {
+                self.record_names.insert(name);
+            }
+        }
+    }
+
+    /// True when `name` holds a record of this module.
+    pub(super) fn is_record_name(&self, name: &str) -> bool {
+        self.record_names.contains(&name.to_ascii_lowercase())
     }
 
     pub(super) fn parse_module_const(

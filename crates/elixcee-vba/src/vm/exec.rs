@@ -411,6 +411,7 @@ impl<X: Backend> Engine<X> {
             | Stmt::DimArrayRecord { .. }
             | Stmt::RecordSetNested { .. }
             | Stmt::ArrayRecordSet { .. }
+            | Stmt::RecordPathSet { .. }
             | Stmt::RecordSet { .. } => self.exec_declare_stmt(stmt)?,
         }
         Ok(())

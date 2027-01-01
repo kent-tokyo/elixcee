@@ -65,6 +65,10 @@ struct Parser {
     /// key in `Expr::WorkbookQualifiedSheet` so the VM looks the sheet up in
     /// that workbook.
     pending_workbook: Option<Expr>,
+    /// Lowercase names declared `As` a `Type` of this module. Only their
+    /// deeper member chains are record paths; elsewhere the same shape is
+    /// an object's.
+    record_names: std::collections::HashSet<String>,
     /// Current recursion depth (see `MAX_VBA_NESTING`).
     depth: usize,
     /// Operators seen in the current statement (see `MAX_VBA_OPERATORS`).
@@ -96,6 +100,7 @@ impl Parser {
             spans,
             pos: 0,
             range_addr_slots: Vec::new(),
+            record_names: Default::default(),
             pending_workbook: None,
             depth: 0,
             operators: 0,

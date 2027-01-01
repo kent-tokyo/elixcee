@@ -196,3 +196,21 @@ fn a_currency_written_to_a_cell_reads_back_as_currency() {
     assert_eq!(text(&vm, 1, 2), "Currency");
     assert_eq!(text(&vm, 2, 2), "Currency");
 }
+
+#[test]
+fn record_paths_reach_nested_arrays_and_write_back_byref() {
+    let program = elixcee::parser::parse(
+        "Const N = 2\nType Inner\n  v(3) As Long\n  n As Long\nEnd Type\n\
+         Type Outer\n  items(1 To N) As Inner\n  one As Inner\nEnd Type\n\
+         Sub Bump(x As Long)\n  x = x + 10\nEnd Sub\n\
+         Sub Main()\n  Dim o As Outer\n  Dim arr(3) As Outer\n  o.items(2).v(1) = 1\n  \
+         Bump o.items(2).v(1)\n  o.one.v(1) = 2\n  arr(1).items(2).n = 9\n  \
+         Cells(1, 1).Value = o.items(2).v(1)\n  \
+         Cells(1, 2).Value = o.one.v(1) + arr(1).items(2).n\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut vm = elixcee::vm::Vm::new();
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(text(&vm, 1, 1), "11");
+    assert_eq!(text(&vm, 1, 2), "11");
+}

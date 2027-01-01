@@ -162,6 +162,7 @@ impl<X: Backend> Engine<X> {
                     Expr::RecordGet { .. }
                         | Expr::RecordGetNested { .. }
                         | Expr::ArrayRecordGet { .. }
+                        | Expr::RecordPathGet { .. }
                 ) =>
             {
                 self.record_byref_target(expr)
@@ -199,6 +200,7 @@ impl<X: Backend> Engine<X> {
                     Expr::RecordGet { .. }
                         | Expr::RecordGetNested { .. }
                         | Expr::ArrayRecordGet { .. }
+                        | Expr::RecordPathGet { .. }
                 ) =>
             {
                 self.record_byref_target(expr)
@@ -294,6 +296,9 @@ impl<X: Backend> Engine<X> {
                 }
                 Err(format!("'{var}' is not a record"))
             }
+            Expr::RecordPathGet { var, path } => {
+                Ok(Some(self.record_path_byref_target(var, path)?))
+            }
             Expr::ArrayRecordGet {
                 name,
                 indices,
@@ -357,12 +362,7 @@ impl<X: Backend> Engine<X> {
                 name.to_string(),
             ))?
         };
-        for field in path.split('.') {
-            value = match value {
-                Variant::Record(fields) => fields.get(field)?,
-                _ => return None,
-            };
-        }
+        value = record_path::walk(value, &record_path::decode(path)).ok()?;
         Some(value.clone())
     }
 
@@ -491,15 +491,7 @@ impl<X: Backend> Engine<X> {
                 self.vba.module_variables.get_mut(&key)
             }
             .ok_or_else(|| format!("'{name}' is not a record"))?;
-            if !matches!(record, Variant::Record(_)) {
-                return Err(format!("'{name}' is not a record"));
-            }
-            nested_set(
-                record,
-                &path.split('.').map(str::to_string).collect::<Vec<_>>(),
-                value,
-            );
-            return Ok(());
+            return record_path::store(record, &record_path::decode(path), value);
         }
         if target.starts_with(BYREF_RECORD_ARRAY_PREFIX) {
             let payload = target

@@ -47,6 +47,14 @@ pub enum XlEndProp {
     Column,
 }
 
+/// One step of a walk through nested records.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PathStep {
+    Field(String),
+    Index(Vec<Expr>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Expr {
@@ -187,6 +195,12 @@ pub enum Expr {
         indices: Vec<Expr>,
         field: String,
     }, // arr(i).f
+    /// `rec.items(1).v(2)`: a deeper walk through nested records and their
+    /// array fields.
+    RecordPathGet {
+        var: String,
+        path: Vec<PathStep>,
+    },
     /// `Err.Number` — real VBA's runtime error number of the most recent
     /// error caught by `On Error Resume Next`/`On Error GoTo`, or raised by
     /// `Err.Raise`; 0 if none since the start of this Sub/Function call or
@@ -899,6 +913,12 @@ pub enum Stmt {
         fields: Vec<String>,
         value: Expr,
     }, // p.a.b = val
+    /// `rec.items(1).v(2) = val`, see [`Expr::RecordPathGet`].
+    RecordPathSet {
+        var: String,
+        path: Vec<PathStep>,
+        value: Expr,
+    },
     ArrayRecordSet {
         name: String,
         indices: Vec<Expr>,

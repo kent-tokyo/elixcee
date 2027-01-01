@@ -316,6 +316,12 @@ impl<X: Backend> Engine<X> {
                     .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
             }
+            Stmt::RecordPathSet { var, path, value } => {
+                let value = self.eval_expr(value)?;
+                self.check_variant_budget(&value)?;
+                let steps = self.resolve_path(path)?;
+                self.record_path_set(var, &steps, value)?;
+            }
             Stmt::ArrayRecordSet {
                 name,
                 indices,

@@ -710,6 +710,10 @@ impl<X: Backend> Engine<X> {
                 }
                 Ok(cur)
             }
+            Expr::RecordPathGet { var, path } => {
+                let steps = self.resolve_path(path)?;
+                self.record_path_get(var, &steps)
+            }
             Expr::ArrayRecordGet {
                 name,
                 indices,
