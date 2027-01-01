@@ -891,9 +891,7 @@ mod proofs {
             Ok(at) => {
                 assert!(inside && at < total);
                 let other = [kani::any::<i64>(), kani::any::<i64>()];
-                if let Ok(same) = VbaArray::linear_index_for(&bounds, &other)
-                    && same == at
-                {
+                if VbaArray::linear_index_for(&bounds, &other).is_ok_and(|same| same == at) {
                     assert!(other == indices);
                 }
             }
