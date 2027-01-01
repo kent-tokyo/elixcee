@@ -86,6 +86,15 @@ publishes that entry in the separate OIDC job.
 | `save_workbook` | Save to `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.ots`, `.fods`, `.xlt`, or values only to `.csv`, `.tsv`, `.html`, `.xml`, `.json`, `.jsonl`, `.md`, `.dbf`, `.slk` or `.dif`; refuses to replace a file unless `overwrite` is true |
 | `close_workbook` | Forget an open workbook without saving |
 | `validate_workbook` | Find the structural problems that make Excel offer to repair a file |
+| `manage_sheets` | Add, rename, copy, delete, move, hide or show sheets; tab colors |
+| `format_range` | Fonts, fill, borders, alignment, number formats, cell protection, merge and unmerge |
+| `set_sheet_layout` | Column widths, row heights, hidden rows and columns, frozen panes, autofilter, view, page setup, sheet protection |
+| `edit_range` | Clear, copy, move or sort a block; formula references adjust as in Excel |
+| `find_cells` | Find text in values or formulas, and replace it |
+| `add_rule` | Data validation (drop-down lists, limits) and conditional formats |
+| `set_table` | Turn a range into an Excel table |
+| `set_name` | Add or remove defined names |
+| `set_note` | Cell comments and hyperlinks (http, https, mailto or in-workbook) |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such

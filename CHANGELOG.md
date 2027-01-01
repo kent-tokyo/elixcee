@@ -4,6 +4,9 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- `elixcee-mcp` editing tools: `manage_sheets`, `format_range`, `set_sheet_layout`, `edit_range` (clear, copy, move, sort), `find_cells` (find and replace), `add_rule` (data validation and conditional formats), `set_table`, `set_name` and `set_note` (comments and hyperlinks). Each applies to a copy of the workbook and keeps it only when the whole call succeeds.
+
 ## [1.10.0] - 2027-01-01
 
 ### Added

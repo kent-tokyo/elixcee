@@ -17,6 +17,8 @@
 //! - `save_workbook` refuses to overwrite a file unless asked, and is not
 //!   offered at all with `--read-only`.
 
+mod tools;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -244,7 +246,10 @@ impl Server {
             "save_workbook" if !self.config.read_only => self.save_workbook(args),
             "close_workbook" => self.close_workbook(args),
             "validate_workbook" => self.validate_workbook(args),
-            _ => return Err((-32602, format!("unknown tool: {name}"))),
+            _ => match tools::call(self, name, args) {
+                Some(outcome) => outcome,
+                None => return Err((-32602, format!("unknown tool: {name}"))),
+            },
         };
         Ok(match outcome {
             Ok(value) => json!({
@@ -969,6 +974,7 @@ impl Server {
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }));
+        tools.extend(tools::definitions());
         tools
     }
 }
