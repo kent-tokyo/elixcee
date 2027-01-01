@@ -101,8 +101,8 @@ tradeoff, not a claim about the maximum useful worksheet size. The value is unch
 The XML element ceiling can be reached before the model's cell ceiling. The
 [1m-cell benchmark](benchmarks/workbook-large-speedup-2026-09-06.md) uses four sheets;
 it does not establish support for one million cells on a single sheet. The
-[1.3.2 report](benchmarks/release-1.3.2-2026-12-26.md#native-rust-xlsx) does so for
-the native Rust and Python APIs: one sheet with 1,000,010 cells.
+[1.11.0 report](benchmarks/release-1.11.0-2027-01-02.md#4-million-cells) does so for
+the native Rust API with 4,000,010 cells on one sheet, and for Python with 1,000,010.
 
 ## `src/reader.rs`: ZIP archive limits
 

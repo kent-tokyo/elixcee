@@ -24,11 +24,11 @@ What you gain over openpyxl:
   opened with `data_only=True` shows current results after your edits.
 - **VBA can run.** `wb.vm.run(source, "Macro")` runs data-processing VBA
   headlessly against the same workbook.
-- **Speed.** Load-edit-save ran 2.5–12× faster than openpyxl with elixcee
-  1.0.10 ([report](benchmarks/workbook-closedxml-2026-09-11.md)). For separate
-  read and write times with 1.3.2, see the
-  [1.3.2 report](benchmarks/release-1.3.2-2026-12-26.md#python-xlsx). These use
-  elixcee's own API, not the `elixcee.openpyxl` layer.
+- **Speed.** Opening, editing, saving and reopening a 10,000 × 10 sheet took
+  20.5 ms against 763 ms with openpyxl, and a small file 5.0 ms against 9.1 ms
+  ([1.11.0 report](benchmarks/release-1.11.0-2027-01-02.md#open-edit-save-and-reopen)).
+  It also has separate [read and write times](benchmarks/release-1.11.0-2027-01-02.md#python-xlsx).
+  These use elixcee's own API, not the `elixcee.openpyxl` layer.
 
 ## Supported surface
 

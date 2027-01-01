@@ -77,15 +77,18 @@ Python API还支持范围、样式、表格、验证、撤销/重做、事件和
 
 ## 基准测试
 
-ElixCee 1.3.2 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
+ElixCee 1.11.0 在 Apple M4 上测试了一张包含数字和短文本的 XLSX 工作表，测试数据为 10 万行、10 列。
 
 | API | 读取值（中位数） | 流式写入（中位数） |
 |---|---:|---:|
-| Rust | 0.025 秒 | 0.043 秒 |
-| Python | 0.043 秒 | 0.187 秒 |
+| Rust | 0.025 秒 | 0.044 秒 |
+| Python | 0.042 秒 | 0.182 秒 |
 
-[1.3.2 测试报告](docs/benchmarks/release-1.3.2-2026-12-26.md)包含各库的对比、无界面 VBA 的执行时间、Parquet 导出的内存峰值和复现命令。
-[基准测试索引](docs/benchmarks/README.md)收录了涵盖 Java、.NET 和 JavaScript 的早期测试。
+同一文件下，Rust 的 calamine 读取用时 0.166 秒，rust_xlsxwriter 写入用时 0.357 秒；Python 的 python-calamine 读取用时 0.376 秒，XlsxWriter 写入用时 2.119 秒。
+重新计算 44,000 个公式用时 29 毫秒，1.10.0 为 573 毫秒。
+
+[1.11.0 测试报告](docs/benchmarks/release-1.11.0-2027-01-02.md)包含与 Python、Rust、.NET、JavaScript、Java 各库及 LibreOffice 的对比、各项 VBA 操作的用时和内存占用，也列出了 elixcee 不占优势的方面，例如输出文件大小。
+早期结果见[基准测试索引](docs/benchmarks/README.md)。
 
 ## CLI
 

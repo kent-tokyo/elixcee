@@ -79,15 +79,18 @@ APIの詳細は[elixcee.pyi](elixcee.pyi)を参照してください。
 
 ## ベンチマーク
 
-Apple M4 で ElixCee 1.3.2 を計測しました。対象は数値と短い文字列を含む、10万行 × 10列の XLSX ワークシートです。
+Apple M4 で ElixCee 1.11.0 を計測しました。対象は数値と短い文字列を含む、10万行 × 10列の XLSX ワークシートです。
 
 | API | 値の読み込み（中央値） | ストリーミング書き出し（中央値） |
 |---|---:|---:|
-| Rust | 0.025秒 | 0.043秒 |
-| Python | 0.043秒 | 0.187秒 |
+| Rust | 0.025秒 | 0.044秒 |
+| Python | 0.042秒 | 0.182秒 |
 
-他ライブラリとの比較、VBA の実行時間、Parquet 書き出し時のメモリ使用量、再現手順は [1.3.2 の計測レポート](docs/benchmarks/release-1.3.2-2026-12-26.md)にまとめています。
-Java、.NET、JavaScript を含む過去の結果は [ベンチマーク一覧](docs/benchmarks/README.md)から参照できます。
+同じファイルで、Rust の calamine は読み込みに0.166秒、rust_xlsxwriter は書き出しに0.357秒、Python の python-calamine は読み込みに0.376秒、XlsxWriter は書き出しに2.119秒かかりました。
+44,000個の数式の再計算は、1.10.0 の573ミリ秒に対して29ミリ秒です。
+
+Python、Rust、.NET、JavaScript、Java の各ライブラリや LibreOffice との比較、VBA の操作ごとの時間、メモリ使用量は [1.11.0 の計測レポート](docs/benchmarks/release-1.11.0-2027-01-02.md)にまとめています。出力ファイルのサイズなど、elixcee が劣る点も載せています。
+過去の結果は [ベンチマーク一覧](docs/benchmarks/README.md)から参照できます。
 
 ## CLI
 

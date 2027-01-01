@@ -1,5 +1,8 @@
 # Comparison with other libraries, January 1, 2027
 
+> The [1.11.0 report](release-1.11.0-2027-01-02.md) repeats these workloads on an Apple M4 with
+> the released version and adds .NET, JavaScript and Java libraries.
+
 Measured on a shared Linux VM (4 vCPU Intel Xeon 2.10 GHz, 15 GiB), with
 `main` after 1.10.0. Versions and every sample are in
 [`python-libraries-2027-01-01.json`](python-libraries-2027-01-01.json) and

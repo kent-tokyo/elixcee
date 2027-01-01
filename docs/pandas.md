@@ -33,12 +33,14 @@ methods directly.
 
 ## Speed
 
-Measured before 1.1.0 (December 2026) on the development container (Linux, Python 3.13, pandas 3.1.1,
-openpyxl 3.1.5) with a frame of 10 float columns and one text column:
+elixcee 1.11.0 on an Apple M4 (Python 3.13.6, pandas 3.1.2, openpyxl 3.1.5), with a
+frame of 10 float columns and one text column. Median of 5 runs, measured on
+2027-01-02:
 
-| rows | elixcee.pandas write | pandas + openpyxl write | elixcee.pandas read | pandas + openpyxl read |
+| Rows | elixcee.pandas write | pandas + openpyxl write | elixcee.pandas read | pandas + openpyxl read |
 |---:|---:|---:|---:|---:|
-| 40,000 | 0.89 s | 4.63 s | 0.82 s | 1.37 s |
-| 100,000 | 2.51 s | 13.27 s | 2.79 s | 6.06 s |
+| 40,000 | 0.32 s | 1.83 s | 0.15 s | 0.94 s |
+| 100,000 | 0.80 s | 4.83 s | 0.38 s | 2.55 s |
 
-Single runs on a shared machine, so treat them as rough.
+Reproduce with `python -I compat/benchmarks/pandas_speed.py`. All samples are in
+[the raw results](benchmarks/raw-1.11.0/pandas.json).

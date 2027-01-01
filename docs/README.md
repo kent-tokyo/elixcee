@@ -31,7 +31,8 @@ replacement.
 | Parquet and JSON Lines (Python) | [Tabular interchange](tabular-interchange.md) |
 | Check or repair a damaged workbook | [validate](validate.md), [repair](repair.md) |
 | Check formulas, and what a row or column edit would break | [audit](audit.md) |
-| AI assistants (MCP server) | [elixcee-mcp](../crates/elixcee-mcp/README.md) |
+| AI assistants (MCP server) | [elixcee-mcp](../crates/elixcee-mcp/README.md), [comparison with excel-mcp-server](mcp-comparison.md) |
+| Speed compared with other libraries | [Benchmarks](benchmarks/README.md) |
 | WASM crate | [elixcee-wasm](../crates/elixcee-wasm/README.md) |
 | Measured compatibility with Excel | [Compatibility metrics](compat-metrics.md) |
 | TLA+ and Lean 4 models | [Formal models](../formal/README.md) |
@@ -53,9 +54,9 @@ replacement.
 
 - [Workbook benchmarks](benchmarks/README.md): fixed-library comparisons and
   incremental speedups, including withdrawn comparisons and unmet targets.
-  [ElixCee 1.3.2 on Apple M4](benchmarks/release-1.3.2-2026-12-26.md) covers
-  Rust and Python XLSX, VBA, and Parquet, and compares 1.2.2, 1.3.2 and `main`. The [December 9 comparison](benchmarks/fastest-2026-12-09.md)
-  also covers Java, .NET, and JavaScript libraries.
+  [The 1.11.0 report](benchmarks/release-1.11.0-2027-01-02.md) covers Rust, Python,
+  .NET, JavaScript and Java libraries, LibreOffice, VBA and Parquet, and compares
+  1.3.2, 1.10.0 and 1.11.0.
 - [Reader/VM measurements](measurements/README.md): dated calibration, raw samples,
   platform limits, and unfinished validation.
 - [Compatibility harnesses](../compat/README.md): oracle, differential, and fixture tests.

@@ -93,17 +93,22 @@ bounded reader/execution controls. See [elixcee.pyi](elixcee.pyi) for the API.
 
 ## Benchmarks
 
-On an Apple M4, ElixCee 1.3.2 measured the following median times for a single
+On an Apple M4, ElixCee 1.11.0 measured the following median times for a single
 XLSX worksheet with 100,000 data rows and 10 columns of numbers and short text.
 
 | API | Read values | Stream writes |
 |---|---:|---:|
-| Rust | 0.025 s | 0.043 s |
-| Python | 0.043 s | 0.187 s |
+| Rust | 0.025 s | 0.044 s |
+| Python | 0.042 s | 0.182 s |
 
-The [1.3.2 report](docs/benchmarks/release-1.3.2-2026-12-26.md) includes competitor results, headless VBA timing,
-Parquet export memory usage, and reproduction commands. Earlier measurements
-include Java, .NET, and JavaScript libraries. [Benchmark index](docs/benchmarks/README.md)
+For the same file, calamine read in 0.166 s and rust_xlsxwriter wrote in 0.357 s in
+Rust; python-calamine read in 0.376 s and XlsxWriter wrote in 2.119 s in Python.
+Recalculating 44,000 formulas takes 29 ms, against 573 ms in 1.10.0.
+
+The [1.11.0 report](docs/benchmarks/release-1.11.0-2027-01-02.md) covers Python, Rust,
+.NET, JavaScript and Java libraries, LibreOffice, VBA operations and memory use, and
+says where elixcee is not ahead, such as output file size.
+[Benchmark index](docs/benchmarks/README.md)
 
 ## CLI
 
