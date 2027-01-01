@@ -786,7 +786,7 @@ pub(super) fn collect_formula_dependencies(
 /// `(top, bottom, left, right)`.
 type RangeSpan = (u32, u32, u32, u32);
 
-/// [`collect_formula_dependencies`], offering each range to `shared` first: a
+/// Adds the formula cells `expr` reads to `out`, offering each range to `shared` first: a
 /// range it takes is not expanded into `out`.
 fn visit_formula_dependencies(
     expr: &formula::FormulaExpr,
