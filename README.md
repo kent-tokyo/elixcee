@@ -113,6 +113,7 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
+elixcee audit <workbook.xlsx> [--json]
 elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--html out.html] [--json]
 elixcee report --directory <folder> [--verify] [--html out.html] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
@@ -138,6 +139,10 @@ them, and recovers files that do not open at all (a truncated download, a
 broken ZIP, malformed XML), into a new file with a list of every change
 ([docs](docs/repair.md)). Use `--json` for automation. The stable output contract is documented in
 [docs/agent-contract.md](docs/agent-contract.md).
+
+`audit` reports formulas that look wrong next to their neighbours, and
+`Vm.analyze_structural_edit()` shows what a row or column change would break
+before you make it ([docs](docs/audit.md)).
 
 ## MCP server
 

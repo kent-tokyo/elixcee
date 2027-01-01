@@ -60,6 +60,12 @@ pub(super) fn validate_execution_timeout_ms(timeout_ms: Option<u64>) -> PyResult
     }
 }
 
+/// A report's JSON as Python objects.
+#[cfg(feature = "python")]
+fn json_to_py(py: Python<'_>, json: &str) -> PyResult<Py<PyAny>> {
+    Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
+}
+
 #[cfg(feature = "python")]
 enum ExecutionEvents {
     Disabled,
@@ -620,6 +626,67 @@ impl PyVm {
     /// Return the value of a cell (1-based row/col). Returns ``None`` for empty cells.
     pub(super) fn get_cell(&self, py: Python<'_>, row: u32, col: u32) -> Py<PyAny> {
         variant_to_py(py, &self.inner.get_cell(row, col))
+    }
+
+    /// Report formulas that break the pattern around them, without changing
+    /// anything. Returns ``{"findings": [...], "total": n, "formulas": n,
+    /// "unparsed": n, ...}``; each finding has ``code``, ``severity``,
+    /// ``sheet``, ``cell``, ``message`` and ``suggestion``.
+    pub(super) fn audit(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &crate::analysis::audit(&self.inner).to_json())
+    }
+
+    /// Report what a row or column insert or delete would do to formulas and
+    /// names, without making it. *operation* is ``"insert_rows"``,
+    /// ``"delete_rows"``, ``"insert_cols"`` or ``"delete_cols"``.
+    #[pyo3(signature = (operation, index, amount = 1, sheet = None))]
+    pub(super) fn analyze_structural_edit(
+        &self,
+        py: Python<'_>,
+        operation: &str,
+        index: u32,
+        amount: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::analysis::StructuralChange as Change;
+        let (at, count) = (index, amount);
+        let change = match operation {
+            "insert_rows" => Change::InsertRows { at, count },
+            "delete_rows" => Change::DeleteRows { at, count },
+            "insert_cols" => Change::InsertColumns { at, count },
+            "delete_cols" => Change::DeleteColumns { at, count },
+            _ => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "operation must be insert_rows, delete_rows, insert_cols or delete_cols",
+                ));
+            }
+        };
+        let report = crate::analysis::analyze_structural_edit(&self.inner, sheet, change)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        json_to_py(py, &report.to_json())
+    }
+
+    /// Report formulas that sorting the rows ``min_row..max_row`` of columns
+    /// ``min_col..max_col`` (header excluded) would leave reading other
+    /// records, without sorting.
+    #[pyo3(signature = (min_row, min_col, max_row, max_col, sheet = None))]
+    pub(super) fn analyze_sort(
+        &self,
+        py: Python<'_>,
+        min_row: u32,
+        min_col: u32,
+        max_row: u32,
+        max_col: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        let report = crate::analysis::analyze_sort(
+            &self.inner,
+            sheet,
+            (min_row, min_col),
+            (max_row, max_col),
+        )
+        .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
+        json_to_py(py, &report.to_json())
     }
 
     /// Return an independent VM copy for isolated batch execution.
