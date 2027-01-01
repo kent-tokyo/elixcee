@@ -5,6 +5,7 @@ Every scenario runs twice: with elixcee's defaults and with
 any other difference, and any listed one that now matches, fails the run.
 """
 
+import datetime
 import json
 from pathlib import Path
 
@@ -39,6 +40,24 @@ DEFAULT_ONLY = {
 }
 
 
+def expected_outcome(row):
+    """Excel's outcome, with dates typed without a year moved to this year.
+
+    `gen_cell_types` writes "1/2", which both Excel and elixcee read as
+    January 2 of the current year; it was recorded in 2026.
+    """
+    if row["id"] != "gen_cell_types":
+        return row["excel"]
+    excel = json.loads(json.dumps(row["excel"]))
+    if excel["cells"]["C1"]["value"] != 46024.0:  # 2026-01-02
+        raise AssertionError("gen_cell_types: unexpected recorded date")
+    # elixcee takes the current date in UTC.
+    year = datetime.datetime.now(datetime.timezone.utc).year
+    serial = (datetime.date(year, 1, 2) - datetime.date(1899, 12, 30)).days
+    excel["cells"]["C1"]["value"] = float(serial)
+    return excel
+
+
 def main():
     cases = {case["id"]: case for case in vba_oracle.load_cases(CASES)}
     header, *observations = [
@@ -56,7 +75,7 @@ def main():
             observed = vba_oracle.elixcee_outcome(
                 case["vbaSource"], case["entrypoint"], header["formula_locale"], excel_compat=compat
             )
-            same, why = vba_oracle.outcomes_match(row["excel"], observed)
+            same, why = vba_oracle.outcomes_match(expected_outcome(row), observed)
             matches += same
             if same and row["id"] in known:
                 failures.append(f"{mode} {row['id']}: now matches, remove it from the list")
