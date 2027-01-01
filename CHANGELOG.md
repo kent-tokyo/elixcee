@@ -4,11 +4,25 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.10.0] - 2027-01-01
+
 ### Added
 - `elixcee-mcp` 0.1.12: official MCP Registry publication metadata and manual, validated publication workflow; accept `--root=<dir>` in addition to `--root <dir>` for client compatibility.
 - `elixcee-mcp` 0.1.13: an MCP Bundle (`elixcee-mcp.mcpb`) with prebuilt macOS (Apple silicon and Intel), Windows x64 and Linux x64 servers, so MCP clients can install it without Rust; also listed in the MCP Registry. `--read-only=true` and `--read-only=false` are accepted.
+- A documentation site on GitHub Pages with guides for common tasks, plus `llms.txt` and a Markdown copy of every page.
+
+### Changed
+- **Behavior:** `WorksheetFunction.Transpose` of a 1-D VBA array returns a 2-D array, as in Excel. Code that indexed the result with one subscript (`t(2)`) now needs two (`t(2, 1)`).
+- **Behavior:** `WorksheetFunction.MMult`, `MInverse`, `Transpose` and `Munit` (also through `Application.`) return a 1-based array in the shape of the result, 1-D for a single row.
+- **Behavior:** `CONCAT` joins the items of arrays and ranges with nothing between them, in formulas and VBA; `WorksheetFunction.Concat` of an array used to put `", "` between them.
+- **Behavior:** `WorksheetFunction.SumIf` sizes a `sum_range` smaller than the criteria range from its top-left cell, and raises when a summed cell holds an error, as in Excel.
+- Faster row insert and delete loops in VBA, `Range.Clear` and `Range.ClearContents`, worksheet functions on ranges, array formulas, sorting and filtering functions, and `repair`.
+- `elixcee-vba` is 0.3.0 and `elixcee-mcp` is 0.1.14.
 
 ### Fixed
+- `.Sum(a)` and other calls inside `With WorksheetFunction` or `With Application.WorksheetFunction` work.
+- A `Type` with a fixed-size array field can be read and written through a variable of that type.
+- `c(1).Name` and `c.Item(1).Name` on a `Collection` of class instances work, including assignment through `c(1).Name`.
 - Saving a text with `_x` and four hex digits directly before a control character (such as `_x0041` followed by U+0001) wrote it so that it read back as different text.
 - After a canceled or timed-out recalculation, sheets it had not finished stayed marked as up to date until the next full run.
 
