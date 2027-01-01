@@ -151,6 +151,10 @@ pub struct VbaState {
     pub class_instances: HashMap<u64, ClassInstance>,
     pub next_class_instance_id: u64,
     pub object_arrays: HashMap<String, ObjectArray>,
+    /// Names the entry procedures of earlier runs created in the top-level
+    /// maps. VBA locals do not outlive their procedure, so the next run
+    /// removes them; names a host put there itself are left alone.
+    pub run_locals: HashSet<String>,
     /// Local-variable frames of the procedures that are suspended while a
     /// callee runs, outermost first. VBA locals are procedure-scoped: each
     /// call starts with empty `variables`/`object_variables`/
@@ -301,6 +305,7 @@ impl VbaState {
             class_instances: HashMap::new(),
             next_class_instance_id: 1,
             object_arrays: HashMap::new(),
+            run_locals: HashSet::new(),
             suspended_frames: Vec::new(),
             public_module_variable_scopes: HashMap::new(),
             terminating_classes: HashSet::new(),
