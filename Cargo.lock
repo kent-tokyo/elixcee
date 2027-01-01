@@ -380,6 +380,7 @@ version = "0.1.14"
 dependencies = [
  "elixcee",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

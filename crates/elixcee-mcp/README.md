@@ -95,6 +95,10 @@ publishes that entry in the separate OIDC job.
 | `set_table` | Turn a range into an Excel table |
 | `set_name` | Add or remove defined names |
 | `set_note` | Cell comments and hyperlinks (http, https, mailto or in-workbook) |
+| `add_chart` | Column, bar, line, area, pie, doughnut, scatter, radar and bubble charts |
+| `insert_image` | Put a PNG, JPEG or GIF from an allowed folder into a sheet |
+| `read_images` | Show the assistant the pictures in the workbook file, with their sheet and cell |
+| `read_vba` | Read the VBA modules stored in the file |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such
@@ -127,8 +131,8 @@ as `#DIV/0!`; empty cells as `null`.
 --max-workbooks <n>  Most workbooks open at once (default 16)
 ```
 
-VBA is passed to `run_vba` as text; the server does not extract the VBA
-project stored inside an `.xlsm`.
+`run_vba` takes VBA as text, or, without `code`, runs the standard and
+sheet/workbook modules stored in the open `.xlsm`, `.xlsb` or `.xls` file.
 
 ## License
 

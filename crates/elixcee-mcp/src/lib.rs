@@ -216,8 +216,8 @@ impl Server {
                 "elixcee works on Excel workbooks (.xlsx, .xlsm, .xlsb, .xls, .ods) without Excel. \
                  Typical flow: open_workbook -> read_range / write_range (strings starting \
                  with '=' are formulas) -> recalculate -> run_vba if needed -> save_workbook. \
-                 Rows and columns use A1 notation. VBA source is passed as text; it is not \
-                 read from the file. Files are limited to: {}.",
+                 Rows and columns use A1 notation. VBA source is passed to run_vba as text, \
+                 or omitted to run the macros stored in the file (read_vba shows them). Files are limited to: {}.",
                 roots.join(", ")
             ),
         })
@@ -252,11 +252,19 @@ impl Server {
             },
         };
         Ok(match outcome {
-            Ok(value) => json!({
-                "content": [{ "type": "text", "text": value.to_string() }],
-                "structuredContent": value,
-                "isError": false,
-            }),
+            Ok(mut value) => {
+                // Pictures travel as image content blocks, not as JSON text.
+                let images = value.as_object_mut().and_then(|o| o.remove("_images"));
+                let mut content = vec![json!({ "type": "text", "text": value.to_string() })];
+                if let Some(Value::Array(images)) = images {
+                    content.extend(images);
+                }
+                json!({
+                    "content": content,
+                    "structuredContent": value,
+                    "isError": false,
+                })
+            }
             Err(error) => {
                 let mut body = json!({ "ok": false, "error": error.message });
                 if let (Some(Value::Object(detail)), Value::Object(out)) = (error.detail, &mut body)
@@ -478,7 +486,14 @@ impl Server {
     }
 
     fn run_vba(&mut self, args: &Map<String, Value>) -> ToolResult {
-        let code = req_str(args, "code")?;
+        let stored;
+        let code = match opt_str(args, "code")? {
+            Some(code) => code,
+            None => {
+                stored = tools::stored_vba(self, args)?;
+                &stored
+            }
+        };
         let macro_name = req_str(args, "macro")?;
         let timeout_ms = match opt_u64(args, "timeout_ms")? {
             Some(0) => return Err("timeout_ms must be greater than zero".into()),
@@ -901,7 +916,7 @@ impl Server {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "code": { "type": "string", "description": "VBA source containing the Sub." },
+                        "code": { "type": "string", "description": "VBA source containing the Sub. Omit to run the macros stored in the workbook file (.xlsm, .xlsb, .xls)." },
                         "macro": { "type": "string", "description": "Sub to run, e.g. \"Main\" or \"Module1.Main\"." },
                         "workbook_id": workbook_id,
                         "timeout_ms": { "type": "integer", "minimum": 1, "description": "Time limit in milliseconds (default 30000)." },
@@ -910,7 +925,7 @@ impl Server {
                         "allow_dir": { "type": "string", "description": "Folder whose files Dir() may list. Dir() is off otherwise." },
                         "fail_on_unsupported": { "type": "boolean", "default": false, "description": "Fail on the first statement elixcee cannot model instead of skipping it." }
                     },
-                    "required": ["code", "macro"]
+                    "required": ["macro"]
                 },
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
             }),

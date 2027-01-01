@@ -4,6 +4,7 @@
 
 mod edit;
 mod format;
+mod media;
 mod rules;
 mod sheets;
 
@@ -20,6 +21,7 @@ pub(super) fn definitions() -> Vec<Value> {
     tools.extend(format::definitions());
     tools.extend(edit::definitions());
     tools.extend(rules::definitions());
+    tools.extend(media::definitions());
     tools
 }
 
@@ -39,6 +41,10 @@ pub(super) fn call(
         "set_table" => rules::set_table(server, args),
         "set_name" => rules::set_name(server, args),
         "set_note" => rules::set_note(server, args),
+        "add_chart" => media::add_chart(server, args),
+        "insert_image" => media::insert_image(server, args),
+        "read_images" => media::read_images(server, args),
+        "read_vba" => media::read_vba(server, args),
         _ => return None,
     })
 }
@@ -162,4 +168,10 @@ fn opt_object<'a>(
         Some(Value::Object(map)) => Ok(Some(map)),
         Some(_) => Err(format!("{key} must be an object").into()),
     }
+}
+
+/// The VBA of the workbook file's modules, for `run_vba` without
+/// `code`.
+pub(super) fn stored_vba(server: &Server, args: &Map<String, Value>) -> Result<String, ToolError> {
+    media::stored_vba(server, args)
 }

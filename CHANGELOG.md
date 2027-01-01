@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file, following the [
 
 ### Added
 - `elixcee-mcp` editing tools: `manage_sheets`, `format_range`, `set_sheet_layout`, `edit_range` (clear, copy, move, sort), `find_cells` (find and replace), `add_rule` (data validation and conditional formats), `set_table`, `set_name` and `set_note` (comments and hyperlinks). Each applies to a copy of the workbook and keeps it only when the whole call succeeds.
+- `elixcee-mcp` can add charts (`add_chart`), insert pictures (`insert_image`) and show the pictures in a workbook (`read_images`), read its VBA source (`read_vba`), and run the macros stored in the file: `run_vba` no longer needs `code`.
 
 ## [1.10.0] - 2027-01-01
 
