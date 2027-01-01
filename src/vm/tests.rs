@@ -11714,13 +11714,14 @@ fn collection_last_alias_reassignment_reclaims_storage() {
 #[test]
 fn collection_storage_is_isolated_by_vm_fork() {
     let vm = run(concat!(
+        "Public items As Collection\n",
         "Sub MySub()\n",
         "    Set items = New Collection\n",
         "    items.Add 1\n",
         "End Sub\n",
     ));
     let mut fork = vm.fork();
-    let add = parser::parse("Sub AddOne()\n    items.Add 2\nEnd Sub\n").unwrap();
+    let add = parser::parse("Public items As Collection\nSub AddOne()\n    items.Add 2\nEnd Sub\n").unwrap();
     fork.run_sub(&add, "addone").unwrap();
 
     let id = vm.collection_id("items").unwrap();
