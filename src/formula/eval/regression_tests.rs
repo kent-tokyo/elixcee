@@ -42,13 +42,25 @@ fn coupon_schedules_before_1900_are_num_errors_not_hangs() {
 }
 
 #[test]
+fn indirect_reads_absolute_addresses() {
+    // `ADDRESS` returns these by default, so `INDIRECT(ADDRESS(..))` needs them.
+    for address in ["$A$1", "A$1", "$A1", "$A$1:$A$1"] {
+        assert_eq!(
+            calc(&format!("=ISREF(INDIRECT(\"{address}\"))")),
+            Ok(Variant::Boolean(true)),
+            "{address}"
+        );
+    }
+}
+
+#[test]
 fn indirect_rejects_text_that_is_not_an_address() {
     assert_eq!(
         calc("=INDIRECT(\"<a><b>1</b></a>\")"),
         Ok(Variant::Error(ExcelError::Ref))
     );
     assert_eq!(
-        calc("=INDIRECT(\"$A$1\")"),
+        calc("=INDIRECT(\"A$$1\")"),
         Ok(Variant::Error(ExcelError::Ref))
     );
     assert_eq!(

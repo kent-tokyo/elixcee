@@ -4,8 +4,8 @@
 
 mod assess;
 pub use assess::{
-    Assessment, Entry, MacroRun, Mismatch, Verification, VerifyOptions, assess, assess_directory,
-    directory_json, directory_text, to_html,
+    Assessment, Entry, MacroRun, Mismatch, OutputComparison, Verification, VerifyOptions, assess,
+    assess_directory, directory_json, directory_text, to_html,
 };
 
 use crate::diagnostics::json_string;
@@ -54,6 +54,9 @@ pub fn fix_hint(code: &str) -> &'static str {
         "custom_ribbon" => "Call the ribbon's macros from the host.",
         "result_mismatch" => {
             "Compare the cells with Excel and report the difference if Excel is right."
+        }
+        "output_mismatch" => {
+            "Compare the cells with Excel's copy and fix or report the macro that differs."
         }
         "recalc_failed" => "Fix the formula named in the error.",
         "macro_failed" => "Fix the reported error before moving this macro.",

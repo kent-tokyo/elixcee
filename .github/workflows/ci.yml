@@ -200,8 +200,8 @@ jobs:
           python -I tests/python/test_stream_reader_termination.py
           python -I tests/python/test_multibyte_inline_strings.py
           python -I tests/python/test_implicit_intersection.py
-          python -I tests/python/test_formula_parity.py --min-matches 5384
-          python -I tests/python/test_formula_parity.py --locale ja-JP --min-matches 5414
+          python -I tests/python/test_formula_parity.py --min-matches 5405
+          python -I tests/python/test_formula_parity.py --locale ja-JP --min-matches 5435
           python compat/oracle-excel-mac/vba_acceptance.py
           python compat/oracle-excel-mac/vba_business.py
           python -I tests/python/test_stub_parity.py

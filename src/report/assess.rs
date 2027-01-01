@@ -5,10 +5,10 @@
 
 use super::{Item, Level, Report, cell_name, fix_hint, migration_report};
 use crate::diagnostics::json_string;
-use crate::formula::{self, FormulaLocale};
+use crate::formula::{self, FormulaExpr, FormulaLocale};
 use crate::vm::{Variant, Vm};
 use crate::{parser, reader};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,12 +19,20 @@ use std::time::Duration;
 const KEPT_MISMATCHES: usize = 100;
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct VerifyOptions {
     /// Macros to run, each on its own copy of the workbook.
     pub macros: Vec<String>,
     pub formula_locale: FormulaLocale,
     /// Limit for the recalculation and for each macro.
     pub timeout: Duration,
+    /// Behave like Excel where VBA defaults differ ([`Vm::set_excel_compat`]).
+    pub excel_compat: bool,
+    /// A copy of the workbook saved by Excel after it ran the same macros.
+    /// The cells elixcee ends with are compared with the ones in it.
+    pub expected: Option<String>,
+    /// Run `macros` one after another on one copy of the workbook.
+    pub sequence: bool,
 }
 
 impl Default for VerifyOptions {
@@ -33,13 +41,20 @@ impl Default for VerifyOptions {
             macros: Vec::new(),
             formula_locale: FormulaLocale::default(),
             timeout: Duration::from_secs(60),
+            excel_compat: false,
+            expected: None,
+            sequence: false,
         }
     }
 }
 
 /// A cell whose recalculated value is not the one Excel saved.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Mismatch {
+    /// `propagated`, `external`, `unsupported`, `rounding` or `unexplained`;
+    /// `output` for a cell that differs after the macros.
+    pub cause: &'static str,
     pub cell: String,
     pub formula: String,
     pub saved: String,
@@ -55,15 +70,29 @@ pub struct MacroRun {
     pub skipped: Vec<String>,
 }
 
+/// The cells after the macros against the ones Excel saved.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct OutputComparison {
+    pub compared: usize,
+    pub differ: usize,
+    pub mismatches: Vec<Mismatch>,
+}
+
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Verification {
     pub compared: usize,
     pub mismatched: usize,
-    /// Formula cells with no saved value, a volatile function, or a formula
-    /// elixcee does not read.
+    /// Formula cells with no saved value, that follow a volatile function, or
+    /// a formula elixcee does not read.
     pub not_checked: usize,
     pub mismatches: Vec<Mismatch>,
     pub macros: Vec<MacroRun>,
+    /// How many of all the differing cells have each [`Mismatch::cause`].
+    pub causes: BTreeMap<&'static str, usize>,
+    /// Set when [`VerifyOptions::expected`] was given.
+    pub output: Option<OutputComparison>,
 }
 
 /// A [`Report`] and, if it was asked for, what running the workbook showed.
@@ -74,21 +103,46 @@ pub struct Assessment {
 }
 
 impl Assessment {
-    /// [`Report::verdict`], or `verified`: nothing was found, every formula
-    /// matched Excel's saved value and, if there are macros, those named
-    /// ran to the end.
+    /// [`Report::verdict`], or `verified`: nothing was found and every
+    /// formula matched Excel's saved value. A workbook with macros also has
+    /// to end with the cells Excel saved after running them
+    /// ([`VerifyOptions::expected`]); that they ran is not enough.
     pub fn verdict(&self) -> &'static str {
         let verdict = self.report.verdict();
         let Some(v) = &self.verification else {
             return verdict;
         };
-        let ran_something = v.compared > 0 || !v.macros.is_empty();
-        let macros_covered = self.report.procedures == 0 || !v.macros.is_empty();
-        if verdict == "ready" && ran_something && macros_covered && v.not_checked == 0 {
+        let checked = if self.report.procedures == 0 && v.macros.is_empty() {
+            v.compared > 0
+        } else {
+            v.output
+                .as_ref()
+                .is_some_and(|o| o.compared > 0 && o.differ == 0)
+        };
+        if verdict == "ready" && checked && v.not_checked == 0 {
             "verified"
         } else {
             verdict
         }
+    }
+
+    /// What was not looked at, one line each.
+    pub fn unchecked(&self) -> Vec<String> {
+        let Some(v) = &self.verification else {
+            return vec!["formulas and macros were not run".to_string()];
+        };
+        let mut out = Vec::new();
+        if v.not_checked > 0 {
+            out.push(format!("{} formulas were not compared", v.not_checked));
+        }
+        if v.macros.is_empty() {
+            if self.report.procedures > 0 {
+                out.push("no macro was run".to_string());
+            }
+        } else if v.output.is_none() {
+            out.push("macro output was not compared with Excel's".to_string());
+        }
+        out
     }
 
     pub fn to_json(&self) -> String {
@@ -101,19 +155,7 @@ impl Assessment {
             &format!("\"verdict\":\"{}\"", self.verdict()),
             1,
         );
-        let mismatches: Vec<String> = v
-            .mismatches
-            .iter()
-            .map(|m| {
-                format!(
-                    "{{\"cell\":{},\"formula\":{},\"saved\":{},\"calculated\":{}}}",
-                    json_string(&m.cell),
-                    json_string(&m.formula),
-                    json_string(&m.saved),
-                    json_string(&m.calculated)
-                )
-            })
-            .collect();
+        let mismatches: Vec<String> = v.mismatches.iter().map(mismatch_json).collect();
         let macros: Vec<String> = v
             .macros
             .iter()
@@ -130,15 +172,36 @@ impl Assessment {
                 )
             })
             .collect();
+        let causes: Vec<String> = v
+            .causes
+            .iter()
+            .map(|(cause, n)| format!("\"{cause}\":{n}"))
+            .collect();
+        let output = v.output.as_ref().map_or_else(
+            || "null".to_string(),
+            |o| {
+                let rows: Vec<String> = o.mismatches.iter().map(mismatch_json).collect();
+                format!(
+                    "{{\"compared\":{},\"differ\":{},\"mismatches\":[{}]}}",
+                    o.compared,
+                    o.differ,
+                    rows.join(",")
+                )
+            },
+        );
+        let unchecked: Vec<String> = self.unchecked().iter().map(|s| json_string(s)).collect();
         json.pop();
         json.push_str(&format!(
             ",\"verification\":{{\"compared\":{},\"mismatched\":{},\"not_checked\":{},\
-             \"mismatches\":[{}],\"macros\":[{}]}}}}",
+             \"mismatches\":[{}],\"macros\":[{}],\"causes\":{{{}}},\"output\":{output},\
+             \"unchecked\":[{}]}}}}",
             v.compared,
             v.mismatched,
             v.not_checked,
             mismatches.join(","),
-            macros.join(",")
+            macros.join(","),
+            causes.join(","),
+            unchecked.join(",")
         ));
         json
     }
@@ -153,10 +216,13 @@ impl Assessment {
             "\nverification: {} formulas compared, {} differ, {} not checked\n",
             v.compared, v.mismatched, v.not_checked
         ));
+        for (cause, n) in &v.causes {
+            out.push_str(&format!("  {n} {cause}\n"));
+        }
         for m in v.mismatches.iter().take(10) {
             out.push_str(&format!(
-                "  {} {}: Excel {}, elixcee {}\n",
-                m.cell, m.formula, m.saved, m.calculated
+                "  {} {}: Excel {}, elixcee {} ({})\n",
+                m.cell, m.formula, m.saved, m.calculated, m.cause
             ));
         }
         for run in &v.macros {
@@ -169,8 +235,34 @@ impl Assessment {
                 )),
             }
         }
+        if let Some(o) = &v.output {
+            out.push_str(&format!(
+                "  output: {} cells compared, {} differ\n",
+                o.compared, o.differ
+            ));
+            for m in o.mismatches.iter().take(10) {
+                out.push_str(&format!(
+                    "  {}: Excel {}, elixcee {}\n",
+                    m.cell, m.saved, m.calculated
+                ));
+            }
+        }
+        for line in self.unchecked() {
+            out.push_str(&format!("  not checked: {line}\n"));
+        }
         out
     }
+}
+
+fn mismatch_json(m: &Mismatch) -> String {
+    format!(
+        "{{\"cell\":{},\"formula\":{},\"saved\":{},\"calculated\":{},\"cause\":\"{}\"}}",
+        json_string(&m.cell),
+        json_string(&m.formula),
+        json_string(&m.saved),
+        json_string(&m.calculated),
+        m.cause
+    )
 }
 
 /// Report on one workbook, verifying it if `verify` is given.
@@ -212,6 +304,7 @@ fn load(path: &str, options: &VerifyOptions) -> Result<Vm, String> {
     let mut vm = Vm::new();
     vm.print_msgbox = false;
     vm.set_formula_locale(options.formula_locale);
+    vm.set_excel_compat(options.excel_compat);
     vm.load_workbook_file(path)?;
     Ok(vm)
 }
@@ -243,54 +336,12 @@ fn run_verification(
             v.not_checked = report.formulas;
         } else {
             vm.set_cancellation(None);
-            let volatile_used = sheets.iter().flat_map(|s| s.formulas.values()).any(|text| {
-                let upper = text.to_ascii_uppercase();
-                VOLATILE.iter().any(|f| upper.contains(f))
-            });
-            for sheet in &sheets {
-                if sheet.formulas.is_empty() {
-                    continue;
-                }
-                vm.set_active_sheet(&sheet.name)?;
-                let mut cells: Vec<_> = sheet.formulas.iter().collect();
-                cells.sort_by_key(|(at, _)| **at);
-                for (&(row, col), text) in cells {
-                    let upper = text.to_ascii_uppercase();
-                    let saved = sheet.cells.get(&(row, col)).map(saved_value);
-                    let unreadable = formula::parse(text).is_err()
-                        && !vm.parses_with_tables(&sheet.name, row, text);
-                    let Some(saved) = saved
-                        .filter(|_| !unreadable && !VOLATILE.iter().any(|f| upper.contains(f)))
-                    else {
-                        v.not_checked += 1;
-                        continue;
-                    };
-                    v.compared += 1;
-                    let calculated = vm.get_cell(row, col);
-                    if same(&saved, &calculated) {
-                        continue;
-                    }
-                    v.mismatched += 1;
-                    if v.mismatches.len() < KEPT_MISMATCHES {
-                        v.mismatches.push(Mismatch {
-                            cell: cell_name(&sheet.name, row, col),
-                            formula: format!("={}", text.trim_start_matches('=')),
-                            saved: show(&saved),
-                            calculated: show(&calculated),
-                        });
-                    }
-                }
-            }
+            compare_formulas(&mut vm, &sheets, &mut v)?;
             if v.mismatched > 0 {
-                let message = if volatile_used {
-                    "recalculated values differ from the saved ones (some may follow TODAY, NOW or RAND)"
-                } else {
-                    "recalculated values differ from the saved ones"
-                };
                 found.push(item(
                     Level::Change,
                     "result_mismatch",
-                    message,
+                    "recalculated values differ from the saved ones",
                     v.mismatches.iter().map(|m| m.cell.clone()).collect(),
                 ));
             }
@@ -298,8 +349,40 @@ fn run_verification(
     }
     if !options.macros.is_empty() {
         let project = vba_project(path)?;
-        for name in &options.macros {
-            v.macros.push(run_macro(path, options, &project, name)?);
+        if options.expected.is_some() && options.macros.len() > 1 && !options.sequence {
+            return Err("comparing the output of several macros needs a sequence".to_string());
+        }
+        let mut after = None;
+        if options.sequence {
+            let mut vm = load(path, options)?;
+            for name in &options.macros {
+                let run = run_macro(&mut vm, options, &project, name);
+                let failed = run.error.is_some();
+                v.macros.push(run);
+                // Later macros would start from a state Excel never had.
+                if failed {
+                    break;
+                }
+            }
+            after = Some(vm);
+        } else {
+            for name in &options.macros {
+                let mut vm = load(path, options)?;
+                v.macros.push(run_macro(&mut vm, options, &project, name));
+                after = Some(vm);
+            }
+        }
+        if let (Some(expected), Some(mut vm)) = (&options.expected, after) {
+            let output = compare_output(&mut vm, expected)?;
+            if output.differ > 0 {
+                found.push(item(
+                    Level::Change,
+                    "output_mismatch",
+                    "cells differ from the ones Excel saved after the macros",
+                    output.mismatches.iter().map(|m| m.cell.clone()).collect(),
+                ));
+            }
+            v.output = Some(output);
         }
         let failed: Vec<String> = v
             .macros
@@ -361,12 +444,12 @@ fn vba_project(path: &str) -> Result<Vec<(String, parser::Program)>, String> {
 }
 
 fn run_macro(
-    path: &str,
+    vm: &mut Vm,
     options: &VerifyOptions,
     project: &[(String, parser::Program)],
     name: &str,
-) -> Result<MacroRun, String> {
-    let mut vm = load(path, options)?;
+) -> MacroRun {
+    let before = vm.skipped_statements().len();
     let result = with_time_limit(options.timeout, |flag| {
         vm.set_cancellation(Some(flag));
         vm.run_sub_multi(project, name)
@@ -374,14 +457,251 @@ fn run_macro(
     let mut skipped: Vec<String> = vm
         .skipped_statements()
         .iter()
+        .skip(before)
         .map(|s| s.reason.to_string())
         .collect();
     skipped.dedup();
-    Ok(MacroRun {
+    MacroRun {
         name: name.to_string(),
         error: result.err(),
         skipped,
+    }
+}
+
+/// One formula cell of the file.
+struct Formula {
+    sheet: usize,
+    at: (u32, u32),
+    refs: Vec<(usize, Area)>,
+    volatile: bool,
+}
+
+type Area = ((u32, u32), (u32, u32));
+
+/// The cells a formula names, on the sheets of the workbook.
+fn references(expr: &FormulaExpr, host: usize, names: &[String], out: &mut Vec<(usize, Area)>) {
+    let sheet_of = |sheet: &Option<formula::SheetQualifier>| match sheet {
+        None => Some(host),
+        Some(q) => names
+            .iter()
+            .position(|n| n.to_lowercase() == q.normalized_name.to_lowercase()),
+    };
+    match expr {
+        FormulaExpr::CellRef {
+            row, col, sheet, ..
+        } => out.extend(sheet_of(sheet).map(|s| (s, ((*row, *col), (*row, *col))))),
+        FormulaExpr::Range {
+            r1,
+            c1,
+            r2,
+            c2,
+            sheet,
+            ..
+        } => out.extend(sheet_of(sheet).map(|s| {
+            let area = ((*r1.min(r2), *c1.min(c2)), (*r1.max(r2), *c1.max(c2)));
+            (s, area)
+        })),
+        FormulaExpr::BinOp { lhs, rhs, .. } => {
+            references(lhs, host, names, out);
+            references(rhs, host, names, out);
+        }
+        FormulaExpr::UnaryMinus(inner) => references(inner, host, names, out),
+        FormulaExpr::FuncCall { args, .. } => {
+            args.iter().for_each(|a| references(a, host, names, out));
+        }
+        FormulaExpr::Call { callee, args } => {
+            references(callee, host, names, out);
+            args.iter().for_each(|a| references(a, host, names, out));
+        }
+        FormulaExpr::Number(_)
+        | FormulaExpr::Str(_)
+        | FormulaExpr::Bool(_)
+        | FormulaExpr::Omitted => {}
+    }
+}
+
+/// Whether one of `cells` lies in one of the references.
+fn refers_to(refs: &[(usize, Area)], cells: &[BTreeSet<(u32, u32)>]) -> bool {
+    refs.iter().any(|&(sheet, ((r1, c1), (r2, c2)))| {
+        cells[sheet]
+            .range((r1, 0)..=(r2, u32::MAX))
+            .any(|&(_, col)| (c1..=c2).contains(&col))
     })
+}
+
+fn compare_formulas(
+    vm: &mut Vm,
+    sheets: &[reader::WorkbookSheet],
+    v: &mut Verification,
+) -> Result<(), String> {
+    let names: Vec<String> = sheets.iter().map(|s| s.name.clone()).collect();
+    let mut formulas = Vec::new();
+    for (index, sheet) in sheets.iter().enumerate() {
+        let mut cells: Vec<_> = sheet.formulas.iter().collect();
+        cells.sort_by_key(|(at, _)| **at);
+        for (&at, text) in cells {
+            let upper = text.to_ascii_uppercase();
+            let mut refs = Vec::new();
+            if let Ok(expr) = formula::parse(text) {
+                references(&expr, index, &names, &mut refs);
+            }
+            formulas.push(Formula {
+                sheet: index,
+                at,
+                refs,
+                volatile: VOLATILE.iter().any(|f| upper.contains(f)),
+            });
+        }
+    }
+    // What follows a volatile formula cannot be expected again either.
+    let mut moving = vec![BTreeSet::new(); sheets.len()];
+    for f in formulas.iter().filter(|f| f.volatile) {
+        moving[f.sheet].insert(f.at);
+    }
+    loop {
+        let mut grew = false;
+        for f in &formulas {
+            if !moving[f.sheet].contains(&f.at) && refers_to(&f.refs, &moving) {
+                grew |= moving[f.sheet].insert(f.at);
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut wrong = vec![BTreeSet::new(); sheets.len()];
+    let mut differing = Vec::new();
+    let mut active = usize::MAX;
+    for f in &formulas {
+        let sheet = &sheets[f.sheet];
+        let (row, col) = f.at;
+        let text = &sheet.formulas[&f.at];
+        if f.sheet != active {
+            vm.set_active_sheet(&sheet.name)?;
+            active = f.sheet;
+        }
+        let saved = sheet.cells.get(&f.at).map(saved_value);
+        let unreadable =
+            formula::parse(text).is_err() && !vm.parses_with_tables(&sheet.name, row, text);
+        let Some(saved) = saved.filter(|_| !unreadable && !moving[f.sheet].contains(&f.at)) else {
+            v.not_checked += 1;
+            continue;
+        };
+        v.compared += 1;
+        let calculated = vm.get_cell(row, col);
+        if !same(&saved, &calculated) {
+            wrong[f.sheet].insert(f.at);
+            differing.push((f, saved, calculated));
+        }
+    }
+    v.mismatched = differing.len();
+    for (f, saved, calculated) in differing {
+        let sheet = &sheets[f.sheet];
+        let text = sheet.formulas[&f.at].trim_start_matches('=');
+        let close = matches!((number(&saved), number(&calculated)), (Some(a), Some(b))
+            if (a - b).abs() <= 1e-6 * a.abs().max(b.abs()));
+        let cause = if refers_to(&f.refs, &wrong) {
+            "propagated"
+        } else if text.contains(".xls") || text.starts_with('[') || text.contains("'[") {
+            "external"
+        } else if matches!(&calculated, Variant::Error(e) if e.to_string() == "#NAME?") {
+            "unsupported"
+        } else if close {
+            "rounding"
+        } else {
+            "unexplained"
+        };
+        *v.causes.entry(cause).or_insert(0) += 1;
+        if v.mismatches.len() < KEPT_MISMATCHES {
+            v.mismatches.push(Mismatch {
+                cause,
+                cell: cell_name(&sheet.name, f.at.0, f.at.1),
+                formula: format!("={text}"),
+                saved: show(&saved),
+                calculated: show(&calculated),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Every cell of Excel's copy, and every filled cell elixcee has besides.
+fn compare_output(vm: &mut Vm, expected: &str) -> Result<OutputComparison, String> {
+    let theirs = reader::read_workbook(expected)?;
+    vm.set_cancellation(None);
+    vm.recalculate_all_with_spills()?;
+    let mut out = OutputComparison::default();
+    let differ = |out: &mut OutputComparison, cell: String, saved, calculated| {
+        out.differ += 1;
+        if out.mismatches.len() < KEPT_MISMATCHES {
+            out.mismatches.push(Mismatch {
+                cause: "output",
+                cell,
+                formula: String::new(),
+                saved,
+                calculated,
+            });
+        }
+    };
+    let ours = vm.sheet_names();
+    for name in &ours {
+        if !theirs.iter().any(|s| s.name.eq_ignore_ascii_case(name))
+            && vm
+                .get_sheet_cells(name)
+                .is_some_and(|c| c.values().any(|c| c.value != Variant::Empty))
+        {
+            differ(
+                &mut out,
+                name.clone(),
+                "(no sheet)".into(),
+                "a sheet".into(),
+            );
+        }
+    }
+    for sheet in &theirs {
+        let Some(name) = ours.iter().find(|n| n.eq_ignore_ascii_case(&sheet.name)) else {
+            differ(
+                &mut out,
+                sheet.name.clone(),
+                "a sheet".into(),
+                "(no sheet)".into(),
+            );
+            continue;
+        };
+        let cells = vm.get_sheet_cells(name);
+        let at: BTreeSet<(u32, u32)> = sheet
+            .cells
+            .keys()
+            .copied()
+            .chain(cells.into_iter().flat_map(|c| c.keys().copied()))
+            .collect();
+        for at in at {
+            if sheet.formulas.get(&at).is_some_and(|text| {
+                let upper = text.to_ascii_uppercase();
+                VOLATILE.iter().any(|f| upper.contains(f))
+            }) {
+                continue;
+            }
+            let saved = sheet.cells.get(&at).map_or(Variant::Empty, saved_value);
+            let calculated = cells
+                .and_then(|c| c.get(&at))
+                .map_or(Variant::Empty, |c| c.value.clone());
+            if saved == Variant::Empty && calculated == Variant::Empty {
+                continue;
+            }
+            out.compared += 1;
+            if !same(&saved, &calculated) {
+                differ(
+                    &mut out,
+                    cell_name(name, at.0, at.1),
+                    show(&saved),
+                    show(&calculated),
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn saved_value(cell: &reader::SheetCell) -> Variant {
@@ -545,7 +865,7 @@ fn escape(text: &str) -> String {
 
 fn plain_verdict(verdict: &str) -> &'static str {
     match verdict {
-        "verified" => "Checked: the results match Excel",
+        "verified" => "Checked against the values Excel saved",
         "ready" => "No obstacle found (not run)",
         "review" => "Worth a look",
         "needs_changes" => "Needs changes",
@@ -613,17 +933,27 @@ pub fn to_html(entries: &[Entry]) -> String {
                 "<p>{} formulas compared with Excel's saved values, {} differ, {} not checked.</p>\n",
                 v.compared, v.mismatched, v.not_checked
             ));
+            if let Some(o) = &v.output {
+                out.push_str(&format!(
+                    "<p>Macro output: {} cells compared, {} differ.</p>\n",
+                    o.compared, o.differ
+                ));
+            }
+            for line in a.unchecked() {
+                out.push_str(&format!("<p>Not checked: {}.</p>\n", escape(&line)));
+            }
             if !v.mismatches.is_empty() {
                 out.push_str(
-                    "<table><tr><th>Cell</th><th>Formula</th><th>Excel</th><th>elixcee</th></tr>\n",
+                    "<table><tr><th>Cell</th><th>Formula</th><th>Excel</th><th>elixcee</th><th>Why</th></tr>\n",
                 );
                 for m in &v.mismatches {
                     out.push_str(&format!(
-                        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
                         escape(&m.cell),
                         escape(&m.formula),
                         escape(&m.saved),
-                        escape(&m.calculated)
+                        escape(&m.calculated),
+                        m.cause
                     ));
                 }
                 out.push_str("</table>\n");

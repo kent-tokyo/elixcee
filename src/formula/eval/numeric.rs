@@ -11,7 +11,9 @@ pub(super) fn is_nested_aggregate_formula(formula: &str) -> bool {
         .filter(|character| !character.is_whitespace())
         .flat_map(char::to_uppercase)
         .collect();
-    normalized.starts_with("=SUBTOTAL(") || normalized.starts_with("=AGGREGATE(")
+    // Formulas loaded from a file are stored without the `=`.
+    let normalized = normalized.strip_prefix('=').unwrap_or(&normalized);
+    normalized.starts_with("SUBTOTAL(") || normalized.starts_with("AGGREGATE(")
 }
 
 /// Collect AGGREGATE inputs while preserving worksheet errors and nested
@@ -649,12 +651,15 @@ pub(super) fn numeric_args(
 }
 
 pub(super) fn func_sumsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    Ok(as_integer_if_whole(
-        numeric_args(args, cells, "SUMSQ")?
-            .iter()
-            .map(|v| v * v)
-            .sum(),
-    ))
+    if args.is_empty() {
+        return Err("SUMSQ requires at least 1 argument".into());
+    }
+    // Logical values and numeric text count only as direct arguments.
+    let values = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
+    Ok(as_integer_if_whole(values.iter().map(|v| v * v).sum()))
 }
 
 pub(super) fn func_geomean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

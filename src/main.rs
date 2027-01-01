@@ -120,7 +120,8 @@ fn usage() -> ! {
            --version, -V    Print the version number and exit\n\
          \n\
          Subcommands:\n\
-           elixcee report <workbook> [--verify] [--macro <name>]... [--html <file>] [--json]\n\
+           elixcee report <workbook> [--verify] [--macro <name>]... [--sequence] [--expect <workbook>]\n\
+           \x20      [--excel-compat] [--html <file>] [--json]\n\
            elixcee report --directory <folder> [--verify] [--html <file>] [--json]\n\
          \x20   Whether the workbook can run without Excel, and why not.\n\
            elixcee check <vba_file>... [--entry <MacroName>] [--json]\n\
@@ -698,6 +699,15 @@ fn run_report_command(args: &[String]) -> ! {
                 options.macros.push(value());
                 verify = true;
             }
+            "--excel-compat" => {
+                options.excel_compat = true;
+                verify = true;
+            }
+            "--expect" => {
+                options.expected = Some(value());
+                verify = true;
+            }
+            "--sequence" => options.sequence = true,
             "--directory" => directory = true,
             "--html" => html = Some(value()),
             "--formula-locale" => {
@@ -717,8 +727,14 @@ fn run_report_command(args: &[String]) -> ! {
         }
     }
     let path = path.unwrap_or_else(|| die("report requires a file"));
-    if directory && !options.macros.is_empty() {
-        die("--macro cannot be used with --directory");
+    if directory && (!options.macros.is_empty() || options.expected.is_some()) {
+        die("--macro and --expect cannot be used with --directory");
+    }
+    if options.expected.is_some() && options.macros.is_empty() {
+        die("--expect needs --macro");
+    }
+    if options.expected.is_some() && options.macros.len() > 1 && !options.sequence {
+        die("--expect with several macros needs --sequence");
     }
     let verify = verify.then_some(&options);
     let entries = if directory {
