@@ -387,6 +387,41 @@ class Vm:
         """Return the value at (``row``, ``col``).  Returns ``None`` for empty cells."""
         ...
 
+    def audit(self) -> dict[str, Any]:
+        """Report formulas that break the pattern around them.
+
+        Nothing is changed. The result has ``findings`` (each with ``code``,
+        ``severity``, ``sheet``, ``cell``, ``message``, ``suggestion``),
+        ``total``, ``formulas`` and ``unparsed``.
+        """
+        ...
+
+    def analyze_structural_edit(
+        self,
+        operation: str,
+        index: int,
+        amount: int = 1,
+        sheet: str | None = None,
+    ) -> dict[str, Any]:
+        """Report what ``insert_rows``, ``delete_rows``, ``insert_cols`` or
+        ``delete_cols`` would do to formulas and names, without doing it.
+
+        The result has ``safe``, ``affected``, ``names`` and ``warnings``.
+        """
+        ...
+
+    def analyze_sort(
+        self,
+        min_row: int,
+        min_col: int,
+        max_row: int,
+        max_col: int,
+        sheet: str | None = None,
+    ) -> dict[str, Any]:
+        """Report formulas that sorting these rows would leave reading other
+        records, without sorting. The header row is not part of the range."""
+        ...
+
     def fork(self) -> Vm:
         """Return an independent copy for isolated batch execution."""
         ...

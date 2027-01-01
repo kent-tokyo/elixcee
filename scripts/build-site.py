@@ -44,6 +44,7 @@ REFERENCE = [
     "ci-vba-diagnostics.md",
     "validate.md",
     "repair.md",
+    "audit.md",
     "cjk.md",
     "european.md",
     "limits.md",
@@ -59,6 +60,7 @@ DESCRIPTIONS = {
     "agent-contract.md": "JSON output and exit codes of the elixcee CLI, for scripts and AI agents.",
     "validate.md": "Find the problems that make Excel offer to repair an xlsx/xlsm file, without Excel.",
     "repair.md": "Repair a damaged xlsx/xlsm file without Excel and list every change made.",
+    "audit.md": "Find broken formula patterns in a workbook and see what inserting, deleting or sorting rows would break.",
 }
 
 
