@@ -118,3 +118,34 @@ fn pivot_and_sparklines_survive_save_and_reopen() {
         "{names:?}"
     );
 }
+
+#[test]
+fn rollback_and_fork_keep_pending_pivots_in_step() {
+    let mut s = Server::new(Config::new(&[std::env::temp_dir()]).unwrap());
+    let id = ok(&mut s, "create_workbook", json!({}))["workbook_id"].clone();
+    ok(
+        &mut s,
+        "write_range",
+        json!({"workbook_id":id,"cell":"A1","values":[["k","v"],["a",1]]}),
+    );
+    ok(&mut s, "create_checkpoint", json!({"workbook_id":id}));
+    ok(
+        &mut s,
+        "create_pivot_table",
+        json!({"workbook_id":id,"source":"A1:B2","row_field":"k",
+               "values":[{"column":"v"}],"target":"Sum!A1"}),
+    );
+    let insert = json!({"workbook_id":id,"operation":"insert_rows","index":1});
+    err(
+        &mut s,
+        "edit_structure",
+        insert.clone(),
+        "save the workbook first",
+    );
+    ok(
+        &mut s,
+        "rollback",
+        json!({"workbook_id":id,"checkpoint":"cp1"}),
+    );
+    ok(&mut s, "edit_structure", insert);
+}

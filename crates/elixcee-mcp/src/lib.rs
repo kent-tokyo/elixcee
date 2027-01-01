@@ -17,6 +17,8 @@
 //! - `save_workbook` refuses to overwrite a file unless asked, and is not
 //!   offered at all with `--read-only`.
 
+mod review;
+mod safety;
 mod tools;
 
 use std::collections::BTreeMap;
@@ -40,6 +42,8 @@ const MAX_ROW: u32 = 1_048_576;
 const MAX_COL: u32 = 16_384;
 /// How many changed cells `run_vba` lists before summarising the rest.
 const MAX_CHANGES_LISTED: usize = 200;
+/// How many changes `write_range` lists.
+const MAX_WRITE_CHANGES: usize = 50;
 
 /// Top-left and bottom-right 1-based (row, col) corners of a range.
 type Bounds = ((u32, u32), (u32, u32));
@@ -99,6 +103,8 @@ struct OpenWorkbook {
     path: Option<PathBuf>,
     /// PivotTables and sparklines to add when the workbook is saved.
     extras: tools::pivot::Extras,
+    /// Copies taken by `create_checkpoint`, oldest first.
+    checkpoints: Vec<(String, Vm, tools::pivot::Extras)>,
 }
 
 /// A tool failure: reported to the client as a result with `isError: true`,
@@ -264,6 +270,16 @@ impl Server {
             "save_workbook" if !self.config.read_only => self.save_workbook(args),
             "close_workbook" => self.close_workbook(args),
             "validate_workbook" => self.validate_workbook(args),
+            "inspect_workbook" => self.inspect_workbook(args),
+            "trace_cell" => self.trace_cell(args),
+            "suggest_formula" => self.suggest_formula(args),
+            "audit_workbook" => self.audit_workbook(args),
+            "edit_structure" => self.edit_structure(args),
+            "verify_workbook" => self.verify_workbook(args),
+            "create_checkpoint" => self.create_checkpoint(args),
+            "rollback" => self.rollback(args),
+            "fork_workbook" => self.fork_workbook(args),
+            "diff_workbook" => self.diff_workbook(args),
             _ => match tools::call(self, name, args) {
                 Some(outcome) => outcome,
                 None => return Err((-32602, format!("unknown tool: {name}"))),
@@ -519,9 +535,12 @@ impl Server {
                 .map_err(|e| format!("recalculation failed: {e}"))?;
         }
         draft.deadline = None;
+        // Everything the write changed, including recalculated dependents.
+        let changes = safety::diff_json(vm, &mut draft, MAX_WRITE_CHANGES)?;
         *vm = draft;
         let title = sheet_title(vm, &key);
         Ok(json!({
+            "changes": changes,
             "ok": true,
             "sheet": title,
             "range": range_text(start.0, start.1, end.0, end.1),
@@ -636,6 +655,9 @@ impl Server {
         }
 
         let changes = changed_cells(base.map(|w| &w.vm), &vm);
+        // Formulas, formats and structure too, which `changed_cells` leaves out.
+        let mut before = base.map_or_else(fresh_vm, |w| w.vm.fork());
+        let diff = safety::diff_json(&mut before, &mut vm, MAX_CHANGES_LISTED)?;
         let mut out = json!({
             "ok": true,
             "termination_class": "success",
@@ -644,6 +666,7 @@ impl Server {
             "skipped": skipped,
             "changed_cells": changes.0,
             "changed_count": changes.1,
+            "diff": diff,
         });
         match workbook_id {
             Some(id) => {
@@ -739,6 +762,7 @@ impl Server {
                 vm,
                 path,
                 extras: Default::default(),
+                checkpoints: Vec::new(),
             },
         );
         id
@@ -1074,6 +1098,8 @@ impl Server {
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }));
+        tools.extend(safety::tool_definitions());
+        tools.extend(review::tool_definitions());
         tools.extend(tools::definitions());
         tools
     }

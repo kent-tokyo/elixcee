@@ -13,7 +13,7 @@ each task, a new server per task; memory is the server process's peak.
 | Write, style and chart a small table | 0.004 s, 9 MB, 325 chars | 0.048 s, 93 MB, 159 chars |
 | Read a legacy .xls | 0.001 s, 6 MB, 192 chars | fails (cannot open .xls) |
 | Run a VBA macro | 0.002 s, 8 MB, 9,297 chars | no such tool |
-| Tool definitions sent to the assistant | 28 tools, 26,431 chars | 46 tools, 73,710 chars |
+| Tool definitions sent to the assistant | 38 tools, 33,334 chars | 46 tools, 73,710 chars |
 
 ## Reading the numbers
 

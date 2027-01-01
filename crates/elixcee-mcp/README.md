@@ -117,6 +117,15 @@ publishes that entry in the separate OIDC job.
 | `save_workbook` | Save to `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.ots`, `.fods`, `.xlt`, or values only to `.csv`, `.tsv`, `.html`, `.xml`, `.json`, `.jsonl`, `.md`, `.dbf`, `.slk` or `.dif`; refuses to replace a file unless `overwrite` is true |
 | `close_workbook` | Forget an open workbook without saving |
 | `validate_workbook` | Find the structural problems that make Excel offer to repair a file |
+| `create_checkpoint` / `rollback` | Remember the workbook before editing, and return to it |
+| `fork_workbook` | Copy a workbook or checkpoint to try an alternative |
+| `diff_workbook` | What changed since a checkpoint, the file on disk or another open workbook: values, formulas, types, formats and structure, separately |
+| `inspect_workbook` | Tables, headers, totals and fill-down formulas, without reading every cell |
+| `trace_cell` | What a cell reads and what reads it |
+| `suggest_formula` | Formulas that continue the pattern around a cell, and a compact view of its surroundings |
+| `audit_workbook` | Likely formula mistakes |
+| `edit_structure` | Insert or delete rows or columns, showing the effect first and refusing risky edits unless asked |
+| `verify_workbook` | Check expected values and formulas, error values, and that nothing else changed |
 | `manage_sheets` | Add, rename, copy, delete, move, hide or show sheets; tab colors |
 | `format_range` | Fonts, fill, borders, alignment, number formats, cell protection, merge and unmerge |
 | `set_sheet_layout` | Column widths, row heights, hidden rows and columns, frozen panes, autofilter, view, page setup, sheet protection |
