@@ -1792,6 +1792,7 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             out.extend(path_indices(path));
             out.push(value);
         }
+        Stmt::ArrayElementType { .. } => {}
         Stmt::Unsupported { .. } => {}
         Stmt::ErrClear => {}
         Stmt::ErrRaise {
