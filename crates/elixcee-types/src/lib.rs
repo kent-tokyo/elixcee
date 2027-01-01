@@ -775,6 +775,23 @@ mod tests {
 
     // ── serial_to_ymd / serial_to_display ───────────────────────────────
 
+    /// The first and last day of every month Excel has, 1900 to 9999.
+    #[test]
+    fn serial_to_ymd_counts_every_month_without_gaps() {
+        let mut serial = 1;
+        for year in 1900..=9999 {
+            for month in 1..=12 {
+                // Excel gives 1900 the leap day it did not have (serial 60).
+                let days = days_in_month(year, month) + u32::from(year == 1900 && month == 2);
+                assert_eq!(serial_to_ymd(serial), (year, month, 1));
+                serial += i64::from(days);
+                assert_eq!(serial_to_ymd(serial - 1), (year, month, days));
+            }
+        }
+        // 9999-12-31 is Excel's last date.
+        assert_eq!(serial - 1, 2_958_465);
+    }
+
     #[test]
     fn serial_to_ymd_handles_the_epoch() {
         // Excel serial 1 = 1900-01-01.
@@ -839,5 +856,46 @@ mod tests {
     fn parse_range_addr_rejects_a_malformed_piece() {
         assert_eq!(parse_range_addr("A1:"), None);
         assert_eq!(parse_range_addr("!!"), None);
+    }
+}
+
+/// Proofs for Kani (`cargo kani -p elixcee-types`); see `formal/README.md`.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn bound() -> ArrayBound {
+        let lower: i8 = kani::any();
+        let len: u8 = kani::any();
+        kani::assume(len <= 5);
+        ArrayBound {
+            lower: i64::from(lower),
+            upper: i64::from(lower) + i64::from(len) - 1,
+        }
+    }
+
+    /// A 2-D subscript is accepted exactly when each index is inside its own
+    /// bounds, lands inside the element storage, and no other subscript lands
+    /// on the same element.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn linear_index_stays_in_bounds_and_is_one_to_one() {
+        let bounds = [bound(), bound()];
+        let indices = [kani::any::<i64>(), kani::any::<i64>()];
+        let inside = indices
+            .iter()
+            .zip(&bounds)
+            .all(|(&i, b)| b.lower <= i && i <= b.upper);
+        let total = (bounds[0].len() * bounds[1].len()) as usize;
+        match VbaArray::linear_index_for(&bounds, &indices) {
+            Ok(at) => {
+                assert!(inside && at < total);
+                let other = [kani::any::<i64>(), kani::any::<i64>()];
+                if VbaArray::linear_index_for(&bounds, &other).is_ok_and(|same| same == at) {
+                    assert!(other == indices);
+                }
+            }
+            Err(_) => assert!(!inside),
+        }
     }
 }

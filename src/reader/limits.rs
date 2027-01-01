@@ -487,10 +487,21 @@ pub(super) fn validate_xml_preamble(name: &str, xml: &str) -> Result<(), String>
     // Control characters are C0, DEL and C1 (`C2 80..9F` in UTF-8), so a
     // byte scan finds them without decoding the text.
     let bytes = xml.as_bytes();
-    let control = bytes.iter().enumerate().any(|(i, &b)| {
+    let forbidden = |i: usize, b: u8| {
         (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
             || b == 0x7F
             || (b == 0xC2 && bytes.get(i + 1).is_some_and(|&n| (0x80..0xA0).contains(&n)))
+    };
+    // Most blocks hold no candidate byte: a branch-free pass over each one
+    // (which vectorizes) finds the few that need the exact test.
+    const BLOCK: usize = 64;
+    let control = bytes.chunks(BLOCK).enumerate().any(|(n, block)| {
+        block.iter().fold(false, |found, &b| {
+            found | (b < 0x20) | (b == 0x7F) | (b == 0xC2)
+        }) && block
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| forbidden(n * BLOCK + i, b))
     });
     if control {
         return Err(format!(

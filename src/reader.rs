@@ -236,9 +236,9 @@ fn read_flat_ods(path: &str, options: &ReadOptions) -> Result<Vec<WorkbookSheet>
     budget.charge(size, path)?;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let xml = decode_xml_part(bytes)?;
-    validate_xml_budget_within(path, &xml, &budget.limits)?;
+    let validator = XmlBudgetValidator::within(path, &xml, &budget.limits)?;
     budget.check()?;
-    ods_parse(&xml, budget.limits.max_sheet_cells)
+    ods_parse_validating(&xml, budget.limits.max_sheet_cells, Some(validator))
 }
 
 /// Read an in-memory XLSX/XLSM (Office Open XML ZIP) buffer into sheets — the buffer-

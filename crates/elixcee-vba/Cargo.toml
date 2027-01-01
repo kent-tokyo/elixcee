@@ -19,3 +19,7 @@ elixcee-types = { path = "../elixcee-types", version = "0.7.0" }
 
 [package.metadata.docs.rs]
 features = ["host"]
+
+# `cfg(kani)` marks proofs run by the Kani verifier (formal/README.md).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

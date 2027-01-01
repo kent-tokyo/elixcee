@@ -742,17 +742,58 @@ impl FormulaIndex {
         }
         index
     }
+
+    /// The formula cells inside `span`.
+    fn in_range(&self, (top, bottom, left, right): RangeSpan) -> impl Iterator<Item = usize> + '_ {
+        self.by_col.range(left..=right).flat_map(move |(_, rows)| {
+            let start = rows.partition_point(|&(row, _)| row < top);
+            rows[start..]
+                .iter()
+                .take_while(move |&&(row, _)| row <= bottom)
+                .map(|&(_, i)| i)
+        })
+    }
+
+    fn count_in_range(&self, (top, bottom, left, right): RangeSpan) -> usize {
+        self.by_col
+            .range(left..=right)
+            .map(|(_, rows)| {
+                rows.partition_point(|&(row, _)| row <= bottom)
+                    - rows.partition_point(|&(row, _)| row < top)
+            })
+            .sum()
+    }
 }
+
+/// A range holding more formulas than this gets one graph node of its own, so
+/// that many formulas reading it do not each repeat an edge per cell.
+const SHARED_RANGE_FORMULAS: usize = 16;
 
 /// Collect only references that point at another formula cell. Large ordinary
 /// data ranges must not be expanded into one entry per coordinate just to
 /// discover that almost none of those coordinates participate in the
 /// dependency graph. `out` may repeat an index.
+#[cfg(test)]
 pub(super) fn collect_formula_dependencies(
     expr: &formula::FormulaExpr,
     index: &FormulaIndex,
     spill_rects: Option<&HashMap<(u32, u32), SpillRect>>,
     out: &mut Vec<usize>,
+) {
+    visit_formula_dependencies(expr, index, spill_rects, out, &mut |_| false);
+}
+
+/// `(top, bottom, left, right)`.
+type RangeSpan = (u32, u32, u32, u32);
+
+/// Adds the formula cells `expr` reads to `out`, offering each range to `shared` first: a
+/// range it takes is not expanded into `out`.
+fn visit_formula_dependencies(
+    expr: &formula::FormulaExpr,
+    index: &FormulaIndex,
+    spill_rects: Option<&HashMap<(u32, u32), SpillRect>>,
+    out: &mut Vec<usize>,
+    shared: &mut dyn FnMut(RangeSpan) -> bool,
 ) {
     use formula::FormulaExpr::*;
     match expr {
@@ -771,14 +812,8 @@ pub(super) fn collect_formula_dependencies(
         Range { c1, r1, c2, r2, .. } => {
             let (rmin, rmax) = (*r1.min(r2), *r1.max(r2));
             let (cmin, cmax) = (*c1.min(c2), *c1.max(c2));
-            for (_, rows) in index.by_col.range(cmin..=cmax) {
-                let start = rows.partition_point(|&(row, _)| row < rmin);
-                out.extend(
-                    rows[start..]
-                        .iter()
-                        .take_while(|&&(row, _)| row <= rmax)
-                        .map(|&(_, i)| i),
-                );
+            if !shared((rmin, rmax, cmin, cmax)) {
+                out.extend(index.in_range((rmin, rmax, cmin, cmax)));
             }
             if let Some(rects) = spill_rects {
                 for (anchor, rect) in rects {
@@ -791,22 +826,22 @@ pub(super) fn collect_formula_dependencies(
             }
         }
         BinOp { lhs, rhs, .. } => {
-            collect_formula_dependencies(lhs, index, spill_rects, out);
-            collect_formula_dependencies(rhs, index, spill_rects, out);
+            visit_formula_dependencies(lhs, index, spill_rects, out, shared);
+            visit_formula_dependencies(rhs, index, spill_rects, out, shared);
         }
-        UnaryMinus(inner) => collect_formula_dependencies(inner, index, spill_rects, out),
+        UnaryMinus(inner) => visit_formula_dependencies(inner, index, spill_rects, out, shared),
         FuncCall { name, args } => {
             if let Some(range) = crate::formula::parser::index_range_envelope(name, args) {
-                collect_formula_dependencies(&range, index, spill_rects, out);
+                visit_formula_dependencies(&range, index, spill_rects, out, shared);
             }
             for arg in args {
-                collect_formula_dependencies(arg, index, spill_rects, out);
+                visit_formula_dependencies(arg, index, spill_rects, out, shared);
             }
         }
         Call { callee, args } => {
-            collect_formula_dependencies(callee, index, spill_rects, out);
+            visit_formula_dependencies(callee, index, spill_rects, out, shared);
             for arg in args {
-                collect_formula_dependencies(arg, index, spill_rects, out);
+                visit_formula_dependencies(arg, index, spill_rects, out, shared);
             }
         }
         Number(_) | Str(_) | Bool(_) | Omitted => {}
@@ -824,14 +859,46 @@ pub(super) fn topo_sort_formulas<E: std::borrow::Borrow<formula::FormulaExpr>>(
     let n = cells.len();
     let index = FormulaIndex::new(cells.iter().map(|(row, col, _)| (*row, *col)));
 
-    // in_degree[i] = number of formula cells that i depends on
+    // in_degree[i] = number of nodes that i depends on. Nodes are the formula
+    // cells, then one per shared range.
     let mut in_degree = vec![0usize; n];
-    // (j, i): formula i depends on formula j
+    // (j, i): node i depends on node j
     let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut range_nodes: HashMap<RangeSpan, usize> = HashMap::new();
     let mut dependencies = Vec::new();
-    for (i, (_, _, expr)) in cells.iter().enumerate() {
+    let mut spans = Vec::new();
+    for (i, (row, col, expr)) in cells.iter().enumerate() {
         dependencies.clear();
-        collect_formula_dependencies(expr.borrow(), &index, spill_rects, &mut dependencies);
+        spans.clear();
+        visit_formula_dependencies(
+            expr.borrow(),
+            &index,
+            spill_rects,
+            &mut dependencies,
+            &mut |span| {
+                let (top, bottom, left, right) = span;
+                // A formula inside its own range is expanded, so that the
+                // reference to itself can be left out.
+                let own = (top..=bottom).contains(row) && (left..=right).contains(col);
+                let take = !own && index.count_in_range(span) > SHARED_RANGE_FORMULAS;
+                if take {
+                    spans.push(span);
+                }
+                take
+            },
+        );
+        for &span in &spans {
+            let next = in_degree.len();
+            let node = *range_nodes.entry(span).or_insert(next);
+            if node == next {
+                in_degree.push(0);
+                for j in index.in_range(span) {
+                    edges.push((j, node));
+                    in_degree[node] += 1;
+                }
+            }
+            dependencies.push(node);
+        }
         dependencies.sort_unstable();
         dependencies.dedup();
         for &j in &dependencies {
@@ -842,13 +909,14 @@ pub(super) fn topo_sort_formulas<E: std::borrow::Borrow<formula::FormulaExpr>>(
             }
         }
     }
+    let nodes = in_degree.len();
     // One flat list instead of a `Vec` per formula: `dependents` holds the
     // formulas that depend on j at `starts[j]..starts[j + 1]`.
-    let mut starts = vec![0usize; n + 1];
+    let mut starts = vec![0usize; nodes + 1];
     for &(j, _) in &edges {
         starts[j + 1] += 1;
     }
-    for j in 0..n {
+    for j in 0..nodes {
         starts[j + 1] += starts[j];
     }
     let mut next = starts.clone();
@@ -859,10 +927,12 @@ pub(super) fn topo_sort_formulas<E: std::borrow::Borrow<formula::FormulaExpr>>(
     }
 
     // Kahn's algorithm
-    let mut queue: VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+    let mut queue: VecDeque<usize> = (0..nodes).filter(|&i| in_degree[i] == 0).collect();
     let mut order = Vec::with_capacity(n);
     while let Some(i) = queue.pop_front() {
-        order.push(i);
+        if i < n {
+            order.push(i);
+        }
         for &j in &dependents[starts[i]..starts[i + 1]] {
             in_degree[j] -= 1;
             if in_degree[j] == 0 {

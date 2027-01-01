@@ -226,41 +226,65 @@ pub(super) fn parse_attrs_strict<'a>(
     mut attrs: Vec<Attr<'a>>,
 ) -> Result<Vec<Attr<'a>>, ()> {
     debug_assert!(attrs.is_empty());
+    // Every delimiter is ASCII, and attributes are short: plain byte loops
+    // beat the general `str` searchers here, and slicing at an ASCII byte
+    // stays on a UTF-8 boundary.
     loop {
-        s = s.trim_start();
+        s = trim_ascii_then_unicode_start(s);
         if s.is_empty() {
             return Ok(attrs);
         }
-        let Some(eq) = s.find('=') else {
+        let Some(eq) = s.bytes().position(|b| b == b'=') else {
             return Err(());
         };
-        let name = s[..eq].trim();
+        let name = s[..eq].trim_ascii_end();
+        let name = if name.as_bytes().last().is_some_and(|b| !b.is_ascii()) {
+            name.trim_end()
+        } else {
+            name
+        };
         if name.is_empty()
             || name
-                .chars()
-                .any(|c| c.is_ascii_whitespace() || c == '<' || c == '>')
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b == b'<' || b == b'>')
         {
             return Err(());
         }
-        s = s[eq + 1..].trim_start();
-        let Some(quote) = s.chars().next() else {
+        s = trim_ascii_then_unicode_start(&s[eq + 1..]);
+        let Some(&quote) = s.as_bytes().first() else {
             return Err(());
         };
-        if quote != '"' && quote != '\'' {
+        if quote != b'"' && quote != b'\'' {
             return Err(());
         }
         s = &s[1..];
-        let Some(end) = s.find(quote) else {
+        let mut end = None;
+        for (index, b) in s.bytes().enumerate() {
+            if b == quote {
+                end = Some(index);
+                break;
+            }
+            if b == b'<' {
+                return Err(());
+            }
+        }
+        let Some(end) = end else {
             return Err(());
         };
-        if s[..end].contains('<') {
-            return Err(());
-        }
         attrs.push(Attr {
             name,
             value: xml_unescape_cow(&s[..end]),
         });
         s = &s[end + 1..];
+    }
+}
+
+/// `str::trim_start` without decoding characters in the ordinary ASCII case.
+fn trim_ascii_then_unicode_start(s: &str) -> &str {
+    let s = s.trim_ascii_start();
+    match s.as_bytes().first() {
+        Some(&b) if !b.is_ascii() || b == 0x0B => s.trim_start(),
+        _ => s,
     }
 }
 

@@ -8,15 +8,27 @@ pub(super) fn read_ods(path: &str, options: &ReadOptions) -> Result<Vec<Workbook
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut budget = ReadBudget::new(options)?;
     validate_zip_archive_with_budget(&mut archive, &mut budget)?;
-    let xml = zip_read_text_with_budget(&mut archive, "content.xml", &budget)?;
+    // `content.xml` is the whole workbook, so it is checked against the XML
+    // limits as it is parsed rather than tokenized twice.
+    let xml = zip_read_text_unvalidated_with_budget(&mut archive, "content.xml", &budget)?;
     budget.check()?;
-    ods_parse(&xml, budget.limits.max_sheet_cells)
+    let validator = XmlBudgetValidator::within("content.xml", &xml, &budget.limits)?;
+    ods_parse_validating(&xml, budget.limits.max_sheet_cells, Some(validator))
 }
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COL: u32 = 16_384;
 
+#[cfg(test)]
 pub(super) fn ods_parse(xml: &str, max_cells: usize) -> Result<Vec<WorkbookSheet>, String> {
+    ods_parse_validating(xml, max_cells, None)
+}
+
+pub(super) fn ods_parse_validating<'xml>(
+    xml: &'xml str,
+    max_cells: usize,
+    mut validator: Option<XmlBudgetValidator<'xml>>,
+) -> Result<Vec<WorkbookSheet>, String> {
     let mut iter = XmlIter::new(xml);
     let mut sheets: Vec<WorkbookSheet> = vec![];
     let mut in_sheet = false;
@@ -35,9 +47,12 @@ pub(super) fn ods_parse(xml: &str, max_cells: usize) -> Result<Vec<WorkbookSheet
     let mut col_repeat: u32 = 1;
 
     while let Some(ev) = iter.next_ev() {
+        if let Some(validator) = &mut validator {
+            validator.observe(&ev)?;
+        }
         match &ev {
             Ev::Open(tag, attrs) | Ev::SelfClose(tag, attrs) => {
-                let local = tag.split(':').next_back().unwrap_or(tag);
+                let local = tag.rsplit(':').next().unwrap_or(tag);
                 let self_closing = matches!(ev, Ev::SelfClose(_, _));
                 // A cell comment's own paragraphs are not the cell's text.
                 if local == "annotation" && !self_closing {
@@ -143,7 +158,7 @@ pub(super) fn ods_parse(xml: &str, max_cells: usize) -> Result<Vec<WorkbookSheet
                 }
             }
             Ev::Close(tag) => {
-                let local = tag.split(':').next_back().unwrap_or(tag);
+                let local = tag.rsplit(':').next().unwrap_or(tag);
                 if local == "annotation" {
                     annotation_depth = annotation_depth.saturating_sub(1);
                     continue;

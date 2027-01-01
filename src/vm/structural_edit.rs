@@ -44,7 +44,10 @@ impl Vm {
 
     pub fn cells_mut(&mut self) -> &mut CellMap {
         self.0.xl.workbook_formula_tracking_valid = false;
-        self.0.xl.recalc_pending.insert(self.0.active_sheet.clone());
+        if !self.0.xl.recalc_pending.contains(&self.0.active_sheet) {
+            let sheet = self.0.active_sheet.clone();
+            self.0.xl.recalc_pending.insert(sheet);
+        }
         self.0
             .xl
             .cell_tile_cache

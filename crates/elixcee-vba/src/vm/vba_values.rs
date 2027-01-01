@@ -303,6 +303,9 @@ pub fn coerce_currency(value: &Variant, locale: formula::FormulaLocale) -> Resul
 fn scale_currency_float(value: f64) -> Result<i64, String> {
     let factor = elixcee_types::CURRENCY_SCALE as f64;
     let product = value * factor;
+    if !product.is_finite() {
+        return Err("Overflow".into());
+    }
     let mut scaled = product.round_ties_even();
     // `1.23445 * 10000` rounds to exactly ...4.5 although the double is above
     // it: decide such a tie by what the multiplication lost.
@@ -1058,8 +1061,7 @@ fn currency_arithmetic(
     left: &Variant,
     right: &Variant,
 ) -> Option<Result<Variant, String>> {
-    use elixcee_types::CURRENCY_SCALE;
-    let scale = i128::from(CURRENCY_SCALE);
+    let scale = i128::from(elixcee_types::CURRENCY_SCALE);
     let scaled = |value: &Variant| match value {
         Variant::Currency(value) => Some(i128::from(*value)),
         Variant::Integer(value) => Some(i128::from(*value) * scale),
@@ -1068,13 +1070,23 @@ fn currency_arithmetic(
         _ => None,
     };
     let (a, b) = (scaled(left)?, scaled(right)?);
-    let overflow = || "Overflow".to_string();
+    Some(
+        currency_scaled_op(op, a, b)?
+            .map(Variant::Currency)
+            .ok_or_else(|| "Overflow".to_string()),
+    )
+}
+
+/// `a op b` for two amounts in ten-thousandths, or `None` for an operator
+/// Currency has no exact form of. The inner `None` is Overflow.
+fn currency_scaled_op(op: &VbaBinOp, a: i128, b: i128) -> Option<Option<i64>> {
+    let scale = i128::from(elixcee_types::CURRENCY_SCALE);
     let result = match op {
         VbaBinOp::Add => a + b,
         VbaBinOp::Sub => a - b,
         VbaBinOp::Mul => {
             let Some(product) = a.checked_mul(b) else {
-                return Some(Err(overflow()));
+                return Some(None);
             };
             let whole = product / scale;
             let remainder = (product % scale).abs();
@@ -1086,11 +1098,7 @@ fn currency_arithmetic(
         }
         _ => return None,
     };
-    Some(
-        i64::try_from(result)
-            .map(Variant::Currency)
-            .map_err(|_| overflow()),
-    )
+    Some(i64::try_from(result).ok())
 }
 
 #[doc(hidden)]
@@ -1456,5 +1464,55 @@ mod cell_input_tests {
         assert!(matches!(input("2024-01-02 12:00"), Variant::Float(_)));
         assert!(matches!(input("a-b"), Variant::Str(s) if &*s == "a-b"));
         assert!(matches!(input("hello"), Variant::Str(_)));
+    }
+}
+
+/// Proofs for Kani (`cargo kani -p elixcee-vba`); see `formal/README.md`.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Currency `+` and `-` are exact, and fail exactly when the result does
+    /// not fit a Currency.
+    #[kani::proof]
+    fn currency_add_sub_are_exact_or_overflow() {
+        let (a, b): (i64, i64) = (kani::any(), kani::any());
+        let (a, b) = (i128::from(a), i128::from(b));
+        let (op, exact) = if kani::any() {
+            (VbaBinOp::Add, a + b)
+        } else {
+            (VbaBinOp::Sub, a - b)
+        };
+        let result = currency_scaled_op(&op, a, b).expect("exact operator");
+        assert!(result == i64::try_from(exact).ok());
+    }
+
+    /// Currency `*` rounds the exact product to four places, ties to even.
+    #[kani::proof]
+    fn currency_mul_rounds_ties_to_even() {
+        // Factors up to +-32767 ten-thousandths, which include every tie.
+        let (a, b) = (
+            i128::from(kani::any::<i16>()),
+            i128::from(kani::any::<i16>()),
+        );
+        let scale = i128::from(elixcee_types::CURRENCY_SCALE);
+        let result = currency_scaled_op(&VbaBinOp::Mul, a, b).expect("exact operator");
+        let result = i128::from(result.expect("fits"));
+        let off = (result * scale - a * b).abs() * 2;
+        assert!(off <= scale);
+        if off == scale {
+            assert!(result % 2 == 0);
+        }
+    }
+
+    /// Converting a Double to Currency never panics or wraps.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn double_to_currency_is_total() {
+        let value: f64 = kani::any();
+        if let Ok(scaled) = scale_currency_float(value) {
+            assert!(value.is_finite());
+            assert!((scaled as f64 - value * 10_000.0).abs() <= 1.0);
+        }
     }
 }

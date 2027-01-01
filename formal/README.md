@@ -51,4 +51,20 @@ check can fail: set `UndoInTxn = TRUE` (EditHistory), or `CatchPanic`,
 `Atomic`, `SyncFirst`, `StopOnBulk`, `StopWhenFull`, `UseTurn`, `TurnCloses`,
 `KeepPending` or `DropPlan = FALSE` in the `.cfg`.
 
+## Kani (Rust proofs)
+
+Proofs that run on the code itself, in `#[cfg(kani)] mod proofs` next to it.
+
+| Code | Proves |
+|---|---|
+| `VbaArray::linear_index_for` | A 2-D subscript (up to 5 by 5 elements) is accepted exactly when it is inside the bounds, stays inside the storage, and no two subscripts share an element. |
+| `currency_scaled_op` | Currency `+` and `-` are exact or overflow, for every pair; `*` rounds the exact product to four places, ties to even, for factors up to +-3.2767. |
+| `scale_currency_float` | Converting any Double to Currency neither panics nor wraps. |
+
+```sh
+cargo install --locked kani-verifier && cargo kani setup
+cargo kani -p elixcee-types
+cargo kani -p elixcee-vba
+```
+
 A model is not the code. When the modelled code changes, update the spec.
