@@ -33,8 +33,11 @@ impl Vm {
         self.check_sheet_not_protected(sheet, sheet)?;
         self.check_variant_budget(&value)?;
         self.charge_retained(&value)?;
+        if self.write_as_formula(sheet, Rect::cell(row, col), &value)? {
+            return Ok(());
+        }
         let value = self.cell_input(&value).unwrap_or(value);
-        self.keep_currency(sheet, row, col, &value);
+        let value = self.keep_currency(sheet, row, col, value);
         let value = worksheet_scalar(value);
         self.record_cell_edit_history(
             sheet,
@@ -165,8 +168,13 @@ impl Vm {
             }
             _ => value,
         };
+        if self.write_as_formula(sheet, area, value)? {
+            return Ok(());
+        }
         let typed = self.cell_input(value);
         let value = typed.as_ref().unwrap_or(value);
+        let rounded = self.keep_currency_in(sheet, area, value);
+        let value = rounded.as_ref().unwrap_or(value);
         let incoming = match value {
             Variant::Array(values) => {
                 let expected = area.rows() as usize * area.cols() as usize;
@@ -192,7 +200,6 @@ impl Vm {
             ),
         );
         self.record_cell_edit_history(sheet, area);
-        self.keep_currency_in(sheet, area, value);
         let mut spill_changed = Vec::new();
         if self
             .0
@@ -694,31 +701,63 @@ impl Vm {
     /// With Excel compatibility on, a `Currency` written to an unformatted
     /// cell gives it a currency format, which `.Value` then reads back as
     /// `Currency`. The cell itself holds a number, as in Excel.
-    fn keep_currency(&mut self, sheet: &str, row: u32, col: u32, value: &Variant) {
-        if self.0.vba.excel_compat
-            && matches!(value, Variant::Currency(_))
-            && self.cell_number_format_on_sheet(sheet, row, col).is_none()
-        {
-            self.set_number_format_on_sheet(sheet, row, col, row, col, CURRENCY_FORMAT);
+    fn keep_currency(&mut self, sheet: &str, row: u32, col: u32, value: Variant) -> Variant {
+        match value {
+            Variant::Currency(scaled)
+                if self.0.vba.excel_compat
+                    && self.cell_number_format_on_sheet(sheet, row, col).is_none() =>
+            {
+                self.set_number_format_on_sheet(sheet, row, col, row, col, CURRENCY_FORMAT);
+                // Excel stores what the format shows: whole cents.
+                Variant::Currency((scaled as f64 / 100.0).round_ties_even() as i64 * 100)
+            }
+            other => other,
         }
     }
 
-    /// [`Self::keep_currency`] for a write of `value` over `area`.
-    fn keep_currency_in(&mut self, sheet: &str, area: Rect, value: &Variant) {
+    /// `.Value = "=A1*2"` enters a formula, as typing it would. True when
+    /// `value` was such a text and has been written.
+    fn write_as_formula(
+        &mut self,
+        sheet: &str,
+        area: Rect,
+        value: &Variant,
+    ) -> Result<bool, String> {
+        let formula = match value {
+            Variant::Str(text) if text.len() > 1 && text.starts_with('=') => text,
+            _ => return Ok(false),
+        };
+        if !self.0.vba.excel_compat || self.0.vba.call_stack.is_empty() {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut self.0.active_sheet, sheet.to_string());
+        let result = self.fill_formula(area, formula);
+        self.0.active_sheet = previous;
+        result.map(|()| true)
+    }
+
+    /// [`Self::keep_currency`] for a write of `value` over `area`: the value
+    /// to store instead, when any of it changed.
+    fn keep_currency_in(&mut self, sheet: &str, area: Rect, value: &Variant) -> Option<Variant> {
         let values = match value {
             Variant::Array(values) => values.as_slice(),
             scalar => std::slice::from_ref(scalar),
         };
         if !self.0.vba.excel_compat || !values.iter().any(|v| matches!(v, Variant::Currency(_))) {
-            return;
+            return None;
         }
-        let mut each = values.iter().cycle();
+        let mut stored = values.to_vec();
+        let mut index = 0;
         for row in area.start_row..=area.end_row {
             for col in area.start_col..=area.end_col {
-                if let Some(value) = each.next() {
-                    self.keep_currency(sheet, row, col, value);
-                }
+                let at = index % values.len();
+                stored[at] = self.keep_currency(sheet, row, col, values[at].clone());
+                index += 1;
             }
+        }
+        match value {
+            Variant::Array(_) => Some(Variant::Array(stored.into())),
+            _ => stored.pop(),
         }
     }
 

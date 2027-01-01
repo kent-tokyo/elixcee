@@ -409,6 +409,7 @@ impl<X: Backend> Engine<X> {
             | Stmt::DimRecord { .. }
             | Stmt::DimObjectNew { .. }
             | Stmt::DimArrayRecord { .. }
+            | Stmt::ArrayElementType { .. }
             | Stmt::RecordSetNested { .. }
             | Stmt::ArrayRecordSet { .. }
             | Stmt::RecordPathSet { .. }

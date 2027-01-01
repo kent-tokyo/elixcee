@@ -258,3 +258,25 @@ fn a_parenthesized_argument_is_passed_by_value() {
     vm.run_sub(&program, "Main").unwrap();
     assert_eq!(text(&vm, 1, 1), "6");
 }
+
+#[test]
+fn excel_compat_reads_assigned_text_and_typed_array_zeros_like_excel() {
+    let program = elixcee::parser::parse(
+        "Sub Main()\n  Dim a(2) As Long\n  Range(\"A1\").Value = a(1)\n  Erase a\n  \
+         Range(\"A2\").Value = a(2)\n  Range(\"A3\").Value = 2\n  Range(\"A4\").Value = \"=A3*3\"\n  \
+         Range(\"A5\").Value = \"01:00\"\n  Range(\"A6\").Value = \"March 2026\"\n  \
+         Range(\"A7\").Value = Split(\"a-b\", \"-\")(1)\n  Range(\"A8\").Value = TypeName(never)\n\
+         End Sub\n",
+    )
+    .unwrap();
+    let mut vm = elixcee::vm::Vm::new();
+    vm.set_excel_compat(true);
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(vm.get_cell(1, 1), Variant::Integer(0));
+    assert_eq!(vm.get_cell(2, 1), Variant::Integer(0));
+    vm.recalculate_all().unwrap();
+    assert_eq!(text(&vm, 4, 1), "6");
+    assert_eq!(text(&vm, 7, 1), "b");
+    assert_eq!(text(&vm, 8, 1), "Empty");
+    assert_eq!(vm.get_cell(6, 1), Variant::Date(46082));
+}

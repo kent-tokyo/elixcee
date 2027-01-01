@@ -341,7 +341,17 @@ impl Parser {
                     field,
                 });
             }
-            Ok(Expr::FuncCall { name, args })
+            let mut expr = Expr::FuncCall { name, args };
+            while *self.peek() == Tok::LParen {
+                self.advance();
+                let indices = self.parse_arg_list()?;
+                self.expect_tok(Tok::RParen)?;
+                expr = Expr::ElementAt {
+                    base: Box::new(expr),
+                    indices,
+                };
+            }
+            Ok(expr)
         } else if *self.peek() == Tok::Dot
             && self.is_ident_at(1, "item")
             && *self.peek_at(2) == Tok::LParen

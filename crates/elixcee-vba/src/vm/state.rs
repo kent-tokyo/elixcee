@@ -23,6 +23,8 @@ pub struct VbaState {
     pub excel_compat: bool,
     pub resume_handler: Option<ResumeHandler>,
     pub typed_locals: foldhash::HashMap<String, ScalarType>,
+    /// Zero values of the typed arrays declared so far in this run.
+    pub array_defaults: foldhash::HashMap<String, Variant>,
     /// Declared types of module-level scalar variables.
     pub module_variable_types: HashMap<(Option<String>, String), ScalarType>,
     /// Immutable module-level constants, keyed by `(module scope, name)`.
@@ -235,6 +237,8 @@ pub struct VbaState {
     /// Active module's string comparison mode. `Legacy` keeps the historical
     /// case-insensitive behavior for programs without a declaration.
     pub option_compare: OptionCompare,
+    /// Any module of the run declares `Option Explicit`.
+    pub option_explicit: bool,
     /// Per-module comparison modes used by multi-module procedure calls.
     pub option_compare_by_module: HashMap<String, OptionCompare>,
 }
@@ -247,6 +251,7 @@ impl VbaState {
             excel_compat: false,
             resume_handler: None,
             typed_locals: Default::default(),
+            array_defaults: Default::default(),
             module_variable_types: HashMap::new(),
             module_constants: HashMap::new(),
             module_variables: HashMap::new(),
@@ -317,6 +322,7 @@ impl VbaState {
             pending_raised_error: None,
             option_base: 0,
             option_compare: OptionCompare::Legacy,
+            option_explicit: false,
             option_compare_by_module: HashMap::new(),
         }
     }

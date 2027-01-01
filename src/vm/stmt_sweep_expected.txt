@@ -45,8 +45,8 @@
 44: ERR Subscript out of range []
 45: ERR Subscript out of range [312]
 46: OK 54
-47: OK 
-48: PARSE expected newline, got LParen
+47: OK 0
+48: OK 2
 49: OK EmptyEmptyNullLongDate
 50: OK 35811018204
 51: OK TrueTrueTrueTrueFalse
@@ -102,7 +102,7 @@
 101: ERR Object variable or With block variable not set []
 102: ERR Invalid procedure call or argument []
 103: OK 0
-104: OK 94 | 
+104: OK 94 | 0
 105: OK 23[]
 106: ERR Subscript out of range []
 107: ERR 'x' is not an array []
@@ -160,7 +160,7 @@
 159: OK 20212313233
 160: OK 50%1,234,567x003(1)
 161: OK 241.234100010
-162: PARSE expected newline, got LParen
+162: OK 01abcd
 163: OK TrueTrues0
 164: OK a|bc|heloelllo
 165: ERR Cannot convert 'hello' to number []

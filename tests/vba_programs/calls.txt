@@ -1,4 +1,4 @@
-0: OK ,6,1
+0: OK 0,6,1
 1: ERR ByRef argument 1 of 'inc' must be a scalar variable, record field, or array element []
 2: OK 9
 3: OK 

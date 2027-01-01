@@ -41,27 +41,29 @@ impl<X: Backend> Engine<X> {
         {
             return Ok(Variant::Str(type_name.into()));
         }
-        if name == "typename"
+        if matches!(name, "typename" | "vartype")
             && self.vba.excel_compat
             && let [Expr::Integer(n)] = args
             && i16::try_from(*n).is_ok()
         {
-            return Ok(Variant::Str("Integer".into()));
+            return Ok(if name == "typename" {
+                Variant::Str("Integer".into())
+            } else {
+                Variant::Integer(2)
+            });
         }
         // A variable declared `As Integer` reports its declared type.
         if name == "typename"
             && let [Expr::Var(var)] = args
-            && let Some(ty @ (ScalarType::Byte | ScalarType::Integer)) =
+            && let Some(ty @ (ScalarType::Byte | ScalarType::Integer | ScalarType::Single)) =
                 self.vba.typed_locals.get(var).copied()
         {
-            return Ok(Variant::Str(
-                if ty == ScalarType::Byte {
-                    "Byte"
-                } else {
-                    "Integer"
-                }
-                .into(),
-            ));
+            let name = match ty {
+                ScalarType::Byte => "Byte",
+                ScalarType::Integer => "Integer",
+                _ => "Single",
+            };
+            return Ok(Variant::Str(name.into()));
         }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()

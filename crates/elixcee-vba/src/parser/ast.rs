@@ -190,6 +190,11 @@ pub enum Expr {
         var: String,
         fields: Vec<String>,
     }, // p.a.b.c
+    /// `f(x)(i)`: an element of the array a call returns.
+    ElementAt {
+        base: Box<Expr>,
+        indices: Vec<Expr>,
+    },
     ArrayRecordGet {
         name: String,
         indices: Vec<Expr>,
@@ -897,6 +902,12 @@ pub enum Stmt {
         var: String,
         type_name: String,
         value: ObjectExpr,
+    },
+    /// Follows the `DimArray` of a typed array (`Dim a(3) As Long`): its
+    /// elements start, and are reset, at that type's zero value.
+    ArrayElementType {
+        name: String,
+        type_name: String,
     },
     DimArrayRecord {
         name: String,

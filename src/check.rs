@@ -545,6 +545,7 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::RecordSetNested { .. }
         | Stmt::ArrayRecordSet { .. }
         | Stmt::RecordPathSet { .. }
+        | Stmt::ArrayElementType { .. }
         | Stmt::Unsupported { .. }
         | Stmt::ErrClear
         | Stmt::ErrRaise { .. }
@@ -636,6 +637,12 @@ fn collect_func_calls<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
             collect_func_calls(col, out);
         }
         Expr::ArrayRecordGet { indices, .. } => {
+            for i in indices {
+                collect_func_calls(i, out);
+            }
+        }
+        Expr::ElementAt { base, indices } => {
+            collect_func_calls(base, out);
             for i in indices {
                 collect_func_calls(i, out);
             }
@@ -1062,6 +1069,9 @@ fn find_undeclared_var<'a>(
                 })
             })
         }
+        Expr::ElementAt { base, indices } => std::iter::once(base.as_ref())
+            .chain(indices)
+            .find_map(|expr| find_undeclared_var(expr, declared, prog, other_module_names)),
         Expr::RecordPathGet { var, path } => (!known(var)).then_some(var.as_str()).or_else(|| {
             path_indices(path)
                 .find_map(|index| find_undeclared_var(index, declared, prog, other_module_names))
@@ -2162,6 +2172,20 @@ fn walk_expr(
         }
         Expr::ArrayRecordGet { indices, .. } => {
             for i in indices {
+                walk_expr(
+                    i,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
+        Expr::ElementAt { base, indices } => {
+            for i in std::iter::once(base.as_ref()).chain(indices) {
                 walk_expr(
                     i,
                     prog,

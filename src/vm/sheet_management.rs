@@ -194,7 +194,14 @@ impl Vm {
             .worksheet_origins
             .get(key)
             .and_then(|origin| origin.original_display_name.clone())
-            .unwrap_or_else(|| key.to_string())
+            .unwrap_or_else(|| {
+                // The first sheet of a new workbook is `Sheet1` in Excel.
+                if self.0.vba.excel_compat && key == "sheet1" {
+                    "Sheet1".to_string()
+                } else {
+                    key.to_string()
+                }
+            })
     }
 
     pub(super) fn eval_worksheet_property(

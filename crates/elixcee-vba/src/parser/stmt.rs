@@ -400,16 +400,32 @@ impl Parser {
         )
     }
 
+    /// The `As <type>` just consumed, lowercased.
+    fn previous_ident(&self) -> Option<String> {
+        match self.tokens.get(self.pos.checked_sub(2)?..self.pos)? {
+            [Tok::Ident(keyword), Tok::Ident(name)] if keyword.eq_ignore_ascii_case("as") => {
+                Some(name.to_ascii_lowercase())
+            }
+            _ => None,
+        }
+    }
+
     /// `Dim <decl> [, <decl> ...]` — each declarator is parsed by
     /// `parse_dim_declarator`; a single declarator returns exactly what it
     /// used to (no `DimMulti` wrapper, so existing single-declarator tests
     /// stay byte-for-byte unchanged), two or more wrap into `DimMulti`.
     pub(super) fn parse_dim(&mut self) -> Result<Stmt, String> {
         self.expect_ident("dim")?;
-        let mut decls = vec![self.parse_dim_declarator()?];
-        while *self.peek() == Tok::Comma {
+        let mut decls = Vec::new();
+        loop {
+            match self.parse_dim_declarator()? {
+                Stmt::DimMulti(parts) => decls.extend(parts),
+                decl => decls.push(decl),
+            }
+            if *self.peek() != Tok::Comma {
+                break;
+            }
             self.advance();
-            decls.push(self.parse_dim_declarator()?);
         }
         if decls.len() == 1 {
             Ok(decls.pop().unwrap())
@@ -448,6 +464,29 @@ impl Parser {
                         type_name,
                     });
                 }
+            }
+            let type_name = self.previous_ident();
+            if let Some(type_name) = type_name.filter(|t| {
+                matches!(
+                    t.as_str(),
+                    "byte"
+                        | "integer"
+                        | "long"
+                        | "longlong"
+                        | "single"
+                        | "double"
+                        | "currency"
+                        | "boolean"
+                        | "string"
+                )
+            }) {
+                return Ok(Stmt::DimMulti(vec![
+                    Stmt::DimArray {
+                        name: name.clone(),
+                        sizes,
+                    },
+                    Stmt::ArrayElementType { name, type_name },
+                ]));
             }
             Ok(Stmt::DimArray { name, sizes })
         } else if matches!(self.peek(), Tok::Ident(_)) {
