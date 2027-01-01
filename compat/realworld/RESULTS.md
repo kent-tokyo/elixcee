@@ -1,4 +1,11 @@
-# Latest run
+# Results
+
+The newest formula comparison is at the end:
+[formulas that differ from Excel's saved value](#formulas-that-differ-from-excels-saved-value-2027-01-01).
+The file-level run below and its list of gaps are from 2026-12-16; several of
+those gaps were fixed in later releases (see the [changelog](../../CHANGELOG.md)).
+
+## Full run, 2026-12-16
 
 Run on 2026-12-16 against branch `claude/project-thread-ym5blt` (on top of 2d2dd48), Linux x86-64, release build with `legacy-formats`.
 

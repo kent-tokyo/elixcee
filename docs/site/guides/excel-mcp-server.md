@@ -12,14 +12,24 @@ It is listed in the MCP Registry as `io.github.kent-tokyo/elixcee`.
 
 ## Install
 
-Without Rust, download `elixcee-mcp.mcpb` from the newest
-[`mcp-v` release](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v) and
-open it in Claude Desktop. With Rust:
+With [uv](https://docs.astral.sh/uv/), no installation step is needed:
 
 ```bash
-cargo install elixcee-mcp
-claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+claude mcp add elixcee -- uvx elixcee-mcp --root ~/Documents/Spreadsheets
 ```
+
+In Claude Desktop, open `elixcee-mcp.mcpb` from the newest
+[`mcp-v` release](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v).
+With Rust, `cargo install elixcee-mcp` builds the server from source.
+
+## What it can do
+
+Besides reading and writing cells, the tools format ranges, add charts,
+PivotTables and validation rules, total a table without reading every row, run
+VBA, and check the result: `audit_workbook` finds likely formula mistakes,
+`create_checkpoint` and `rollback` undo a series of edits, and `diff_workbook`
+shows what changed. See the
+[comparison with excel-mcp-server](https://github.com/kent-tokyo/elixcee/blob/main/docs/mcp-comparison.md).
 
 ## Safety
 
