@@ -350,7 +350,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elixcee"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "aes",
  "calamine",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "elixcee-mcp"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "elixcee",
  "serde_json",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "elixcee-vba"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "elixcee-types",
  "foldhash",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "elixcee-wasm"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "elixcee",
  "wasm-bindgen",

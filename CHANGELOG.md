@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+## [1.11.0] - 2027-01-01
+
 ### Added
 - `elixcee::analysis::{suggest, formula_context}`, Python `Vm.suggest_formula()` and `Vm.formula_context()`, and the `elixcee-mcp` `suggest_formula` tool: formulas that continue the pattern around a cell, and a compact view of its surroundings within a character limit.
 - `elixcee-mcp`: `inspect_workbook`, `trace_cell`, `audit_workbook`, `edit_structure` (row and column insert or delete with a preview; refuses edits that would change what formulas mean unless `allow_warnings`) and `verify_workbook` tools, and `elixcee::analysis::{inspect, trace}`.
@@ -14,8 +16,29 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee-mcp` editing tools: `manage_sheets`, `format_range`, `set_sheet_layout`, `edit_range` (clear, copy, move, sort), `find_cells` (find and replace), `add_rule` (data validation and conditional formats), `set_table`, `set_name` and `set_note` (comments and hyperlinks). Each applies to a copy of the workbook and keeps it only when the whole call succeeds.
 - `elixcee-mcp` can add charts (`add_chart`), insert pictures (`insert_image`) and show the pictures in a workbook (`read_images`), read its VBA source (`read_vba`), and run the macros stored in the file: `run_vba` no longer needs `code`.
 - `elixcee-mcp`: `summarize_range` (filter, group and total a table without reading it), `goal_seek`, `read_range` paging (`max_rows`, `next_range`) and `format: "markdown"`, and `--tools` to offer only some tools.
-- Python wheels of the `elixcee-mcp` server and a workflow to publish them to PyPI (`uvx elixcee-mcp` once published).
+- `elixcee-mcp` on PyPI: run the server with `uvx elixcee-mcp`, without Rust.
 - `elixcee-mcp` can create PivotTables (`create_pivot_table`: one row field, several totals) and sparklines (`add_sparklines`) in saved `.xlsx`/`.xlsm` files.
+- `elixcee report`: `--expect after.xlsm` compares every cell after the macros with Excel's copy, `--sequence` runs several macros on one copy, and `--excel-compat`. JSON gains `causes`, `output` and `unchecked`.
+- VBA: nested records and record arrays (`o.items(2).v(1)`), `Const` names as array bounds in `Type` fields, `Static a As Long, b As Long`, bare `Calculate`, `Filter`, and chained calls such as `Split(s, ",")(1)`.
+
+### Breaking
+- Rust API: `report::{VerifyOptions, Verification, Mismatch}` have new fields and are `#[non_exhaustive]`; build options from `Default` and set fields.
+
+### Changed
+- **Behavior:** a procedure's local variables start fresh on every run of a macro on the same `Vm`, as in Excel. They used to keep the previous run's values; code that relied on that should use `Static` or module-level variables, which persist as before. `variables` is still readable after a run.
+- **Behavior:** `report` says `verified` for a workbook with macros only if `--expect` matches; a macro that only ran leaves the verdict `ready`.
+- **Behavior:** a reference to a single cell is treated like a range in `SUM`, `AVERAGE`, `MIN`, `AND` and similar functions: its text and logical values are left out.
+- **Behavior:** elements of typed VBA arrays start at their zero value (`0`, `""`, `False`), also after `ReDim` and `Erase`.
+- Excel compat mode: formula, date, time and empty text assigned to `.Value`, unassigned variables, and the first sheet's name behave as in Excel, and cells keep the `Currency` type through a currency number format.
+- Faster VBA row delete and insert loops, `Range.Copy` of values, `SORT` and `SORTBY`, first recalculation when formulas read large formula ranges, ODS and HTML loading, xlsb saving and dependency snapshots.
+- `elixcee-vba` is 0.4.0, `elixcee-mcp` is 0.1.15 and `elixcee-wasm` is 0.1.23; `elixcee-types` stays at 0.7.0.
+
+### Fixed
+- A single-line `If` nested in another (`If a Then If b Then x = 1: Exit For`) ran the statements after the colon even when `b` was false.
+- VBA `GoTo` inside a loop, `If`, `Select` or `With` block jumps; the rest of the block used to keep running.
+- VBA `&H` and `&O` literals and the `&` Long suffix are read, and `Bump (x)` passes a copy to a `ByRef` parameter.
+- `INDIRECT` reads `$A$1`-style addresses, so `INDIRECT(ADDRESS(...))` works.
+- `SUMSQ` counts typed logical values, `PRODUCT` of no numbers is 0, paired functions (`SUMX2MY2`, `CORREL`, ...) drop a pair if either side is not a number, `OFFSET(a,0,0,,1)` keeps the height of `a`, and `SUBTOTAL` and `AGGREGATE` skip nested subtotals in loaded files.
 
 ### Security
 - `elixcee-mcp` refuses formulas that reach the network, start programs or read other files (`WEBSERVICE`, `RTD`, DDE, `[Book.xlsx]Sheet1!A1`, ...) unless started with `--allow-external-formulas`.

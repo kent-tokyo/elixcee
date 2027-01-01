@@ -3,7 +3,7 @@
   "name": "io.github.kent-tokyo/elixcee",
   "title": "elixcee Excel workbook automation",
   "description": "Inspect Excel workbooks, edit and recalculate in memory, and check or run VBA without Excel.",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "repository": {
     "url": "https://github.com/kent-tokyo/elixcee",
     "source": "github",
@@ -15,7 +15,7 @@
     {
       "registryType": "cargo",
       "identifier": "elixcee-mcp",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "transport": {
         "type": "stdio"
       },
