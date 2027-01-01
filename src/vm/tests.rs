@@ -11721,7 +11721,8 @@ fn collection_storage_is_isolated_by_vm_fork() {
         "End Sub\n",
     ));
     let mut fork = vm.fork();
-    let add = parser::parse("Public items As Collection\nSub AddOne()\n    items.Add 2\nEnd Sub\n").unwrap();
+    let add = parser::parse("Public items As Collection\nSub AddOne()\n    items.Add 2\nEnd Sub\n")
+        .unwrap();
     fork.run_sub(&add, "addone").unwrap();
 
     let id = vm.collection_id("items").unwrap();
