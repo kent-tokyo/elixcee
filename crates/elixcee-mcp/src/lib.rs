@@ -441,11 +441,10 @@ impl Server {
         if let Some(next) = next_range {
             out["next_range"] = json!(next);
         }
-        if markdown {
-            if let Some(Value::Array(values)) = out.as_object_mut().and_then(|o| o.remove("values"))
-            {
-                out["markdown"] = json!(markdown_table(r1, c1, c2, &values));
-            }
+        if markdown
+            && let Some(Value::Array(values)) = out.as_object_mut().and_then(|o| o.remove("values"))
+        {
+            out["markdown"] = json!(markdown_table(r1, c1, c2, &values));
         }
         Ok(out)
     }
