@@ -10,6 +10,11 @@ impl Vm {
             .unwrap_or(Variant::Empty)
     }
 
+    /// A cell of the active sheet as a macro's `.Value` reads it.
+    pub(super) fn read_cell(&self, row: u32, col: u32) -> Variant {
+        self.as_formatted(&self.0.active_sheet, (row, col), self.get_cell(row, col))
+    }
+
     /// Store a scalar cell value through the same edit, spill, and dependency
     /// invalidation path used by formula-aware VM edits.
     pub fn set_cell_value(&mut self, row: u32, col: u32, value: Variant) -> Result<(), String> {
@@ -29,6 +34,7 @@ impl Vm {
         self.check_variant_budget(&value)?;
         self.charge_retained(&value)?;
         let value = self.cell_input(&value).unwrap_or(value);
+        self.keep_currency(sheet, row, col, &value);
         let value = worksheet_scalar(value);
         self.record_cell_edit_history(
             sheet,
@@ -186,6 +192,7 @@ impl Vm {
             ),
         );
         self.record_cell_edit_history(sheet, area);
+        self.keep_currency_in(sheet, area, value);
         let mut spill_changed = Vec::new();
         if self
             .0
@@ -677,6 +684,56 @@ impl Vm {
             .insert(name.to_ascii_lowercase(), address.to_string());
         self.0.xl.workbook_formula_structure_dirty = true;
         Ok(())
+    }
+}
+
+/// The format Excel gives a cell that a macro writes a `Currency` to.
+const CURRENCY_FORMAT: &str = "$#,##0.00_);($#,##0.00)";
+
+impl Vm {
+    /// With Excel compatibility on, a `Currency` written to an unformatted
+    /// cell gives it a currency format, which `.Value` then reads back as
+    /// `Currency`. The cell itself holds a number, as in Excel.
+    fn keep_currency(&mut self, sheet: &str, row: u32, col: u32, value: &Variant) {
+        if self.0.vba.excel_compat
+            && matches!(value, Variant::Currency(_))
+            && self.cell_number_format_on_sheet(sheet, row, col).is_none()
+        {
+            self.set_number_format_on_sheet(sheet, row, col, row, col, CURRENCY_FORMAT);
+        }
+    }
+
+    /// [`Self::keep_currency`] for a write of `value` over `area`.
+    fn keep_currency_in(&mut self, sheet: &str, area: Rect, value: &Variant) {
+        let values = match value {
+            Variant::Array(values) => values.as_slice(),
+            scalar => std::slice::from_ref(scalar),
+        };
+        if !self.0.vba.excel_compat || !values.iter().any(|v| matches!(v, Variant::Currency(_))) {
+            return;
+        }
+        let mut each = values.iter().cycle();
+        for row in area.start_row..=area.end_row {
+            for col in area.start_col..=area.end_col {
+                if let Some(value) = each.next() {
+                    self.keep_currency(sheet, row, col, value);
+                }
+            }
+        }
+    }
+
+    /// `value` of a cell as `.Value` returns it under Excel compatibility.
+    pub(super) fn as_formatted(&self, sheet: &str, at: (u32, u32), value: Variant) -> Variant {
+        let currency = self.0.vba.excel_compat
+            && matches!(value, Variant::Float(_) | Variant::Integer(_))
+            && self
+                .cell_number_format_on_sheet(sheet, at.0, at.1)
+                .is_some_and(|format| format.contains("$#"));
+        match value {
+            Variant::Float(n) if currency => Variant::Currency((n * 10_000.0).round() as i64),
+            Variant::Integer(n) if currency => Variant::Currency(n.saturating_mul(10_000)),
+            other => other,
+        }
     }
 }
 

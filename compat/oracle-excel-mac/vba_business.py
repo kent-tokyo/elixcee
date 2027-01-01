@@ -22,10 +22,10 @@ EXPECTED_CASES = 179
 KNOWN = {
     "sum_dictionary": "Excel for Mac has no Scripting.Dictionary (error 429)",
     "sum_dictionary_textcompare": "Excel for Mac has no Scripting.Dictionary (error 429)",
-    "cur_to_cell": "cells do not keep the Currency type",
 }
 # Differ only with the defaults, which stay as they are until 2.0.
 DEFAULT_ONLY = {
+    "cur_to_cell": "cells do not keep the Currency type",
     "exp_resume_next": "a cell keeps assigned text as text",
     "exp_isnumeric": "a cell keeps assigned text as text",
     "exp_goto_handler": "a cell keeps assigned text as text",

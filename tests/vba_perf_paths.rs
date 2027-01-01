@@ -181,3 +181,18 @@ fn static_lists_and_a_bare_calculate() {
     assert_eq!(vm.get_cell(1, 2), elixcee::types::Variant::Integer(4));
     assert!(vm.skipped_statements().is_empty());
 }
+
+#[test]
+fn a_currency_written_to_a_cell_reads_back_as_currency() {
+    let program = elixcee::parser::parse(
+        "Sub Main()\n  Dim c As Currency\n  c = 1234.5\n  Range(\"A1\").Value = c\n  \
+         Cells(2, 1).Value = c\n  Cells(1, 2).Value = TypeName(Range(\"A1\").Value)\n  \
+         Cells(2, 2).Value = TypeName(Cells(2, 1).Value)\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut vm = elixcee::vm::Vm::new();
+    vm.set_excel_compat(true);
+    vm.run_sub(&program, "Main").unwrap();
+    assert_eq!(text(&vm, 1, 2), "Currency");
+    assert_eq!(text(&vm, 2, 2), "Currency");
+}
