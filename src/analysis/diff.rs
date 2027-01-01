@@ -100,10 +100,19 @@ fn type_name(value: &Variant) -> &'static str {
         Variant::Integer(_) | Variant::Float(_) => "number",
         Variant::Str(_) => "text",
         Variant::Boolean(_) => "boolean",
-        Variant::Date(_) => "date",
         Variant::Error(_) => "error",
         Variant::Empty | Variant::Null => "empty",
         _ => "other",
+    }
+}
+
+/// The cell's value as a file stores it: a date is a number with a date
+/// format, and the format is compared on its own.
+fn stored(cell: Option<&CellContent>) -> Variant {
+    match cell.map(|c| &c.value) {
+        Some(Variant::Date(serial)) => Variant::Integer(*serial),
+        Some(other) => other.clone(),
+        None => Variant::Empty,
     }
 }
 
@@ -113,7 +122,8 @@ fn formula_of(cell: Option<&CellContent>) -> Option<&str> {
 }
 
 /// Compare `before` with `after`. Cells are matched by sheet name and
-/// address, so an inserted row shows as changes to every row below it.
+/// address, so an inserted row shows as changes to every row below it. A
+/// date is compared as the number a file stores.
 ///
 /// Both are `&mut` only to read their stylesheets on first use.
 pub fn diff(before: &mut Vm, after: &mut Vm) -> DiffReport {
@@ -240,8 +250,8 @@ fn diff_sheet(report: &mut DiffReport, before: &mut Vm, after: &mut Vm, key: &st
             let text = |f: Option<&str>| f.map(|f| json_string(&format!("={f}")));
             report.push("formula", title, at(), text(old_formula), text(new_formula));
         }
-        let old_value = old.map_or(&Variant::Empty, |c| &c.value);
-        let new_value = new.map_or(&Variant::Empty, |c| &c.value);
+        let old_value = &stored(old);
+        let new_value = &stored(new);
         let (old_type, new_type) = (type_name(old_value), type_name(new_value));
         let (old_json, new_json) = (variant_to_json(old_value), variant_to_json(new_value));
         let json = |v: &str, t: &str| (t != "empty").then(|| v.to_string());
