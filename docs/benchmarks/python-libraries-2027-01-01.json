@@ -1,0 +1,453 @@
+{
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "python": "3.13.18",
+  "versions": {
+    "elixcee": "1.10.0",
+    "openpyxl": "3.1.5",
+    "XlsxWriter": "3.3.8",
+    "python-calamine": "0.12.0",
+    "lxml": null,
+    "rustpy-xlsxwriter": null,
+    "PyExcelerate": null,
+    "fastexcel": "0.22.0",
+    "polars": "2.2.0",
+    "pandas": "3.1.2",
+    "pyarrow": "27.0.0"
+  },
+  "columns": 10,
+  "repeat": 3,
+  "results": [
+    {
+      "op": "write",
+      "library": "elixcee (Vm.set_range)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.04096859600031166,
+      "samples_s": [
+        0.0524472560000504,
+        0.0360602109994943,
+        0.04096859600031166
+      ]
+    },
+    {
+      "op": "write",
+      "library": "elixcee (create_stream)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.02899506499943527,
+      "samples_s": [
+        0.02959820799969748,
+        0.026105229000677355,
+        0.02899506499943527
+      ]
+    },
+    {
+      "op": "write",
+      "library": "openpyxl",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.638663157999872,
+      "samples_s": [
+        0.6854137190002803,
+        0.638663157999872,
+        0.5649882480001907
+      ]
+    },
+    {
+      "op": "write",
+      "library": "openpyxl (write_only)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.5663111029998618,
+      "samples_s": [
+        0.6805615729999772,
+        0.5663111029998618,
+        0.5430094069997722
+      ]
+    },
+    {
+      "op": "write",
+      "library": "XlsxWriter",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.32805537299918797,
+      "samples_s": [
+        0.33074733299963555,
+        0.32333537900012743,
+        0.32805537299918797
+      ]
+    },
+    {
+      "op": "write",
+      "library": "XlsxWriter (constant_memory)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.37549201199999516,
+      "samples_s": [
+        0.38642770600017684,
+        0.3717694899996786,
+        0.37549201199999516
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (read_values)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.013417838999885134,
+      "samples_s": [
+        0.016190432000257715,
+        0.013417838999885134,
+        0.01257072399948811
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (load_workbook + get_range)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.02109362100054568,
+      "samples_s": [
+        0.02109362100054568,
+        0.01969352899959631,
+        0.021115124999596446
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (open_stream)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.0113470039996173,
+      "samples_s": [
+        0.010740071999862266,
+        0.011367342000085046,
+        0.0113470039996173
+      ]
+    },
+    {
+      "op": "read",
+      "library": "openpyxl",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.693079148999459,
+      "samples_s": [
+        0.693079148999459,
+        0.6367056360004426,
+        0.7031719060005344
+      ]
+    },
+    {
+      "op": "read",
+      "library": "openpyxl (read_only)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.3991267949995745,
+      "samples_s": [
+        0.373339828999633,
+        0.3991267949995745,
+        0.4279188509999585
+      ]
+    },
+    {
+      "op": "read",
+      "library": "python-calamine",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.07018647600034456,
+      "samples_s": [
+        0.07027072300024884,
+        0.06951298800049699,
+        0.07018647600034456
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "elixcee read_values -> pandas",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.034885978000602336,
+      "samples_s": [
+        0.04382483599965781,
+        0.032001506000597146,
+        0.034885978000602336
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "elixcee read_values -> polars",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.03737606400045479,
+      "samples_s": [
+        0.04292632199940272,
+        0.03737606400045479,
+        0.0287559609996606
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "fastexcel -> pandas",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.049891163000211236,
+      "samples_s": [
+        0.056802241000696085,
+        0.049891163000211236,
+        0.04381763299988961
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "fastexcel -> polars",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.04388266600017232,
+      "samples_s": [
+        0.046528859000318334,
+        0.04252736600028584,
+        0.04388266600017232
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "polars.read_excel (calamine engine)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.057025998000426625,
+      "samples_s": [
+        0.06384097400041355,
+        0.052018483000210836,
+        0.057025998000426625
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "pandas.read_excel (calamine engine)",
+      "rows": 10000,
+      "cells": 100010,
+      "median_s": 0.0997240309998233,
+      "samples_s": [
+        0.0973190960003194,
+        0.0997240309998233,
+        0.10031507999974565
+      ]
+    },
+    {
+      "op": "write",
+      "library": "elixcee (Vm.set_range)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.3879607369999576,
+      "samples_s": [
+        0.3945179160000407,
+        0.3879607369999576,
+        0.3486713040001632
+      ]
+    },
+    {
+      "op": "write",
+      "library": "elixcee (create_stream)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.2679699999998775,
+      "samples_s": [
+        0.2650920079995558,
+        0.27093300400065345,
+        0.2679699999998775
+      ]
+    },
+    {
+      "op": "write",
+      "library": "openpyxl",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 8.101991612999882,
+      "samples_s": [
+        8.101991612999882,
+        7.620367092000379,
+        8.158271891999902
+      ]
+    },
+    {
+      "op": "write",
+      "library": "openpyxl (write_only)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 6.5688478540005235,
+      "samples_s": [
+        6.564031631000034,
+        6.5688478540005235,
+        6.732396649999828
+      ]
+    },
+    {
+      "op": "write",
+      "library": "XlsxWriter",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 4.11347024799943,
+      "samples_s": [
+        4.11347024799943,
+        4.113952701999551,
+        3.952619878000405
+      ]
+    },
+    {
+      "op": "write",
+      "library": "XlsxWriter (constant_memory)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 3.7906259889996363,
+      "samples_s": [
+        3.8562569020004958,
+        3.4525040569997145,
+        3.7906259889996363
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (read_values)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.09763727200061112,
+      "samples_s": [
+        0.08990265600004932,
+        0.09894096799962426,
+        0.09763727200061112
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (load_workbook + get_range)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.180515808000564,
+      "samples_s": [
+        0.1687561029993958,
+        0.180515808000564,
+        0.18794951800009585
+      ]
+    },
+    {
+      "op": "read",
+      "library": "elixcee (open_stream)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.10954905800008419,
+      "samples_s": [
+        0.10423871700004383,
+        0.13636128199959785,
+        0.10954905800008419
+      ]
+    },
+    {
+      "op": "read",
+      "library": "openpyxl",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 8.911395191000338,
+      "samples_s": [
+        8.319634755999687,
+        9.153772632000255,
+        8.911395191000338
+      ]
+    },
+    {
+      "op": "read",
+      "library": "openpyxl (read_only)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 3.7661491290000413,
+      "samples_s": [
+        3.754360590000033,
+        3.7728117899996505,
+        3.7661491290000413
+      ]
+    },
+    {
+      "op": "read",
+      "library": "python-calamine",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.6576797260004241,
+      "samples_s": [
+        0.6576797260004241,
+        0.6405621029998656,
+        0.6780318350001835
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "elixcee read_values -> pandas",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.3116458889999194,
+      "samples_s": [
+        0.319427571000233,
+        0.3116458889999194,
+        0.2976889720002873
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "elixcee read_values -> polars",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.29183523899973807,
+      "samples_s": [
+        0.2947142389994042,
+        0.29183523899973807,
+        0.25237901200034685
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "fastexcel -> pandas",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.4800003079999442,
+      "samples_s": [
+        0.4800003079999442,
+        0.49751415999980964,
+        0.4775765020003746
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "fastexcel -> polars",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.46220917200025724,
+      "samples_s": [
+        0.46220917200025724,
+        0.49877759399987553,
+        0.45532885800002987
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "polars.read_excel (calamine engine)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 0.46132119100002456,
+      "samples_s": [
+        0.4502289969996127,
+        0.46132119100002456,
+        0.4840638730001956
+      ]
+    },
+    {
+      "op": "read_frame",
+      "library": "pandas.read_excel (calamine engine)",
+      "rows": 100000,
+      "cells": 1000010,
+      "median_s": 1.0183868660005828,
+      "samples_s": [
+        0.9252027619995715,
+        1.0284695309992458,
+        1.0183868660005828
+      ]
+    }
+  ]
+}
