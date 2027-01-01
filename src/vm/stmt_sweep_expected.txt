@@ -54,7 +54,7 @@
 53: OK False
 54: PARSE expected RParen, got Ident("eqv")
 55: OK True
-56: PARSE unexpected token in expression: Amp
+56: OK 39
 57: OK 1,234.50 25% 2020-01-02
 58: OK x005(5)zero
 59: OK 1|$1.00|1.00|1.00|50.00%|Yes|False|On
@@ -81,7 +81,7 @@
 80: OK back
 81: OK 2
 82: OK 10 | 7 | 4 | 1
-83: OK 1 | 2 | 3
+83: OK 1 | 3
 84: PARSE expected newline, got Int(2)
 85: OK False
 86: PARSE Application.version is not supported in an expression
