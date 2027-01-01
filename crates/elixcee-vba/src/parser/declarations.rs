@@ -170,6 +170,7 @@ impl Parser {
                 module_diagnostics.push((reason, SourceSpan { start, end }));
             }
         }
+        resolve_constant_bounds(&mut type_defs, &module_constants);
         Ok(Program {
             subs,
             funcs,
@@ -338,8 +339,8 @@ impl Parser {
     }
 
     /// The `(2)` or `(1 To 3, 0 To 1)` after a Type field's name, as
-    /// `0:2` or `1:3,0:1`. `None` (and nothing consumed) for anything but
-    /// literal bounds.
+    /// `0:2` or `1:3,0:1`; a bound may be the name of a `Const`. `None` (and
+    /// nothing consumed) for anything else.
     fn parse_type_field_bounds(&mut self) -> Option<String> {
         if *self.peek() != Tok::LParen {
             return None;
@@ -349,7 +350,7 @@ impl Parser {
         let mut bounds = Vec::new();
         loop {
             let mut upper = self.parse_type_field_bound();
-            let mut lower = Some(0);
+            let mut lower = Some("0".to_string());
             if self.is_ident("to") {
                 self.advance();
                 lower = upper;
@@ -372,16 +373,20 @@ impl Parser {
         None
     }
 
-    fn parse_type_field_bound(&mut self) -> Option<i64> {
+    fn parse_type_field_bound(&mut self) -> Option<String> {
         let negative = *self.peek() == Tok::Minus;
         if negative {
             self.advance();
         }
-        let Tok::Int(n) = *self.peek() else {
-            return None;
+        let bound = match self.peek().clone() {
+            Tok::Int(n) => (if negative { -n } else { n }).to_string(),
+            Tok::Ident(name) if !negative && !name.eq_ignore_ascii_case("to") => {
+                name.to_lowercase()
+            }
+            _ => return None,
         };
         self.advance();
-        Some(if negative { -n } else { n })
+        Some(bound)
     }
 
     /// Consume a case-insensitive VBA type name, including a module-qualified
@@ -577,4 +582,36 @@ impl Parser {
     }
 
     // ── Statement dispatch ─────────────────────────────────────────────────────
+}
+
+/// Replaces `Const` names in the array bounds of `Type` fields with their
+/// values. A field whose bound is not a known integer constant loses its
+/// bounds.
+fn resolve_constant_bounds(type_defs: &mut [TypeDef], constants: &[ConstDef]) {
+    let value = |bound: &str| {
+        bound.parse::<i64>().ok().or_else(|| {
+            let constant = constants.iter().find(|c| c.name == bound)?;
+            match constant.value {
+                Expr::Integer(n) => Some(n),
+                _ => None,
+            }
+        })
+    };
+    for (_, vba_type) in type_defs.iter_mut().flat_map(|t| &mut t.fields) {
+        let Some((base, bounds)) = vba_type.split_once('[') else {
+            continue;
+        };
+        let resolved: Option<Vec<String>> = bounds
+            .trim_end_matches(']')
+            .split(',')
+            .map(|dim| {
+                let (lower, upper) = dim.split_once(':')?;
+                Some(format!("{}:{}", value(lower)?, value(upper)?))
+            })
+            .collect();
+        *vba_type = match resolved {
+            Some(dims) => format!("{base}[{}]", dims.join(",")),
+            None => base.to_string(),
+        };
+    }
 }
