@@ -620,7 +620,7 @@ pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         .unwrap_or(true);
     let (sheet, addr) = split_sheet_qualifier(addr_str.trim());
     let reference = if a1 {
-        crate::types::parse_range_addr(addr.trim())
+        without_anchors(addr.trim()).and_then(|plain| crate::types::parse_range_addr(&plain))
     } else {
         parse_r1c1_range(addr.trim())
     };
@@ -648,6 +648,31 @@ pub(super) fn func_indirect(args: &[FormulaExpr], cells: &CellMap) -> Result<Var
         }
     }
     Ok(wrap_array(values))
+}
+
+/// Drops the `$` of an A1 address (`$A$1:B$2`). `None` if one stands
+/// anywhere else than before a column or a row.
+fn without_anchors(addr: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !addr.contains('$') {
+        return Some(addr.into());
+    }
+    let mut plain = String::with_capacity(addr.len());
+    for (i, piece) in addr.split(':').enumerate() {
+        if i > 0 {
+            plain.push(':');
+        }
+        let piece = piece.trim();
+        let piece = piece.strip_prefix('$').unwrap_or(piece);
+        let digits = piece.find(|c: char| !c.is_ascii_alphabetic() && c != '$')?;
+        let (column, row) = piece.split_at(digits);
+        let column = column.strip_suffix('$').unwrap_or(column);
+        if column.contains('$') || row.contains('$') {
+            return None;
+        }
+        plain.push_str(column);
+        plain.push_str(row);
+    }
+    Some(plain.into())
 }
 
 /// Splits `Sheet!A1` / `'My Sheet'!A1` into the sheet name and the address.

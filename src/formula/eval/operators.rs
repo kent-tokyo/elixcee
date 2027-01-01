@@ -677,13 +677,16 @@ pub(super) fn offset_reference(
     };
     let row_offset = integer_argument(&args[1], "row offset")?;
     let col_offset = integer_argument(&args[2], "column offset")?;
-    let mut height = args
-        .get(3)
+    // `OFFSET(a,0,0,,1)` keeps the height of `a`.
+    let given = |i: usize| {
+        args.get(i)
+            .filter(|arg| !matches!(arg, FormulaExpr::Omitted))
+    };
+    let mut height = given(3)
         .map(|arg| integer_argument(arg, "height"))
         .transpose()?
         .unwrap_or(base_height);
-    let mut width = args
-        .get(4)
+    let mut width = given(4)
         .map(|arg| integer_argument(arg, "width"))
         .transpose()?
         .unwrap_or(base_width);

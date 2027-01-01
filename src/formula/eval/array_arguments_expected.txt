@@ -20,8 +20,8 @@
 =ROWS(TREND({1,2,3},{1,2,3},{1,2,3})) => 1
 =COLUMNS(GROWTH({1,2,3},{1,2,3},{1,2,3})) => 1
 =ROWS(POWER({1,2,3},2)) => 1
-=SUMSQ(A1:B8) => ERR SUMSQ: no numeric values
-=PRODUCT(A1:B8) => 1
+=SUMSQ(A1:B8) => 0
+=PRODUCT(A1:B8) => 0
 =AVERAGEA(A1:B8) => 0
 =MAXA(A1:B8) => 0
 =MINA(A1:B8) => 0
@@ -152,8 +152,8 @@
 =ROWS(TREND(D1:D8*2,D1:D8*2,D1:D8*2)) => 1
 =COLUMNS(GROWTH(D1:D8*2,D1:D8*2,D1:D8*2)) => 1
 =ROWS(POWER(D1:D8*2,2)) => 1
-=SUMSQ(A1:A3&"") => ERR SUMSQ: no numeric values
-=PRODUCT(A1:A3&"") => 1
+=SUMSQ(A1:A3&"") => 0
+=PRODUCT(A1:A3&"") => 0
 =AVERAGEA(A1:A3&"") => 0
 =MAXA(A1:A3&"") => 0
 =MINA(A1:A3&"") => 0

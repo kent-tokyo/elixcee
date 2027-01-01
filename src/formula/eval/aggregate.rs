@@ -412,6 +412,10 @@ pub(super) fn func_product(args: &[FormulaExpr], cells: &CellMap) -> Result<Vari
         Ok(values) => values,
         Err(error) => return Ok(Variant::Error(error)),
     };
+    // Of nothing it is 0, not the empty product.
+    if values.is_empty() {
+        return Ok(Variant::Integer(0));
+    }
     let product: f64 = values.into_iter().fold(1.0, |acc, x| acc * x);
     Ok(as_integer_if_whole(product))
 }

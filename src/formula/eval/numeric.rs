@@ -649,12 +649,15 @@ pub(super) fn numeric_args(
 }
 
 pub(super) fn func_sumsq(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
-    Ok(as_integer_if_whole(
-        numeric_args(args, cells, "SUMSQ")?
-            .iter()
-            .map(|v| v * v)
-            .sum(),
-    ))
+    if args.is_empty() {
+        return Err("SUMSQ requires at least 1 argument".into());
+    }
+    // Logical values and numeric text count only as direct arguments.
+    let values = match collect_direct_numeric_args(args, cells, true) {
+        Ok(values) => values,
+        Err(error) => return Ok(Variant::Error(error)),
+    };
+    Ok(as_integer_if_whole(values.iter().map(|v| v * v).sum()))
 }
 
 pub(super) fn func_geomean(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {

@@ -268,7 +268,12 @@ pub(super) fn paired_sum<F>(
 where
     F: Fn(f64, f64) -> f64,
 {
-    let (left, right) = collect_paired(args, cells, name)?;
+    let (left, right) = match collect_paired(args, cells, name) {
+        Err(error) if error.ends_with(statistics::NO_PAIRS) => {
+            return Ok(Variant::Error(ExcelError::DivZero));
+        }
+        pairs => pairs?,
+    };
     let result = left
         .iter()
         .zip(right.iter())

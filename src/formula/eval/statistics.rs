@@ -13,22 +13,27 @@ pub(super) fn collect_paired(
     if args.len() != 2 {
         return Err(format!("{fname} requires 2 arguments"));
     }
-    let numbers = |arg: &FormulaExpr| -> Result<Vec<f64>, String> {
-        if matches!(arg, FormulaExpr::Range { .. }) {
-            return collect_numbers(arg, cells);
-        }
-        Ok(flatten_values(collect_values(arg, cells)?)
-            .into_iter()
-            .filter_map(|v| as_f64(&v))
-            .collect())
+    let values = |arg: &FormulaExpr| -> Result<Vec<Variant>, String> {
+        Ok(flatten_values(collect_values(arg, cells)?))
     };
-    let a = numbers(&args[0])?;
-    let b = numbers(&args[1])?;
-    if a.len() != b.len() || a.is_empty() {
+    let left = values(&args[0])?;
+    let right = values(&args[1])?;
+    if left.len() != right.len() {
         return Err(format!("{fname}: arrays must have equal length"));
+    }
+    // A pair is left out whole if either side is not a number.
+    let (a, b): (Vec<f64>, Vec<f64>) = left
+        .iter()
+        .zip(&right)
+        .filter_map(|(a, b)| Some((as_f64(a)?, as_f64(b)?)))
+        .unzip();
+    if a.is_empty() {
+        return Err(format!("{fname}: {NO_PAIRS}"));
     }
     Ok((a, b))
 }
+
+pub(super) const NO_PAIRS: &str = "no numeric pairs";
 
 pub(super) fn func_correl(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant, String> {
     let (a, b) = collect_paired(args, cells, "CORREL")?;

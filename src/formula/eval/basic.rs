@@ -56,7 +56,9 @@ pub(super) fn collect_direct_numeric_args(
 ) -> Result<Vec<f64>, ExcelError> {
     let mut values = Vec::new();
     for arg in args {
-        let is_reference = matches!(arg, FormulaExpr::Range { .. })
+        // A single cell is a reference too: its text and logical values are
+        // left out like those of a range.
+        let is_reference = matches!(arg, FormulaExpr::Range { .. } | FormulaExpr::CellRef { .. })
             || matches!(arg, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("OFFSET"));
         if is_reference {
             let mut first_error = None;
@@ -153,8 +155,8 @@ pub(super) fn collect_a_values(
 ) -> Result<Vec<f64>, ExcelError> {
     let mut values = Vec::new();
     for arg in args {
-        let is_reference = matches!(arg, FormulaExpr::Range { .. })
-            || matches!(arg, FormulaExpr::FuncCall { name, .. } if name == "OFFSET");
+        let is_reference = matches!(arg, FormulaExpr::Range { .. } | FormulaExpr::CellRef { .. })
+            || matches!(arg, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("OFFSET"));
         for value in collect_values(arg, cells).map_err(|_| ExcelError::Value)? {
             match value {
                 // Text in a reference counts as 0, even text that reads as a number.
@@ -427,8 +429,8 @@ fn logical_fold(
     let mut result = start;
     let mut seen = false;
     for a in args {
-        let is_reference = matches!(a, FormulaExpr::Range { .. })
-            || matches!(a, FormulaExpr::FuncCall { name, .. } if name == "OFFSET");
+        let is_reference = matches!(a, FormulaExpr::Range { .. } | FormulaExpr::CellRef { .. })
+            || matches!(a, FormulaExpr::FuncCall { name, .. } if name.eq_ignore_ascii_case("OFFSET"));
         let values = if is_reference {
             collect_values(a, cells)?
         } else {
