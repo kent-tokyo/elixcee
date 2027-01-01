@@ -22,6 +22,10 @@ Options:
                        touch (default 10000).
   --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000).
   --max-workbooks <n>  Most workbooks open at once (default 16).
+  --tools <a,b,...>    Offer only these tools, to keep the assistant's context small.
+  --allow-external-formulas
+                       Let the assistant write WEBSERVICE, DDE and other formulas
+                       that reach outside the workbook (refused by default).
   --version, -V        Print the version and exit.
   --help, -h           Print this help and exit.
 ";
@@ -44,6 +48,8 @@ fn main() {
     let mut max_cells = None;
     let mut timeout_ms = None;
     let mut max_workbooks = None;
+    let mut allow_external_formulas = false;
+    let mut tools = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,6 +62,11 @@ fn main() {
             "--timeout-ms" => timeout_ms = Some(number(&mut args, "--timeout-ms")),
             "--max-workbooks" => {
                 max_workbooks = Some(number(&mut args, "--max-workbooks") as usize)
+            }
+            "--allow-external-formulas" => allow_external_formulas = true,
+            "--tools" => {
+                let list = args.next().unwrap_or_else(|| die("--tools needs a list"));
+                tools.extend(list.split(',').map(|t| t.trim().to_string()));
             }
             "--version" | "-V" => {
                 println!("elixcee-mcp {}", env!("CARGO_PKG_VERSION"));
@@ -82,6 +93,8 @@ fn main() {
     }
     let mut config = Config::new(&roots).unwrap_or_else(|e| die(&e));
     config.read_only = read_only;
+    config.allow_external_formulas = allow_external_formulas;
+    config.tools = tools;
     if let Some(n) = max_cells {
         config.max_cells = n;
     }

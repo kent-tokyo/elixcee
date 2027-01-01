@@ -197,6 +197,7 @@ pub(super) fn find_cells(server: &mut Server, args: &Map<String, Value>) -> Tool
     let case = opt_bool(args, "case_sensitive")?.unwrap_or(false);
     let in_formulas = opt_bool(args, "in_formulas")?.unwrap_or(false);
     let limit = opt_u64(args, "max_results")?.unwrap_or(100).min(1_000) as usize;
+    let external = server.config.allow_external_formulas;
 
     with_draft(server, args, replace.is_some(), |vm| {
         let keys: Vec<String> = match opt_str(args, "sheet")? {
@@ -246,6 +247,9 @@ pub(super) fn find_cells(server: &mut Server, args: &Map<String, Value>) -> Tool
         let active = vm.active_sheet.clone();
         for (key, row, col, new) in writes {
             vm.active_sheet = key;
+            if in_formulas || new.starts_with('=') {
+                super::guard::check(&new, external)?;
+            }
             if in_formulas {
                 vm.set_cell_formula(row, col, &new)?;
             } else {

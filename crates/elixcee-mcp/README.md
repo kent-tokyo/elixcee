@@ -99,6 +99,8 @@ publishes that entry in the separate OIDC job.
 | `insert_image` | Put a PNG, JPEG or GIF from an allowed folder into a sheet |
 | `read_images` | Show the assistant the pictures in the workbook file, with their sheet and cell |
 | `read_vba` | Read the VBA modules stored in the file |
+| `summarize_range` | Filter, group and total a table, returning only the result |
+| `goal_seek` | Find the input that makes a formula reach a target |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such
@@ -115,6 +117,10 @@ as `#DIV/0!`; empty cells as `null`.
   root, and `Workbooks.Open` sees only the files passed in `workbooks`, which
   are never written. A run has a time limit (30 s by default) and the VM's
   instruction budget.
+- **Formulas:** writing `WEBSERVICE`, `IMAGE`, `RTD`, `CALL`, DDE links or
+  references to other workbooks is refused unless the server is started with
+  `--allow-external-formulas`, because text in a cell or web page could talk
+  an assistant into writing one.
 - **All or nothing:** a macro or a `write_range` works on a copy; the open
   workbook changes only if every step, including the recalculation, succeeds.
 - **Saving:** `save_workbook` reads the new file back before it replaces
@@ -129,6 +135,9 @@ as `#DIV/0!`; empty cells as `null`.
 --max-cells <n>      Most cells one read_range / write_range call may touch (default 10000)
 --timeout-ms <n>     Default VBA time limit in milliseconds (default 30000)
 --max-workbooks <n>  Most workbooks open at once (default 16)
+--tools <a,b,...>    Offer only these tools
+--allow-external-formulas
+                     Allow formulas that reach outside the workbook
 ```
 
 `run_vba` takes VBA as text, or, without `code`, runs the standard and

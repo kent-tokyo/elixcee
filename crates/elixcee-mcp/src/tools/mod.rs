@@ -2,8 +2,10 @@
 //! rules, tables, names and notes. Each works on a fork of the workbook and
 //! replaces it only when every step succeeds.
 
+mod analyze;
 mod edit;
 mod format;
+pub(crate) mod guard;
 mod media;
 mod rules;
 mod sheets;
@@ -22,6 +24,7 @@ pub(super) fn definitions() -> Vec<Value> {
     tools.extend(edit::definitions());
     tools.extend(rules::definitions());
     tools.extend(media::definitions());
+    tools.extend(analyze::definitions());
     tools
 }
 
@@ -45,6 +48,8 @@ pub(super) fn call(
         "insert_image" => media::insert_image(server, args),
         "read_images" => media::read_images(server, args),
         "read_vba" => media::read_vba(server, args),
+        "summarize_range" => analyze::summarize_range(server, args),
+        "goal_seek" => analyze::goal_seek(server, args),
         _ => return None,
     })
 }

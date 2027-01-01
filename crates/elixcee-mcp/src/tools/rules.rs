@@ -179,6 +179,15 @@ fn conditional(
 
 pub(super) fn add_rule(server: &mut Server, args: &Map<String, Value>) -> ToolResult {
     let kind = req_str(args, "kind")?;
+    for field in ["validation", "format"] {
+        if let Some(map) = opt_object(args, field)? {
+            for formula in ["formula1", "formula2"] {
+                if let Some(text) = opt_str(map, formula)? {
+                    super::guard::check(text, server.config.allow_external_formulas)?;
+                }
+            }
+        }
+    }
     with_draft(server, args, false, |vm| {
         let (key, bounds) = target(vm, args, "range")?;
         let ((r1, c1), (r2, c2)) = bounds;
@@ -212,6 +221,9 @@ pub(super) fn set_name(server: &mut Server, args: &Map<String, Value>) -> ToolRe
     let name = req_str(args, "name")?;
     let refers_to = opt_str(args, "refers_to")?;
     let sheet = opt_str(args, "sheet")?;
+    if let Some(refers_to) = refers_to {
+        super::guard::check(refers_to, server.config.allow_external_formulas)?;
+    }
     with_draft(server, args, true, |vm| {
         match refers_to {
             Some(refers_to) => vm.set_defined_name(name, sheet, refers_to)?,
