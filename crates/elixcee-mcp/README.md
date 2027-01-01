@@ -20,6 +20,14 @@ folder with your workbooks. Saving is off until you turn off "Read only". The
 bundle holds servers for macOS (Apple silicon and Intel), Windows x64 and
 Linux x64; they are not code-signed.
 
+**With uv or pip** (from the first PyPI release of `elixcee-mcp`; no Rust
+needed):
+
+```bash
+uvx elixcee-mcp --root ~/Documents/Spreadsheets
+# or: pip install elixcee-mcp
+```
+
 **With Rust:**
 
 ```bash
@@ -51,6 +59,29 @@ claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
   }
 }
 ```
+
+**Codex CLI**
+
+```bash
+codex mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+```
+
+**VS Code** (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "elixcee": {
+      "type": "stdio",
+      "command": "elixcee-mcp",
+      "args": ["--root", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+**Cursor** (`~/.cursor/mcp.json`) takes the same `mcpServers` block as Claude
+Desktop.
 
 Other MCP clients use the same command and arguments. The MCP Registry
 manifest installs `elixcee-mcp` from crates.io and launches it with a required
