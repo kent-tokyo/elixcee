@@ -123,7 +123,7 @@ impl Total {
             "sum" => float(Some(self.sum)),
             "count" => json!(self.filled),
             "distinct" => json!(self.distinct.len()),
-            "avg" => float((self.count > 0).then(|| self.sum / self.count as f64)),
+            "avg" => float((self.count > 0).then_some(self.sum / self.count as f64)),
             "min" => float(self.min),
             _ => float(self.max),
         }
