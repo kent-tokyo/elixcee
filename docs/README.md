@@ -30,6 +30,7 @@ replacement.
 | Coming from openpyxl or pandas | [openpyxl](openpyxl-migration.md), [pandas](pandas.md) |
 | Parquet and JSON Lines (Python) | [Tabular interchange](tabular-interchange.md) |
 | Check or repair a damaged workbook | [validate](validate.md), [repair](repair.md) |
+| Check formulas, and what a row or column edit would break | [audit](audit.md) |
 | AI assistants (MCP server) | [elixcee-mcp](../crates/elixcee-mcp/README.md) |
 | WASM crate | [elixcee-wasm](../crates/elixcee-wasm/README.md) |
 | Measured compatibility with Excel | [Compatibility metrics](compat-metrics.md) |

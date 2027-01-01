@@ -132,6 +132,10 @@ fn usage() -> ! {
          \x20   [--cancel-file <path>]\n\
          \x20   Reads a .xlsx/.ods file directly (no VBA execution) and prints every\n\
          \x20   sheet's non-empty cells — Markdown by default, JSON with --json.\n\
+           elixcee audit <file> [--json]\n\
+         \x20   Reports formulas that break the pattern around them: a different\n\
+         \x20   formula or typed number in a filled block, a gap, a total that stops\n\
+         \x20   short, #REF!. Exits 0 with no findings, 1 with some.\n\
            elixcee validate <file> [--json]\n\
          \x20   Checks an .xlsx/.xlsm package for structural problems that make Excel\n\
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
@@ -789,6 +793,59 @@ fn run_report_command(args: &[String]) -> ! {
         .max()
         .unwrap_or(0);
     process::exit(code);
+}
+
+/// `elixcee audit <file> [--json]`: formulas that break their surrounding
+/// pattern. Exit status 0 without findings, 1 with some, 2 when the file
+/// cannot be read.
+fn run_audit_command(args: &[String]) -> ! {
+    let mut json = false;
+    let mut path: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => die(&format!("unknown option: {a}")),
+            _ if path.is_none() => path = Some(arg),
+            _ => die("audit takes exactly one file"),
+        }
+    }
+    let path = path.unwrap_or_else(|| die("audit requires a file"));
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    if let Err(message) = vm.load_workbook_file(path) {
+        if json {
+            println!(
+                "{{\"ok\":false,\"error\":{}}}",
+                elixcee::diagnostics::json_string(&message)
+            );
+        } else {
+            eprintln!("error: {message}");
+        }
+        process::exit(2);
+    }
+    let report = elixcee::analysis::audit(&vm);
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        for f in &report.findings {
+            println!(
+                "{}: {}!{} [{}] {}{}",
+                f.severity,
+                f.sheet,
+                f.cell,
+                f.code,
+                f.message,
+                f.suggestion
+                    .as_deref()
+                    .map_or_else(String::new, |s| format!(" (expected {s})"))
+            );
+        }
+        println!(
+            "{} finding(s) in {} formula(s), {} not parsed",
+            report.total, report.formulas, report.unparsed
+        );
+    }
+    process::exit(i32::from(report.total > 0));
 }
 
 /// `elixcee validate <file> [--json]`: structural checks for Excel repair
@@ -1597,6 +1654,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("report") {
         run_report_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("audit") {
+        run_audit_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);
