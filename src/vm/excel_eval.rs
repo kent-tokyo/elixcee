@@ -16,7 +16,7 @@ impl Vm {
                     let active = self.0.active_sheet.clone();
                     self.settle_formulas_in(&active, Rect::cell(r, c))?;
                 }
-                Ok(self.get_cell(r, c))
+                Ok(self.read_cell(r, c))
             }
             Expr::RangeRead { addr } => {
                 let ((r1, c1), (r2, c2)) = self
@@ -33,7 +33,7 @@ impl Vm {
                     },
                 )?;
                 if r1 == r2 && c1 == c2 {
-                    Ok(self.get_cell(r1, c1))
+                    Ok(self.read_cell(r1, c1))
                 } else {
                     self.check_array_area(r2 - r1 + 1, c2 - c1 + 1)?;
                     Ok(self.area_value(
@@ -56,7 +56,7 @@ impl Vm {
                     .ok_or_else(|| format!("RangeOffsetRead: invalid address '{}'", addr))?;
                 let ro = to_f64(&self.eval_expr(row_off)?)? as i64;
                 let co = to_f64(&self.eval_expr(col_off)?)? as i64;
-                Ok(self.get_cell((base_r as i64 + ro) as u32, (base_c as i64 + co) as u32))
+                Ok(self.read_cell((base_r as i64 + ro) as u32, (base_c as i64 + co) as u32))
             }
             Expr::SheetCellRead { sheet, row, col } => {
                 if let Expr::ObjectVarSheet(name) = sheet.as_ref()
@@ -70,14 +70,15 @@ impl Vm {
                 let r = to_cell_index(self.eval_expr(row)?, "row")?;
                 let c = to_cell_index(self.eval_expr(col)?, "col")?;
                 self.settle_formulas_in(&key, Rect::cell(r, c))?;
-                Ok(self
+                let value = self
                     .0
                     .xl
                     .sheets
                     .get(&key)
                     .and_then(|s| s.get(&(r, c)))
                     .map(|cell| cell.value.clone())
-                    .unwrap_or(Variant::Empty))
+                    .unwrap_or(Variant::Empty);
+                Ok(self.as_formatted(&key, (r, c), value))
             }
             Expr::SheetRangeRead { sheet, addr } => {
                 if let Expr::ObjectVarSheet(name) = sheet.as_ref()
@@ -106,7 +107,8 @@ impl Vm {
                         .unwrap_or(Variant::Empty)
                 };
                 if r1 == r2 && c1 == c2 {
-                    Ok(get(r1, c1))
+                    let value = get(r1, c1);
+                    Ok(self.as_formatted(&key, (r1, c1), value))
                 } else if let Some(limit) = self.0.max_array_elements
                     && u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1) > limit as u64
                 {

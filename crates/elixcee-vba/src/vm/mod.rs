@@ -34,6 +34,7 @@ mod helpers;
 mod host_io;
 mod host_object;
 mod model;
+mod record_path;
 mod run;
 mod state;
 mod trace;

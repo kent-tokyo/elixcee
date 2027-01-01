@@ -374,6 +374,10 @@ fn test_dim_multi_declarator_three_way_with_array() {
                     upper: Expr::Integer(3)
                 }]
             },
+            Stmt::ArrayElementType {
+                name: "b".to_string(),
+                type_name: "integer".to_string()
+            },
             Stmt::DimRecord {
                 var: "c".to_string(),
                 type_name: "mytype".to_string()

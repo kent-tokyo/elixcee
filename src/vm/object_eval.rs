@@ -1340,10 +1340,12 @@ impl Vm {
     pub(super) fn area_value(&self, sheet: &str, area: Rect) -> Variant {
         let sheet_cells = self.0.xl.sheets.get(sheet);
         if area.start_row == area.end_row && area.start_col == area.end_col {
-            sheet_cells
-                .and_then(|s| s.get(&(area.start_row, area.start_col)))
+            let at = (area.start_row, area.start_col);
+            let value = sheet_cells
+                .and_then(|s| s.get(&at))
                 .map(|c| c.value.clone())
-                .unwrap_or(Variant::Empty)
+                .unwrap_or(Variant::Empty);
+            self.as_formatted(sheet, at, value)
         } else {
             // Only occupied cells are visited; the rest stay Empty.
             let cols = area.cols() as usize;

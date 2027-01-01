@@ -12,6 +12,7 @@ impl Parser {
         let mut type_defs = vec![];
         let mut module_diagnostics: Vec<(String, SourceSpan)> = vec![];
         let mut module_name: Option<String> = None;
+        self.collect_record_names();
         let mut option_base: i64 = 0;
         let mut option_explicit = false;
         let mut option_compare = OptionCompare::Legacy;
@@ -170,6 +171,7 @@ impl Parser {
                 module_diagnostics.push((reason, SourceSpan { start, end }));
             }
         }
+        resolve_constant_bounds(&mut type_defs, &module_constants);
         Ok(Program {
             subs,
             funcs,
@@ -187,6 +189,54 @@ impl Parser {
             option_explicit,
             option_compare,
         })
+    }
+
+    /// Fills `record_names` before anything is parsed, so a `Type` may be
+    /// declared after the code that uses it.
+    fn collect_record_names(&mut self) {
+        let word = |tok: Option<&Tok>| match tok {
+            Some(Tok::Ident(name)) => Some(name.to_ascii_lowercase()),
+            _ => None,
+        };
+        let types: std::collections::HashSet<String> = (0..self.tokens.len())
+            .filter(|&i| word(self.tokens.get(i)).is_some_and(|w| w == "type"))
+            .filter_map(|i| word(self.tokens.get(i + 1)))
+            .collect();
+        if types.is_empty() {
+            return;
+        }
+        for i in 1..self.tokens.len() {
+            let declared = word(self.tokens.get(i)).is_some_and(|w| w == "as")
+                && word(self.tokens.get(i + 1)).is_some_and(|t| types.contains(&t));
+            if !declared {
+                continue;
+            }
+            // Step back over `name` or `name(bounds)`.
+            let mut at = i - 1;
+            if self.tokens[at] == Tok::RParen {
+                let mut depth = 0;
+                while at > 0 {
+                    match self.tokens[at] {
+                        Tok::RParen => depth += 1,
+                        Tok::LParen => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    at -= 1;
+                }
+                at = at.saturating_sub(1);
+            }
+            if let Some(name) = word(self.tokens.get(at)) {
+                self.record_names.insert(name);
+            }
+        }
+    }
+
+    /// True when `name` holds a record of this module.
+    pub(super) fn is_record_name(&self, name: &str) -> bool {
+        self.record_names.contains(&name.to_ascii_lowercase())
     }
 
     pub(super) fn parse_module_const(
@@ -338,8 +388,8 @@ impl Parser {
     }
 
     /// The `(2)` or `(1 To 3, 0 To 1)` after a Type field's name, as
-    /// `0:2` or `1:3,0:1`. `None` (and nothing consumed) for anything but
-    /// literal bounds.
+    /// `0:2` or `1:3,0:1`; a bound may be the name of a `Const`. `None` (and
+    /// nothing consumed) for anything else.
     fn parse_type_field_bounds(&mut self) -> Option<String> {
         if *self.peek() != Tok::LParen {
             return None;
@@ -349,7 +399,7 @@ impl Parser {
         let mut bounds = Vec::new();
         loop {
             let mut upper = self.parse_type_field_bound();
-            let mut lower = Some(0);
+            let mut lower = Some("0".to_string());
             if self.is_ident("to") {
                 self.advance();
                 lower = upper;
@@ -372,16 +422,20 @@ impl Parser {
         None
     }
 
-    fn parse_type_field_bound(&mut self) -> Option<i64> {
+    fn parse_type_field_bound(&mut self) -> Option<String> {
         let negative = *self.peek() == Tok::Minus;
         if negative {
             self.advance();
         }
-        let Tok::Int(n) = *self.peek() else {
-            return None;
+        let bound = match self.peek().clone() {
+            Tok::Int(n) => (if negative { -n } else { n }).to_string(),
+            Tok::Ident(name) if !negative && !name.eq_ignore_ascii_case("to") => {
+                name.to_lowercase()
+            }
+            _ => return None,
         };
         self.advance();
-        Some(if negative { -n } else { n })
+        Some(bound)
     }
 
     /// Consume a case-insensitive VBA type name, including a module-qualified
@@ -577,4 +631,36 @@ impl Parser {
     }
 
     // ── Statement dispatch ─────────────────────────────────────────────────────
+}
+
+/// Replaces `Const` names in the array bounds of `Type` fields with their
+/// values. A field whose bound is not a known integer constant loses its
+/// bounds.
+fn resolve_constant_bounds(type_defs: &mut [TypeDef], constants: &[ConstDef]) {
+    let value = |bound: &str| {
+        bound.parse::<i64>().ok().or_else(|| {
+            let constant = constants.iter().find(|c| c.name == bound)?;
+            match constant.value {
+                Expr::Integer(n) => Some(n),
+                _ => None,
+            }
+        })
+    };
+    for (_, vba_type) in type_defs.iter_mut().flat_map(|t| &mut t.fields) {
+        let Some((base, bounds)) = vba_type.split_once('[') else {
+            continue;
+        };
+        let resolved: Option<Vec<String>> = bounds
+            .trim_end_matches(']')
+            .split(',')
+            .map(|dim| {
+                let (lower, upper) = dim.split_once(':')?;
+                Some(format!("{}:{}", value(lower)?, value(upper)?))
+            })
+            .collect();
+        *vba_type = match resolved {
+            Some(dims) => format!("{base}[{}]", dims.join(",")),
+            None => base.to_string(),
+        };
+    }
 }

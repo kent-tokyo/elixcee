@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use crate::diagnostics::{SourceLocation, json_string, locate};
 use crate::parser::{
-    self, CaseMatch, CollectionTarget, Expr, ObjectExpr, ObjectTarget, ParamMode, Program,
-    SourceSpan, SpannedStmt, Stmt, WithMember, WithTarget,
+    self, CaseMatch, CollectionTarget, Expr, ObjectExpr, ObjectTarget, ParamMode, PathStep,
+    Program, SourceSpan, SpannedStmt, Stmt, WithMember, WithTarget,
 };
 use crate::vm;
 
@@ -434,6 +434,9 @@ fn collect_declared_names(body: &[SpannedStmt], names: &mut HashSet<String>) {
             Stmt::ArrayRecordSet { name, .. } => {
                 names.insert(name.clone());
             }
+            Stmt::RecordPathSet { var, .. } => {
+                names.insert(var.clone());
+            }
             Stmt::Unsupported { .. } => {}
             Stmt::ErrClear => {}
             Stmt::ErrRaise { .. } => {}
@@ -541,6 +544,8 @@ fn nested_bodies(stmt: &Stmt) -> Vec<&[SpannedStmt]> {
         | Stmt::DimMulti(_)
         | Stmt::RecordSetNested { .. }
         | Stmt::ArrayRecordSet { .. }
+        | Stmt::RecordPathSet { .. }
+        | Stmt::ArrayElementType { .. }
         | Stmt::Unsupported { .. }
         | Stmt::ErrClear
         | Stmt::ErrRaise { .. }
@@ -566,6 +571,14 @@ fn collect_labels(body: &[SpannedStmt], labels: &mut HashSet<String>) {
             collect_labels(nested, labels);
         }
     }
+}
+
+/// The index expressions of a record path.
+fn path_indices(path: &[PathStep]) -> impl Iterator<Item = &Expr> {
+    path.iter().flat_map(|step| match step {
+        PathStep::Index(args) => args.as_slice(),
+        _ => &[],
+    })
 }
 
 /// Every `Expr::FuncCall` reachable from `expr`, including `expr` itself —
@@ -625,6 +638,17 @@ fn collect_func_calls<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         }
         Expr::ArrayRecordGet { indices, .. } => {
             for i in indices {
+                collect_func_calls(i, out);
+            }
+        }
+        Expr::ElementAt { base, indices } => {
+            collect_func_calls(base, out);
+            for i in indices {
+                collect_func_calls(i, out);
+            }
+        }
+        Expr::RecordPathGet { path, .. } => {
+            for i in path_indices(path) {
                 collect_func_calls(i, out);
             }
         }
@@ -923,6 +947,7 @@ fn strict_undeclared_in_body(
             | Stmt::RecordSet { var, .. }
             | Stmt::RecordSetNested { var, .. }
             | Stmt::ArrayRecordSet { name: var, .. }
+            | Stmt::RecordPathSet { var, .. }
             | Stmt::For { var, .. }
             | Stmt::ForEach { var, .. } => Some(var.as_str()),
             _ => None,
@@ -1044,6 +1069,13 @@ fn find_undeclared_var<'a>(
                 })
             })
         }
+        Expr::ElementAt { base, indices } => std::iter::once(base.as_ref())
+            .chain(indices)
+            .find_map(|expr| find_undeclared_var(expr, declared, prog, other_module_names)),
+        Expr::RecordPathGet { var, path } => (!known(var)).then_some(var.as_str()).or_else(|| {
+            path_indices(path)
+                .find_map(|index| find_undeclared_var(index, declared, prog, other_module_names))
+        }),
         Expr::Integer(_)
         | Expr::Float(_)
         | Expr::Str(_)
@@ -1756,6 +1788,11 @@ fn collect_stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
             }
             out.push(value);
         }
+        Stmt::RecordPathSet { path, value, .. } => {
+            out.extend(path_indices(path));
+            out.push(value);
+        }
+        Stmt::ArrayElementType { .. } => {}
         Stmt::Unsupported { .. } => {}
         Stmt::ErrClear => {}
         Stmt::ErrRaise {
@@ -2136,6 +2173,34 @@ fn walk_expr(
         }
         Expr::ArrayRecordGet { indices, .. } => {
             for i in indices {
+                walk_expr(
+                    i,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
+        Expr::ElementAt { base, indices } => {
+            for i in std::iter::once(base.as_ref()).chain(indices) {
+                walk_expr(
+                    i,
+                    prog,
+                    local_names,
+                    other_module_names,
+                    stmt_span,
+                    source,
+                    file,
+                    diags,
+                );
+            }
+        }
+        Expr::RecordPathGet { path, .. } => {
+            for i in path_indices(path) {
                 walk_expr(
                     i,
                     prog,

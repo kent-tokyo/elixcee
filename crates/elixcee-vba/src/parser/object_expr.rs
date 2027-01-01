@@ -330,16 +330,33 @@ impl Parser {
             if *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
                 self.advance(); // consume '.'
                 let field = self.consume_ident()?.to_lowercase();
+                if self.is_record_name(&name) && self.is_path_tail() {
+                    let path = vec![PathStep::Index(args), PathStep::Field(field)];
+                    let path = self.parse_record_path(path)?;
+                    return Ok(Expr::RecordPathGet { var: name, path });
+                }
                 return Ok(Expr::ArrayRecordGet {
                     name,
                     indices: args,
                     field,
                 });
             }
-            Ok(Expr::FuncCall { name, args })
+            let mut expr = Expr::FuncCall { name, args };
+            while *self.peek() == Tok::LParen {
+                self.advance();
+                let indices = self.parse_arg_list()?;
+                self.expect_tok(Tok::RParen)?;
+                expr = Expr::ElementAt {
+                    base: Box::new(expr),
+                    indices,
+                };
+            }
+            Ok(expr)
         } else if *self.peek() == Tok::Dot
             && self.is_ident_at(1, "item")
             && *self.peek_at(2) == Tok::LParen
+            // A record may have a field called `Item`.
+            && !self.is_record_name(&name)
         {
             self.advance(); // '.'
             self.advance(); // 'item'
@@ -390,6 +407,17 @@ impl Parser {
             self.advance(); // '('
             let args = self.parse_arg_list()?;
             self.expect_tok(Tok::RParen)?;
+            if self.is_record_name(&name)
+                && *self.peek() == Tok::Dot
+                && matches!(self.peek_at(1), Tok::Ident(_))
+            {
+                let path = vec![
+                    PathStep::Field(method.to_lowercase()),
+                    PathStep::Index(args),
+                ];
+                let path = self.parse_record_path(path)?;
+                return Ok(Expr::RecordPathGet { var: name, path });
+            }
             Ok(Expr::ObjectMethodCall {
                 target: ObjectTarget::Variable(name),
                 method,
@@ -404,6 +432,11 @@ impl Parser {
                 self.advance(); // consume '.'
                 fields.push(self.consume_ident()?.to_lowercase());
             }
+            if fields.len() > 1 && self.is_record_name(&name) && *self.peek() == Tok::LParen {
+                let path = fields.into_iter().map(PathStep::Field).collect();
+                let path = self.parse_record_path(path)?;
+                return Ok(Expr::RecordPathGet { var: name, path });
+            }
             if fields.len() == 1 {
                 Ok(Expr::RecordGet {
                     var: name,
@@ -414,6 +447,32 @@ impl Parser {
             }
         } else {
             Ok(Expr::Var(name))
+        }
+    }
+
+    /// True when more of a record path follows an `arr(i).field`.
+    pub(super) fn is_path_tail(&self) -> bool {
+        *self.peek() == Tok::LParen
+            || (*self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)))
+    }
+
+    /// Reads the `.field` and `(i, j)` steps that continue `path`.
+    pub(super) fn parse_record_path(
+        &mut self,
+        mut path: Vec<PathStep>,
+    ) -> Result<Vec<PathStep>, String> {
+        loop {
+            if *self.peek() == Tok::LParen {
+                self.advance();
+                let args = self.parse_arg_list()?;
+                self.expect_tok(Tok::RParen)?;
+                path.push(PathStep::Index(args));
+            } else if *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
+                self.advance();
+                path.push(PathStep::Field(self.consume_ident()?.to_lowercase()));
+            } else {
+                return Ok(path);
+            }
         }
     }
 }

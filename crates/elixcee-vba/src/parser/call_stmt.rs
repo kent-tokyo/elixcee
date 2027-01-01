@@ -38,6 +38,15 @@ impl Parser {
                 // arr(i).Field = val
                 self.advance(); // consume '.'
                 let field = self.consume_ident()?.to_lowercase();
+                if self.is_record_name(&name) && self.is_path_tail() {
+                    let path = vec![
+                        PathStep::Index(args.clone()),
+                        PathStep::Field(field.clone()),
+                    ];
+                    if let Some(stmt) = self.parse_record_path_set(&name, path)? {
+                        return Ok(stmt);
+                    }
+                }
                 if *self.peek() == Tok::Eq {
                     self.advance();
                     let value = self.parse_expr()?;
@@ -196,6 +205,15 @@ impl Parser {
                         value,
                     });
                 }
+                if *self.peek() == Tok::Dot && self.is_record_name(&name) {
+                    let path = vec![
+                        PathStep::Field(field.to_lowercase()),
+                        PathStep::Index(args.clone()),
+                    ];
+                    if let Some(stmt) = self.parse_record_path_set(&name, path)? {
+                        return Ok(stmt);
+                    }
+                }
                 return Ok(Stmt::ObjectMethodCall {
                     target: ObjectTarget::Variable(name),
                     method: field,
@@ -207,6 +225,12 @@ impl Parser {
             while *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
                 self.advance(); // consume '.'
                 fields.push(self.consume_ident()?.to_lowercase());
+            }
+            if fields.len() > 1 && self.is_record_name(&name) && *self.peek() == Tok::LParen {
+                let path = fields.iter().cloned().map(PathStep::Field).collect();
+                if let Some(stmt) = self.parse_record_path_set(&name, path)? {
+                    return Ok(stmt);
+                }
             }
             if *self.peek() == Tok::Eq {
                 self.advance();
@@ -414,5 +438,27 @@ impl Parser {
             break;
         }
         Ok(Stmt::DebugPrint { values })
+    }
+
+    /// `var<path> = value`. `None`, with nothing consumed, when the path is
+    /// not followed by `=`.
+    fn parse_record_path_set(
+        &mut self,
+        var: &str,
+        path: Vec<PathStep>,
+    ) -> Result<Option<Stmt>, String> {
+        let start = self.pos;
+        let path = self.parse_record_path(path)?;
+        if *self.peek() != Tok::Eq {
+            self.pos = start;
+            return Ok(None);
+        }
+        self.advance();
+        let value = self.parse_expr()?;
+        Ok(Some(Stmt::RecordPathSet {
+            var: var.to_string(),
+            path,
+            value,
+        }))
     }
 }

@@ -109,7 +109,9 @@ impl<X: Backend> Engine<X> {
         // this only needs to be empty, not seeded.
         self.vba.call_stack.clear();
         self.vba.typed_locals.clear();
+        self.vba.array_defaults.clear();
         self.vba.option_base = program.option_base;
+        self.vba.option_explicit = program.option_explicit;
         self.vba.option_compare = self.vba.effective_compare(program.option_compare);
         self.vba.option_compare_by_module.clear();
         if let Some(module) = program.module_name.as_deref() {
@@ -377,6 +379,7 @@ impl<X: Backend> Engine<X> {
             .iter()
             .map(|(name, program)| (name.to_lowercase(), program.option_compare))
             .collect();
+        self.vba.option_explicit = modules.iter().any(|(_, p)| p.option_explicit);
         self.vba.option_compare = modules
             .first()
             .map(|(_, program)| program.option_compare)

@@ -26,16 +26,14 @@ impl<X: Backend> Engine<X> {
                 'for_loop: while (step_f > 0.0 && i <= to_f) || (step_f < 0.0 && i >= to_f) {
                     self.check_deadline()?;
                     self.set_loop_counter(var, as_int_if_whole(i));
-                    for s in body {
-                        self.exec_nested(s)?;
-                        if matches!(self.exit_flag, Some(ExitKind::For)) {
-                            self.exit_flag = None;
-                            exited = true;
-                            break 'for_loop;
-                        }
-                        if self.exit_flag.is_some() {
-                            return Ok(());
-                        }
+                    self.exec_block(body)?;
+                    if matches!(self.exit_flag, Some(ExitKind::For)) {
+                        self.exit_flag = None;
+                        exited = true;
+                        break 'for_loop;
+                    }
+                    if self.exit_flag.is_some() || self.vba.pending_goto.is_some() {
+                        return Ok(());
                     }
                     // VBA re-reads the counter each pass, so an assignment
                     // to it inside the body moves the loop.
@@ -67,15 +65,13 @@ impl<X: Backend> Engine<X> {
                                 var.clone(),
                                 ObjectRef::Range(X::active_cell_range(self, r, c)),
                             )?;
-                            for s in body {
-                                self.exec_nested(s)?;
-                                if matches!(self.exit_flag, Some(ExitKind::For)) {
-                                    self.exit_flag = None;
-                                    break 'fe_range;
-                                }
-                                if self.exit_flag.is_some() {
-                                    return Ok(());
-                                }
+                            self.exec_block(body)?;
+                            if matches!(self.exit_flag, Some(ExitKind::For)) {
+                                self.exit_flag = None;
+                                break 'fe_range;
+                            }
+                            if self.exit_flag.is_some() || self.vba.pending_goto.is_some() {
+                                return Ok(());
                             }
                         }
                     }
@@ -180,11 +176,9 @@ impl<X: Backend> Engine<X> {
                 } else {
                     else_body
                 };
-                for s in branch {
-                    self.exec_nested(s)?;
-                    if self.exit_flag.is_some() {
-                        return Ok(());
-                    }
+                self.exec_block(branch)?;
+                if self.exit_flag.is_some() || self.vba.pending_goto.is_some() {
+                    return Ok(());
                 }
             }
             Stmt::DoLoop {
@@ -208,15 +202,13 @@ impl<X: Backend> Engine<X> {
                     };
                 'do_loop: while check(self, pre_cond)? {
                     self.check_deadline()?;
-                    for s in body {
-                        self.exec_nested(s)?;
-                        if matches!(self.exit_flag, Some(ExitKind::Do)) {
-                            self.exit_flag = None;
-                            break 'do_loop;
-                        }
-                        if self.exit_flag.is_some() {
-                            return Ok(());
-                        }
+                    self.exec_block(body)?;
+                    if matches!(self.exit_flag, Some(ExitKind::Do)) {
+                        self.exit_flag = None;
+                        break 'do_loop;
+                    }
+                    if self.exit_flag.is_some() || self.vba.pending_goto.is_some() {
+                        return Ok(());
                     }
                     if !check(self, post_cond)? {
                         break 'do_loop;
@@ -276,18 +268,14 @@ impl<X: Backend> Engine<X> {
                             }
                         };
                         if hit {
-                            for s in body {
-                                self.exec_nested(s)?;
-                            }
+                            self.exec_block(body)?;
                             matched = true;
                             break 'outer;
                         }
                     }
                 }
                 if !matched {
-                    for s in else_body {
-                        self.exec_nested(s)?;
-                    }
+                    self.exec_block(else_body)?;
                 }
             }
             Stmt::ExitFor => self.exit_flag = Some(ExitKind::For),

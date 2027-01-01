@@ -162,6 +162,7 @@ impl<X: Backend> Engine<X> {
                     Expr::RecordGet { .. }
                         | Expr::RecordGetNested { .. }
                         | Expr::ArrayRecordGet { .. }
+                        | Expr::RecordPathGet { .. }
                 ) =>
             {
                 self.record_byref_target(expr)
@@ -173,6 +174,8 @@ impl<X: Backend> Engine<X> {
                 Ok(Some(self.array_byref_target(name, args)?))
             }
             (ParamMode::OptionalByRef(_), _) => Ok(None),
+            // `Bump (x)`: the parentheses make it a value, even for ByRef.
+            (ParamMode::ByRef, Expr::FuncCall { name, .. }) if name == "__byval" => Ok(None),
             (ParamMode::ByRef, _) => Err(format!(
                 "ByRef argument {} of '{}' must be a scalar variable or array element",
                 position, procedure
@@ -199,6 +202,7 @@ impl<X: Backend> Engine<X> {
                     Expr::RecordGet { .. }
                         | Expr::RecordGetNested { .. }
                         | Expr::ArrayRecordGet { .. }
+                        | Expr::RecordPathGet { .. }
                 ) =>
             {
                 self.record_byref_target(expr)
@@ -210,6 +214,8 @@ impl<X: Backend> Engine<X> {
                 Ok(Some(self.array_byref_target(name, args)?))
             }
             (ParamMode::OptionalByRef(_), _) => Ok(None),
+            // `Bump (x)`: the parentheses make it a value, even for ByRef.
+            (ParamMode::ByRef, Expr::FuncCall { name, .. }) if name == "__byval" => Ok(None),
             (ParamMode::ByRef, _) => Err(format!(
                 "ByRef argument {} of '{}' must be a scalar variable, record field, or array element",
                 position, procedure
@@ -294,6 +300,9 @@ impl<X: Backend> Engine<X> {
                 }
                 Err(format!("'{var}' is not a record"))
             }
+            Expr::RecordPathGet { var, path } => {
+                Ok(Some(self.record_path_byref_target(var, path)?))
+            }
             Expr::ArrayRecordGet {
                 name,
                 indices,
@@ -357,12 +366,7 @@ impl<X: Backend> Engine<X> {
                 name.to_string(),
             ))?
         };
-        for field in path.split('.') {
-            value = match value {
-                Variant::Record(fields) => fields.get(field)?,
-                _ => return None,
-            };
-        }
+        value = record_path::walk(value, &record_path::decode(path)).ok()?;
         Some(value.clone())
     }
 
@@ -491,15 +495,7 @@ impl<X: Backend> Engine<X> {
                 self.vba.module_variables.get_mut(&key)
             }
             .ok_or_else(|| format!("'{name}' is not a record"))?;
-            if !matches!(record, Variant::Record(_)) {
-                return Err(format!("'{name}' is not a record"));
-            }
-            nested_set(
-                record,
-                &path.split('.').map(str::to_string).collect::<Vec<_>>(),
-                value,
-            );
-            return Ok(());
+            return record_path::store(record, &record_path::decode(path), value);
         }
         if target.starts_with(BYREF_RECORD_ARRAY_PREFIX) {
             let payload = target
@@ -1275,6 +1271,33 @@ impl<X: Backend> Engine<X> {
                 ExitKind::Sub
             },
         })
+    }
+
+    /// Runs the statements of a block. A `GoTo` to one of the block's labels
+    /// continues there; any other jump or an `Exit` stops the block and is
+    /// left for the enclosing one.
+    #[doc(hidden)]
+    pub fn exec_block(&mut self, body: &[SpannedStmt]) -> Result<(), String> {
+        let mut i = 0;
+        while i < body.len() {
+            self.exec_nested(&body[i])?;
+            i += 1;
+            if self.exit_flag.is_some() {
+                break;
+            }
+            if let Some(label) = &self.vba.pending_goto {
+                let target = body
+                    .iter()
+                    .position(|s| matches!(&s.stmt, Stmt::Label(l) if l == label));
+                let Some(target) = target else {
+                    break;
+                };
+                self.vba.pending_goto = None;
+                self.check_deadline()?;
+                i = target;
+            }
+        }
+        Ok(())
     }
 
     /// Runs one statement of a block, handling its error on the spot when the

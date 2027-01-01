@@ -27,7 +27,13 @@ impl<X: Backend> Engine<X> {
                     self.exec_stmt_inner(s)?;
                 }
             }
+            Stmt::ArrayElementType { name, type_name } => {
+                let zero = Self::default_module_variable(Some(type_name));
+                self.vba.array_defaults.insert(name.clone(), zero);
+                self.fill_empty_elements(name);
+            }
             Stmt::DimArray { name, sizes } => {
+                self.vba.array_defaults.remove(name);
                 if sizes.is_empty() {
                     // `Dim arr()` — dynamic array, unsized until a later
                     // `ReDim`. Rank-0 rather than rank-1-empty: it doesn't
@@ -135,6 +141,7 @@ impl<X: Backend> Engine<X> {
                 let value = Variant::VbaArray(Box::new(new_arr));
                 self.check_variant_budget(&value)?;
                 self.variables.insert(name.clone(), value);
+                self.fill_empty_elements(name);
             }
             Stmt::Erase { name } => {
                 if let Some(array) = self.vba.object_arrays.get_mut(name) {
@@ -146,6 +153,7 @@ impl<X: Backend> Engine<X> {
                     for v in arr.elements.iter_mut() {
                         *v = Variant::Empty;
                     }
+                    self.fill_empty_elements(name);
                     return Ok(());
                 }
                 if let Some(key) = self.module_variable_key(name)
@@ -315,6 +323,12 @@ impl<X: Backend> Engine<X> {
                     .entry(var.clone())
                     .or_insert_with(|| Variant::Record(Box::default()));
                 nested_set(target, fields, v);
+            }
+            Stmt::RecordPathSet { var, path, value } => {
+                let value = self.eval_expr(value)?;
+                self.check_variant_budget(&value)?;
+                let steps = self.resolve_path(path)?;
+                self.record_path_set(var, &steps, value)?;
             }
             Stmt::ArrayRecordSet {
                 name,
@@ -513,5 +527,24 @@ impl<X: Backend> Engine<X> {
             _ => unreachable!("not a declare statement"),
         }
         Ok(())
+    }
+
+    /// Gives the unset elements of a typed array its zero value.
+    fn fill_empty_elements(&mut self, name: &str) {
+        let Some(zero) = self.vba.array_defaults.get(name).cloned() else {
+            return;
+        };
+        let key = self.module_variable_key(name);
+        let array = match self.variables.get_mut(name) {
+            Some(array) => Some(array),
+            None => key.and_then(|key| self.vba.module_variables.get_mut(&key)),
+        };
+        if let Some(Variant::VbaArray(array)) = array {
+            for element in &mut array.elements {
+                if matches!(element, Variant::Empty) {
+                    *element = zero.clone();
+                }
+            }
+        }
     }
 }

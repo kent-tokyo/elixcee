@@ -41,27 +41,29 @@ impl<X: Backend> Engine<X> {
         {
             return Ok(Variant::Str(type_name.into()));
         }
-        if name == "typename"
+        if matches!(name, "typename" | "vartype")
             && self.vba.excel_compat
             && let [Expr::Integer(n)] = args
             && i16::try_from(*n).is_ok()
         {
-            return Ok(Variant::Str("Integer".into()));
+            return Ok(if name == "typename" {
+                Variant::Str("Integer".into())
+            } else {
+                Variant::Integer(2)
+            });
         }
         // A variable declared `As Integer` reports its declared type.
         if name == "typename"
             && let [Expr::Var(var)] = args
-            && let Some(ty @ (ScalarType::Byte | ScalarType::Integer)) =
+            && let Some(ty @ (ScalarType::Byte | ScalarType::Integer | ScalarType::Single)) =
                 self.vba.typed_locals.get(var).copied()
         {
-            return Ok(Variant::Str(
-                if ty == ScalarType::Byte {
-                    "Byte"
-                } else {
-                    "Integer"
-                }
-                .into(),
-            ));
+            let name = match ty {
+                ScalarType::Byte => "Byte",
+                ScalarType::Integer => "Integer",
+                _ => "Single",
+            };
+            return Ok(Variant::Str(name.into()));
         }
         if matches!(name, "lbound" | "ubound")
             && let Some(Expr::Var(array_name)) = args.first()
@@ -1111,6 +1113,30 @@ impl<X: Backend> Engine<X> {
                         .collect()
                 };
                 Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(parts))))
+            }
+            "filter" => {
+                if vals.len() < 2 {
+                    return Err("Filter requires at least 2 arguments".into());
+                }
+                let items: &[Variant] = match &vals[0] {
+                    Variant::Array(a) => a,
+                    Variant::VbaArray(a) => &a.elements,
+                    _ => return Err("Type mismatch: Filter needs an array".into()),
+                };
+                let include = vals.get(2).is_none_or(is_truthy);
+                // Compare:=vbTextCompare (1) ignores case.
+                let text = match vals.get(3) {
+                    Some(v) => to_f64(v)? as i64 == 1,
+                    None => false,
+                };
+                let fold = |s: String| if text { s.to_lowercase() } else { s };
+                let needle = fold(vba_to_str(&vals[1]));
+                let kept = items
+                    .iter()
+                    .filter(|v| fold(vba_to_str(v)).contains(&needle) == include)
+                    .cloned()
+                    .collect();
+                Ok(Variant::VbaArray(Box::new(VbaArray::from_vec(kept))))
             }
             "join" => {
                 if vals.is_empty() {

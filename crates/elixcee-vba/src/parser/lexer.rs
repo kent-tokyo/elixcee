@@ -138,8 +138,13 @@ pub(super) fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 toks.push(Tok::Slash);
             }
             '&' => {
-                pos += 1;
-                toks.push(Tok::Amp);
+                if let Some((value, end)) = radix_literal(&chars, pos) {
+                    pos = end;
+                    toks.push(Tok::Int(value));
+                } else {
+                    pos += 1;
+                    toks.push(Tok::Amp);
+                }
             }
             '\\' => {
                 pos += 1;
@@ -242,6 +247,9 @@ pub(super) fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                         Ok(n) => toks.push(Tok::Int(n)),
                         Err(_) => toks.push(Tok::Float(s.parse().unwrap())),
                     }
+                    if long_suffix(&chars, pos) {
+                        pos += 1;
+                    }
                 }
             }
             // VBA identifiers may use any letter of the code page, so Japanese,
@@ -282,6 +290,50 @@ pub(super) fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
 /// (`#2020-01-02#`, `#1/2/2020 6:00 PM#`, `#18:30#`) on the same line. The
 /// body must look like a date or time; anything else (`#1` file numbers) is
 /// not a date literal.
+/// `&HFF`, `&O17` and their `&`-suffixed Long forms, as the value and the
+/// position after it. Without the suffix, up to 16 bits are an Integer, so
+/// `&HFFFF` is -1.
+fn radix_literal(chars: &[char], start: usize) -> Option<(i64, usize)> {
+    let radix = match chars.get(start + 1)? {
+        'h' | 'H' => 16,
+        'o' | 'O' => 8,
+        _ => return None,
+    };
+    let first = start + 2;
+    let mut end = first;
+    while chars.get(end).is_some_and(|c| c.is_digit(radix)) {
+        end += 1;
+    }
+    let digits: String = chars[first..end].iter().collect();
+    let raw = u64::from_str_radix(&digits, radix).ok()?;
+    let long = chars.get(end) == Some(&'&');
+    if long {
+        end += 1;
+    }
+    if chars
+        .get(end)
+        .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+    {
+        return None;
+    }
+    let value = match u32::try_from(raw) {
+        Ok(n) if !long && n <= 0xFFFF => i64::from(n as u16 as i16),
+        Ok(n) => i64::from(n as i32),
+        Err(_) => return None,
+    };
+    Some((value, end))
+}
+
+/// A `&` right after digits that declares a Long (`200& * 2`) rather than
+/// joining strings: only an operator or the end of the expression follows.
+fn long_suffix(chars: &[char], pos: usize) -> bool {
+    chars.get(pos) == Some(&'&')
+        && chars[pos + 1..]
+            .iter()
+            .find(|c| !matches!(c, ' ' | '\t'))
+            .is_none_or(|c| matches!(c, ')' | ',' | '*' | '+' | '-' | '/' | ':' | '\r' | '\n'))
+}
+
 pub(super) fn date_literal_end(chars: &[char], start: usize) -> Option<usize> {
     let mut i = start + 1;
     while i < chars.len() && i - start <= 40 {

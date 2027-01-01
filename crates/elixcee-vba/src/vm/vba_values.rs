@@ -158,14 +158,44 @@ fn format_vba_date(serial: f64, code: &str) -> String {
     crate::formula::numfmt_format_number(serial + 43099.0, &with_year)
 }
 
+/// `March 2026` or `Mar 2026`, as the serial of the month's first day.
+fn month_and_year(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let (month, year) = text.split_once(' ')?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let month = month.to_ascii_lowercase();
+    let index = MONTHS
+        .iter()
+        .position(|name| *name == month || (month.len() == 3 && name.starts_with(&month)))?;
+    Some(vba_days_from_ymd(year.parse().ok()?, index as i64 + 1, 1))
+}
+
 /// What Excel stores when a macro assigns `text` to a cell: it reads the text
 /// as if it had been typed, so numbers, booleans and dates convert and a
 /// leading apostrophe keeps the rest as text. `today` is the VBA serial used
 /// for a month/day without a year.
 #[doc(hidden)]
-pub fn excel_cell_input(text: &str, locale: formula::FormulaLocale, today: i64) -> Variant {
+pub fn excel_cell_input(text: &str, _locale: formula::FormulaLocale, today: i64) -> Variant {
     if let Some(rest) = text.strip_prefix('\'') {
         return Variant::Str(rest.into());
+    }
+    if text.is_empty() {
+        return Variant::Empty;
     }
     let trimmed = text.trim();
     if trimmed.eq_ignore_ascii_case("true") {
@@ -178,10 +208,15 @@ pub fn excel_cell_input(text: &str, locale: formula::FormulaLocale, today: i64) 
         Some(number) => (number, 0.01),
         None => (trimmed, 1.0),
     };
-    if let Some(value) = parse_vba_numeric(number, locale) {
+    // Excel reads a macro's text the en-US way, whatever its locale: `¥1`
+    // and `2026年4月1日` stay text.
+    if let Some(value) = parse_vba_numeric(number, formula::FormulaLocale::EnUs) {
         return Variant::Float(value * scale);
     }
-    if trimmed.contains(['/', '-', '年']) {
+    if let Some(serial) = month_and_year(trimmed) {
+        return Variant::Date(serial);
+    }
+    if trimmed.contains(['/', '-', ':']) && !trimmed.contains('年') {
         let mut date = trimmed.to_string();
         let mut parts = trimmed.split('/');
         if let (Some(month), Some(day), None) = (parts.next(), parts.next(), parts.next())

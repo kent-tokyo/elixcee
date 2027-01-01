@@ -173,6 +173,11 @@ impl<X: Backend> Engine<X> {
                     }
                     _ => match X::excel_constant(name) {
                         Some(value) => value,
+                        // Without `Option Explicit`, Excel reads a variable
+                        // nobody assigned as Empty.
+                        None if self.vba.excel_compat && !self.vba.option_explicit => {
+                            Variant::Empty
+                        }
                         None => return Err(format!("Undefined variable: '{}'", name)),
                     },
                 })
@@ -709,6 +714,26 @@ impl<X: Backend> Engine<X> {
                     };
                 }
                 Ok(cur)
+            }
+            Expr::ElementAt { base, indices } => {
+                let value = self.eval_expr(base)?;
+                let indices = self.eval_array_indices(indices)?;
+                match &value {
+                    Variant::VbaArray(array) => array
+                        .get(&indices)
+                        .cloned()
+                        .map_err(|_| "Subscript out of range".to_string()),
+                    Variant::Array(values) => indices
+                        .first()
+                        .and_then(|&i| usize::try_from(i).ok())
+                        .and_then(|i| values.get(i).cloned())
+                        .ok_or_else(|| "Subscript out of range".to_string()),
+                    _ => Err("Type mismatch: not an array".to_string()),
+                }
+            }
+            Expr::RecordPathGet { var, path } => {
+                let steps = self.resolve_path(path)?;
+                self.record_path_get(var, &steps)
             }
             Expr::ArrayRecordGet {
                 name,
