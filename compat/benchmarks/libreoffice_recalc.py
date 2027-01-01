@@ -1,6 +1,7 @@
 """Time a recalculation of one formula workbook in elixcee and in LibreOffice.
 
     python -I compat/benchmarks/libreoffice_recalc.py [--rows 20000] [--repeat 3]
+        [--soffice PATH] [--json OUT.json]
 
 Needs `openpyxl`, the local `elixcee` build and `soffice` on PATH. openpyxl
 writes the workbook without cached values, so both engines have to calculate.
@@ -10,6 +11,8 @@ includes starting its process. The CSV values are checked on every run.
 
 import argparse
 import csv
+import json
+import platform
 import statistics
 import subprocess
 import tempfile
@@ -53,7 +56,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rows", type=int, default=20_000)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--soffice", default="soffice")
+    parser.add_argument("--json", type=Path)
     args = parser.parse_args()
+    report = {"platform": platform.platform(), "rows": args.rows, "samples_s": {}}
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         source = work / "in.xlsx"
@@ -69,7 +75,7 @@ def main():
 
         def run_libreoffice():
             subprocess.run(
-                ["soffice", "--headless", "--convert-to", "csv",
+                [args.soffice, "--headless", "--convert-to", "csv",
                  "--outdir", str(work / "lo"), str(source)],
                 check=True,
                 capture_output=True,
@@ -84,8 +90,13 @@ def main():
                 times.append(time.perf_counter() - start)
                 check(out, args.rows)
                 out.unlink()
+            report["samples_s"][name] = times
             print(f"{name:12} median {statistics.median(times):.2f} s  "
                   f"best {min(times):.2f} s")
+    if args.json:
+        version = subprocess.run([args.soffice, "--version"], capture_output=True, text=True)
+        report["libreoffice"] = version.stdout.strip()
+        args.json.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -5,16 +5,20 @@
         --other /path/to/venv/bin/excel-mcp-server --work /tmp/mcp-bench
 
 `--other` is haris-musa/excel-mcp-server; openpyxl is needed to make the input
-workbook. Each task starts a new server. Reported per task: wall time, the
-server's peak memory (Linux VmHWM) and the characters of tool output the
-assistant would have to read.
+workbook. Each task starts a new server, and `--repeat` alternates the two
+servers. Reported per task: median wall time, the server's peak memory (VmHWM on
+Linux, ru_maxrss on macOS) and the characters of tool output the assistant would
+have to read. `--json` keeps every sample.
 """
 
 import argparse
 import json
 import os
+import platform
 import shutil
+import statistics
 import subprocess
+import sys
 import time
 
 ROWS = 100_000
@@ -52,12 +56,20 @@ class Server:
         self.chars += len(text)
         return result.get("structuredContent") or text
 
-    def peak_mb(self):
+    def stop(self):
+        """End the server and return its peak memory in MB."""
+        if sys.platform == "darwin":
+            self.proc.kill()
+            _, self.proc.returncode, usage = os.wait4(self.proc.pid, 0)
+            return usage.ru_maxrss / 1024 / 1024
+        peak = 0.0
         with open(f"/proc/{self.proc.pid}/status") as status:
             for line in status:
                 if line.startswith("VmHWM"):
-                    return int(line.split()[1]) / 1024
-        return 0.0
+                    peak = int(line.split()[1]) / 1024
+        self.proc.kill()
+        self.proc.wait()
+        return peak
 
 
 def small_rows(n):
@@ -179,22 +191,34 @@ def make_inputs(elixcee, work):
     server.call("write_range", workbook_id=wid, cell="A1",
                 values=[["a", "b"], [1, 2], [3, 4]])
     server.call("save_workbook", workbook_id=wid, path="old.xls", overwrite=True)
-    server.proc.kill()
+    server.stop()
 
 
 def run(command, task, work):
-    if task is None:
-        return "no such tool"
+    """One sample: seconds, peak MB and characters, or the reason it failed."""
     server = Server(command)
+    error = None
+    started = time.perf_counter()
     try:
-        started = time.perf_counter()
         task(server, work)
-        elapsed = time.perf_counter() - started
-        return f"{elapsed:.3f} s, {server.peak_mb():.0f} MB, {server.chars:,} chars"
-    except RuntimeError as error:
-        return f"fails: {str(error)[:90]}"
-    finally:
-        server.proc.kill()
+    except RuntimeError as caught:
+        error = str(caught)[:300]
+    elapsed = time.perf_counter() - started
+    chars = server.chars
+    peak = server.stop()
+    if error:
+        return {"error": error}
+    return {"seconds": elapsed, "peak_mb": peak, "chars": chars}
+
+
+def cell(samples):
+    if not samples:
+        return "no such tool"
+    if "error" in samples[0]:
+        return f"fails: {samples[0]['error'][:90]}"
+    seconds = [s["seconds"] for s in samples]
+    return (f"{statistics.median(seconds):.3f} s ({min(seconds):.3f}-{max(seconds):.3f}), "
+            f"{max(s['peak_mb'] for s in samples):.0f} MB, {samples[0]['chars']:,} chars")
 
 
 def main():
@@ -202,24 +226,39 @@ def main():
     parser.add_argument("--elixcee", required=True)
     parser.add_argument("--other", required=True)
     parser.add_argument("--work", required=True)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--json")
     args = parser.parse_args()
-    work = os.path.abspath(args.work)
+    work = os.path.realpath(args.work)
     os.makedirs(work, exist_ok=True)
     elixcee = [os.path.abspath(args.elixcee), "--root", work]
     other = [os.path.abspath(args.other), "stdio", "--allow-dir", work]
     make_inputs(elixcee[0], work)
 
+    report = {"platform": platform.platform(), "repeat": args.repeat, "tasks": []}
     print("| Task | elixcee-mcp | excel-mcp-server |")
     print("| --- | --- | --- |")
     for name, ours, theirs in TASKS:
-        print(f"| {name} | {run(elixcee, ours, work)} | {run(other, theirs, work)} |", flush=True)
-    sizes = []
-    for command in (elixcee, other):
+        samples = {"elixcee-mcp": [], "excel-mcp-server": []}
+        for _ in range(args.repeat):
+            samples["elixcee-mcp"].append(run(elixcee, ours, work))
+            if theirs:
+                samples["excel-mcp-server"].append(run(other, theirs, work))
+        report["tasks"].append({"task": name, "samples": samples})
+        print(f"| {name} | {cell(samples['elixcee-mcp'])} | "
+              f"{cell(samples['excel-mcp-server'])} |", flush=True)
+    report["tools"] = {}
+    for name, command in (("elixcee-mcp", elixcee), ("excel-mcp-server", other)):
         server = Server(command)
         tools = server.rpc("tools/list", {})["result"]["tools"]
-        sizes.append(f"{len(tools)} tools, {len(json.dumps(tools)):,} chars")
-        server.proc.kill()
+        report["tools"][name] = {"count": len(tools), "chars": len(json.dumps(tools))}
+        server.stop()
+    sizes = [f"{t['count']} tools, {t['chars']:,} chars" for t in report["tools"].values()]
     print(f"| Tool definitions sent to the assistant | {sizes[0]} | {sizes[1]} |")
+    if args.json:
+        with open(args.json, "w") as out:
+            json.dump(report, out, indent=2)
+            out.write("\n")
 
 
 if __name__ == "__main__":
