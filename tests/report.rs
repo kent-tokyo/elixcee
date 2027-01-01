@@ -266,11 +266,39 @@ fn verify_runs_the_named_macros() {
     let checked = assess(file, Some(&VerifyOptions::default())).unwrap();
     assert_eq!(checked.verdict(), "ready");
 
-    let mut options = VerifyOptions {
-        macros: vec!["Good".to_string()],
-        ..Default::default()
-    };
-    assert_eq!(assess(file, Some(&options)).unwrap().verdict(), "verified");
+    // That a macro ran says nothing about what it wrote.
+    let mut options = VerifyOptions::default();
+    options.macros = vec!["Good".to_string()];
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "ready", "{}", checked.to_plain_text());
+    assert_eq!(
+        checked.unchecked(),
+        ["macro output was not compared with Excel's"]
+    );
+
+    // Excel's copy after the same macro: here the file itself plus A2.
+    let after = workbook("macro-after", "=SUM(1,2)", None);
+    edit_sheet(
+        &after,
+        "</sheetData>",
+        "<row r=\"2\"><c r=\"A2\"><v>1</v></c></row></sheetData>",
+    );
+    options.expected = Some(after.to_str().unwrap().to_string());
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "verified", "{}", checked.to_plain_text());
+    edit_sheet(&after, "<v>1</v>", "<v>2</v>");
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "needs_changes");
+    let output = checked
+        .verification
+        .as_ref()
+        .unwrap()
+        .output
+        .as_ref()
+        .unwrap();
+    assert_eq!(output.differ, 1, "{}", checked.to_plain_text());
+    let _ = std::fs::remove_file(after);
+    options.expected = None;
 
     options.macros.push("Bad".to_string());
     let checked = assess(file, Some(&options)).unwrap();
@@ -446,10 +474,8 @@ fn verification_is_shown_in_text_and_html() {
     let vba = vba_project(&[("Module1", "Module", main)]);
     let path = workbook("html-verify", "=SUM(1,2)", Some(&vba));
     edit_sheet(&path, "<v>3</v>", "<v>4</v>");
-    let options = VerifyOptions {
-        macros: vec!["Skips".to_string(), "Bad".to_string()],
-        ..Default::default()
-    };
+    let mut options = VerifyOptions::default();
+    options.macros = vec!["Skips".to_string(), "Bad".to_string()];
     let checked = assess(path.to_str().unwrap(), Some(&options)).unwrap();
     let text = checked.to_plain_text();
     assert!(text.contains("verification: 1 formulas compared"), "{text}");
@@ -537,4 +563,57 @@ fn the_cli_reports_files_and_folders() {
         assert_ne!(code, Some(0), "{bad:?}: {err}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_follows_a_volatile_formula_is_not_compared() {
+    let path = workbook("volatile", "=NOW()", None);
+    edit_sheet(
+        &path,
+        "</sheetData>",
+        "<row r=\"2\"><c r=\"A2\"><f>A1+1</f><v>1</v></c><c r=\"B2\"><f>1+1</f><v>3</v></c>\
+         <c r=\"C2\"><f>B2*2</f><v>6</v></c></row></sheetData>",
+    );
+    let checked = assess(path.to_str().unwrap(), Some(&VerifyOptions::default())).unwrap();
+    let v = checked.verification.as_ref().unwrap();
+    assert_eq!(
+        (v.compared, v.not_checked, v.mismatched),
+        (2, 2, 2),
+        "{}",
+        checked.to_plain_text()
+    );
+    assert_eq!(v.causes["unexplained"], 1);
+    assert_eq!(v.causes["propagated"], 1);
+    let json: serde_json::Value = serde_json::from_str(&checked.to_json()).unwrap();
+    assert_eq!(json["verification"]["causes"]["propagated"], 1);
+    assert_eq!(
+        json["verification"]["mismatches"][0]["cause"],
+        "unexplained"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn macros_in_sequence_share_the_workbook_and_may_follow_excel() {
+    let main = "Attribute VB_Name = \"Module1\"\r\nSub First()\r\n  Cells(2, 1).Value = \"5\"\r\nEnd Sub\r\nSub Second()\r\n  Cells(3, 1).Value = Cells(2, 1).Value + 1\r\nEnd Sub\r\n";
+    let vba = vba_project(&[("Module1", "Module", main)]);
+    let path = workbook("sequence", "=SUM(1,2)", Some(&vba));
+    let after = workbook("sequence-after", "=SUM(1,2)", None);
+    edit_sheet(
+        &after,
+        "</sheetData>",
+        "<row r=\"2\"><c r=\"A2\"><v>5</v></c></row><row r=\"3\"><c r=\"A3\"><v>6</v></c></row></sheetData>",
+    );
+    let mut options = VerifyOptions::default();
+    options.macros = vec!["First".to_string(), "Second".to_string()];
+    options.expected = Some(after.to_str().unwrap().to_string());
+    let file = path.to_str().unwrap();
+    assert!(assess(file, Some(&options)).is_err());
+    options.sequence = true;
+    // Excel reads the assigned "5" as a number.
+    options.excel_compat = true;
+    let checked = assess(file, Some(&options)).unwrap();
+    assert_eq!(checked.verdict(), "verified", "{}", checked.to_plain_text());
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(after);
 }

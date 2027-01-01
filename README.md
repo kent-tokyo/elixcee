@@ -113,7 +113,8 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
-elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--html out.html] [--json]
+elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--sequence] [--expect after.xlsm]
+               [--excel-compat] [--html out.html] [--json]
 elixcee report --directory <folder> [--verify] [--html out.html] [--json]
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
@@ -126,10 +127,19 @@ on. By default it only reads the file.
 
 `--verify` also recalculates every formula and compares it with the value Excel
 saved in the file, and `--macro Name` runs that macro in memory, with no file
-access. Nothing is written back. The verdict is `verified` only when nothing was
-found, every formula matched and, if there are macros, the named ones ran;
-it does not show that a macro's results match Excel's. A file saved by another
-library may hold placeholder values, which then show as differences. `--directory` reports on
+access. Nothing is written back. Formulas that follow `NOW`, `TODAY` or `RAND`
+are not compared, and each differing cell is labelled `propagated`, `external`,
+`unsupported`, `rounding` or `unexplained`. A file saved by another library may
+hold placeholder values, which then show as differences.
+
+The verdict is `verified` only when nothing was found and every formula matched.
+A workbook with macros also needs `--expect after.xlsm`, a copy saved by Excel
+after it ran the same macros, to end with the same cells: that a macro ran does
+not show that its results are right. `--sequence` runs several `--macro`s one
+after another on one copy, and `--excel-compat` follows Excel where the VBA
+defaults differ. The JSON lists under `unchecked` what was not looked at.
+
+`--directory` reports on
 a whole folder, and `--html` writes a page for people who do not use a terminal.
 
 `validate` finds the structural problems that make Excel offer to repair a

@@ -11,7 +11,9 @@ pub(super) fn is_nested_aggregate_formula(formula: &str) -> bool {
         .filter(|character| !character.is_whitespace())
         .flat_map(char::to_uppercase)
         .collect();
-    normalized.starts_with("=SUBTOTAL(") || normalized.starts_with("=AGGREGATE(")
+    // Formulas loaded from a file are stored without the `=`.
+    let normalized = normalized.strip_prefix('=').unwrap_or(&normalized);
+    normalized.starts_with("SUBTOTAL(") || normalized.starts_with("AGGREGATE(")
 }
 
 /// Collect AGGREGATE inputs while preserving worksheet errors and nested

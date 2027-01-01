@@ -76,3 +76,21 @@ fn a_pair_with_a_non_number_is_left_out_of_both_sides() {
     assert_eq!(got[0], Variant::Integer(8));
     assert_eq!(got[1], Variant::Error(ExcelError::DivZero));
 }
+
+#[test]
+fn subtotal_skips_subtotals_of_a_loaded_workbook() {
+    let path = std::env::temp_dir().join(format!("elixcee-nested-{}.xlsx", std::process::id()));
+    let mut vm = Vm::new();
+    let program = elixcee::parser::parse(
+        "Sub Main()\n  Range(\"A1\").Value = 2\n  Range(\"A2\").Formula = \"=SUBTOTAL(9,A1)\"\n  \
+         Range(\"A3\").Formula = \"=SUBTOTAL(9,A1:A2)\"\nEnd Sub\n",
+    )
+    .unwrap();
+    vm.run_sub(&program, "Main").unwrap();
+    elixcee::save_workbook(&vm, path.to_str().unwrap()).unwrap();
+    let mut loaded = Vm::new();
+    loaded.load_workbook_file(path.to_str().unwrap()).unwrap();
+    loaded.recalculate_all().unwrap();
+    assert_eq!(loaded.get_cell(3, 1), Variant::Integer(2));
+    let _ = std::fs::remove_file(path);
+}

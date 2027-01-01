@@ -97,3 +97,18 @@ Real gaps, largest first:
   `OperatingSystem`, `If MsgBox(...) = vbYes`, the `End` statement, and two
   public procedures with the same name in different modules (valid VBA) are
   reported as errors.
+
+## Formulas that differ from Excel's saved value (2027-01-01)
+
+`report --verify` over the 2,912 public files: 123,285 formulas compared, 1,463
+differ (3,594 before this run's fixes; 11,104 not compared, mostly because they
+follow `TODAY`, `NOW` or `RAND`). Of the differing cells, 822 follow another
+differing cell, 157 call a function elixcee does not have, and 484 are
+unexplained. Causes seen among the unexplained ones, not yet fixed:
+
+- names defined in `.xls` and LibreOffice files that are not resolved
+  (`Global1`, `rectangle1`, `title1`);
+- `TEXT` with rare number and date formats, and `FIXED` in a comma-decimal file;
+- `MATCH` with wildcards and match type -1, and `COUNTIF`/`DGET` edge criteria;
+- array formulas such as `SUM(1*ISERROR(range))`;
+- `ADDRESS` quoting of a `[Book]Sheet` name, and `CUBEMEMBER`.
