@@ -345,6 +345,8 @@ impl Parser {
         } else if *self.peek() == Tok::Dot
             && self.is_ident_at(1, "item")
             && *self.peek_at(2) == Tok::LParen
+            // A record may have a field called `Item`.
+            && !self.is_record_name(&name)
         {
             self.advance(); // '.'
             self.advance(); // 'item'
