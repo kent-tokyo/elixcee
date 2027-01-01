@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following the [
 
 ## [Unreleased]
 
+### Added
+- `elixcee audit <workbook> [--json]`, `elixcee::analysis::audit` and Python `Vm.audit()`: report `#REF!` formulas, a formula or typed number that breaks a filled block, gaps in one, and totals that stop next to another number.
+- `elixcee::analysis::{analyze_structural_edit, analyze_sort}` and the matching Python methods: before inserting, deleting or sorting, list the formulas and names that would change and warn about rows left outside a range, lost references and formulas that would read other records. The workbook is not changed.
+
 ## [1.10.0] - 2027-01-01
 
 ### Added

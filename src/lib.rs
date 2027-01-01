@@ -1,4 +1,5 @@
 use elixcee_vba::a1;
+pub mod analysis;
 pub mod cell_map;
 pub mod check;
 #[cfg(not(target_family = "wasm"))]
