@@ -10,7 +10,11 @@ Reads only committed or freshly generated result files; runs nothing:
 * their classified outcomes (`corpus:outcomes`, `semantics:report`) for
   agreement with elixcee's declared behavior;
 * the newest Excel for Mac oracle files in compat/oracle-excel-mac/results/
-  for agreement with Microsoft Excel and for Excel reopening saved files.
+  for agreement with Microsoft Excel and for Excel reopening saved files;
+* the numbers CI enforces on every pull request against recorded Excel results:
+  the known differences listed in compat/oracle-excel-mac/vba_business.py and
+  the --min-matches floors of tests/python/test_formula_parity.py in ci.yml;
+* the real-workbook totals in compat/realworld/RESULTS.md.
 
 Usage: python3 -B scripts/compat-metrics.py [--markdown OUT.md] [--json OUT.json]
 Without options it prints the Markdown report.
@@ -19,6 +23,7 @@ Without options it prints the Markdown report.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -56,8 +61,8 @@ def run_rates(results: list[dict]) -> dict:
     }
 
 
-def newest(kind_prefix: str) -> Path | None:
-    candidates = sorted(ORACLE.glob(f"{kind_prefix}-*.json"))
+def newest(kind_prefix: str, suffix: str = "json") -> Path | None:
+    candidates = sorted(ORACLE.glob(f"{kind_prefix}-*.{suffix}"))
     return candidates[-1] if candidates else None
 
 
@@ -75,6 +80,67 @@ def oracle_summary(path: Path | None) -> dict | None:
         "elixcee_commit": (env.get("elixcee_commit") or "")[:7] or None,
         "summary": summary,
     }
+
+
+def enforced_excel_matches() -> dict:
+    """Case counts that CI fails on, read from the checks themselves."""
+    known: dict[str, set] = {"KNOWN": set(), "DEFAULT_ONLY": set()}
+    total = None
+    source = (ORACLE.parent / "vba_business.py").read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
+        name = getattr(target, "id", None)
+        if name in known:
+            known[name] |= set(ast.literal_eval(node.value))
+        elif name == "EXPECTED_CASES":
+            total = sum(n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant))
+    both = total - len(known["KNOWN"])
+    parity = (ROOT / "tests/python/test_formula_parity.py").read_text(encoding="utf-8")
+    formulas = int(re.search(r"len\(cases\) != (\d+)", parity).group(1))
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    floors = {
+        locale or "en-US": int(count)
+        for locale, count in re.findall(
+            r"test_formula_parity\.py(?: --locale (\S+))? --min-matches (\d+)", workflow
+        )
+    }
+    return {
+        "vba_business": {
+            "total": total,
+            "excel_compat": both,
+            "default": both - len(known["DEFAULT_ONLY"]),
+        },
+        "formulas": {"total": formulas, "floors": floors},
+    }
+
+
+def real_workbooks() -> dict | None:
+    text = (COMPAT / "realworld" / "RESULTS.md").read_text(encoding="utf-8")
+    found = re.search(
+        r"## Formulas that differ from Excel's saved value \((\S+)\)\s+"
+        r"`report --verify` over the ([\d,]+) public files: ([\d,]+) formulas compared, "
+        r"([\d,]+)\s+differ \([^;]*; ([\d,]+) not compared",
+        text,
+    )
+    if found is None:
+        print("compat/realworld/RESULTS.md: formula totals not found", file=sys.stderr)
+        return None
+    date, *numbers = found.groups()
+    files, compared, differ, skipped = (int(n.replace(",", "")) for n in numbers)
+    return {"date": date, "files": files, "compared": compared, "differ": differ,
+            "not_compared": skipped}
+
+
+def public_reopen() -> dict | None:
+    path = newest("public-reopen", "jsonl")
+    if path is None:
+        return None
+    with path.open(encoding="utf-8") as stream:
+        head = json.loads(stream.readline())
+    return {"date": head["environment"]["run_at"][:10],
+            "excel_version": head["environment"]["excel_version"],
+            "elixcee_commit": head["environment"]["elixcee_commit"][:7],
+            "summary": head["summary"]}
 
 
 def match_rate(summary: dict) -> tuple[int, int]:
@@ -98,7 +164,10 @@ def collect() -> dict:
             "vba_extra": oracle_summary(newest("vba-extra")),
             "formula": oracle_summary(newest("formula-baseline")),
             "reopen": oracle_summary(newest("reopen")),
+            "public_reopen": public_reopen(),
+            "enforced": enforced_excel_matches(),
         },
+        "real_workbooks": real_workbooks(),
     }
 
 
@@ -133,11 +202,59 @@ def markdown(m: dict) -> str:
     for label, key in (("VBA scenario corpus", "corpus"), ("VBA semantics cases", "vba_semantics")):
         counts = ", ".join(f"{k} {v}" for k, v in m[key]["outcomes"].items())
         lines.append(f"- {label}: {counts}")
+    enforced = m["excel"]["enforced"]
+    business, formulas = enforced["vba_business"], enforced["formulas"]
+    real = m["real_workbooks"]
     lines += [
         "",
         "## 3. Same result as Microsoft Excel",
         "",
-        "Excel for Mac runs the same cases (`compat/oracle-excel-mac`). The rate is",
+        "### Checked on every pull request",
+        "",
+        "Results recorded once in Excel for Mac 16.108 and replayed against each",
+        "build. CI fails if fewer cases match.",
+        "",
+        "| Cases | Mode | Match |",
+        "|---|---|---:|",
+    ]
+    for label, key in (("`--excel-compat`", "excel_compat"), ("defaults", "default")):
+        lines.append(
+            f"| VBA business scenarios | {label} | {business[key]}/{business['total']} "
+            f"({pct(business[key], business['total'])}) |"
+        )
+    for locale, floor in sorted(formulas["floors"].items()):
+        lines.append(
+            f"| Formula cells | locale {locale} | {floor}/{formulas['total']} "
+            f"({100.0 * floor / formulas['total']:.2f}%) |"
+        )
+    lines += [
+        "",
+        "The defaults keep elixcee's 1.x behavior where it differs from Excel, for",
+        "example a cell that keeps assigned text as text; compat mode is planned to be",
+        "the default in 2.0. The remaining scenarios are listed with their reasons in",
+        "`compat/oracle-excel-mac/vba_business.py`. One formula case per locale is a known",
+        "platform difference and is counted as not matching.",
+        "",
+    ]
+    if real is not None:
+        matched = real["compared"] - real["differ"]
+        candidates = real["compared"] + real["not_compared"]
+        lines += [
+            "### Public workbooks",
+            "",
+            f"{matched:,} of {real['compared']:,} formulas "
+            f"({100.0 * matched / real['compared']:.2f}%) in {real['files']:,} public files recalculate",
+            f"to the value saved in the file ({real['date']}). {real['not_compared']:,} more "
+            f"({pct(real['not_compared'], candidates)} of all) were not",
+            "compared, mostly because they follow `TODAY`, `NOW` or `RAND`. Causes of the",
+            "differences: [results](../compat/realworld/RESULTS.md).",
+            "",
+        ]
+    lines += [
+        "### Earlier probe runs",
+        "",
+        "Excel for Mac ran the same cases (`compat/oracle-excel-mac`) at the commit",
+        "shown, so these do not describe the current version. The rate is",
         "MATCH / (MATCH + MISMATCH); cases Excel itself could not run",
         "(ORACLE_FAILURE, UNSUPPORTED) are left out and listed.",
         "",
@@ -172,6 +289,22 @@ def markdown(m: dict) -> str:
             f"in Excel {reopen['excel_version']} without a repair prompt "
             f"({reopen['date']}, elixcee {reopen['elixcee_commit']})."
         )
+    public = m["excel"]["public_reopen"]
+    if public is not None:
+        counts = dict(public["summary"])
+        clean = counts.pop("CLEAN_REOPEN", 0)
+        inherited = counts.pop("REOPEN_WITH_INHERITED_SOURCE_DEFECT", 0)
+        excluded = counts.pop("ACTIVE_CONTENT_EXCLUDED", 0)
+        failed = sum(counts.values())
+        lines += [
+            "",
+            f"{clean + inherited}/{clean + inherited + failed} public UK government workbooks, saved without edits, reopened",
+            f"in Excel {public['excel_version']} ({public['date']}, elixcee {public['elixcee_commit']}). "
+            f"{inherited} of them carry structural",
+            "problems that were already in the original file, and "
+            f"{excluded} more files with active",
+            "content were left out.",
+        ]
     lines += [
         "",
         "Excel results are only as recent as the last Mac oracle run; rerun it",

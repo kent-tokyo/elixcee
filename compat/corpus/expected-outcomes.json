@@ -47,11 +47,5 @@
     "expectedErrorKind": "runtime_error",
     "expectedErrorMessage": "Division by zero",
     "reason": "3.5 / 0 — a literal division by zero."
-  },
-  "nondeterministic_0002": {
-    "classification": "NONDETERMINISTIC",
-    "expectedErrorKind": "undefined_sub_or_function",
-    "expectedErrorMessage": "Unknown VBA function: 'timer'",
-    "reason": "Timer() is not implemented. Its own category is 'nondeterministic' (time-dependent output would make this scenario unable to have a fixed expected value even if Timer() were implemented), so leaving it unimplemented is low-value to fix and the failure is registered rather than chased."
   }
 }

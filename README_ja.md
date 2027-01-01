@@ -20,7 +20,6 @@ CLIと実験的なJavaScript/WASMパッケージも提供します。
 
 ドキュメントサイト: <https://kent-tokyo.github.io/elixcee/>。[ExcelなしでVBAを実行する方法](docs/site/guides/run-vba-without-excel-ja.md)
 
-
 PythonからParquetとJSON LinesをXLSXと相互変換できます。対応する型や数式の扱いは[変換ガイド](docs/tabular-interchange.md)を参照してください。Parquetには `pip install "elixcee[parquet]"` が必要です。
 
 ## まずここから
@@ -65,7 +64,13 @@ vm.save_workbook("output.xlsx")
 
 日本語版 Excel に合わせて `TEXT` と `DOLLAR` を計算するには、
 `vm.set_formula_locale("ja-JP")` を呼んでから `vm.recalculate()` を実行してください。
-設定は VM ごとに適用され、ブックを読み込んだ直後の既定値は `en-US` です。
+設定は VM ごとに適用され、ファイルには保存されません。読み込み時に
+`elixcee.load_workbook("input.xlsx", formula_locale="ja-JP")` と指定することもでき、
+CLI では `--formula-locale ja-JP` を使います。既定値は `en-US` です。
+
+VBA の既定の動作が Excel と異なる箇所は、`vm.set_excel_compat(True)`（CLI は `--excel-compat`）で
+Excel に合わせられます。セルに代入した文字列 `"10"` が数値になり、文字列比較は Binary、
+`TypeName(1)` は `Integer` になります。1.x では既定で無効で、2.0 で既定にする予定です。
 
 openpyxlから移行する場合は `import elixcee.openpyxl as openpyxl` で、`wb["Sheet"]["A1"].value` 形式のAPIを同じエンジン上で使えます（[移行ガイド](docs/openpyxl-migration.md)）。pandasでは `elixcee.pandas.read_excel`/`to_excel` が、openpyxlなしで `pd.read_excel`/`df.to_excel` の代わりになります（[ガイド](docs/pandas.md)）。
 
@@ -92,24 +97,33 @@ elixcee check <file.bas>... [--entry MacroName] [--json]
 elixcee snapshot <workbook.xlsx|ods> [--json]
 elixcee validate <workbook.xlsx> [--json]
 elixcee repair <workbook.xlsx> [-o fixed.xlsx] [--json]
+elixcee audit <workbook.xlsx> [--json]
+elixcee diff <before.xlsx> <after.xlsx> [--json]
+elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--sequence] [--expect after.xlsm]
+               [--excel-compat] [--html out.html] [--json]
+elixcee report --directory <folder> [--verify] [--html out.html] [--json]
+elixcee convert <input> <output>
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
 
-`repair`は壊れたファイル（途中で切れたダウンロード、壊れたZIPやXML、参照切れなど）を修復して別ファイルに保存し、変更点をすべて一覧にします（[docs/repair.md](docs/repair.md)）。自動処理には`--json`を使います。仕様は[docs/agent-contract.md](docs/agent-contract.md)にあります。
+`report`は、ブックがExcelなしで動くかを判定し、妨げになるもの（解釈できないマクロ、ダイアログ、UserForm、未対応の関数など）を一覧にします。`--verify`を付けると全数式を再計算し、Excelが保存した値と比較します。`--macro`でマクロをメモリ上で実行し、`--expect after.xlsm`でExcelの実行結果と照合できます。元のファイルは変更しません。`--html`は開発者以外にも読めるページを出力します。
+
+`audit`は周囲の数式と食い違う数式や、数式の列に紛れた手入力の数値を見つけます。`diff`は2つのブックの値・数式・書式・構成の違いを一覧にします（[docs/audit.md](docs/audit.md)）。
+
+`validate`は、Excelで開いたときに修復を求められる原因になる構造の問題を見つけます（[docs/validate.md](docs/validate.md)）。`repair`は壊れたファイル（途中で切れたダウンロード、壊れたZIPやXML、参照切れなど）を修復して別ファイルに保存し、変更点をすべて一覧にします（[docs/repair.md](docs/repair.md)）。自動処理には`--json`を使います。仕様は[docs/agent-contract.md](docs/agent-contract.md)にあります。
 
 ## MCPサーバー
 
 `elixcee-mcp` を使うと、ClaudeなどのAIアシスタントが[Model Context Protocol](https://modelcontextprotocol.io)経由でブックを開き、セルや数式の読み書き、再計算、VBAの実行・チェック、保存を行えます。ファイルは許可したフォルダの中だけ、VBAはelixceeのサンドボックスVMで動きます。
 
 ```bash
-cargo install elixcee-mcp
-claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+claude mcp add elixcee -- uvx elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
-Rustがない場合は、最新の[`mcp-v…` リリース](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)にある `elixcee-mcp.mcpb` をClaude Desktopで開いてください。
+`uvx` は [uv](https://docs.astral.sh/uv/) に含まれるコマンドです。Claude Desktopでは、最新の[`mcp-v…` リリース](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)にある `elixcee-mcp.mcpb` を開いてください。Rustがあれば `cargo install elixcee-mcp` でも導入できます。
 
-ツール一覧や他のクライアントの設定は[crates/elixcee-mcp](crates/elixcee-mcp/README.md)を参照してください。
+編集の取り消し、変更点の一覧、数式ミスの検出もできます。ツール一覧や他のクライアントの設定は[crates/elixcee-mcp](crates/elixcee-mcp/README.md)、他のサーバーとの比較は[excel-mcp-serverとの比較](docs/mcp-comparison.md)を参照してください。
 
 ## 対応範囲
 
@@ -124,7 +138,9 @@ Chart／Drawing／Pivotと数式互換性は限定対応で、未対応OOXMLは�
 
 マクロを移植する前に[VBA at a glance](FUNCTIONS.md#vba-at-a-glance)を確認してください。いま動く書き方、まだ動かない書き方とその代替、意図的に禁止している操作（ファイル、`Shell`、`CreateObject`、ホストが `--workbook` で渡していないファイルの `Workbooks.Open`）を一覧にしています。`elixcee check Module1.bas`で、実行前に未対応のコードを行番号付きで確認できます。
 
-[v1サポート契約](docs/v1-support-contract.md)、[関数一覧](FUNCTIONS.md)、[制限](docs/limits.md)を確認してください。
+`.xls`、`.xlsb`、`.ods`、CSV、JSON、Apple Numbersなども読み込めます。対応形式の一覧とパスワード付きブックの扱いは[英語版README](README.md#supported-scope)にあります。
+
+導入前に[v1サポート契約](docs/v1-support-contract.md)、[関数一覧](FUNCTIONS.md)、[制限](docs/limits.md)、Excelとの一致率などをまとめた[互換性の測定結果](docs/compat-metrics.md)を確認してください。
 
 ## 日本語・中国語・韓国語
 

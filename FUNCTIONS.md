@@ -1,6 +1,6 @@
 # elixcee — Function & VBA Coverage Reference
 
-Coverage reference for **elixcee 1.0.18**. See [CHANGELOG](CHANGELOG.md) for versioned changes.
+Coverage reference for **elixcee 1.11.0**. See [CHANGELOG](CHANGELOG.md) for versioned changes.
 “Done”/“Active” describes the documented subset, not complete Excel equivalence or release status.
 Each worksheet function shows the minimum Excel version in which it was introduced as a built-in.
 
@@ -29,8 +29,8 @@ not a claim of Excel-equivalent results.
 ## VBA at a glance
 
 This section answers "will my macro run?" before the detailed tables below.
-It was checked on 2026-12-11 by running one-line macros through the CLI built
-from `main` (1.11.0). "Runs" means the macro finished
+The "do not run yet" table was checked again on 2027-01-02 with the 1.11.0 CLI.
+"Runs" means the macro finished
 without an error; it is not an Excel-oracle comparison. To check your own
 code, run `elixcee check Module1.bas --json`: parse errors and unsupported
 members (for example `ChartObjects`) are reported with line numbers before
@@ -80,7 +80,13 @@ anything is executed.
 
 | Idiom | Result today | Write instead |
 |---|---|---|
-| `r.Comment.Text`, `ws.Hyperlinks.Delete`, `Names("X").Delete` | Skipped (no effect) or an error, reported | Use `AddComment` / `ClearComments`, `Hyperlinks.Add`, `Names.Add` |
+| `r.Comment.Text`, `ThisWorkbook.Names("X").Delete` | Error | Use `AddComment` / `ClearComments`, `Names.Add` |
+| `ws.Hyperlinks.Delete` | Skipped and reported | `Hyperlinks.Add` works |
+| `Evaluate("1+2")` without `Application.` | Error (unknown function) | `Application.Evaluate("1+2")` or `[1+2]` |
+| `CDec(x)` | Error (unknown function) | `CCur(x)` for up to four decimal places, or `CDbl(x)` |
+| `Erase a, b` | Parse error | One `Erase` per array |
+| `Application.Version`, `Application.OperatingSystem` | Error | Pass the value in from the host |
+| `CreateObject("VBScript.RegExp")` | Blocked | `Like`, or `REGEXTEST` / `REGEXEXTRACT` / `REGEXREPLACE` in a formula |
 | `ws.Copy` / `ws.Move` without `Before:=`/`After:=` (a new workbook), `PrintOut`, `PrintPreview` | Skipped and reported: nothing is printed or opened when running headless | Save the workbook and print it elsewhere |
 | `ActiveSheet.PivotTables`, `ChartObjects`, `Shapes` | Error, or skipped and reported (`elixcee check`, the run's `skipped` list) | Not modeled |
 
@@ -173,8 +179,8 @@ Collection graphs are reclaimed by VM reachability.
 
 ### In-memory Dictionary
 
-`Scripting.Dictionary` is active in the **1.0.11 VM-local adapter** (introduced in
-1.0.9), not a COM object.
+`Scripting.Dictionary` is an in-memory object inside the VM (since 1.0.9), not a
+COM object.
 
 | Operation | Supported subset |
 |---|---|

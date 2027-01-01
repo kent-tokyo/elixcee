@@ -20,8 +20,7 @@ folder with your workbooks. Saving is off until you turn off "Read only". The
 bundle holds servers for macOS (Apple silicon and Intel), Windows x64 and
 Linux x64; they are not code-signed.
 
-**With uv or pip** (from the first PyPI release of `elixcee-mcp`; no Rust
-needed):
+**With uv or pip** (no Rust needed):
 
 ```bash
 uvx elixcee-mcp --root ~/Documents/Spreadsheets

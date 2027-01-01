@@ -118,6 +118,7 @@ elixcee diff <before.xlsx> <after.xlsx> [--json]
 elixcee report <workbook.xlsm> [--verify] [--macro Name]... [--sequence] [--expect after.xlsm]
                [--excel-compat] [--html out.html] [--json]
 elixcee report --directory <folder> [--verify] [--html out.html] [--json]
+elixcee convert <input> <output>
 elixcee diagnose <file.bas>... <MacroName> --file input.xlsx [--json]
 elixcee test-workbook fixture.toml [--json]
 ```
@@ -163,15 +164,18 @@ cells and formulas, recalculate, run or check VBA, and save — over the
 the folders you allow, and VBA runs in elixcee's sandboxed VM.
 
 ```bash
-cargo install elixcee-mcp
-claude mcp add elixcee -- elixcee-mcp --root ~/Documents/Spreadsheets
+claude mcp add elixcee -- uvx elixcee-mcp --root ~/Documents/Spreadsheets
 ```
 
-Without Rust, open `elixcee-mcp.mcpb` from the newest
+`uvx` comes with [uv](https://docs.astral.sh/uv/). In Claude Desktop, open
+`elixcee-mcp.mcpb` from the newest
 [`mcp-v…` release](https://github.com/kent-tokyo/elixcee/releases?q=mcp-v)
-in Claude Desktop.
+instead; with Rust, run `cargo install elixcee-mcp`.
 
-See [crates/elixcee-mcp](crates/elixcee-mcp/README.md) for the tools and other clients.
+It can also undo its edits, show what changed, and find likely formula
+mistakes. See [crates/elixcee-mcp](crates/elixcee-mcp/README.md) for the tools
+and other clients, and the
+[comparison with excel-mcp-server](docs/mcp-comparison.md).
 
 ## Supported scope
 

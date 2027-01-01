@@ -20,7 +20,35 @@ with each corpus's declared outcome:
 
 ## 3. Same result as Microsoft Excel
 
-Excel for Mac runs the same cases (`compat/oracle-excel-mac`). The rate is
+### Checked on every pull request
+
+Results recorded once in Excel for Mac 16.108 and replayed against each
+build. CI fails if fewer cases match.
+
+| Cases | Mode | Match |
+|---|---|---:|
+| VBA business scenarios | `--excel-compat` | 416/422 (98.6%) |
+| VBA business scenarios | defaults | 357/422 (84.6%) |
+| Formula cells | locale en-US | 5405/5468 (98.85%) |
+| Formula cells | locale ja-JP | 5435/5468 (99.40%) |
+
+The defaults keep elixcee's 1.x behavior where it differs from Excel, for
+example a cell that keeps assigned text as text; compat mode is planned to be
+the default in 2.0. The remaining scenarios are listed with their reasons in
+`compat/oracle-excel-mac/vba_business.py`. One formula case per locale is a known
+platform difference and is counted as not matching.
+
+### Public workbooks
+
+121,822 of 123,285 formulas (98.81%) in 2,912 public files recalculate
+to the value saved in the file (2027-01-01). 11,104 more (8.3% of all) were not
+compared, mostly because they follow `TODAY`, `NOW` or `RAND`. Causes of the
+differences: [results](../compat/realworld/RESULTS.md).
+
+### Earlier probe runs
+
+Excel for Mac ran the same cases (`compat/oracle-excel-mac`) at the commit
+shown, so these do not describe the current version. The rate is
 MATCH / (MATCH + MISMATCH); cases Excel itself could not run
 (ORACLE_FAILURE, UNSUPPORTED) are left out and listed.
 
@@ -33,6 +61,11 @@ MATCH / (MATCH + MISMATCH); cases Excel itself could not run
 ## 4. Excel reopens saved files
 
 18/18 (100.0%) workbooks saved by elixcee reopened in Excel 16.108 without a repair prompt (2026-11-28, elixcee 162a6a8).
+
+136/136 public UK government workbooks, saved without edits, reopened
+in Excel 16.108 (2026-12-27, elixcee b0fed8d). 65 of them carry structural
+problems that were already in the original file, and 33 more files with active
+content were left out.
 
 Excel results are only as recent as the last Mac oracle run; rerun it
 (see `compat/oracle-excel-mac/README.md`) before quoting them for a release.
