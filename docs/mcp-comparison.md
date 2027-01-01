@@ -13,7 +13,7 @@ each task, a new server per task; memory is the server process's peak.
 | Write, style and chart a small table | 0.004 s, 9 MB, 325 chars | 0.048 s, 93 MB, 159 chars |
 | Read a legacy .xls | 0.001 s, 6 MB, 192 chars | fails (cannot open .xls) |
 | Run a VBA macro | 0.002 s, 8 MB, 9,297 chars | no such tool |
-| Tool definitions sent to the assistant | 26 tools, 24,275 chars | 46 tools, 73,710 chars |
+| Tool definitions sent to the assistant | 28 tools, 26,431 chars | 46 tools, 73,710 chars |
 
 ## Reading the numbers
 
@@ -24,11 +24,11 @@ each task, a new server per task; memory is the server process's peak.
   on a copy and reads it. Its answer is a little shorter than elixcee's.
 - Its replies to writes are shorter than elixcee's. `run_vba` lists up to 200
   changed cells, which is why that reply is long.
-- The charts and styles were not opened in Microsoft Excel.
+- The charts, styles and PivotTables were not opened in Microsoft Excel.
 
 ## What excel-mcp-server has that elixcee-mcp does not
 
-PivotTables, slicers and timelines, sparklines, more chart types (waterfall,
+PivotTables with column and filter fields, slicers and timelines, more chart types (waterfall,
 histogram, treemap, ...), streamable HTTP transport, and a `uvx` install that is
 already published.
 

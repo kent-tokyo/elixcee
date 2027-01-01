@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file, following the [
 - `elixcee-mcp` can add charts (`add_chart`), insert pictures (`insert_image`) and show the pictures in a workbook (`read_images`), read its VBA source (`read_vba`), and run the macros stored in the file: `run_vba` no longer needs `code`.
 - `elixcee-mcp`: `summarize_range` (filter, group and total a table without reading it), `goal_seek`, `read_range` paging (`max_rows`, `next_range`) and `format: "markdown"`, and `--tools` to offer only some tools.
 - Python wheels of the `elixcee-mcp` server and a workflow to publish them to PyPI (`uvx elixcee-mcp` once published).
+- `elixcee-mcp` can create PivotTables (`create_pivot_table`: one row field, several totals) and sparklines (`add_sparklines`) in saved `.xlsx`/`.xlsm` files.
 
 ### Security
 - `elixcee-mcp` refuses formulas that reach the network, start programs or read other files (`WEBSERVICE`, `RTD`, DDE, `[Book.xlsx]Sheet1!A1`, ...) unless started with `--allow-external-formulas`.

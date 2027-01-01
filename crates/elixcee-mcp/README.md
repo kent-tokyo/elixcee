@@ -132,6 +132,8 @@ publishes that entry in the separate OIDC job.
 | `read_vba` | Read the VBA modules stored in the file |
 | `summarize_range` | Filter, group and total a table, returning only the result |
 | `goal_seek` | Find the input that makes a formula reach a target |
+| `create_pivot_table` | PivotTable with one row field and up to 16 totals; added on save to `.xlsx`/`.xlsm`, refreshed by Excel on open |
+| `add_sparklines` | Line, column or win/loss sparklines, added on save |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such

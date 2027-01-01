@@ -97,6 +97,8 @@ impl Config {
 struct OpenWorkbook {
     vm: Vm,
     path: Option<PathBuf>,
+    /// PivotTables and sparklines to add when the workbook is saved.
+    extras: tools::pivot::Extras,
 }
 
 /// A tool failure: reported to the client as a result with `isError: true`,
@@ -667,7 +669,25 @@ impl Server {
         let target = self.resolve_output(req_str(args, "path")?, overwrite)?;
         let target_str = path_string(&target)?;
         let workbook = self.workbook_mut(args)?;
-        save_workbook_verified(&workbook.vm, &target_str)?;
+        if workbook.extras.is_empty() {
+            save_workbook_verified(&workbook.vm, &target_str)?;
+        } else {
+            // Build the whole file beside the target, then move it over.
+            let mut partial = target.clone().into_os_string();
+            partial.push(".tmp.");
+            partial.push(target.extension().unwrap_or_default());
+            let partial = PathBuf::from(partial);
+            let built = save_workbook_verified(&workbook.vm, &path_string(&partial)?)
+                .map_err(ToolError::from)
+                .and_then(|()| tools::pivot::apply(&partial, &workbook.extras))
+                .and_then(|()| {
+                    std::fs::rename(&partial, &target).map_err(|e| e.to_string().into())
+                });
+            if built.is_err() {
+                let _ = std::fs::remove_file(&partial);
+            }
+            built?;
+        }
         workbook.path = Some(target);
         Ok(json!({ "ok": true, "path": target_str }))
     }
@@ -713,7 +733,14 @@ impl Server {
     fn insert(&mut self, vm: Vm, path: Option<PathBuf>) -> String {
         let id = format!("wb{}", self.next_id);
         self.next_id += 1;
-        self.workbooks.insert(id.clone(), OpenWorkbook { vm, path });
+        self.workbooks.insert(
+            id.clone(),
+            OpenWorkbook {
+                vm,
+                path,
+                extras: Default::default(),
+            },
+        );
         id
     }
 

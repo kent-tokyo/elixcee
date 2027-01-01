@@ -313,7 +313,7 @@ fn text_part(zip: &mut Zip, name: &str) -> Option<String> {
 }
 
 /// The value of attribute `name` in the start tag `tag`.
-fn attribute(tag: &str, name: &str) -> Option<String> {
+pub(super) fn attribute(tag: &str, name: &str) -> Option<String> {
     let key = format!(" {name}=\"");
     let start = tag.find(&key)? + key.len();
     let end = start + tag[start..].find('"')?;
@@ -328,7 +328,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 }
 
 /// The start tags whose name (with any prefix) is `name`.
-fn tags<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+pub(super) fn tags<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
     xml.split('<').filter(move |chunk| {
         let head = chunk
             .split([' ', '>', '/', '\t', '\r', '\n'])
@@ -339,7 +339,7 @@ fn tags<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
 }
 
 /// `Id -> (type, part path)` of the relationships of `part_name`.
-fn relations(zip: &mut Zip, part_name: &str) -> HashMap<String, (String, String)> {
+pub(super) fn relations(zip: &mut Zip, part_name: &str) -> HashMap<String, (String, String)> {
     let (dir, file) = part_name.rsplit_once('/').unwrap_or(("", part_name));
     let rels = format!("{dir}/_rels/{file}.rels");
     let Some(xml) = text_part(zip, &rels) else {

@@ -7,6 +7,7 @@ mod edit;
 mod format;
 pub(crate) mod guard;
 mod media;
+pub(crate) mod pivot;
 mod rules;
 mod sheets;
 
@@ -25,6 +26,7 @@ pub(super) fn definitions() -> Vec<Value> {
     tools.extend(rules::definitions());
     tools.extend(media::definitions());
     tools.extend(analyze::definitions());
+    tools.extend(pivot::definitions());
     tools
 }
 
@@ -50,6 +52,8 @@ pub(super) fn call(
         "read_vba" => media::read_vba(server, args),
         "summarize_range" => analyze::summarize_range(server, args),
         "goal_seek" => analyze::goal_seek(server, args),
+        "create_pivot_table" => pivot::create_pivot_table(server, args),
+        "add_sparklines" => pivot::add_sparklines(server, args),
         _ => return None,
     })
 }
