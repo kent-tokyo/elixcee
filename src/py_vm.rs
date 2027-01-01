@@ -646,6 +646,39 @@ impl PyVm {
         )
     }
 
+    /// Formulas that would continue the pattern around cell (*row*, *col*),
+    /// best first, each ``{"formula", "confidence", "from"}``.
+    #[pyo3(signature = (row, col, sheet = None))]
+    pub(super) fn suggest_formula(
+        &self,
+        py: Python<'_>,
+        row: u32,
+        col: u32,
+        sheet: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        let items: Vec<String> = crate::analysis::suggest(&self.inner, sheet, (row, col))
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)?
+            .iter()
+            .map(crate::analysis::Suggestion::to_json)
+            .collect();
+        json_to_py(py, &format!("[{}]", items.join(",")))
+    }
+
+    /// The headers and cells around (*row*, *col*) as ``address:value``
+    /// lines, in at most *max_chars* characters, to give a model that writes
+    /// formulas.
+    #[pyo3(signature = (row, col, max_chars = 2000, sheet = None))]
+    pub(super) fn formula_context(
+        &self,
+        row: u32,
+        col: u32,
+        max_chars: usize,
+        sheet: Option<&str>,
+    ) -> PyResult<String> {
+        crate::analysis::formula_context(&self.inner, sheet, (row, col), max_chars)
+            .map_err(PyErr::new::<pyo3::exceptions::PyValueError, _>)
+    }
+
     /// Report what a row or column insert or delete would do to formulas and
     /// names, without making it. *operation* is ``"insert_rows"``,
     /// ``"delete_rows"``, ``"insert_cols"`` or ``"delete_cols"``.

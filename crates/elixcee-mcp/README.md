@@ -91,6 +91,7 @@ publishes that entry in the separate OIDC job.
 | `diff_workbook` | What changed since a checkpoint, the file on disk or another open workbook: values, formulas, types, formats and structure, separately |
 | `inspect_workbook` | Tables, headers, totals and fill-down formulas, without reading every cell |
 | `trace_cell` | What a cell reads and what reads it |
+| `suggest_formula` | Formulas that continue the pattern around a cell, and a compact view of its surroundings |
 | `audit_workbook` | Likely formula mistakes |
 | `edit_structure` | Insert or delete rows or columns, showing the effect first and refusing risky edits unless asked |
 | `verify_workbook` | Check expected values and formulas, error values, and that nothing else changed |

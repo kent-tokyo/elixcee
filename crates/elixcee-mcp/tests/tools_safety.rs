@@ -172,3 +172,24 @@ fn structure_is_inspected_edited_and_verified() {
     assert_eq!(verdict(&mut s, json!([]))["failures"][0]["at"], "B2");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn formulas_are_suggested_from_the_column() {
+    let dir = std::env::temp_dir().join(format!("elixcee-mcp-suggest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Server::new(Config::new(std::slice::from_ref(&dir)).unwrap());
+    let id = ok(&mut s, "create_workbook", json!({}))["workbook_id"].clone();
+    ok(
+        &mut s,
+        "write_range",
+        json!({"workbook_id": id, "cell": "A1", "values": [[1, "=A1*2"], [2, "=A2*2"], [3]]}),
+    );
+    let found = ok(
+        &mut s,
+        "suggest_formula",
+        json!({"workbook_id": id, "cell": "B3"}),
+    );
+    assert_eq!(found["suggestions"][0]["formula"], "=A3*2");
+    assert!(found["context"].as_str().unwrap().contains("B2:=A2*2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

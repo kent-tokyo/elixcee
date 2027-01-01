@@ -253,6 +253,7 @@ impl Server {
             "validate_workbook" => self.validate_workbook(args),
             "inspect_workbook" => self.inspect_workbook(args),
             "trace_cell" => self.trace_cell(args),
+            "suggest_formula" => self.suggest_formula(args),
             "audit_workbook" => self.audit_workbook(args),
             "edit_structure" => self.edit_structure(args),
             "verify_workbook" => self.verify_workbook(args),

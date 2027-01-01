@@ -57,6 +57,15 @@ Each change has a `kind`: `value`, `formula`, `type`, `number_format`, `style`,
 `table`, `row_hidden`, `column_hidden`, `row_height` or `column_width`.
 Conditional formats, data validation, charts and images are not compared.
 
+## Formula suggestions
+
+`vm.suggest_formula(row, col)` copies the formulas above, below and beside a
+cell, shifted as filling would, and ranks them by how many agree. No model is
+involved. `vm.formula_context(row, col, max_chars)` returns the column headers
+and nearby rows as `address:value` lines for a model that writes the formula
+itself. The split into gathering context and writing the formula follows
+fxBench (NeurIPS 2026); no data or code from it is used.
+
 The idea of checking references against structural edits comes from
 [Kale](https://arxiv.org/abs/2608.26345). elixcee implements it independently
 and, unlike Kale, does not restrict what a formula may say.

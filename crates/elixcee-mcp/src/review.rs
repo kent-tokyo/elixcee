@@ -70,6 +70,21 @@ impl Server {
         parsed(&analysis::trace(&workbook.vm, sheet.as_deref(), at, depth)?.to_json())
     }
 
+    pub(super) fn suggest_formula(&mut self, args: &Map<String, Value>) -> ToolResult {
+        let max_chars = opt_u64(args, "max_context_chars")?
+            .unwrap_or(2000)
+            .min(20_000) as usize;
+        let (sheet, cell) = split_sheet(Some(req_str(args, "cell")?), opt_str(args, "sheet")?);
+        let (at, _) = parse_range(&cell.ok_or("cell is required")?)?;
+        let workbook = self.workbook(args)?;
+        let suggestions = analysis::suggest(&workbook.vm, sheet.as_deref(), at)?
+            .iter()
+            .map(|s| parsed(&s.to_json()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let context = analysis::formula_context(&workbook.vm, sheet.as_deref(), at, max_chars)?;
+        Ok(json!({ "suggestions": suggestions, "context": context }))
+    }
+
     pub(super) fn audit_workbook(&mut self, args: &Map<String, Value>) -> ToolResult {
         let limit = opt_u64(args, "limit")?.unwrap_or(100) as usize;
         let workbook = self.workbook(args)?;
@@ -264,6 +279,21 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 "cell": { "type": "string", "description": "e.g. \"B2\" or \"Sheet2!B2\"." },
                 "sheet": sheet,
                 "depth": { "type": "integer", "minimum": 1, "default": 3 }
+            }),
+            json!(["workbook_id", "cell"]),
+            true,
+        ),
+        tool(
+            "suggest_formula",
+            "Suggest a formula",
+            "Formulas that would continue the pattern around a cell, with confidence and the \
+             cells they were copied from, plus a compact view of the headers and cells nearby \
+             for writing one yourself. Nothing is written.",
+            json!({
+                "workbook_id": workbook_id,
+                "cell": { "type": "string" },
+                "sheet": sheet,
+                "max_context_chars": { "type": "integer", "default": 2000 }
             }),
             json!(["workbook_id", "cell"]),
             true,
