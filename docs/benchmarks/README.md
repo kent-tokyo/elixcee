@@ -8,6 +8,7 @@ validation, raw samples, and limitations. The current source may be newer.
 
 | Question | Report | elixcee version |
 |---|---|---|
+| How does it compare with Python and Rust libraries, and LibreOffice? | [January 1, 2027 comparison](competitors-2027-01-01.md) | `main` after 1.10.0 |
 | How fast is the published version? | [1.3.2 on Apple M4](release-1.3.2-2026-12-26.md) | 1.3.2 |
 | How does it compare with Java, .NET and JavaScript libraries? | [December 9 comparison](fastest-2026-12-09.md) | `main` after 1.0.18 |
 | How do 1.2.2, 1.3.2 and unreleased `main` compare? | [Same-run comparison](release-1.3.2-2026-12-26.md#122-132-and-main-in-one-run) | `main` at `8d0b76b` |
@@ -30,6 +31,7 @@ virtual environment and check the loaded module with
 | XLSX read and write across Python libraries | `python -I compat/benchmarks/python_libraries.py --rows 10000 100000 --repeat 3 --json python-libraries.json` | [Dependency setup and comparison method](fastest-2026-12-09.md#reproduce) |
 | XLSX read and write across native Rust libraries | `python3 -I compat/benchmarks/rust-native/run.py --rows 100000 --rounds 3 --json rust-native.json` | [Setup for the optional Java, .NET, and Node.js participants](fastest-2026-12-09.md#reproduce) |
 | Two or more elixcee builds against each other | Build the native worker in each checkout, then `python3 -I compat/benchmarks/rust-native/compare_builds.py --json builds.json old=PATH new=PATH` | [Build steps](../measurements/unreleased-1.2.2-to-main-2026-12-22.md#reproduce) |
+| Formula recalculation against LibreOffice | `python -I compat/benchmarks/libreoffice_recalc.py --repeat 5` | [January 1 results](competitors-2027-01-01.md#recalculation-compared-with-libreoffice) |
 | In-process VBA, formula, and worksheet operations | `cargo bench --locked --bench vm_bench`. To run one case, add `-- formula_sum_1000`. | [Criterion benchmark cases](../../benches/vm_bench.rs) |
 | Headless VBA workflows through the CLI | `cargo build --locked --release --bin elixcee`, then `python3 -I scripts/benchmark-vba-workflows.py --binary target/release/elixcee --output vba-workflows.json` | [CLI timing and optional RSS sampling](../measurements/v8-vba-workflow-2026-09-12.md) |
 | XLSX-to-Parquet batch export versus a full-list baseline | With `pyarrow` installed alongside the local Python build, run `python -I scripts/measure-tabular-parquet.py --runs 20 > tabular-parquet.json` on macOS or Linux. | [Export timing and peak RSS](../measurements/tabular-parquet-2026-12-20.md) |
