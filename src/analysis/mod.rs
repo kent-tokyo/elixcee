@@ -1,5 +1,5 @@
 //! Static checks that make edits to a workbook reviewable: formulas that
-//! break their surrounding pattern ([`audit`]) and what a row or column
+//! break their surrounding pattern ([`audit()`]) and what a row or column
 //! insert, delete or sort would do to the formulas that point at it
 //! ([`analyze_structural_edit`], [`analyze_sort`]).
 //!
