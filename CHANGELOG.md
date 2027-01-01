@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file, following the [
 ## [Unreleased]
 
 ### Added
+- `elixcee diff <before> <after> [--json]`, `elixcee::analysis::diff` and Python `Vm.diff()`: values, formulas, types, number formats, styles, sheets, names, merges, tables and hidden rows or columns, each reported separately. A formula changed without changing its result is listed.
+- `elixcee-mcp`: `create_checkpoint`, `rollback`, `fork_workbook` and `diff_workbook` tools; `write_range` returns `changes` and `run_vba` returns `diff`, which include formula and format changes that `changed_cells` leaves out.
 - `elixcee audit <workbook> [--json]`, `elixcee::analysis::audit` and Python `Vm.audit()`: report `#REF!` formulas, a formula or typed number that breaks a filled block, gaps in one, and totals that stop next to another number.
 - `elixcee::analysis::{analyze_structural_edit, analyze_sort}` and the matching Python methods: before inserting, deleting or sorting, list the formulas and names that would change and warn about rows left outside a range, lost references and formulas that would read other records. The workbook is not changed.
 

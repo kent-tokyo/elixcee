@@ -135,6 +135,9 @@ fn usage() -> ! {
          \x20   Reports formulas that break the pattern around them: a different\n\
          \x20   formula or typed number in a filled block, a gap, a total that stops\n\
          \x20   short, #REF!. Exits 0 with no findings, 1 with some.\n\
+           elixcee diff <before> <after> [--json]\n\
+         \x20   Lists changed values, formulas, types, formats and structure.\n\
+         \x20   Exits 0 when nothing differs, 1 otherwise.\n\
            elixcee validate <file> [--json]\n\
          \x20   Checks an .xlsx/.xlsm package for structural problems that make Excel\n\
          \x20   offer to repair it (content types, relationships, XML, sheet names,\n\
@@ -779,6 +782,62 @@ fn run_report_command(args: &[String]) -> ! {
     process::exit(code);
 }
 
+/// `elixcee diff <before> <after> [--json]`. Exit status 0 when the two hold
+/// the same, 1 when they differ, 2 when a file cannot be read.
+fn run_diff_command(args: &[String]) -> ! {
+    let mut json = false;
+    let mut paths: Vec<&str> = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => die(&format!("unknown option: {a}")),
+            _ => paths.push(arg),
+        }
+    }
+    let [before, after] = paths[..] else {
+        die("diff takes two files")
+    };
+    let mut before = open_for_analysis(before, json);
+    let mut after = open_for_analysis(after, json);
+    let report = elixcee::analysis::diff(&mut before, &mut after);
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        for c in &report.changes {
+            let place = match (c.sheet.as_str(), c.at.as_str()) {
+                ("", at) => at.to_string(),
+                (sheet, "") => sheet.to_string(),
+                (sheet, at) => format!("{sheet}!{at}"),
+            };
+            println!(
+                "{} {place}: {} -> {}",
+                c.kind,
+                c.before.as_deref().unwrap_or("(none)"),
+                c.after.as_deref().unwrap_or("(none)")
+            );
+        }
+        println!("{} difference(s)", report.total());
+    }
+    process::exit(i32::from(!report.is_empty()));
+}
+
+fn open_for_analysis(path: &str, json: bool) -> Vm {
+    let mut vm = Vm::new();
+    vm.print_msgbox = false;
+    if let Err(message) = vm.load_workbook_file(path) {
+        if json {
+            println!(
+                "{{\"ok\":false,\"error\":{}}}",
+                elixcee::diagnostics::json_string(&message)
+            );
+        } else {
+            eprintln!("error: {message}");
+        }
+        process::exit(2);
+    }
+    vm
+}
+
 /// `elixcee audit <file> [--json]`: formulas that break their surrounding
 /// pattern. Exit status 0 without findings, 1 with some, 2 when the file
 /// cannot be read.
@@ -794,19 +853,7 @@ fn run_audit_command(args: &[String]) -> ! {
         }
     }
     let path = path.unwrap_or_else(|| die("audit requires a file"));
-    let mut vm = Vm::new();
-    vm.print_msgbox = false;
-    if let Err(message) = vm.load_workbook_file(path) {
-        if json {
-            println!(
-                "{{\"ok\":false,\"error\":{}}}",
-                elixcee::diagnostics::json_string(&message)
-            );
-        } else {
-            eprintln!("error: {message}");
-        }
-        process::exit(2);
-    }
+    let vm = open_for_analysis(path, json);
     let report = elixcee::analysis::audit(&vm);
     if json {
         println!("{}", report.to_json());
@@ -1641,6 +1688,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("audit") {
         run_audit_command(&args[2..]);
+    }
+    if args.get(1).map(String::as_str) == Some("diff") {
+        run_diff_command(&args[2..]);
     }
     if args.get(1).map(String::as_str) == Some("validate") {
         run_validate_command(&args[2..]);

@@ -86,6 +86,9 @@ publishes that entry in the separate OIDC job.
 | `save_workbook` | Save to `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.ots`, `.fods`, `.xlt`, or values only to `.csv`, `.tsv`, `.html`, `.xml`, `.json`, `.jsonl`, `.md`, `.dbf`, `.slk` or `.dif`; refuses to replace a file unless `overwrite` is true |
 | `close_workbook` | Forget an open workbook without saving |
 | `validate_workbook` | Find the structural problems that make Excel offer to repair a file |
+| `create_checkpoint` / `rollback` | Remember the workbook before editing, and return to it |
+| `fork_workbook` | Copy a workbook or checkpoint to try an alternative |
+| `diff_workbook` | What changed since a checkpoint, the file on disk or another open workbook: values, formulas, types, formats and structure, separately |
 
 Cells use A1 notation (`B2`, `A1:C5`, `'My Sheet'!A1:B3`). Values come back as
 JSON numbers, strings and booleans; dates as `YYYY-MM-DD`; errors as text such

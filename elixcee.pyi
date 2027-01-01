@@ -396,6 +396,15 @@ class Vm:
         """
         ...
 
+    def diff(self, other: Vm) -> dict[str, Any]:
+        """Compare this workbook (before) with *other* (after).
+
+        The result has ``total``, ``counts`` by kind and ``changes``, each
+        with ``kind``, ``sheet``, ``at``, ``before`` and ``after``. Pass a
+        different object than this one; use ``fork()`` to take a snapshot.
+        """
+        ...
+
     def analyze_structural_edit(
         self,
         operation: str,

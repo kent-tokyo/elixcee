@@ -51,6 +51,25 @@ pub(super) fn nearest_color_index(rgb: u32) -> i64 {
 const XL_UNDERLINE_SINGLE: i64 = 2;
 const DEFAULT_COLUMN_WIDTH: f64 = 8.43;
 const DEFAULT_ROW_HEIGHT: f64 = 15.0;
+impl CellFormat {
+    /// The properties in which `self` and `other` differ, with the values of
+    /// one of them (`other` if `second`).
+    pub(crate) fn describe_difference(&self, other: &Self, second: bool) -> String {
+        let (a, b) = (format!("{self:#?}"), format!("{other:#?}"));
+        let shown = if second { &b } else { &a };
+        let mut changed = Vec::new();
+        for ((x, y), line) in a.lines().zip(b.lines()).zip(shown.lines()) {
+            if x != y {
+                changed.push(line.trim().trim_end_matches(','));
+            }
+        }
+        if changed.is_empty() {
+            changed.push("borders or other formatting");
+        }
+        changed.join(", ")
+    }
+}
+
 /// Reads over bigger ranges look at the top-left cell only.
 const MAX_READ_CELLS: usize = 10_000;
 /// Per-cell writes over bigger ranges (not whole rows/columns) are refused.
@@ -182,10 +201,64 @@ impl Vm {
     }
 
     /// The effective style of one cell: loaded `styles.xml` plus pending edits.
-    #[cfg(feature = "python")]
     pub(crate) fn cell_format(&mut self, sheet: &str, row: u32, col: u32) -> CellFormat {
         self.ensure_loaded_formats();
         self.effective_format(sheet, row, col)
+    }
+
+    /// Cells of `sheet` that carry a style of their own, with or without a value.
+    pub(crate) fn styled_cells(&self, sheet: &str) -> Vec<(u32, u32)> {
+        let xl = &self.0.xl;
+        let mut cells: Vec<(u32, u32)> = xl
+            .cell_style_indices
+            .get(sheet)
+            .into_iter()
+            .flat_map(|m| m.keys().copied())
+            .chain(
+                xl.pending_style_attrs
+                    .get(sheet)
+                    .into_iter()
+                    .flat_map(|m| m.keys().copied()),
+            )
+            .collect();
+        // Whole-row and whole-column styles reach the cells in them.
+        let rows = xl.pending_row_styles.get(sheet);
+        let cols = xl.pending_column_styles.get(sheet);
+        if rows.is_some() || cols.is_some() {
+            let covered = |&&(r, c): &&(u32, u32)| {
+                rows.is_some_and(|m| m.contains_key(&r)) || cols.is_some_and(|m| m.contains_key(&c))
+            };
+            if let Some(map) = xl.sheets.get(sheet) {
+                cells.extend(map.keys().filter(covered).copied());
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Merged ranges of `sheet`, as A1 text.
+    pub(crate) fn merged_ranges_text(&self, sheet: &str) -> Vec<String> {
+        self.0
+            .xl
+            .merged_ranges
+            .get(sheet)
+            .into_iter()
+            .flatten()
+            .map(|&(a, b)| rect_text(a, b))
+            .collect()
+    }
+
+    /// `(name, range)` of every table of `sheet`.
+    pub(crate) fn table_ranges(&self, sheet: &str) -> Vec<(String, String)> {
+        self.0
+            .xl
+            .tables
+            .get(sheet)
+            .into_iter()
+            .flatten()
+            .map(|t| (t.name.clone(), rect_text(t.ref_range.0, t.ref_range.1)))
+            .collect()
     }
 
     fn effective_format(&self, sheet: &str, row: u32, col: u32) -> CellFormat {
@@ -805,6 +878,14 @@ fn parse_loaded_formats(xml: &str) -> LoadedFormats {
         xfs,
         default,
     }
+}
+
+fn rect_text((r1, c1): (u32, u32), (r2, c2): (u32, u32)) -> String {
+    format!(
+        "{}{r1}:{}{r2}",
+        crate::a1::column_letters(c1),
+        crate::a1::column_letters(c2)
+    )
 }
 
 #[cfg(test)]

@@ -636,6 +636,16 @@ impl PyVm {
         json_to_py(py, &crate::analysis::audit(&self.inner).to_json())
     }
 
+    /// Compare this workbook (before) with *other* (after): values, formulas,
+    /// types, formats and structure, each reported separately. Returns
+    /// ``{"total": n, "counts": {...}, "changes": [...], ...}``.
+    pub(super) fn diff(&mut self, py: Python<'_>, other: &mut Self) -> PyResult<Py<PyAny>> {
+        json_to_py(
+            py,
+            &crate::analysis::diff(&mut self.inner, &mut other.inner).to_json(),
+        )
+    }
+
     /// Report what a row or column insert or delete would do to formulas and
     /// names, without making it. *operation* is ``"insert_rows"``,
     /// ``"delete_rows"``, ``"insert_cols"`` or ``"delete_cols"``.
