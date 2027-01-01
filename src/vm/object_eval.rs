@@ -2075,6 +2075,31 @@ impl Vm {
                     paste(self, r, c);
                 }
             }
+        } else if self.is_plain_paste(&sheet, dest, &block, options) {
+            // Values only, with nothing per cell to carry over or clear:
+            // write the block with one `cells_mut` instead of cell by cell.
+            let cells = self.cells_mut();
+            for r in 0..height {
+                for c in 0..width {
+                    let (sr, sc) = source_position(r, c);
+                    let value = block
+                        .values
+                        .get(sr as usize)
+                        .and_then(|row| row.get(sc as usize))
+                        .unwrap_or(&empty);
+                    if options.skip_blanks && matches!(value, Variant::Empty) {
+                        continue;
+                    }
+                    let at = (dest.start_row + r, dest.start_col + c);
+                    cells.insert(
+                        at,
+                        CellContent {
+                            formula: None,
+                            value: value.clone(),
+                        },
+                    );
+                }
+            }
         } else {
             for r in 0..height {
                 for c in 0..width {
@@ -2088,6 +2113,37 @@ impl Vm {
         ) {
             self.invalidate_formula_results();
         }
+    }
+
+    /// Whether pasting `block` into `dest` only stores values: no formulas,
+    /// formats, styles or rich text on either side, and no arithmetic.
+    fn is_plain_paste(
+        &self,
+        sheet: &str,
+        dest: Rect,
+        block: &PasteBlock<'_>,
+        options: PasteOptions,
+    ) -> bool {
+        fn none_in<T>(map: &HashMap<String, T>, sheet: &str, empty: fn(&T) -> bool) -> bool {
+            map.get(sheet).is_none_or(empty)
+        }
+        let xl = &self.0.xl;
+        matches!(options.content, PasteContent::All | PasteContent::Values)
+            && options.operation == PasteOperation::None
+            && block.metadata.is_empty()
+            && xl.sheets.get(sheet).is_some_and(|cells| {
+                cells.array_formulas.is_empty() && cells.opaque_errors.is_empty()
+            })
+            && none_in(&xl.formula_ast_cache, sheet, |m| m.is_empty())
+            && none_in(&xl.rich_text_cells, sheet, |m| m.is_empty())
+            // `Values` leaves the destination's formatting alone.
+            && (options.content == PasteContent::Values
+                || (none_in(&xl.cell_style_indices, sheet, |m| m.is_empty())
+                    && none_in(&xl.pending_style_attrs, sheet, |m| m.is_empty())
+                    && none_in(&xl.pending_style_copies, sheet, |m| m.is_empty())
+                    && none_in(&xl.cell_number_formats, sheet, |m| m.is_empty())
+                    && none_in(&xl.pending_number_formats, sheet, |m| m.is_empty())))
+            && dest.rows() > 1
     }
 
     fn paste_cell(

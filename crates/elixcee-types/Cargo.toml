@@ -13,3 +13,7 @@ description = "Shared value types for elixcee (Variant, ExcelError, CellContent,
 ecow = "0.2"
 # One-pointer array storage for `Variant::Array`, so `Variant` stays 24 bytes.
 thin-vec = "0.2.21"
+
+# `cfg(kani)` marks proofs run by the Kani verifier (formal/README.md).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

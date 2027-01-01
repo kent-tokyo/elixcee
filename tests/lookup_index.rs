@@ -110,3 +110,71 @@ fn match_follows_edits_and_row_changes() {
 "#);
     assert_eq!(column_b(&vm, 6)[3..], numbers(&[150, 10, 150])[..]);
 }
+
+/// Random edits, each followed by indexed searches that must answer what a
+/// loop over the cells answers.
+#[test]
+fn searches_match_a_loop_under_random_edits() {
+    for seed in 0..12u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut body = String::from(
+            "  For i = 1 To 100\n    Cells(i, 1).Value = \"k\" & (i Mod 6)\n    \
+             Cells(i, 2).Value = i Mod 5\n  Next\n  bad = \"\"\n",
+        );
+        for step in 0..30 {
+            let (r, key, v) = (next(90) + 1, next(6), next(5));
+            let r2 = r + next(6);
+            let edit = match next(9) {
+                0 => format!("Cells({r}, 1).Value = \"k{key}\""),
+                1 => format!("Cells({r}, 2).Value = {v}"),
+                2 => format!("Range(\"A{r}:B{r2}\").ClearContents"),
+                3 => format!("Rows({r}).Delete"),
+                4 => format!("Rows({r}).Insert"),
+                5 => format!("Range(\"A{r}:B{r}\").Copy Range(\"A{}\")", r2 + 1),
+                6 => "Range(\"A1:B100\").Sort Key1:=Range(\"B1\"), Header:=xlNo".to_string(),
+                7 => format!("Range(\"A{r}:B{r2}\").Delete Shift:=xlUp"),
+                _ => format!(
+                    "Range(\"A1:A100\").Replace What:=\"k{key}\", Replacement:=\"k0\", LookAt:=xlWhole"
+                ),
+            };
+            body.push_str(&format!(
+                r#"  {edit}
+  n = 0: t = 0: first = 0: at = 0
+  For i = 1 To 100
+    If Cells(i, 1).Value = "k{key}" Then
+      n = n + 1
+      t = t + Cells(i, 2).Value
+    End If
+    If i > 1 And first = 0 Then
+      If Cells(i, 1).Value = "k{key}" Then first = i
+    End If
+    If at = 0 And Not IsEmpty(Cells(i, 2).Value) Then
+      If Cells(i, 2).Value = {v} Then at = i
+    End If
+  Next
+  If first = 0 And Cells(1, 1).Value = "k{key}" Then first = 1
+  found = 0
+  Set c = Range("A1:A100").Find("k{key}", LookAt:=xlWhole)
+  If Not c Is Nothing Then found = c.Row
+  m = Application.Match({v}, Range("B1:B100"), 0)
+  If IsError(m) Then m = 0
+  If WorksheetFunction.CountIf(Range("A1:A100"), "k{key}") <> n Then bad = bad & "count@{step} "
+  If WorksheetFunction.SumIf(Range("A1:A100"), "k{key}", Range("B1:B100")) <> t Then bad = bad & "sum@{step} "
+  If found <> first Then bad = bad & "find@{step} "
+  If m <> at Then bad = bad & "match@{step} "
+"#
+            ));
+        }
+        let source = format!("Sub Main()\n{body}  Range(\"J1\").Value = \"ok\" & bad\nEnd Sub\n");
+        let program = elixcee::parser::parse(&source).unwrap();
+        let mut vm = Vm::new();
+        vm.run_sub(&program, "Main").unwrap();
+        assert_eq!(vm.get_cell(1, 10), Variant::Str("ok".into()), "seed {seed}");
+    }
+}

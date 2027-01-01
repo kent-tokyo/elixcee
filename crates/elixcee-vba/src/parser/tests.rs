@@ -2211,3 +2211,30 @@ fn class_properties_types_access_and_implements_are_preserved() {
         vec![Some("child".to_string())]
     );
 }
+
+#[test]
+fn a_nested_single_line_if_takes_the_rest_of_the_line() {
+    let program =
+        parse("Sub T()\nIf a Then If b Then c = 1: Exit Sub Else c = 2\nd = 3\nEnd Sub\n").unwrap();
+    let body = &program.subs[0].body;
+    assert_eq!(body.len(), 2);
+    let Stmt::If {
+        then_body,
+        else_body,
+        ..
+    } = &body[0].stmt
+    else {
+        panic!("not an If: {:?}", body[0].stmt);
+    };
+    assert!(else_body.is_empty());
+    assert_eq!(then_body.len(), 1);
+    let Stmt::If {
+        then_body,
+        else_body,
+        ..
+    } = &then_body[0].stmt
+    else {
+        panic!("inner is not an If");
+    };
+    assert_eq!((then_body.len(), else_body.len()), (2, 1));
+}

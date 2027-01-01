@@ -179,6 +179,14 @@ impl Parser {
     /// `ElseIf`. Entered once `parse_if` sees a non-newline token right
     /// after `Then`.
     pub(super) fn parse_single_line_if(&mut self, condition: Expr) -> Result<Stmt, String> {
+        let stmt = self.parse_single_line_if_body(condition)?;
+        self.eat_stmt_end()?;
+        Ok(stmt)
+    }
+
+    /// The branches of a single-line `If`, leaving the end of the line. A
+    /// nested `If` takes the rest of the line, including an `Else`.
+    fn parse_single_line_if_body(&mut self, condition: Expr) -> Result<Stmt, String> {
         let then_body = self.parse_single_line_if_branch_list()?;
         let else_body = if self.is_ident("else") {
             self.advance();
@@ -186,7 +194,6 @@ impl Parser {
         } else {
             vec![]
         };
-        self.eat_stmt_end()?;
         Ok(Stmt::If {
             condition,
             then_body,
@@ -244,7 +251,12 @@ impl Parser {
 
     /// The statement of one single-line `If` branch, without its span.
     pub(super) fn parse_single_line_if_stmt(&mut self) -> Result<Stmt, String> {
-        let stmt = if matches!(self.peek(), Tok::Ident(_)) {
+        let stmt = if self.is_ident("if") {
+            self.advance();
+            let condition = self.parse_expr()?;
+            self.expect_ident("then")?;
+            self.parse_single_line_if_body(condition)?
+        } else if matches!(self.peek(), Tok::Ident(_)) {
             self.parse_simple_stmt_or_chain()?
         } else if *self.peek() == Tok::Dot {
             // A bare `.member` branch, e.g. `With Range("A1"): If x Then .Value = 1`.
