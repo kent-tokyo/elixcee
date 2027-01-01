@@ -215,29 +215,19 @@ pub(crate) fn formula_dependencies(
             }
         }
     }
-    edges.sort_by(|left, right| {
+    // One lowercase copy of the names per edge, not one per comparison.
+    edges.sort_by_cached_key(|edge| {
         (
-            left.source_sheet.to_lowercase(),
-            left.source_row,
-            left.source_col,
-            left.target_sheet.to_lowercase(),
-            left.target_kind,
-            left.target_row,
-            left.target_col,
-            left.target_end_row,
-            left.target_end_col,
+            edge.source_sheet.to_lowercase(),
+            edge.source_row,
+            edge.source_col,
+            edge.target_sheet.to_lowercase(),
+            edge.target_kind,
+            edge.target_row,
+            edge.target_col,
+            edge.target_end_row,
+            edge.target_end_col,
         )
-            .cmp(&(
-                right.source_sheet.to_lowercase(),
-                right.source_row,
-                right.source_col,
-                right.target_sheet.to_lowercase(),
-                right.target_kind,
-                right.target_row,
-                right.target_col,
-                right.target_end_row,
-                right.target_end_col,
-            ))
     });
     edges.dedup();
     edges
@@ -256,6 +246,8 @@ pub(crate) fn formula_dependency_diagnostics(
         .collect::<HashSet<_>>();
     let order = tab_order(sheets, sheet_order);
     let mut diagnostics = Vec::new();
+    // Kept for the cycle check, so each formula is parsed once.
+    let mut parsed = Vec::new();
     for (sheet, cells) in sheets {
         for (&(row, col), cell) in cells {
             let Some(source) = cell.formula.as_deref() else {
@@ -294,9 +286,10 @@ pub(crate) fn formula_dependency_diagnostics(
                     detail: target_sheet,
                 });
             }
+            parsed.push(((sheet.to_lowercase(), row, col), expr));
         }
     }
-    if has_formula_cycle(sheets, sheet_order) {
+    if parsed_formulas_have_cycle(parsed) {
         diagnostics.push(FormulaDependencyDiagnostic {
             source_sheet: String::new(),
             source_row: 0,
@@ -1086,24 +1079,27 @@ pub(crate) fn has_formula_cycle(
     sheet_order: Option<&[String]>,
 ) -> bool {
     let order = tab_order(sheets, sheet_order);
+    let order = &order;
+    parsed_formulas_have_cycle(sheets.iter().flat_map(|(sheet, cells)| {
+        let sheet_key = sheet.to_lowercase();
+        cells.iter().filter_map(move |(&(row, col), cell)| {
+            let expr = parse_in_workbook(cell.formula.as_deref()?, order).ok()?;
+            Some(((sheet_key.clone(), row, col), expr))
+        })
+    }))
+}
+
+/// Whether the formulas, each with its lowercased sheet name and position,
+/// depend on one another in a circle.
+fn parsed_formulas_have_cycle(parsed: impl IntoIterator<Item = (NodeKey, FormulaExpr)>) -> bool {
     let mut formulas = HashMap::new();
     let mut nodes_by_sheet: HashMap<String, Vec<NodeKey>> = HashMap::new();
-    for (sheet, cells) in sheets {
-        let sheet_key = sheet.to_lowercase();
-        for (&(row, col), cell) in cells {
-            let Some(source) = cell.formula.as_deref() else {
-                continue;
-            };
-            let Ok(expr) = parse_in_workbook(source, &order) else {
-                continue;
-            };
-            let key = (sheet_key.clone(), row, col);
-            formulas.insert(key.clone(), expr);
-            nodes_by_sheet
-                .entry(sheet_key.clone())
-                .or_default()
-                .push(key);
-        }
+    for (key, expr) in parsed {
+        nodes_by_sheet
+            .entry(key.0.clone())
+            .or_default()
+            .push(key.clone());
+        formulas.insert(key, expr);
     }
     if formulas.is_empty() {
         return false;

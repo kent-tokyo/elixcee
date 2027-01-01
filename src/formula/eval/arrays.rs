@@ -1445,7 +1445,7 @@ pub(super) fn func_sort(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     if args.is_empty() {
         return Err("SORT requires 1 argument".into());
     }
-    let mut vals = flatten_array_vals(collect_values(&args[0], cells)?);
+    let vals = flatten_array_vals(collect_values(&args[0], cells)?);
     let (rows, cols) = array_shape_for_expr(&args[0], cells, vals.len());
     if rows > 1 && cols > 1 {
         let sort_index = if args.len() >= 2 {
@@ -1517,13 +1517,33 @@ pub(super) fn func_sort(args: &[FormulaExpr], cells: &CellMap) -> Result<Variant
     } else {
         1
     };
-    vals.sort_by(|a, b| {
-        let af = to_float(a).unwrap_or(f64::INFINITY);
-        let bf = to_float(b).unwrap_or(f64::INFINITY);
-        let o = af.partial_cmp(&bf).unwrap_or(Ordering::Equal);
+    // Each value is converted once, not at every comparison.
+    let mut keyed: Vec<(f64, Variant)> = vals
+        .into_iter()
+        .map(|v| (to_float(&v).unwrap_or(f64::INFINITY), v))
+        .collect();
+    keyed.sort_by(|a, b| {
+        let o = a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal);
         if order < 0 { o.reverse() } else { o }
     });
-    Ok(wrap_array(vals))
+    Ok(wrap_array(keyed.into_iter().map(|(_, v)| v).collect()))
+}
+
+/// The values as numbers when `variant_cmp` would compare every pair of them
+/// as numbers, so a sort can compare those instead.
+fn numeric_sort_keys(values: &[Variant]) -> Option<Vec<f64>> {
+    values
+        .iter()
+        .map(|value| match value {
+            Variant::Integer(_)
+            | Variant::Float(_)
+            | Variant::Currency(_)
+            | Variant::Boolean(_)
+            | Variant::Date(_)
+            | Variant::Empty => to_float(value).ok().filter(|n| !n.is_nan()),
+            _ => None,
+        })
+        .collect()
 }
 
 // ── SORTBY ────────────────────────────────────────────────────────────────────
@@ -1593,11 +1613,18 @@ pub(super) fn func_sortby(args: &[FormulaExpr], cells: &CellMap) -> Result<Varia
         sort_keys.push((key_values, key_order));
         key_arg += 2;
     }
+    let numbers: Vec<Option<Vec<f64>>> = sort_keys
+        .iter()
+        .map(|(values, _)| numeric_sort_keys(values))
+        .collect();
     let mut indexed: Vec<usize> = (0..data.len()).collect();
     indexed.sort_by(|&a, &b| {
-        for (key_values, key_order) in &sort_keys {
-            let ordering = variant_cmp(&key_values[a], &key_values[b])
-                .unwrap_or_else(|_| to_str(&key_values[a]).cmp(&to_str(&key_values[b])));
+        for ((key_values, key_order), numbers) in sort_keys.iter().zip(&numbers) {
+            let ordering = match numbers {
+                Some(keys) => keys[a].partial_cmp(&keys[b]).unwrap_or(Ordering::Equal),
+                None => variant_cmp(&key_values[a], &key_values[b])
+                    .unwrap_or_else(|_| to_str(&key_values[a]).cmp(&to_str(&key_values[b]))),
+            };
             let ordering = if *key_order < 0 {
                 ordering.reverse()
             } else {

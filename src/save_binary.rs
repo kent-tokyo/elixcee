@@ -90,8 +90,13 @@ impl<'a> Book<'a> {
         let mut format_ids: HashMap<String, u16> = HashMap::new();
         let mut sheets = Vec::with_capacity(vm.xl.sheet_order.len());
         for key in &vm.xl.sheet_order {
-            let mut cells = BTreeMap::new();
+            // Collected first: the map is then built in one pass from cells
+            // already in order, not one insertion at a time.
+            let mut cells = Vec::new();
+            // Looked up once a sheet, not once a cell.
+            let number_formats = vm.xl.cell_number_formats.get(key);
             if let Some(source) = vm.get_sheet_cells(key) {
+                cells.reserve(source.len());
                 for (position, content) in source.iter() {
                     if matches!(content.value, Variant::Empty) && content.formula.is_none() {
                         continue;
@@ -103,7 +108,9 @@ impl<'a> Book<'a> {
                             "a cell holds more than {MAX_TEXT} characters, Excel's limit"
                         ));
                     }
-                    let mut code = vm.sheet_cell_number_format(key, position.0, position.1);
+                    let mut code = number_formats
+                        .and_then(|formats| formats.get(position))
+                        .map(String::as_str);
                     if code.is_none() && matches!(content.value, Variant::Date(_)) {
                         code = Some("yyyy-mm-dd");
                     }
@@ -123,7 +130,7 @@ impl<'a> Book<'a> {
                         }
                         _ => 0,
                     };
-                    cells.insert(*position, (Some(content), format));
+                    cells.push((*position, (Some(content), format)));
                 }
             }
             let merges = vm
@@ -150,7 +157,7 @@ impl<'a> Book<'a> {
                     Some("veryHidden") => 2,
                     _ => 0,
                 },
-                cells,
+                cells: cells.into_iter().collect(),
                 merges,
                 columns: Vec::new(),
                 rows: BTreeMap::new(),

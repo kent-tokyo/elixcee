@@ -507,26 +507,84 @@ impl CellMap {
         self.row_mut(row).map(std::mem::take).unwrap_or_default()
     }
 
-    /// Stores `cells`, a whole row taken from elsewhere, as row `number`.
-    fn put_row(&mut self, number: u32, mut cells: Row) {
-        for key in &mut cells.keys {
-            key.0 = number;
-        }
-        *self.row_or_insert(number) = cells;
+    /// One past the highest row the page table can hold as it stands.
+    fn paged_end(&self) -> u32 {
+        (self.pages.len() << PAGE_BITS) as u32
     }
 
-    /// The numbers of the rows from `first` on that hold a cell, ascending.
-    /// Pages with nothing in them are skipped whole, so a sheet with long
-    /// blank stretches costs no more than its used rows.
-    fn used_rows_from(&self, first: u32) -> Vec<u32> {
+    /// The highest row that holds a cell, among the paged rows.
+    fn last_paged_row(&self) -> Option<u32> {
         self.pages
             .iter()
-            .skip((first >> PAGE_BITS) as usize)
-            .flatten()
-            .flat_map(|page| page.iter())
-            .filter_map(|row| row.keys.first().map(|&(number, _)| number))
-            .filter(|&number| number >= first)
-            .collect()
+            .enumerate()
+            .rev()
+            .find_map(|(index, page)| {
+                let offset = page
+                    .as_ref()?
+                    .iter()
+                    .rposition(|row| !row.keys.is_empty())?;
+                Some(((index << PAGE_BITS) + offset) as u32)
+            })
+    }
+
+    /// Moves the `run` rows from `source` to `target`. Both spans lie inside
+    /// one page each, and the rows `target` covers that are not also moved
+    /// are empty. Rows move whole: only their keys are rewritten.
+    fn move_rows(&mut self, source: u32, target: u32, run: u32) {
+        let (source_page, target_page) = (
+            (source >> PAGE_BITS) as usize,
+            (target >> PAGE_BITS) as usize,
+        );
+        let (from, to, run) = (
+            source as usize & (PAGE_ROWS - 1),
+            target as usize & (PAGE_ROWS - 1),
+            run as usize,
+        );
+        let used = self
+            .pages
+            .get(source_page)
+            .and_then(Option::as_ref)
+            .is_some_and(|page| {
+                page[from..from + run]
+                    .iter()
+                    .any(|row| !row.keys.is_empty())
+            });
+        if !used {
+            return;
+        }
+        if source_page == target_page {
+            let Some(page) = self.pages[source_page].as_mut() else {
+                return;
+            };
+            if to < from {
+                page[to..from + run].rotate_left(from - to);
+            } else {
+                page[from..to + run].rotate_right(to - from);
+            }
+        } else {
+            if self.pages.len() <= target_page {
+                self.pages.resize_with(target_page + 1, || None);
+            }
+            self.pages[target_page].get_or_insert_with(empty_page);
+            let (low, high) = self.pages.split_at_mut(source_page.max(target_page));
+            let (low, high) = (&mut low[source_page.min(target_page)], &mut high[0]);
+            let (Some(low), Some(high)) = (low.as_mut(), high.as_mut()) else {
+                return;
+            };
+            let (source_rows, target_rows) = if source_page < target_page {
+                (low, high)
+            } else {
+                (high, low)
+            };
+            source_rows[from..from + run].swap_with_slice(&mut target_rows[to..to + run]);
+        }
+        if let Some(page) = self.pages[target_page].as_mut() {
+            for (number, row) in (target..).zip(&mut page[to..to + run]) {
+                for key in &mut row.keys {
+                    key.0 = number;
+                }
+            }
+        }
     }
 
     /// Removes rows `first..first + count` and moves the rows below them up.
@@ -540,15 +598,19 @@ impl CellMap {
         let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
-        // Ascending: each target was vacated by an earlier step.
-        let band_end = first.saturating_add(count);
-        for number in self.used_rows_from(first) {
-            let row = self.take_row(number);
-            if number < band_end {
-                self.len -= row.len();
-            } else {
-                self.put_row(number - count, row);
-            }
+        let end = self.paged_end();
+        for number in first..first.saturating_add(count).min(end) {
+            self.len -= self.take_row(number).len();
+        }
+        // Ascending: `target..target + count` is always empty.
+        let mut target = first;
+        while target < end.saturating_sub(count) {
+            let source = target + count;
+            let run = (end - source)
+                .min(PAGE_ROWS as u32 - source % PAGE_ROWS as u32)
+                .min(PAGE_ROWS as u32 - target % PAGE_ROWS as u32);
+            self.move_rows(source, target, run);
+            target += run;
         }
         self.cache.keep_no_formulas(plain);
         true
@@ -557,18 +619,25 @@ impl CellMap {
     /// Moves rows `first..` down by `count`, dropping those pushed past
     /// `max_row`. Returns `false` like [`CellMap::delete_row_band`].
     pub(crate) fn insert_row_band(&mut self, first: u32, count: u32, max_row: u32) -> bool {
-        if !self.far.is_empty() {
+        if !self.far.is_empty() || max_row >= PAGED_ROWS {
             return false;
         }
         let plain = self.cache.known_no_formulas();
         self.cache.clear();
         self.log.stop();
-        for number in self.used_rows_from(first).into_iter().rev() {
-            let row = self.take_row(number);
-            match number.checked_add(count) {
-                Some(target) if target <= max_row => self.put_row(target, row),
-                _ => self.len -= row.len(),
-            }
+        let dropped_from = max_row.saturating_sub(count).saturating_add(1).max(first);
+        for number in dropped_from..self.paged_end() {
+            self.len -= self.take_row(number).len();
+        }
+        // Descending: `source_end..source_end + count` is always empty.
+        let mut source_end = self.last_paged_row().map_or(0, |row| row + 1);
+        while source_end > first {
+            let last = source_end - 1;
+            let run = (source_end - first)
+                .min(last % PAGE_ROWS as u32 + 1)
+                .min((last + count) % PAGE_ROWS as u32 + 1);
+            self.move_rows(source_end - run, source_end - run + count, run);
+            source_end -= run;
         }
         self.cache.keep_no_formulas(plain);
         true
@@ -1060,6 +1129,12 @@ mod tests {
             (999, 5),
             (1001, 1),
             (4000, 10_000),
+            (1, 255),
+            (3, 256),
+            (250, 257),
+            (257, 255),
+            (511, 512),
+            (600, 100_000),
         ] {
             for delete in [true, false] {
                 let mut map = CellMap::new();
