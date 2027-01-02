@@ -40,6 +40,7 @@ replacement.
 | CI VBA diagnosis | [CI VBA diagnostics](ci-vba-diagnostics.md) |
 | Support guarantees and non-goals | [v1 support contract](v1-support-contract.md) |
 | Migration examples and boundaries | [Migration guide](migration.md) |
+| Conditions for 2.0.0 | [2.0.0 release criteria](v2-release-criteria.md) |
 | Resource ceilings and sizing evidence | [Limits](limits.md) |
 | Input/output threat model | [Security](xlsx-security-model.md) |
 | Reader/VM/writer and JS boundaries | [Architecture](xlsx-architecture.md) |

@@ -154,7 +154,10 @@ pub(super) fn tokenize(input: &str) -> Result<TokenizeOutput, String> {
                 pos += 1;
                 toks.push(Tok::Caret);
             }
-            '#' if date_literal_end(&chars, pos).is_some() => {
+            // Right after a number, `#` is its Double suffix, not a date.
+            '#' if !(pos > 0 && (chars[pos - 1].is_ascii_digit() || chars[pos - 1] == '.'))
+                && date_literal_end(&chars, pos).is_some() =>
+            {
                 let end = date_literal_end(&chars, pos).unwrap_or(pos);
                 let text: String = chars[pos + 1..end].iter().collect();
                 pos = end + 1;

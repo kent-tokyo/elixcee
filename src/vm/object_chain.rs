@@ -788,6 +788,9 @@ impl Vm {
                     .areas
                     .iter()
                     .map(|area| {
+                        if let Some(line) = whole_line_address(*area, row_abs, col_abs) {
+                            return line;
+                        }
                         let start = cell(area.start_row, area.start_col);
                         if area.rows() == 1 && area.cols() == 1 {
                             start
@@ -1396,7 +1399,7 @@ mod tests {
         );
         assert_eq!(
             b1("Range(\"B1\").Value = Range(\"A2\").EntireRow.Address"),
-            s("$A$2:$XFD$2")
+            s("$2:$2")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = Range(\"A1\").CurrentRegion.Address"),
@@ -1655,7 +1658,7 @@ mod tests {
     fn range_navigation_members_cover_rows_columns_and_entire_column() {
         assert_eq!(
             b1("Range(\"B1\").Value = Range(\"C2\").EntireColumn.Address"),
-            s("$C$1:$C$1048576")
+            s("$C:$C")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = Range(\"A1:C3\").Rows(2).Address"),
@@ -1724,19 +1727,19 @@ mod tests {
     fn worksheet_navigation_members() {
         assert_eq!(
             b1("Range(\"B1\").Value = ActiveSheet.Rows(3).Address"),
-            s("$A$3:$XFD$3")
+            s("$3:$3")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = ActiveSheet.Columns(2).Address"),
-            s("$B$1:$B$1048576")
+            s("$B:$B")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = ActiveSheet.Columns(\"C:D\").Address"),
-            s("$C$1:$D$1048576")
+            s("$C:$D")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = ActiveSheet.Rows(\"2:4\").Address"),
-            s("$A$2:$XFD$4")
+            s("$2:$4")
         );
         assert_eq!(
             b1("Range(\"B1\").Value = ActiveSheet.Cells(2, 3).Address"),

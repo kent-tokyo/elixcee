@@ -1,0 +1,170 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "processor": "arm",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "versions": {
+    "calamine": "0.40.0",
+    "rust_xlsxwriter": "0.105.0",
+    "umya-spreadsheet": "4.0.0-beta.1",
+    "zip": "9.9.0",
+    "zlib-rs": "0.6.9"
+  },
+  "rows": 400000,
+  "rounds": 1,
+  "repeat": 3,
+  "results": [
+    {
+      "op": "read",
+      "library": "elixcee-read_values",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.09658,
+        0.088269,
+        0.088793
+      ],
+      "peak_rss_kib": 256832,
+      "output_bytes": 0,
+      "median_s": 0.088793,
+      "best_s": 0.088269
+    },
+    {
+      "op": "read",
+      "library": "calamine",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.665296,
+        0.653821,
+        0.652193
+      ],
+      "peak_rss_kib": 465200,
+      "output_bytes": 0,
+      "median_s": 0.653821,
+      "best_s": 0.652193
+    },
+    {
+      "op": "read",
+      "library": "elixcee-read_workbook",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.247526,
+        0.227466,
+        0.229158
+      ],
+      "peak_rss_kib": 530336,
+      "output_bytes": 0,
+      "median_s": 0.229158,
+      "best_s": 0.227466
+    },
+    {
+      "op": "read",
+      "library": "elixcee-load_workbook",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.222153,
+        0.208531,
+        0.200331
+      ],
+      "peak_rss_kib": 679744,
+      "output_bytes": 0,
+      "median_s": 0.208531,
+      "best_s": 0.200331
+    },
+    {
+      "op": "write",
+      "library": "elixcee-stream",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.17803,
+        0.175158,
+        0.169284
+      ],
+      "peak_rss_kib": 11520,
+      "output_bytes": 20338125,
+      "median_s": 0.175158,
+      "best_s": 0.169284
+    },
+    {
+      "op": "write",
+      "library": "elixcee",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.410638,
+        0.3828,
+        0.375621
+      ],
+      "peak_rss_kib": 568592,
+      "output_bytes": 20518368,
+      "median_s": 0.3828,
+      "best_s": 0.375621
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        1.488661,
+        1.474329,
+        1.46692
+      ],
+      "peak_rss_kib": 527712,
+      "output_bytes": 17736094,
+      "median_s": 1.474329,
+      "best_s": 1.46692
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter-constant_memory",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        1.525794,
+        1.60774,
+        1.607792
+      ],
+      "peak_rss_kib": 8016,
+      "output_bytes": 17082331,
+      "median_s": 1.60774,
+      "best_s": 1.525794
+    },
+    {
+      "op": "write",
+      "library": "rust_xlsxwriter-low_memory",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        1.490764,
+        1.518345,
+        1.519676
+      ],
+      "peak_rss_kib": 8592,
+      "output_bytes": 17444037,
+      "median_s": 1.518345,
+      "best_s": 1.490764
+    },
+    {
+      "op": "edit",
+      "library": "elixcee",
+      "rows": 400000,
+      "cells": 4000010,
+      "samples_s": [
+        0.322433,
+        0.313725,
+        0.309832
+      ],
+      "peak_rss_kib": 573136,
+      "output_bytes": 20521455,
+      "median_s": 0.313725,
+      "best_s": 0.309832
+    }
+  ],
+  "jvm": null,
+  "dotnet": null,
+  "node": null
+}

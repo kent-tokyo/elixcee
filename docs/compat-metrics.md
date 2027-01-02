@@ -27,8 +27,8 @@ build. CI fails if fewer cases match.
 
 | Cases | Mode | Match |
 |---|---|---:|
-| VBA business scenarios | `--excel-compat` | 695/709 (98.0%) |
-| VBA business scenarios | defaults | 556/709 (78.4%) |
+| VBA business scenarios | `--excel-compat` | 969/999 (97.0%) |
+| VBA business scenarios | defaults | 699/999 (70.0%) |
 | Formula cells | locale en-US | 5405/5468 (98.85%) |
 | Formula cells | locale ja-JP | 5435/5468 (99.40%) |
 

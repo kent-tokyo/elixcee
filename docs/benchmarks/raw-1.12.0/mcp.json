@@ -1,0 +1,599 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "repeat": 10,
+  "tasks": [
+    {
+      "task": "Write 2,000 rows with a formula column",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.025292083038948476,
+            "peak_mb": 14.75,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.0247883329866454,
+            "peak_mb": 14.6875,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.025824125041253865,
+            "peak_mb": 15.1875,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024781708954833448,
+            "peak_mb": 14.75,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024790166004095227,
+            "peak_mb": 14.703125,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024540333019103855,
+            "peak_mb": 14.71875,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024858042015694082,
+            "peak_mb": 14.75,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024737458035815507,
+            "peak_mb": 14.671875,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.024788458016701043,
+            "peak_mb": 14.640625,
+            "chars": 3920
+          },
+          {
+            "seconds": 0.025016792002134025,
+            "peak_mb": 14.71875,
+            "chars": 3920
+          }
+        ],
+        "excel-mcp-server": [
+          {
+            "seconds": 0.14521666598739102,
+            "peak_mb": 104.515625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14485841704299673,
+            "peak_mb": 104.265625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.1435979999951087,
+            "peak_mb": 104.390625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14566162502160296,
+            "peak_mb": 104.40625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14588716701837257,
+            "peak_mb": 104.5,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14340908301528543,
+            "peak_mb": 104.390625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14547783299349248,
+            "peak_mb": 104.421875,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14311879203887656,
+            "peak_mb": 104.390625,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14356199995381758,
+            "peak_mb": 104.359375,
+            "chars": 78
+          },
+          {
+            "seconds": 0.14569766604108736,
+            "peak_mb": 104.453125,
+            "chars": 78
+          }
+        ]
+      }
+    },
+    {
+      "task": "Totals by region over 100,000 rows",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.03262179100420326,
+            "peak_mb": 68.21875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.031898749992251396,
+            "peak_mb": 68.203125,
+            "chars": 354
+          },
+          {
+            "seconds": 0.03189237497281283,
+            "peak_mb": 68.25,
+            "chars": 354
+          },
+          {
+            "seconds": 0.03195020800922066,
+            "peak_mb": 68.21875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.0319822920137085,
+            "peak_mb": 68.1875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.03192858397960663,
+            "peak_mb": 68.21875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.03163408301770687,
+            "peak_mb": 68.21875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.0318357499781996,
+            "peak_mb": 68.1875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.031855583016294986,
+            "peak_mb": 68.21875,
+            "chars": 354
+          },
+          {
+            "seconds": 0.03210329101420939,
+            "peak_mb": 68.1875,
+            "chars": 354
+          }
+        ],
+        "excel-mcp-server": [
+          {
+            "seconds": 2.652643417008221,
+            "peak_mb": 149.015625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.653438167006243,
+            "peak_mb": 148.890625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.6472949580056593,
+            "peak_mb": 148.984375,
+            "chars": 219
+          },
+          {
+            "seconds": 2.6745245829806663,
+            "peak_mb": 148.96875,
+            "chars": 219
+          },
+          {
+            "seconds": 2.663996124989353,
+            "peak_mb": 149.015625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.6610188750200905,
+            "peak_mb": 148.765625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.658617958019022,
+            "peak_mb": 149.015625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.66062779200729,
+            "peak_mb": 149.03125,
+            "chars": 219
+          },
+          {
+            "seconds": 2.6392305420013145,
+            "peak_mb": 149.015625,
+            "chars": 219
+          },
+          {
+            "seconds": 2.6631101249950007,
+            "peak_mb": 148.890625,
+            "chars": 219
+          }
+        ]
+      }
+    },
+    {
+      "task": "Read all 100,000 rows, page by page",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.09806808299617842,
+            "peak_mb": 72.59375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09862383402651176,
+            "peak_mb": 72.609375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09561154100811109,
+            "peak_mb": 72.59375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09905199997592717,
+            "peak_mb": 72.4375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09674262499902397,
+            "peak_mb": 72.671875,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09587158303475007,
+            "peak_mb": 72.546875,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09847704198909923,
+            "peak_mb": 72.546875,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09631599998101592,
+            "peak_mb": 72.609375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.1001672080019489,
+            "peak_mb": 72.4375,
+            "chars": 2605203
+          },
+          {
+            "seconds": 0.09656470798654482,
+            "peak_mb": 72.609375,
+            "chars": 2605203
+          }
+        ],
+        "excel-mcp-server": [
+          {
+            "seconds": 61.520715541963,
+            "peak_mb": 140.140625,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.73901595798088,
+            "peak_mb": 140.34375,
+            "chars": 2604355
+          },
+          {
+            "seconds": 60.75510937499348,
+            "peak_mb": 140.453125,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.534807624993846,
+            "peak_mb": 140.390625,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.123453707958106,
+            "peak_mb": 140.390625,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.080685166001786,
+            "peak_mb": 140.359375,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.435234208009206,
+            "peak_mb": 140.40625,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.39412279200042,
+            "peak_mb": 140.234375,
+            "chars": 2604355
+          },
+          {
+            "seconds": 60.95854937500553,
+            "peak_mb": 140.421875,
+            "chars": 2604355
+          },
+          {
+            "seconds": 61.070962207973935,
+            "peak_mb": 140.40625,
+            "chars": 2604355
+          }
+        ]
+      }
+    },
+    {
+      "task": "Write, style and chart a small table",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.010156915988773108,
+            "peak_mb": 6.640625,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006242917035706341,
+            "peak_mb": 6.609375,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.005526375025510788,
+            "peak_mb": 6.671875,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006464999984018505,
+            "peak_mb": 6.671875,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006635666999500245,
+            "peak_mb": 6.625,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.0068192920298315585,
+            "peak_mb": 6.703125,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006938082980923355,
+            "peak_mb": 6.625,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006135832984000444,
+            "peak_mb": 6.671875,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.005550750007387251,
+            "peak_mb": 6.625,
+            "chars": 2224
+          },
+          {
+            "seconds": 0.006792917032726109,
+            "peak_mb": 6.609375,
+            "chars": 2224
+          }
+        ],
+        "excel-mcp-server": [
+          {
+            "seconds": 0.01928883302025497,
+            "peak_mb": 96.421875,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01964416599366814,
+            "peak_mb": 96.34375,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01954862504499033,
+            "peak_mb": 96.4375,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01962304097833112,
+            "peak_mb": 96.390625,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01937216700753197,
+            "peak_mb": 96.421875,
+            "chars": 159
+          },
+          {
+            "seconds": 0.019546625029761344,
+            "peak_mb": 96.453125,
+            "chars": 159
+          },
+          {
+            "seconds": 0.02012133301468566,
+            "peak_mb": 96.421875,
+            "chars": 159
+          },
+          {
+            "seconds": 0.019827999989502132,
+            "peak_mb": 96.53125,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01943070802371949,
+            "peak_mb": 96.453125,
+            "chars": 159
+          },
+          {
+            "seconds": 0.01994866703171283,
+            "peak_mb": 96.40625,
+            "chars": 159
+          }
+        ]
+      }
+    },
+    {
+      "task": "Read a legacy .xls",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.0008345410460606217,
+            "peak_mb": 3.546875,
+            "chars": 212
+          },
+          {
+            "seconds": 0.00023954204516485333,
+            "peak_mb": 3.546875,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002525830059312284,
+            "peak_mb": 3.546875,
+            "chars": 212
+          },
+          {
+            "seconds": 0.00025904097128659487,
+            "peak_mb": 3.53125,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002609580405987799,
+            "peak_mb": 3.546875,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002508750185370445,
+            "peak_mb": 3.53125,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002571250079199672,
+            "peak_mb": 3.53125,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002482090494595468,
+            "peak_mb": 3.546875,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002610000083222985,
+            "peak_mb": 3.53125,
+            "chars": 212
+          },
+          {
+            "seconds": 0.0002398340147919953,
+            "peak_mb": 3.53125,
+            "chars": 212
+          }
+        ],
+        "excel-mcp-server": [
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          },
+          {
+            "error": "read_range: {'jsonrpc': '2.0', 'id': 2, 'result': {'content': [{'text': \"Error executing tool read_range: Path '/private/tmp/bench-1120/mcp-work/old.xls' must point to an Excel file (.xlsm, .xlsx, .xltm, .xltx; .xlsb only to read).\", 'type': 'text'}], 'isError': True}}"
+          }
+        ]
+      }
+    },
+    {
+      "task": "Run a VBA macro",
+      "samples": {
+        "elixcee-mcp": [
+          {
+            "seconds": 0.00491691695060581,
+            "peak_mb": 6.65625,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017882079700939357,
+            "peak_mb": 6.671875,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017589170020073652,
+            "peak_mb": 6.65625,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017549589974805713,
+            "peak_mb": 6.671875,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017730420222505927,
+            "peak_mb": 6.609375,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017437499482184649,
+            "peak_mb": 6.65625,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017628339701332152,
+            "peak_mb": 6.65625,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017624169704504311,
+            "peak_mb": 6.671875,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.001729416020680219,
+            "peak_mb": 6.640625,
+            "chars": 23905
+          },
+          {
+            "seconds": 0.0017911660252138972,
+            "peak_mb": 6.65625,
+            "chars": 23905
+          }
+        ],
+        "excel-mcp-server": []
+      }
+    }
+  ],
+  "tools": {
+    "elixcee-mcp": {
+      "count": 38,
+      "chars": 33334
+    },
+    "excel-mcp-server": {
+      "count": 46,
+      "chars": 73710
+    }
+  }
+}
