@@ -1,41 +1,19 @@
 // Browser entry point — reached via the "browser" condition in package.json's `exports`
 // map (see docs/xlsx-architecture.md's "Phase 2B-0: sync WASM/read() bridge feasibility").
-// Every export except `read` is the exact same pure-JS implementation as index.cjs
-// (re-exported verbatim below); only `read` differs by platform, because it's the one
-// function backed by the WASM bridge, and the bridge itself has two separate builds:
+// `read` and `write` differ from index.cjs because they must not use Node's `Buffer`, and
+// the file functions because a browser has no filesystem. Every other export is the same
+// implementation as index.cjs, re-exported below.
 //
-// - Node (index.cjs's `read`): elixcee_wasm.node.cjs, which does
-//   `require('fs').readFileSync(...)` to load the compiled .wasm file from disk at
-//   require-time. That's fine in Node, and would simply fail to resolve in a browser
-//   (no `fs`, no such file to read) even under a bundler.
-// - Browser (this file's `read`): elixcee_wasm.browser.mjs, a self-contained ES module
-//   that inlines the compiled .wasm bytes as base64 and calls wasm-bindgen's `initSync`
-//   itself at import time — no `fetch`, no bundler-resolved `import "*.wasm"`, no
-//   `require`. This was verified end-to-end in a real Chrome tab during Phase 2B-0
-//   (synchronous compile from inlined bytes, no async init() needed).
+// The WASM module has two loaders with the same exports, both carrying the .wasm bytes as
+// base64 and compiling them synchronously: elixcee_wasm.node.cjs (CommonJS, `Buffer`) and
+// elixcee_wasm.browser.mjs (an ES module, `atob`). This file imports the second one. The
+// shared modules reach the loader through internal/wasm-bridge.cjs, where package.json's
+// `browser` map makes a bundler pick the same one, so a bundle holds the bytes once.
 //
-// toBytes is a small, deliberate duplicate of index.cjs's own (not imported from there):
-// index.cjs's version uses `Buffer`, a Node global with no standard browser equivalent;
-// this one uses `atob`, which IS a standard global in both real browsers and Node
-// (stable since Node 16) — so this file has no Node-specific dependency of its own.
-//
-// read-shape.cjs (the !rows/!cols expansion — see its own doc comment) IS shared as-is:
-// it's pure object/array logic with no Buffer/fs dependency, so re-using it here doesn't
-// reintroduce a Node-only path.
-//
-// Caveat, stated plainly rather than glossed over: everything BELOW `read` is reached by
-// importing `./index.cjs`, a CommonJS module — safe in Node (including via this file, and
-// via a bundler that resolves CJS requires as part of its own module graph, which is how
-// the overwhelming majority of real-world "browser" JS consumption of an npm package
-// actually happens) but not through a literal `require()` call in a browser tab with no
-// bundler and no CJS shim. `read` itself has no such dependency (see above) and works in
-// that fully bundler-less environment too — verified via `node --conditions=browser`
-// dispatch (this package has no bundler installed to test an actual webpack/esbuild/vite
-// build against).
-import { readWorkbook } from './internal/wasm/elixcee_wasm.browser.mjs';
+// index.cjs is a CommonJS module, so a browser needs a bundler.
+import { readFormattedWorkbook, writeWorkbook } from './internal/wasm/elixcee_wasm.browser.mjs';
 import { shapeWorkBook } from './internal/read-shape.cjs';
-import { buildXlsxZipEntries } from './internal/xlsx-writer.cjs';
-import { makeZip } from './internal/zip-writer.cjs';
+import { getTable } from './internal/ssf-adapter.cjs';
 
 const ELIXCEE_UNSUPPORTED_READ_TYPE = 'ELIXCEE_UNSUPPORTED_READ_TYPE';
 
@@ -60,7 +38,7 @@ function toBytes(data, opts) {
 
 export function read(data, opts) {
   const bytes = toBytes(data, opts);
-  return shapeWorkBook(JSON.parse(readWorkbook(bytes)), opts);
+  return shapeWorkBook(JSON.parse(readFormattedWorkbook(bytes, getTable())), opts);
 }
 
 // readFile/readFileSync exist here purely so the browser entry's export SET stays identical
@@ -99,26 +77,9 @@ function writeFileUnsupported() {
 // Same two-names-one-function shape as writeFile/writeFileSync's Node counterpart.
 export { writeFileUnsupported as writeFile, writeFileUnsupported as writeFileSync };
 
-// `write` itself, unlike `writeFile`/`writeFileSync`, needs no filesystem — it's pure XML/
-// ZIP generation returning bytes. Unlike every other non-`read` util below, though, it is
-// NOT re-exported verbatim from index.cjs: index.cjs's write() uses Node's `zlib` for
-// DEFLATE compression, and a real bundled-for-browser build cannot resolve that at all —
-// confirmed live (not assumed) by actually bundling it with esbuild `--platform=browser`:
-// "Could not resolve zlib", a build-time failure, not a runtime one, so no amount of lazy
-// -requiring inside index.cjs would have helped a browser build specifically (see
-// zip-writer.cjs's own top doc comment for the full explanation, including why this is a
-// DIFFERENT problem from the ESM-bundle "Dynamic require" issue documented in
-// docs/xlsx-architecture.md's "Phase D" section — that one is about a Node ESM bundle,
-// this one is about a browser bundle, and they need different fixes).
-//
-// So this platform gets its OWN write(), built from the same platform-agnostic
-// buildXlsxZipEntries()/makeZip() the Node entry uses, just called with no `deflate`
-// callback — every entry is written STORED (uncompressed) instead of DEFLATEd. Valid
-// OOXML (elixcee's own reader.rs, and every real spreadsheet application, accept STORED
-// zip entries unconditionally), just larger — the same "state the cost, don't hide it"
-// disclosure this package already makes for the WASM-inlining size cost (see README.md's
-// "Bundling" section). Kept behaviorally identical to index.cjs's write() otherwise: same
-// bookType/type validation, same error codes, same output-type switch.
+// `write` itself needs no filesystem. It differs from index.cjs's write() only in having
+// no Node `Buffer`: type 'buffer' returns a plain Uint8Array. The bytes come from the same
+// Rust writer, with the same validation, error codes and output types.
 const ELIXCEE_UNSUPPORTED_BOOK_TYPE = 'ELIXCEE_UNSUPPORTED_BOOK_TYPE';
 const ELIXCEE_UNSUPPORTED_WRITE_TYPE = 'ELIXCEE_UNSUPPORTED_WRITE_TYPE';
 
@@ -151,7 +112,7 @@ export function write(wb, opts) {
   }
   if (bookType === 'xlsm' && !hasVba) { const err = new Error("write(): bookType 'xlsm' requires workbook['!vbaProject'] bytes"); err.code = ELIXCEE_UNSUPPORTED_BOOK_TYPE; throw err; }
   if (bookType === 'xlsx' && hasVba) { const err = new Error("write(): workbook carries !vbaProject; use bookType 'xlsm'"); err.code = ELIXCEE_UNSUPPORTED_BOOK_TYPE; throw err; }
-  const buf = makeZip(buildXlsxZipEntries(wb));
+  const buf = writeWorkbook(wb);
   switch (o.type) {
     case 'buffer':
       return buf;

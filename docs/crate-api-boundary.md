@@ -7,13 +7,12 @@ Excel-like screen. The screen is not part of either crate.
 | Artifact | Reusable capability | Not included |
 | --- | --- | --- |
 | `elixcee` | Native Rust reader, formula calculation, workbook editing, VBA data-processing runtime, diagnostics, streaming I/O | Browser UI, arbitrary VBA compatibility, lossless OOXML editing |
-| `elixcee-wasm` | wasm-bindgen bridge for bounded read, formula calculation, diagnostics, typed cell editing, transactions, undo/redo | Spreadsheet UI, XLSX writer, arbitrary VBA, filesystem and network access |
+| `elixcee-wasm` | wasm-bindgen bridge for bounded read, bounded XLSX/XLSM write, number formatting, formula calculation, diagnostics, typed cell editing, transactions, undo/redo | Spreadsheet UI, full OOXML fidelity, arbitrary VBA, filesystem and network access |
 | `@elixcee/xlsx` | Browser/Node XLSX read/write package and WASM runtime integration | Full Excel OOXML fidelity and arbitrary VBA execution |
 | `playground` | Excel-like grid, range selection, editing, chart preview, download, bounded VBA demonstration | A crate, Microsoft Excel, collaboration, arbitrary VBA execution |
 
-The Playground combines `elixcee-wasm` with the package's JavaScript writer.
-This keeps the crate useful to applications that already have their own UI or
-writer, while making the demo discoverable without claiming that a Rust crate
+The Playground combines `elixcee-wasm` with a JavaScript UI.
+This keeps the crate useful to applications that already have their own UI, while making the demo discoverable without claiming that a Rust crate
 contains a web spreadsheet application.
 
 The machine-readable version of this contract is
@@ -25,8 +24,7 @@ The reusable browser runtime is released as the `elixcee-wasm` crate. The
 Excel-like screen is intentionally released separately as a static web app;
 it is not a Rust crate and does not become part of the crate's API contract.
 Applications can therefore use the crate with their own UI, or use the
-Playground as a reference integration with `@elixcee/xlsx`'s JavaScript
-writer. The release order is: publish the matching `elixcee` version, publish
+Playground as a reference integration with `@elixcee/xlsx`. The release order is: publish the matching `elixcee` version, publish
 `elixcee-wasm` after the crates.io index resolves that version, then publish
 the browser package and deploy the Playground.
 
@@ -41,8 +39,8 @@ let snapshot_json = editor.recalculate()?;
 ```
 
 Coordinates are one-based. Input limits and rejected OOXML are inherited from
-the shared reader. XLSX serialization remains an explicit integration boundary;
-the current browser package performs it in JavaScript after validating output.
+the shared reader. The editor does not save files; `writeWorkbook` turns a
+SheetJS-shaped workbook object into XLSX/XLSM bytes.
 
 ## Publishing boundary
 
@@ -51,9 +49,9 @@ versioned and published independently from the static Playground and from the
 independently versioned `@elixcee/xlsx` package. A release must therefore describe three
 separate artifacts:
 
-1. `elixcee-wasm`: reusable Rust/WASM read, calculation, diagnostics, and
+1. `elixcee-wasm`: reusable Rust/WASM read, write, calculation, diagnostics, and
    bounded editor APIs.
-2. `@elixcee/xlsx`: JavaScript read/write integration and generated WASM
+2. `@elixcee/xlsx`: SheetJS-shaped JavaScript API and generated WASM
    bindings used by Node and browsers.
 3. `playground`: the Excel-like reference UI and tutorial surface.
 

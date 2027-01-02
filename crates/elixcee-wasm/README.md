@@ -7,8 +7,7 @@ crate and its dependencies are pure Rust, with no C or C++ code.
 
 This is the reusable runtime behind the project's browser
 [Playground](https://kent-tokyo.github.io/elixcee/playground/). The Playground
-also contains a separate JavaScript XLSX writer and an Excel-like UI; those are
-integration layers, not part of this crate.
+also contains an Excel-like UI, which is not part of this crate.
 
 ## Install
 
@@ -33,6 +32,10 @@ The `wasm-bindgen` exports provide:
 - `readWorkbook(bytes)` for bounded XLSX/XLSM/ODS reading;
   simple workbook defined names are returned as `Workbook.Names` with their
   `Name`, `Ref`, and optional zero-based local `Sheet` scope;
+- `writeWorkbook(workbook)` to turn a SheetJS-shaped workbook object into
+  `.xlsx`/`.xlsm` bytes;
+- `ssfFormat(format, value, options, table)` for SheetJS-compatible number
+  formatting, with the helpers `ssfIsDate`, `ssfParseDateCode` and `ssfTable`;
 - `calculateWorkbook(bytes)` for supported formula recalculation;
 - `diagnoseWorkbook(bytes)` for deterministic workbook diagnostics;
 - `WorkbookEditor` for bounded typed cell edits, recalculation, snapshots,
@@ -66,14 +69,13 @@ UI. For a complete example, see the repository's
 
 ## Scope boundary
 
-This crate is a reusable runtime bridge, not an Excel UI and not a complete XLSX writer.
+This crate is a reusable runtime bridge, not an Excel UI, and its writer covers a
+bounded set of OOXML features.
 It is the crate-level distribution target for the Playground's reusable
 browser runtime; the Excel-like screen itself remains a separate static web
 application. In other words, the Playground's read/calculation/diagnostics/
-bounded typed-edit capability is reusable as a crate, while its grid and
-JavaScript XLSX writer are separate integration layers.
-The current JavaScript package owns XLSX serialization and the Playground owns
-the spreadsheet UI. The Playground is an integration example, not part of this
+bounded typed-edit/writing capability is reusable as a crate, while its grid is a
+separate integration layer. The Playground owns the spreadsheet UI. The Playground is an integration example, not part of this
 crate's API. It does not execute arbitrary VBA, access the filesystem,
 network, COM, Shell, `MsgBox`, or `UserForm`. Existing VBA project bytes may be
 preserved by supported JavaScript/native round-trip paths, but preservation is
@@ -99,4 +101,7 @@ The repository build scripts inline the generated WASM into the browser and
 Node package entry points. Consumers should use those package artifacts until
 the crate's JS API and generated package layout are declared stable.
 
-See the [MIT license](https://github.com/kent-tokyo/elixcee/blob/main/LICENSE).
+The crate is under the
+[MIT license](https://github.com/kent-tokyo/elixcee/blob/main/LICENSE), except
+`src/ssf.rs`, which is derived from SheetJS's `ssf` and `frac` under the
+[Apache License 2.0](https://github.com/kent-tokyo/elixcee/blob/main/LICENSE-APACHE-2.0).

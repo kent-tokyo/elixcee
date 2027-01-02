@@ -14,8 +14,9 @@ experimental JavaScript/WASM package are also included.
 
 **Pure Rust engine.** The Rust crates, CLI, MCP server, Python extension and
 WASM module build and bundle no C or C++ libraries, and CI rejects dependencies
-that do. The Python API layers are Python, and the npm package still writes
-files in JavaScript: [details and exceptions](docs/xlsx-architecture.md#pure-rust).
+that do. The npm package reads, writes and formats numbers in the same Rust code.
+The Python and JavaScript API layers are written in their own languages:
+[details and exceptions](docs/xlsx-architecture.md#pure-rust).
 
 The current release is `1.11.0`. The browser playground demonstrates range
 selection, cell editing, formatting, filters, tables, chart previews,
@@ -55,8 +56,7 @@ formula calculation, diagnostics, and bounded workbook editing. The
 Browser and Node.js applications can install the independently versioned
 JavaScript package with `npm install @elixcee/xlsx`.
 [Playground](https://kent-tokyo.github.io/elixcee/playground/) is a separate
-static web app: it combines the WASM runtime with the package's JavaScript
-XLSX writer and Excel-like UI. See the [crate/API boundary](docs/crate-api-boundary.md)
+static web app: it combines the WASM runtime with an Excel-like UI. See the [crate/API boundary](docs/crate-api-boundary.md)
 for the exact contract.
 
 ## Python

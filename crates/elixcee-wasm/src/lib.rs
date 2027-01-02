@@ -12,6 +12,14 @@
 //! sync-vs-async difference lives entirely in how each target's glue loads the module, not
 //! in this crate's Rust code — both entry points call the exact same export below.
 
+mod js_num;
+mod js_value;
+mod number_format;
+mod ssf;
+mod xlsx_writer;
+mod zip_writer;
+
+use crate::number_format::CellFormats;
 use elixcee::CellMap;
 use elixcee::diagnostics::json_string;
 use elixcee::reader::{BufferSheet, BufferWorkbook, FilterCriteria, SheetCell};
@@ -260,24 +268,35 @@ impl WorkbookEditor {
 /// `elixcee::diagnostics::json_string`'s existing hand-rolled escaper (src/diagnostics.rs)
 /// rather than duplicating a JSON writer or adding a dependency.
 ///
-/// `!hiddenRows`/`!hiddenCols`/per-cell `fmtId`/`!numFmts`/`!date1904`/`!dataValidations` are NOT the oracle's
-/// own `read()` shapes — they're `reader.rs`'s raw parsed data (1-based `[start,end]`
-/// intervals; a numFmtId integer; the workbook's custom numFmt table; a bool), passed
-/// through as-is. The JS layer resolves all of this into the oracle's real shapes —
-/// `!rows`/`!cols` (0-based sparse `{hidden:true}` arrays, gated behind `opts.cellStyles` —
-/// confirmed live the oracle never emits them without it), `.w`/`.z` (via the real `ssf`
-/// engine, `.z` gated behind `opts.cellNF`/`opts.cellStyles` and always a resolved format
-/// STRING, never the raw `fmtId` integer), and `t:'d'`-typed cells (gated behind
-/// `opts.cellDates`) — see `packages/xlsx/src/internal/read-shape.cjs`. Keeping that
-/// SheetJS-shape-specific (0-based/sparse/option-gated/SSF-backed) work in JS
-/// matches how every other xlsx-shape decision already lives in `index.cjs`, not here —
-/// and avoids porting SSF's own format-code-to-date heuristic into Rust as a second,
-/// unverified implementation of logic already proven correct across 1831 cases
-/// (compat/differential/ssf-format.test.mjs).
+/// Some keys are this bridge's own rather than SheetJS's: `!hiddenRows`/
+/// `!hiddenCols` (1-based `[start,end]` intervals), a cell's `fmtId` (its
+/// number format id), `!numFmts` (the workbook's own formats by id) and
+/// `!date1904`.
 #[wasm_bindgen(js_name = readWorkbook)]
 pub fn read_workbook(bytes: &[u8]) -> Result<String, JsValue> {
     let wb = elixcee::reader::read_workbook_from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
     Ok(workbook_json(&wb))
+}
+
+/// [`read_workbook`] with every number already formatted, for `@elixcee/xlsx`:
+/// numeric cells carry `w`, their displayed text, and `!formats` replaces
+/// `!numFmts` with the format code of each `fmtId` in use and whether it shows
+/// a date. `packages/xlsx/src/internal/read-shape.cjs` turns the result into
+/// the public shape according to the caller's options.
+///
+/// `formats` is the table that `SSF.load` changes, or `undefined` for the
+/// built-in one.
+#[wasm_bindgen(js_name = readFormattedWorkbook)]
+pub fn read_formatted_workbook(bytes: &[u8], formats: &JsValue) -> Result<String, JsValue> {
+    let wb = elixcee::reader::read_workbook_from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
+    // Id 0 (General) belongs to every cell without a format of its own.
+    let used = wb
+        .sheets
+        .iter()
+        .flat_map(|bs| bs.style_ids.values().copied())
+        .chain([0]);
+    let formats = CellFormats::new(used, &wb.number_formats, formats, wb.date1904)?;
+    Ok(workbook_json_with(&wb, Some(&formats)))
 }
 
 /// Recalculate formula cells in an in-memory XLSX/XLSM buffer using the same
@@ -866,6 +885,11 @@ fn variant_to_sheet_cell(value: &Variant) -> SheetCell {
 }
 
 fn workbook_json(wb: &BufferWorkbook) -> String {
+    workbook_json_with(wb, None)
+}
+
+/// With `formats`, numeric cells also carry their displayed text.
+fn workbook_json_with(wb: &BufferWorkbook, formats: Option<&CellFormats>) -> String {
     let mut names = String::from("[");
     let mut body = String::from("{");
     for (i, bs) in wb.sheets.iter().enumerate() {
@@ -876,13 +900,16 @@ fn workbook_json(wb: &BufferWorkbook) -> String {
         names.push_str(&json_string(&bs.sheet.name));
         body.push_str(&json_string(&bs.sheet.name));
         body.push(':');
-        body.push_str(&worksheet_json(bs));
+        body.push_str(&worksheet_json(bs, formats));
     }
     names.push(']');
     body.push('}');
 
     let mut out = format!("{{\"SheetNames\":{},\"Sheets\":{}", names, body);
-    if !wb.number_formats.is_empty() {
+    if let Some(formats) = formats {
+        out.push_str(",\"!formats\":");
+        out.push_str(&formats.json());
+    } else if !wb.number_formats.is_empty() {
         // Deterministic key order — same rationale as worksheet_json's cell sort.
         let mut ids: Vec<_> = wb.number_formats.keys().collect();
         ids.sort();
@@ -971,7 +998,7 @@ fn table_filter_column_json(column: &elixcee::reader::FilterColumn) -> String {
     out
 }
 
-fn worksheet_json(bs: &BufferSheet) -> String {
+fn worksheet_json(bs: &BufferSheet, formats: Option<&CellFormats>) -> String {
     let sheet = &bs.sheet;
     let mut out = String::from("{");
     let mut first = true;
@@ -999,6 +1026,7 @@ fn worksheet_json(bs: &BufferSheet) -> String {
             bs.formulas.get(&(row, col)),
             bs.style_ids.get(&(row, col)),
             bs.cell_styles.get(&(row, col)),
+            formats,
         ));
     }
 
@@ -1296,6 +1324,7 @@ fn cell_json(
     formula: Option<&String>,
     fmt_id: Option<&u32>,
     style: Option<&elixcee::reader::CellStyleDef>,
+    formats: Option<&CellFormats>,
 ) -> String {
     let mut out = match cell {
         SheetCell::Integer(v) => format!("{{\"t\":\"n\",\"v\":{}", v),
@@ -1307,6 +1336,17 @@ fn cell_json(
         // derives .w from it, the same layering already used for .w on every other type.
         SheetCell::Error(e) => format!("{{\"t\":\"e\",\"v\":{}", e.biff_code()),
     };
+    let number = match cell {
+        SheetCell::Integer(v) => Some(*v as f64),
+        SheetCell::Float(v) => Some(*v),
+        _ => None,
+    };
+    if let Some((formats, number)) = formats.zip(number)
+        && let Some(text) = formats.text(fmt_id.copied().unwrap_or(0), number)
+    {
+        out.push_str(",\"w\":");
+        out.push_str(&json_string(&text));
+    }
     if let Some(f) = formula {
         out.push_str(",\"f\":");
         out.push_str(&json_string(f));

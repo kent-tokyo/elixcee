@@ -35,24 +35,23 @@ attribution — it cannot simply become MIT by virtue of living in this reposito
 
 ## Current status
 
-**No SheetJS code has been vendored or ported into `@elixcee/xlsx`'s own source.**
-[`compat/oracle`](../compat/oracle) installs and runs the real `xlsx` package from
-SheetJS's official CDN as a `devDependency` for introspection and differential
-testing. It is not included in elixcee runtime packages.
+**One file is ported from SheetJS code.** `crates/elixcee-wasm/src/ssf.rs`, the
+number formatter behind `format_cell`, `sheet_to_csv`, `sheet_to_txt`, `SSF` and the
+displayed text `read()` returns, is a Rust port of `ssf@0.11.2` and the fraction routine
+of its dependency `frac@1.1.2`, both Apache-2.0. Until then `@elixcee/xlsx` took `ssf` as
+an npm dependency. The port stays under Apache-2.0:
 
-**As of Phase 1B-2B, `packages/xlsx` takes its first real *runtime* dependency**:
-`ssf@0.11.2` (Apache-2.0, transitively pulling in `frac@1.1.2`, also Apache-2.0), used to
-back `format_cell`/`sheet_to_csv`/`sheet_to_txt`'s number-format rendering — see
-[package README](../packages/xlsx/README.md) for the current runtime boundary.
-This is an ordinary npm `dependencies` declaration — `ssf`/`frac`'s
-own source is never copied into or embedded in this repository's files — but it does mean
-consumers of a future published package would transitively receive `ssf`/`frac`'s actual
-package contents in their own `node_modules`, which is the normal npm dependency pattern,
-not a §4(b)/(d) "vendored redistribution" case. Neither `ssf` nor `frac` ships an upstream
-`NOTICE` file (checked directly, not assumed — only a `LICENSE`), so the §4(d) NOTICE-
-propagation obligation is not actually triggered; as a conservative practice regardless,
-their license text and package identity are recorded in
-[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) at the repository root.
+- The file names its origin and states that it was changed (§4(b)).
+- `elixcee-wasm` and `@elixcee/xlsx` declare `MIT AND Apache-2.0` and ship
+  `LICENSE-APACHE-2.0` next to the MIT license (§4(a)).
+- Neither `ssf` nor `frac` ships a `NOTICE` file (checked in the published packages), so
+  §4(d) asks for nothing more; both are still recorded in
+  [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
+Everything else in `packages/xlsx` and `crates/elixcee-wasm` is elixcee's own code under
+MIT. [`compat/oracle`](../compat/oracle) installs and runs the real `xlsx` package from
+SheetJS's official CDN as a `devDependency` for introspection and differential testing.
+It is not included in elixcee runtime packages.
 
 If a later phase ever vendors a tarball or CDN copy for install-time redistribution
 (rather than an ordinary `npm install`/`dependencies` declaration), that **does** trigger

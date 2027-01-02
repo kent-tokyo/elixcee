@@ -5,14 +5,6 @@
 // own module — not inlined into index.cjs's `read` — so both the Node and browser read()
 // entry points (see index.cjs and the browser entry added for the "browser" export
 // condition) share one implementation instead of drifting.
-//
-// This module `require`s 'ssf' (via ssf-adapter.cjs) and ./datenum.cjs, both real,
-// disclosed dependencies of this package already (see docs/xlsx-architecture.md's "SSF
-// backend" decision) — not new ones. That does mean index.browser.mjs's `read`, which
-// shares this module for its !rows/!cols/.w/.z/date handling, is no longer reachable in a
-// literal bundler-less browser tab beyond what a bundler resolves for it — see
-// index.browser.mjs's own doc comment for that disclosed, accepted trade-off.
-const { format: ssfFormat, resolveFormatString, isDate } = require('./ssf-adapter.cjs');
 const { numdate } = require('./datenum.cjs');
 //
 // ---- !rows / !cols (Milestone read-item 3) ----
@@ -48,14 +40,10 @@ function expandHiddenIntervals(intervals) {
 
 // ---- .w / .z / date-typed cells (Milestone read-item 6) ----
 //
-// crates/elixcee-wasm emits a per-cell "fmtId" (a raw numFmtId integer, only when
-// non-zero) and workbook-level "!numFmts" (custom <numFmt> definitions) — reader.rs's raw
-// parsed styles.xml data, not yet resolved to an actual format-code STRING or checked for
-// date-ness. That resolution — and all of `.w`'s actual number/date/text formatting — is
-// done here via the real `ssf` engine (ssf-adapter.cjs), the same one already verified
-// byte-identical to the oracle's own bundled engine across 1831 cases
-// (compat/differential/ssf-format.test.mjs), rather than a second, unverified
-// reimplementation of SSF's format-code parsing in Rust.
+// crates/elixcee-wasm emits `w` for every numeric cell, a per-cell "fmtId" (only when
+// non-zero), and a workbook-level "!formats" that maps each used id to
+// [format code, whether it shows a date]. This file decides what the caller's options
+// expose. A number whose format code is invalid has no `w`, as in the oracle.
 //
 // Three independently-confirmed-live oracle behaviors this reproduces exactly:
 // 1. `.w` is unconditional (present on every cell regardless of any opts) — confirmed
@@ -65,7 +53,7 @@ function expandHiddenIntervals(intervals) {
 //    `.z` is ALWAYS a resolved format STRING, even "General" literally — never the raw
 //    numFmtId integer.
 // 3. `t:'d'` requires opts.cellDates === true AND the resolved format is date-like
-//    (isDate) AND the cell is numeric — confirmed live: XLSX.read() never returns a
+//    AND the cell is numeric — confirmed live: XLSX.read() never returns a
 //    date-typed cell without cellDates, even for an obviously date-formatted numeric
 //    cell (numFmtId 14 / "m/d/yy"). For a date1904 workbook the stored serial is shifted
 //    by 1462 before numdate(), matching SheetJS 0.20.x's parser.
@@ -93,26 +81,23 @@ const ERROR_CODES = {
   0x2a: '#N/A',
 };
 
-function shapeCell(cell, opts, numFmts, date1904) {
-  const table = numFmts || {};
-  const resolved = resolveFormatString(cell.fmtId || 0, { table });
-  delete cell.fmtId; // never leak the raw wire integer
+function shapeCell(cell, opts, formats, date1904) {
+  const [code, isDate] = formats[cell.fmtId || 0];
+  if ('fmtId' in cell) delete cell.fmtId; // never leak the raw wire integer
 
   if (cell.t === 's') {
     cell.w = cell.v;
   } else if (cell.t === 'b') {
     cell.w = cell.v ? 'TRUE' : 'FALSE';
-  } else if (cell.t === 'n') {
-    cell.w = ssfFormat(resolved, cell.v, { date1904 });
   } else if (cell.t === 'e') {
     cell.w = ERROR_CODES[cell.v];
   }
 
   if (opts && (opts.cellNF || opts.cellStyles)) {
-    cell.z = resolved;
+    cell.z = code;
   }
 
-  if (opts && opts.cellDates && cell.t === 'n' && isDate(resolved)) {
+  if (opts && opts.cellDates && cell.t === 'n' && isDate) {
     cell.v = numdate(cell.v + (date1904 ? 1462 : 0));
     cell.t = typeof cell.v === 'number' ? 'n' : 'd';
   }
@@ -120,7 +105,7 @@ function shapeCell(cell, opts, numFmts, date1904) {
 
 const CELL_REF_RE = /^[A-Z]+[0-9]+$/;
 
-function shapeSheet(ws, opts, numFmts, date1904) {
+function shapeSheet(ws, opts, formats, date1904) {
   if (ws == null) return ws;
   const comments = ws['!comments'];
   delete ws['!comments'];
@@ -133,7 +118,7 @@ function shapeSheet(ws, opts, numFmts, date1904) {
     if (hiddenCols) ws['!cols'] = expandHiddenIntervals(hiddenCols);
   }
   for (const key of Object.keys(ws)) {
-    if (CELL_REF_RE.test(key)) shapeCell(ws[key], opts, numFmts, date1904);
+    if (CELL_REF_RE.test(key)) shapeCell(ws[key], opts, formats, date1904);
   }
   if (Array.isArray(comments)) for (const comment of comments) {
     if (!comment || typeof comment.ref !== 'string' || !CELL_REF_RE.test(comment.ref)) continue;
@@ -146,15 +131,15 @@ function shapeSheet(ws, opts, numFmts, date1904) {
 // Mutates and returns `wb` in place — the WASM bridge's JSON.parse output is a fresh
 // object with no other owner, so there's no reason to clone before reshaping it.
 function shapeWorkBook(wb, opts) {
-  const numFmts = wb['!numFmts'];
+  const formats = wb['!formats'];
   const date1904 = !!wb['!date1904'];
   if (date1904) {
     wb.Workbook = wb.Workbook || {};
     wb.Workbook.WBProps = { ...wb.Workbook.WBProps, date1904: true };
   }
-  delete wb['!numFmts'];
+  delete wb['!formats'];
   delete wb['!date1904'];
-  for (const name of wb.SheetNames) shapeSheet(wb.Sheets[name], opts, numFmts, date1904);
+  for (const name of wb.SheetNames) shapeSheet(wb.Sheets[name], opts, formats, date1904);
   return wb;
 }
 

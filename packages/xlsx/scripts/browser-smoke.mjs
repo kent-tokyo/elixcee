@@ -209,14 +209,7 @@ step('2. bundle the browser entry with esbuild');
   if (/require\(["']fs["']\)|from\s*["']fs["']/.test(bundleSrc)) {
     throw new Error('bundle still requires "fs" — a browser build must never reach the filesystem');
   }
-  // The real bug this guards against: esbuild's `platform: 'browser'` used to refuse to
-  // even PRODUCE a bundle containing write()'s Node-only `require('zlib')` call, since it
-  // was reachable (dead code, but textually present) via index.browser.mjs's re-export of
-  // index.cjs's other utils — confirmed live, fixed by giving the browser build its own
-  // zlib-free write() and stubbing deflate-node.cjs via package.json's `browser` field
-  // (see index.browser.mjs's and deflate-node.cjs's own doc comments). If this bundle
-  // succeeded at all with `require("zlib")` still present in it, something upstream
-  // (esbuild's own behavior, or the browser-field stub) changed.
+  // write() compresses in Rust, so nothing may pull Node's zlib in.
   if (/require\(["']zlib["']\)|from\s*["']zlib["']/.test(bundleSrc)) {
     throw new Error('bundle contains a "zlib" reference — write() must not reach zlib in a browser build');
   }

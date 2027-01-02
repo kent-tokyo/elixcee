@@ -18,25 +18,11 @@ const { safeDecodeRange } = require('./internal/safe-decode-range.cjs');
 const { checkRangeSize } = require('./internal/range-guard.cjs');
 const { datenum } = require('./internal/datenum.cjs');
 const { markDate1900Serial, warnDate1900SerialsIn1904 } = require('./internal/date1900-marks.cjs');
-const { format: ssfFormat, SSF } = require('./internal/ssf-adapter.cjs');
+const { format: ssfFormat, getTable: getFormatTable, SSF } = require('./internal/ssf-adapter.cjs');
 const { formatCell, cellSetNumberFormat } = require('./internal/number-format.cjs');
-// The WASM bridge (crates/elixcee-wasm, backed by elixcee's own hand-rolled reader —
-// src/reader.rs's read_workbook_from_bytes) is vendored, prebuilt, under ./internal/wasm —
-// npm consumers have no Rust/wasm-pack toolchain, so the compiled artifact ships committed
-// (see crates/elixcee-wasm/build.sh). Still not a dependency on the real `xlsx` package —
-// this is elixcee's own reader, just compiled to WASM.
-//
-// Required LAZILY (inside `read()`, not here at module top-level) rather than eagerly:
-// this file's own `require('./internal/wasm/elixcee_wasm.node.cjs')` does
-// `require('fs').readFileSync(...)` the moment IT loads — fine for every Node consumer,
-// but the "browser" export condition entry point (index.browser.mjs) re-exports this
-// file's non-read utility functions verbatim and must not trigger that fs read merely by
-// being imported. A caller who never calls read() (the overwhelming majority of this
-// package's existing utils-only surface) also never pays for resolving it.
-let wasmBridge;
-function getWasmBridge() {
-  return wasmBridge || (wasmBridge = require('./internal/wasm/elixcee_wasm.node.cjs'));
-}
+// elixcee's own Rust core compiled to WASM: the reader, the writer and the number
+// formatter. Loaded on first use.
+const { getWasmBridge } = require('./internal/wasm-bridge.cjs');
 
 // ---- column ----
 
@@ -202,7 +188,7 @@ function toBytes(data, opts) {
 
 function read(data, opts) {
   const bytes = toBytes(data, opts);
-  return shapeWorkBook(JSON.parse(getWasmBridge().readWorkbook(bytes)), opts);
+  return shapeWorkBook(JSON.parse(getWasmBridge().readFormattedWorkbook(bytes, getFormatTable())), opts);
 }
 
 // ---- readFile / readFileSync ----
@@ -232,10 +218,8 @@ function readFileSyncImpl(filename, opts) {
 // ---- write ----
 //
 // Buffer-first XLSX.write(wb, opts), the inverse of read() above — WorkBook object -> a
-// real, Excel-openable .xlsx file's bytes. No WASM/Rust bridge (unlike read): OOXML
-// writing is pure XML/ZIP generation, verified against elixcee's own reader (src/
-// reader.rs) so "own write -> own read" is a meaningful round trip, not two independently
-// -guessed formats — see internal/xlsx-writer.cjs's own top doc comment.
+// real, Excel-openable .xlsx file's bytes. The OOXML parts and the ZIP container are
+// written in Rust (crates/elixcee-wasm/src/xlsx_writer.rs and zip_writer.rs).
 //
 // bookType: 'xlsx' or 'xlsm' when a workbook carries an opaque !vbaProject payload
 // default) — any other value (the oracle also accepts 'ods'/'csv'/'txt'/legacy .xls
@@ -244,9 +228,6 @@ function readFileSyncImpl(filename, opts) {
 // values ('binary'/'string'/'file') are not implemented, matching read()'s own narrow
 // `type` support; type has no default (matching the oracle: XLSX.write(wb, {}) throws
 // "Unrecognized type undefined" there too), so it must be given explicitly.
-const { makeZip } = require('./internal/zip-writer.cjs');
-const { buildXlsxZipEntries } = require('./internal/xlsx-writer.cjs');
-
 const ELIXCEE_UNSUPPORTED_BOOK_TYPE = 'ELIXCEE_UNSUPPORTED_BOOK_TYPE';
 const ELIXCEE_UNSUPPORTED_WRITE_TYPE = 'ELIXCEE_UNSUPPORTED_WRITE_TYPE';
 
@@ -264,16 +245,12 @@ function writeBuffer(wb, opts) {
   }
   if (bookType === 'xlsm' && !hasVba) { const err = new Error("write(): bookType 'xlsm' requires workbook['!vbaProject'] bytes"); err.code = ELIXCEE_UNSUPPORTED_BOOK_TYPE; throw err; }
   if (bookType === 'xlsx' && hasVba) { const err = new Error("write(): workbook carries !vbaProject; use bookType 'xlsm'"); err.code = ELIXCEE_UNSUPPORTED_BOOK_TYPE; throw err; }
-  // Lazy require of deflate-node.cjs (not zlib directly) — see that file's own top doc
-  // comment for why the zlib access must live in its own file (so package.json's
-  // `browser` field can stub it out of a bundled browser build) rather than inline here.
   warnDate1900SerialsIn1904(wb);
-  const zipped = makeZip(buildXlsxZipEntries(wb), require('./internal/deflate-node.cjs').deflateRawSync);
-  // zip-writer.cjs returns a plain Uint8Array (it has no Buffer dependency at all — see
-  // its own doc comment). Wrapped back into a real Node Buffer here, zero-copy, so
+  const bytes = getWasmBridge().writeWorkbook(wb);
+  // The bridge returns a plain Uint8Array. Wrapped in a real Node Buffer, zero-copy, so
   // type:'buffer' keeps matching the oracle's own contract exactly (a true Buffer, with
   // e.g. `.toString('base64')` — plain Uint8Array has no such method before Node 20).
-  return Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function write(wb, opts) {
@@ -409,12 +386,8 @@ function bookSetSheetVisibility(wb, sh, vis) {
 // ---- number formats ----
 //
 // format_cell / cell_set_number_format live in ./internal/number-format.cjs, backed by
-// the real SSF engine via ./internal/ssf-adapter.cjs (see docs/xlsx-architecture.md's
-// "SSF backend" decision — a deliberate, disclosed transitional runtime dependency on
-// `ssf@0.11.2`, confirmed byte-identical to the oracle's bundled engine across an
-// 819-case matrix, replacing Phase 1B-1's deliberately-narrow 'General'/'m/d/yy'-only
-// subset). `datenum` (Date -> Excel serial, unrelated to the format-string engine
-// itself) lives in ./internal/datenum.cjs, shared with sheet_add_aoa/sheet_add_json
+// the Rust formatter through ./internal/ssf-adapter.cjs. `datenum` (Date -> Excel
+// serial) lives in ./internal/datenum.cjs, shared with sheet_add_aoa/sheet_add_json
 // below.
 //
 // sheet_add_aoa's Date branch calls `ssfFormat` directly (not through format_cell's

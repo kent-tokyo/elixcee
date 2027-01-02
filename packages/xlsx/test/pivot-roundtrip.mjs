@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as XLSX from '../src/index.mjs';
-import { buildXlsxZipEntries } from '../src/internal/xlsx-writer.cjs';
+import { zipEntries } from './zip-entries.mjs';
 
 const workbook = {
   SheetNames: ['Data', 'Pivot'],
@@ -25,7 +25,7 @@ const workbook = {
 };
 
 const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-const entries = buildXlsxZipEntries(workbook);
+const entries = zipEntries(bytes);
 const names = entries.map(({ name }) => name);
 assert.ok(names.includes('xl/worksheets/sheet2.xml'));
 assert.ok(!names.some((name) => name.startsWith('xl/pivotCache/')));

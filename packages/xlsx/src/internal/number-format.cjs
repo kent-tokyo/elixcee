@@ -1,9 +1,9 @@
 'use strict';
 
-// format_cell / cell_set_number_format, backed by the real SSF engine (see
+// format_cell / cell_set_number_format, backed by the Rust formatter (see
 // ./ssf-adapter.cjs). Independent port of the oracle's format_cell/safe_format_cell
 // cell-level orchestration — the format-string evaluation itself is delegated to the
-// transitional ssf dependency, not reimplemented (see docs/xlsx-architecture.md).
+// adapter.
 const { format: ssfFormat } = require('./ssf-adapter.cjs');
 const { datenum } = require('./datenum.cjs');
 

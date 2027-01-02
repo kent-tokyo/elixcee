@@ -13,8 +13,8 @@ CLIと実験的なJavaScript/WASMパッケージも提供します。
 
 **エンジンはpure Rustです。** Rustクレート、CLI、MCPサーバー、Python拡張、
 WASMモジュールは、C/C++ライブラリのビルドも同梱もしません。そうした依存はCIで
-拒否します。PythonのAPI層はPython製で、npmパッケージのファイル書き込みは現在も
-JavaScriptです。[詳細と例外](docs/xlsx-architecture.md#pure-rust)
+拒否します。npmパッケージの読み込み・書き込み・数値書式も同じRustコードです。
+PythonとJavaScriptのAPI層は、それぞれの言語で書かれています。[詳細と例外](docs/xlsx-architecture.md#pure-rust)
 
 現行リリースは`1.11.0`です。ブラウザーplaygroundでは、範囲選択、セル編集、
 書式、フィルター、テーブル、Chartプレビュー、Pivot集計、シート操作、数式再計算を
@@ -47,7 +47,7 @@ CLIバイナリは[GitHub Releases](https://github.com/kent-tokyo/elixcee/releas
 
 再利用可能なRust crateは、ネイティブ／Python runtimeの`elixcee`と、
 ブラウザー／Node.js runtime bridgeの`elixcee-wasm`です。playgroundは独立した
-静的Webアプリで、WASM runtime・JavaScript XLSX writer・Excel風UIを組み合わせています。
+静的Webアプリで、WASM runtimeとExcel風UIを組み合わせています。
 [elixcee-wasmのAPI docs](https://docs.rs/elixcee-wasm)も公開しています。
 ブラウザー／Node.js向けJavaScriptパッケージは独立した版番号で管理し、
 `npm install @elixcee/xlsx`で導入できます。
